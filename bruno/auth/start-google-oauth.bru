@@ -1,0 +1,18 @@
+meta {
+  name: Start Google OAuth
+  type: http
+  seq: 10
+}
+
+get {
+  url: {{base_url}}/auth/google
+  body: none
+  auth: none
+}
+
+docs {
+  # Start Google OAuth
+
+  Starts Google OAuth. This may redirect to Google when credentials are
+  configured, or fail locally when OAuth credentials are blank.
+}

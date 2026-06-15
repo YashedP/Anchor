@@ -1,0 +1,25 @@
+meta {
+  name: Robots
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{base_url}}/robots.txt
+  body: none
+  auth: none
+}
+
+headers {
+  Accept: text/plain
+}
+
+assert {
+  res.status: eq 200
+}
+
+docs {
+  # Robots
+
+  Returns `robots.txt`.
+}

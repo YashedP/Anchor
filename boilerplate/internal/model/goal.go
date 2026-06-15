@@ -1,0 +1,31 @@
+package model
+
+import (
+	"time"
+)
+
+const (
+	GoalStatusActive    = "active"
+	GoalStatusCompleted = "completed"
+)
+
+type Goal struct {
+	ID          string    `db:"id"           json:"id"`
+	UserID      string    `db:"user_id"      json:"user_id"`
+	Title       string    `db:"title"        json:"title"`
+	Description string    `db:"description"  json:"description"`
+	Status      string    `db:"status"       json:"status"`
+	CurrentStep int       `db:"current_step" json:"current_step"`
+	CreatedAt   time.Time `db:"created_at"   json:"created_at"`
+	UpdatedAt   time.Time `db:"updated_at"   json:"updated_at"`
+}
+
+type GoalEntry struct {
+	ID          string     `db:"id"           json:"id"`
+	GoalID      string     `db:"goal_id"      json:"goal_id"`
+	Step        int        `db:"step"         json:"step"`
+	Completed   bool       `db:"completed"    json:"completed"`
+	Note        string     `db:"note"         json:"note"`
+	CompletedAt *time.Time `db:"completed_at" json:"completed_at,omitempty"`
+	CreatedAt   time.Time  `db:"created_at"   json:"created_at"`
+}

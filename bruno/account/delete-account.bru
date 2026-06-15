@@ -1,0 +1,32 @@
+meta {
+  name: Delete Account
+  type: http
+  seq: 8
+}
+
+delete {
+  url: {{base_url}}/api/v1/account
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+  X-CSRF-Token: {{csrf_token}}
+}
+
+body:json {
+  {
+    "delete_confirmation": "DELETE"
+  }
+}
+
+assert {
+  res.status: eq 204
+}
+
+docs {
+  # Delete Account
+
+  Permanently deletes the authenticated account. Run this last.
+}

@@ -1,0 +1,276 @@
+package config
+
+import (
+	"log/slog"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/joho/godotenv"
+)
+
+const (
+	defaultSessionExpiry        = 7 * 24 * time.Hour
+	defaultEmailTokenExpiry     = 10 * time.Minute
+	defaultPublicPresignExpiry  = 7 * 24 * time.Hour
+	defaultPrivatePresignExpiry = time.Hour
+)
+
+const (
+	defaultFrontendAppPath        = "/app/dashboard"
+	defaultFrontendOnboardingPath = "/auth/onboarding"
+	defaultFrontendSettingsPath   = "/app/settings"
+	defaultFrontendBillingPath    = "/app/billing"
+	defaultFrontendAuthPath       = "/auth"
+	defaultFrontendAuthErrorPath  = "/auth/error"
+	defaultFrontendHomePath       = "/"
+)
+
+type Config struct {
+	// Application
+	AppName      string
+	AppEnv       string
+	AppURL       string
+	Port         string
+	AppTagline   string
+	SupportEmail string
+	ContentPath  string
+
+	// Frontend redirects
+	FrontendAppPath        string
+	FrontendOnboardingPath string
+	FrontendSettingsPath   string
+	FrontendBillingPath    string
+	FrontendAuthPath       string
+	FrontendAuthErrorPath  string
+	FrontendHomePath       string
+
+	// Database (optional driver switch via ENV, default: sqlite)
+	DBDriver     string
+	DBConnection string
+
+	// Security
+	SessionExpiry    time.Duration
+	EmailTokenExpiry time.Duration
+
+	// OAuth
+	GoogleClientID     string
+	GoogleClientSecret string
+	GitHubClientID     string
+	GitHubClientSecret string
+
+	// Email
+	EmailFrom        string
+	ResendAPIKey     string
+	ResendAudienceID string
+
+	// Payment - Stripe
+	StripeSecretKey                string
+	StripeWebhookSecret            string
+	StripePriceIDProMonthly        string
+	StripePriceIDProYearly         string
+	StripePriceIDEnterpriseMonthly string
+	StripePriceIDEnterpriseYearly  string
+
+	// Analytics (all optional, can be used simultaneously)
+	UmamiWebsiteID    string
+	UmamiHost         string // Default: cloud.umami.is, can be self-hosted
+	PlausibleDomain   string
+	PlausibleHost     string // Default: plausible.io, can be self-hosted
+	GoogleAnalyticsID string
+
+	// Observability (optional)
+	SentryDSN string
+
+	// Storage (S3-compatible: Cloudflare R2, AWS S3, DigitalOcean Spaces, Backblaze B2, etc.)
+	S3Region               string
+	S3Bucket               string
+	S3AccessKey            string
+	S3SecretKey            string
+	S3Endpoint             string        // Optional: for non-AWS providers (R2, DO Spaces, B2, etc.)
+	S3PresignExpiryPublic  time.Duration // Expiry for public files (avatars, profile pics) - default: 7 days
+	S3PresignExpiryPrivate time.Duration // Expiry for private files (documents, uploads) - default: 1 hour
+}
+
+func Load() *Config {
+	// Load .env file if it exists
+	err := godotenv.Load()
+	if err != nil {
+		slog.Info("no .env file found, using environment variables")
+	}
+
+	cfg := &Config{
+		// Application
+		AppName:      envString("APP_NAME", "Acme"),
+		AppEnv:       envRequired("APP_ENV"),    // Required: 'development' or 'production'
+		AppURL:       envURLRequired("APP_URL"), // Required: base URL for email links and OAuth redirects
+		Port:         envString("PORT", "8090"),
+		AppTagline:   envString("APP_TAGLINE", "Build better products faster"),
+		SupportEmail: envString("SUPPORT_EMAIL", "hello@example.com"),
+		ContentPath:  envString("CONTENT_PATH", "content"),
+
+		FrontendAppPath:        envPath("FRONTEND_APP_PATH", defaultFrontendAppPath),
+		FrontendOnboardingPath: envPath("FRONTEND_ONBOARDING_PATH", defaultFrontendOnboardingPath),
+		FrontendSettingsPath:   envPath("FRONTEND_SETTINGS_PATH", defaultFrontendSettingsPath),
+		FrontendBillingPath:    envPath("FRONTEND_BILLING_PATH", defaultFrontendBillingPath),
+		FrontendAuthPath:       envPath("FRONTEND_AUTH_PATH", defaultFrontendAuthPath),
+		FrontendAuthErrorPath:  envPath("FRONTEND_AUTH_ERROR_PATH", defaultFrontendAuthErrorPath),
+		FrontendHomePath:       envPath("FRONTEND_HOME_PATH", defaultFrontendHomePath),
+
+		// Database
+		DBDriver:     envString("DB_DRIVER", "sqlite"),
+		DBConnection: envString("DB_CONNECTION", "./data/acme.db?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)"),
+
+		// Security
+		SessionExpiry:    envDuration("SESSION_EXPIRY", defaultSessionExpiry),
+		EmailTokenExpiry: envDuration("EMAIL_TOKEN_EXPIRY", defaultEmailTokenExpiry),
+
+		// OAuth
+		GoogleClientID:     envString("GOOGLE_CLIENT_ID", ""),
+		GoogleClientSecret: envString("GOOGLE_CLIENT_SECRET", ""),
+		GitHubClientID:     envString("GITHUB_CLIENT_ID", ""),
+		GitHubClientSecret: envString("GITHUB_CLIENT_SECRET", ""),
+
+		// Email (RESEND_API_KEY optional in development, required in production)
+		EmailFrom:        envString("EMAIL_FROM", "noreply@example.com"),
+		ResendAPIKey:     envString("RESEND_API_KEY", ""),
+		ResendAudienceID: envString("RESEND_AUDIENCE_ID", ""),
+
+		// Payment
+		StripeSecretKey:                envString("STRIPE_SECRET_KEY", ""),
+		StripeWebhookSecret:            envString("STRIPE_WEBHOOK_SECRET", ""),
+		StripePriceIDProMonthly:        envString("STRIPE_PRICE_ID_PRO_MONTHLY", ""),
+		StripePriceIDProYearly:         envString("STRIPE_PRICE_ID_PRO_YEARLY", ""),
+		StripePriceIDEnterpriseMonthly: envString("STRIPE_PRICE_ID_ENTERPRISE_MONTHLY", ""),
+		StripePriceIDEnterpriseYearly:  envString("STRIPE_PRICE_ID_ENTERPRISE_YEARLY", ""),
+
+		// Analytics
+		UmamiWebsiteID:    envString("UMAMI_WEBSITE_ID", ""),
+		UmamiHost:         envString("UMAMI_HOST", "cloud.umami.is"),
+		PlausibleDomain:   envString("PLAUSIBLE_DOMAIN", ""),
+		PlausibleHost:     envString("PLAUSIBLE_HOST", "plausible.io"),
+		GoogleAnalyticsID: envString("GOOGLE_ANALYTICS_ID", ""),
+
+		// Observability
+		SentryDSN: envString("SENTRY_DSN", ""),
+
+		// Storage (S3-compatible - required for avatar uploads)
+		S3Region:               envRequired("S3_REGION"),
+		S3Bucket:               envRequired("S3_BUCKET"),
+		S3AccessKey:            envRequired("S3_ACCESS_KEY"),
+		S3SecretKey:            envRequired("S3_SECRET_KEY"),
+		S3Endpoint:             envString("S3_ENDPOINT", ""), // Optional: for non-AWS providers
+		S3PresignExpiryPublic:  envDuration("S3_PRESIGN_EXPIRY_PUBLIC", defaultPublicPresignExpiry),
+		S3PresignExpiryPrivate: envDuration("S3_PRESIGN_EXPIRY_PRIVATE", defaultPrivatePresignExpiry),
+	}
+
+	// Production: validate required services
+	if cfg.IsProduction() {
+		validateProduction(cfg)
+	}
+
+	return cfg
+}
+
+// validateProduction ensures all required services are configured for production deployments.
+// Development allows some services (like email) to use fallback modes for easier local testing.
+func validateProduction(cfg *Config) {
+	if cfg.ResendAPIKey == "" {
+		slog.Error("production deployment requires RESEND_API_KEY",
+			"hint", "set APP_ENV=development for local testing with email log mode")
+		os.Exit(1)
+	}
+}
+
+func envString(key, def string) string {
+	value := os.Getenv(key)
+	if value == "" {
+		value = def
+	}
+
+	return value
+}
+
+func envURLRequired(key string) string {
+	return strings.TrimRight(envRequired(key), "/")
+}
+
+func envPath(key string, def string) string {
+	value := strings.Trim(envString(key, def), "/")
+	if value == "" {
+		return "/"
+	}
+
+	return "/" + value
+}
+
+func envDuration(key string, def time.Duration) time.Duration {
+	v, ok := os.LookupEnv(key)
+	if !ok || v == "" {
+		return def
+	}
+
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		slog.Warn("config invalid duration, using default", "key", key, "value", v, "default", def)
+
+		return def
+	}
+
+	return d
+}
+
+func envRequired(key string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+
+	slog.Error("config required env var missing", "key", key)
+	os.Exit(1)
+
+	return ""
+}
+
+func (c *Config) IsDevelopment() bool {
+	return c.AppEnv == "development"
+}
+
+func (c *Config) IsProduction() bool {
+	return c.AppEnv == "production"
+}
+
+// Sanitized returns a copy of the config with only public/safe fields.
+// All secrets, credentials, and sensitive data are excluded.
+// Safe to expose in ctx, templates and client-facing contexts.
+func (c *Config) Sanitized() *Config {
+	return &Config{
+		AppName:      c.AppName,
+		AppEnv:       c.AppEnv,
+		AppURL:       c.AppURL,
+		Port:         c.Port,
+		AppTagline:   c.AppTagline,
+		SupportEmail: c.SupportEmail,
+		ContentPath:  c.ContentPath,
+
+		FrontendAppPath:        c.FrontendAppPath,
+		FrontendOnboardingPath: c.FrontendOnboardingPath,
+		FrontendSettingsPath:   c.FrontendSettingsPath,
+		FrontendBillingPath:    c.FrontendBillingPath,
+		FrontendAuthPath:       c.FrontendAuthPath,
+		FrontendAuthErrorPath:  c.FrontendAuthErrorPath,
+		FrontendHomePath:       c.FrontendHomePath,
+
+		EmailFrom: c.EmailFrom,
+
+		GoogleClientID: c.GoogleClientID,
+		GitHubClientID: c.GitHubClientID,
+
+		UmamiWebsiteID:    c.UmamiWebsiteID,
+		UmamiHost:         c.UmamiHost,
+		PlausibleDomain:   c.PlausibleDomain,
+		PlausibleHost:     c.PlausibleHost,
+		GoogleAnalyticsID: c.GoogleAnalyticsID,
+
+		S3Endpoint: c.S3Endpoint, // Needed for CSP policies
+	}
+}

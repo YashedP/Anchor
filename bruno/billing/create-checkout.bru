@@ -1,0 +1,30 @@
+meta {
+  name: Create Checkout
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{base_url}}/api/v1/billing/checkout
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+  X-CSRF-Token: {{csrf_token}}
+}
+
+body:json {
+  {
+    "plan_id": "pro",
+    "interval": "monthly"
+  }
+}
+
+docs {
+  # Create Checkout
+
+  Creates a Stripe checkout session and returns its URL. In local development
+  with blank Stripe credentials, expect `503 billing_provider_disabled`.
+}

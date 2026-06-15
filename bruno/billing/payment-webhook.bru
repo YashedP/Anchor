@@ -1,0 +1,29 @@
+meta {
+  name: Payment Webhook
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{base_url}}/webhooks/payment
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "type": "checkout.session.completed"
+  }
+}
+
+docs {
+  # Payment Webhook
+
+  Backend-owned payment webhook route. CSRF is intentionally skipped for
+  `/webhooks/*`. In local development with blank Stripe credentials, expect
+  `503 billing_provider_disabled`.
+}

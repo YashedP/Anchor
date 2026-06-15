@@ -1,0 +1,57 @@
+version: "2"
+
+run:
+  tests: true
+  timeout: 5m
+
+linters:
+  default: all
+  disable:
+    - depguard
+    - exhaustruct
+    - godot
+    - cyclop
+    - dupl
+    - funlen
+    - gomoddirectives
+    - lll
+    - noinlineerr
+    - varnamelen
+    - nonamedreturns
+    - wsl
+    - revive
+  settings:
+    exhaustive:
+      default-signifies-exhaustive: true
+    gosec:
+      excludes:
+        - G104
+    tagliatelle:
+      case:
+        rules:
+          json: snake
+    wsl_v5:
+      allow-first-in-block: true
+      allow-whole-block: false
+      branch-max-lines: 2
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
+
+formatters:
+  enable:
+    - gci
+    - gofmt
+    - gofumpt
+    - goimports
+    - swaggo
+  settings:
+    gci:
+      sections:
+        - standard
+        - default
+        - prefix(github.com/YashedP/go-boilerplate)

@@ -1,0 +1,21 @@
+meta {
+  name: Get Subscription
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{base_url}}/api/v1/billing/subscription
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+}
+
+docs {
+  # Get Subscription
+
+  Returns the authenticated user's subscription and entitlements.
+}

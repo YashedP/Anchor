@@ -1,0 +1,27 @@
+meta {
+  name: Get Current Session
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{base_url}}/api/v1/session
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+  res.body.authenticated: isBoolean
+  res.body.csrf_token: isString
+}
+
+docs {
+  # Get Current Session
+
+  Returns frontend boot state, authentication state, public config, and the
+  CSRF token required for POST, PUT, PATCH, and DELETE requests.
+
+  Copy `csrf_token` from this response into the active Bruno environment before
+  running mutating API requests.
+}

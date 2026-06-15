@@ -1,0 +1,35 @@
+meta {
+  name: Create Goal
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{base_url}}/api/v1/goals
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+  X-CSRF-Token: {{csrf_token}}
+}
+
+body:json {
+  {
+    "title": "Test Bruno Goal",
+    "description": "Created from the Bruno API collection."
+  }
+}
+
+assert {
+  res.status: eq 201
+  res.body.id: isString
+}
+
+docs {
+  # Create Goal
+
+  Creates a goal. Copy the returned `id` into the environment `goal_id` for
+  follow-up goal requests.
+}

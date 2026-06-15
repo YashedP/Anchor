@@ -1,0 +1,25 @@
+meta {
+  name: Swagger UI
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{base_url}}/docs/
+  body: none
+  auth: none
+}
+
+headers {
+  Accept: text/html
+}
+
+assert {
+  res.status: eq 200
+}
+
+docs {
+  # Swagger UI
+
+  Opens the public Swagger UI.
+}

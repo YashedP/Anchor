@@ -1,0 +1,23 @@
+meta {
+  name: List Goals
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{base_url}}/api/v1/goals?limit=10&sort=recent
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+  res.body.items: isArray
+}
+
+docs {
+  # List Goals
+
+  Returns the authenticated user's goals. Requires auth and completed
+  onboarding.
+}

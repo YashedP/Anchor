@@ -1,0 +1,12 @@
+.env
+.env.local
+.env.*.local
+
+server
+coverage.out
+
+data/
+uploads/
+
+.git/
+.DS_Store

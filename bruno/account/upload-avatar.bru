@@ -1,0 +1,27 @@
+meta {
+  name: Upload Avatar
+  type: http
+  seq: 6
+}
+
+post {
+  url: {{base_url}}/api/v1/account/avatar
+  body: multipartForm
+  auth: none
+}
+
+headers {
+  X-CSRF-Token: {{csrf_token}}
+}
+
+body:multipart-form {
+  avatar: @file({{avatar_path}})
+}
+
+docs {
+  # Upload Avatar
+
+  Uploads an avatar image using multipart field `avatar`.
+
+  Set `avatar_path` to an image path before running this request.
+}

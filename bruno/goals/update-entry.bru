@@ -1,0 +1,32 @@
+meta {
+  name: Update Entry
+  type: http
+  seq: 6
+}
+
+patch {
+  url: {{base_url}}/api/v1/goals/{{goal_id}}/entries/{{goal_step}}
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/merge-patch+json
+  X-CSRF-Token: {{csrf_token}}
+}
+
+body:json {
+  {
+    "note": "Updated from Bruno"
+  }
+}
+
+assert {
+  res.status: eq 200
+}
+
+docs {
+  # Update Entry
+
+  Updates a completed goal entry using RFC 7396 merge patch.
+}

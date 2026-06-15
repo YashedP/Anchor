@@ -1,0 +1,18 @@
+meta {
+  name: GitHub OAuth Callback
+  type: http
+  seq: 13
+}
+
+get {
+  url: {{base_url}}/auth/github/callback?state=PLACEHOLDER&code=PLACEHOLDER
+  body: none
+  auth: none
+}
+
+docs {
+  # GitHub OAuth Callback
+
+  Documentation request for the backend-owned GitHub OAuth callback. It
+  requires real `state` and `code` values from an OAuth flow.
+}

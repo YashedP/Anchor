@@ -1,0 +1,21 @@
+meta {
+  name: Get Legal Page
+  type: http
+  seq: 6
+}
+
+get {
+  url: {{base_url}}/api/v1/content/legal/{{legal_page}}
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+}
+
+docs {
+  # Get Legal Page
+
+  Returns a legal page such as privacy, terms, or cookies.
+}

@@ -1,0 +1,33 @@
+meta {
+  name: Update Profile Name
+  type: http
+  seq: 1
+}
+
+patch {
+  url: {{base_url}}/api/v1/profile/name
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/merge-patch+json
+  X-CSRF-Token: {{csrf_token}}
+}
+
+body:json {
+  {
+    "name": "{{display_name}}"
+  }
+}
+
+assert {
+  res.status: eq 200
+  res.body.name: eq {{display_name}}
+}
+
+docs {
+  # Update Profile Name
+
+  Updates the authenticated user's profile name using RFC 7396 merge patch.
+}

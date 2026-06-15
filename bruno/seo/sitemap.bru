@@ -1,0 +1,25 @@
+meta {
+  name: Sitemap
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{base_url}}/sitemap.xml
+  body: none
+  auth: none
+}
+
+headers {
+  Accept: application/xml
+}
+
+assert {
+  res.status: eq 200
+}
+
+docs {
+  # Sitemap
+
+  Returns `sitemap.xml`.
+}

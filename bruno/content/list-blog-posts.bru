@@ -1,0 +1,22 @@
+meta {
+  name: List Blog Posts
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{base_url}}/api/v1/content/blog/posts?limit=10&sort=recent
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+  res.body.items: isArray
+}
+
+docs {
+  # List Blog Posts
+
+  Returns paginated blog posts from backend-owned markdown content.
+}

@@ -1,0 +1,22 @@
+meta {
+  name: Public OpenAPI JSON
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{base_url}}/docs/doc.json
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+  res.body.openapi: eq 3.1.0
+}
+
+docs {
+  # Public OpenAPI JSON
+
+  Returns the public OpenAPI 3.1 JSON document used by Swagger UI.
+}

@@ -1,0 +1,22 @@
+meta {
+  name: Get Blog Post
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{base_url}}/api/v1/content/blog/posts/{{blog_slug}}
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+  res.body.slug: eq {{blog_slug}}
+}
+
+docs {
+  # Get Blog Post
+
+  Returns one blog post by slug.
+}

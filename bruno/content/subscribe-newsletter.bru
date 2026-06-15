@@ -1,0 +1,34 @@
+meta {
+  name: Subscribe Newsletter
+  type: http
+  seq: 7
+}
+
+post {
+  url: {{base_url}}/api/v1/newsletter/subscribe
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+  X-CSRF-Token: {{csrf_token}}
+}
+
+body:json {
+  {
+    "email": "{{email}}"
+  }
+}
+
+assert {
+  res.status: eq 202
+  res.body.status: eq accepted
+}
+
+docs {
+  # Subscribe Newsletter
+
+  Submits a newsletter subscription. In development this logs instead of
+  calling Resend.
+}

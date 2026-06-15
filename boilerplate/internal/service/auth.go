@@ -1,0 +1,833 @@
+package service
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"golang.org/x/crypto/bcrypt"
+
+	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/repository"
+	"github.com/YashedP/go-boilerplate/internal/validation"
+)
+
+var (
+	ErrInvalidCredentials  = errors.New("invalid email or password")
+	ErrEmailAlreadyExists  = errors.New("email already exists")
+	ErrEmailNotVerified    = errors.New("email not verified")
+	ErrInvalidEmail        = errors.New("invalid email address")
+	ErrLoginAttemptMissing = errors.New("login attempt not found")
+	ErrPasswordlessAccount = errors.New("account uses passwordless login")
+	ErrInvalidToken        = errors.New("invalid token type")
+	ErrInvalidVerifyToken  = errors.New("invalid or expired verification link")
+	ErrInvalidMagicLink    = errors.New("invalid or expired magic link")
+	ErrPendingEmailMissing = errors.New("no pending email change found")
+	ErrPasswordAlreadySet  = errors.New("password already set")
+	ErrAlreadyPasswordless = errors.New("account is already passwordless")
+
+	ErrForgotPasswordUserNotFound        = errors.New("forgot password user not found")
+	ErrForgotPasswordPasswordlessAccount = errors.New("forgot password account is passwordless")
+)
+
+const (
+	SessionCookieName      = "session_id"
+	LoginAttemptCookieName = "login_attempt_secret"
+	sessionTokenBytes      = 32
+)
+
+type MagicLinkStart struct {
+	LoginAttemptID     string
+	LoginAttemptSecret string
+	ExpiresAt          time.Time
+}
+
+type AuthService struct {
+	userRepository         repository.UserRepository
+	profileRepository      repository.ProfileRepository
+	tokenRepository        repository.TokenRepository
+	sessionRepository      repository.SessionRepository
+	loginAttemptRepository repository.LoginAttemptRepository
+	subscriptionService    authSubscriptionService
+	emailService           authEmailService
+	isProduction           bool
+	sessionExpiry          time.Duration
+	emailTokenExpiry       time.Duration
+}
+
+type authSubscriptionService interface {
+	CreateFreeSubscription(ctx context.Context, userID string) error
+}
+
+type authEmailService interface {
+	SendForgotPasswordEmail(ctx context.Context, email, token, name string) error
+	SendMagicLinkEmail(ctx context.Context, email, token, name string) error
+	SendWelcomeEmail(ctx context.Context, email, name string) error
+	SendEmailChangeVerification(ctx context.Context, newEmail, token, userName string) error
+	SendEmailChangeNotification(ctx context.Context, oldEmail, newEmail, userName string) error
+}
+
+func NewAuthService(
+	userRepository repository.UserRepository,
+	profileRepository repository.ProfileRepository,
+	tokenRepository repository.TokenRepository,
+	sessionRepository repository.SessionRepository,
+	loginAttemptRepository repository.LoginAttemptRepository,
+	subscriptionService authSubscriptionService,
+	emailService authEmailService,
+	isProduction bool,
+	sessionExpiry time.Duration,
+	emailTokenExpiry time.Duration,
+) *AuthService {
+	return &AuthService{
+		userRepository:         userRepository,
+		profileRepository:      profileRepository,
+		tokenRepository:        tokenRepository,
+		sessionRepository:      sessionRepository,
+		loginAttemptRepository: loginAttemptRepository,
+		subscriptionService:    subscriptionService,
+		emailService:           emailService,
+		isProduction:           isProduction,
+		sessionExpiry:          sessionExpiry,
+		emailTokenExpiry:       emailTokenExpiry,
+	}
+}
+
+func (s *AuthService) Login(ctx context.Context, email, password string) (*model.User, error) {
+	email = strings.TrimSpace(strings.ToLower(email))
+
+	user, err := s.userRepository.ByEmail(ctx, email)
+	if err != nil {
+		if errors.Is(err, repository.ErrUserNotFound) {
+			return nil, fmt.Errorf("invalid credentials: %w", ErrInvalidCredentials)
+		}
+
+		return nil, fmt.Errorf("failed to get user: %w", err)
+	}
+
+	if !user.HasPasswordConfigured() {
+		return nil, ErrPasswordlessAccount
+	}
+
+	err = s.ComparePassword(password, *user.PasswordHash)
+	if err != nil {
+		return nil, fmt.Errorf("invalid credentials: %w", ErrInvalidCredentials)
+	}
+
+	if user.EmailVerifiedAt == nil {
+		return nil, fmt.Errorf("email not verified: %w", ErrEmailNotVerified)
+	}
+
+	return user, nil
+}
+
+func (s *AuthService) HashPassword(password string) (string, error) {
+	hashedBytes, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return "", fmt.Errorf("hash password: %w", err)
+	}
+
+	return string(hashedBytes), nil
+}
+
+func (s *AuthService) ComparePassword(password, hash string) error {
+	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)); err != nil {
+		return fmt.Errorf("compare password hash: %w", err)
+	}
+
+	return nil
+}
+
+func (s *AuthService) GenerateToken() (string, error) {
+	bytes := make([]byte, sessionTokenBytes)
+
+	_, err := rand.Read(bytes)
+	if err != nil {
+		return "", fmt.Errorf("generate token bytes: %w", err)
+	}
+
+	return hex.EncodeToString(bytes), nil
+}
+
+func (s *AuthService) CreateSession(w http.ResponseWriter, r *http.Request, user *model.User) (*model.Session, error) {
+	token, err := generateSessionToken()
+	if err != nil {
+		return nil, err
+	}
+
+	now := time.Now()
+	session := &model.Session{
+		ID:         uuid.New().String(),
+		UserID:     user.ID,
+		TokenHash:  hashSessionToken(token),
+		UserAgent:  r.UserAgent(),
+		IPAddress:  getRequestIP(r),
+		ExpiresAt:  now.Add(s.sessionExpiry),
+		CreatedAt:  now,
+		LastSeenAt: now,
+	}
+
+	if err := s.sessionRepository.Create(r.Context(), session); err != nil {
+		return nil, fmt.Errorf("failed to create session: %w", err)
+	}
+
+	s.setSessionCookie(w, token, session.ExpiresAt)
+
+	return session, nil
+}
+
+func (s *AuthService) VerifySession(ctx context.Context, token string) (*model.Session, error) {
+	if token == "" {
+		return nil, repository.ErrSessionNotFound
+	}
+
+	session, err := s.sessionRepository.ByTokenHash(ctx, hashSessionToken(token))
+	if err != nil {
+		return nil, fmt.Errorf("get session by token hash: %w", err)
+	}
+
+	now := time.Now()
+	if !session.IsActive(now) {
+		return nil, repository.ErrSessionNotFound
+	}
+
+	if err := s.sessionRepository.UpdateLastSeen(ctx, session.ID, now); err != nil {
+		slog.Warn("failed to update session last seen", "error", err, "session_id", session.ID)
+	}
+
+	return session, nil
+}
+
+func (s *AuthService) RevokeSessionFromRequest(w http.ResponseWriter, r *http.Request) {
+	cookie, err := r.Cookie(SessionCookieName)
+	if err == nil && cookie.Value != "" {
+		if revokeErr := s.sessionRepository.RevokeByTokenHash(r.Context(), hashSessionToken(cookie.Value), time.Now()); revokeErr != nil && !errors.Is(revokeErr, repository.ErrSessionNotFound) {
+			slog.Warn("failed to revoke session", "error", revokeErr)
+		}
+	}
+
+	s.ClearSessionCookie(w)
+}
+
+func (s *AuthService) ClearSessionCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     SessionCookieName,
+		Value:    "",
+		Expires:  time.Unix(0, 0),
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   s.isProduction,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func (s *AuthService) SetLoginAttemptCookie(w http.ResponseWriter, secret string, expiry time.Time) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     LoginAttemptCookieName,
+		Value:    secret,
+		Expires:  expiry,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   s.isProduction,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func (s *AuthService) ClearLoginAttemptCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     LoginAttemptCookieName,
+		Value:    "",
+		Expires:  time.Unix(0, 0),
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   s.isProduction,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func generateSessionToken() (string, error) {
+	bytes := make([]byte, sessionTokenBytes)
+	if _, err := rand.Read(bytes); err != nil {
+		return "", fmt.Errorf("generate session token bytes: %w", err)
+	}
+
+	return base64.RawURLEncoding.EncodeToString(bytes), nil
+}
+
+func hashSessionToken(token string) string {
+	hash := sha256.Sum256([]byte(token))
+
+	return hex.EncodeToString(hash[:])
+}
+
+func hashLoginSecret(secret string) string {
+	return hashSessionToken(secret)
+}
+
+func hashMagicToken(token string) string {
+	return hashSessionToken(token)
+}
+
+func getRequestIP(r *http.Request) string {
+	if forwardedFor := r.Header.Get("X-Forwarded-For"); forwardedFor != "" {
+		return strings.TrimSpace(strings.Split(forwardedFor, ",")[0])
+	}
+
+	if realIP := r.Header.Get("X-Real-IP"); realIP != "" {
+		return strings.TrimSpace(realIP)
+	}
+
+	return r.RemoteAddr
+}
+
+func (s *AuthService) RequestEmailChange(ctx context.Context, userID, newEmail string) (*model.User, error) {
+	user, err := s.userRepository.ByID(ctx, userID)
+	if err != nil {
+		if errors.Is(err, repository.ErrUserNotFound) {
+			return nil, fmt.Errorf("user not found: %w", err)
+		}
+
+		return nil, fmt.Errorf("failed to get user: %w", err)
+	}
+
+	if newEmail == user.Email {
+		return nil, fmt.Errorf("email is already set to this value: %w", ErrInvalidEmail)
+	}
+
+	existingUser, err := s.userRepository.ByEmail(ctx, newEmail)
+	if err != nil && !errors.Is(err, repository.ErrUserNotFound) {
+		return nil, fmt.Errorf("failed to check email: %w", err)
+	}
+
+	if existingUser != nil {
+		return nil, fmt.Errorf("email already in use: %w", ErrEmailAlreadyExists)
+	}
+
+	err = s.tokenRepository.DeleteByUserAndType(ctx, user.ID, model.TokenTypeEmailChange)
+	if err != nil {
+		slog.Warn("failed to delete old email change tokens", "error", err, "user_id", user.ID)
+	}
+
+	user.PendingEmail = &newEmail
+
+	err = s.userRepository.Update(ctx, user)
+	if err != nil {
+		return nil, fmt.Errorf("failed to save pending email: %w", err)
+	}
+
+	verificationToken, err := s.GenerateToken()
+	if err != nil {
+		return nil, fmt.Errorf("generate email change token: %w", err)
+	}
+
+	token := &model.Token{
+		UserID:    user.ID,
+		Type:      model.TokenTypeEmailChange,
+		Token:     verificationToken,
+		ExpiresAt: time.Now().Add(s.emailTokenExpiry),
+	}
+
+	err = s.tokenRepository.Create(ctx, token)
+	if err != nil {
+		return nil, fmt.Errorf("create email change token: %w", err)
+	}
+
+	profile, err := s.profileRepository.ByUserID(ctx, user.ID)
+
+	name := "User"
+	if err == nil {
+		name = profile.Name
+	}
+
+	err = s.emailService.SendEmailChangeVerification(ctx, newEmail, verificationToken, name)
+	if err != nil {
+		return nil, fmt.Errorf("failed to send verification email: %w", err)
+	}
+
+	err = s.emailService.SendEmailChangeNotification(ctx, user.Email, newEmail, name)
+	if err != nil {
+		// Log error but don't fail the request
+		slog.Warn("failed to send email change notification", "error", err, "user_id", user.ID)
+	}
+
+	return user, nil
+}
+
+// VerifyEmailChange completes the email change after verification
+func (s *AuthService) VerifyEmailChange(ctx context.Context, token string) (*model.User, error) {
+	// ConsumeToken atomically marks token as used (prevents race conditions)
+	tokenModel, err := s.tokenRepository.ConsumeToken(ctx, token)
+	if err != nil {
+		return nil, ErrInvalidVerifyToken
+	}
+
+	if tokenModel.Type != model.TokenTypeEmailChange {
+		return nil, ErrInvalidToken
+	}
+
+	user, err := s.userRepository.ByID(ctx, tokenModel.UserID)
+	if err != nil {
+		return nil, fmt.Errorf("get email change user: %w", err)
+	}
+
+	// Check if pending email exists
+	if user.PendingEmail == nil || *user.PendingEmail == "" {
+		return nil, ErrPendingEmailMissing
+	}
+
+	// Move pending email to email
+	user.Email = *user.PendingEmail
+	user.PendingEmail = nil
+
+	err = s.userRepository.Update(ctx, user)
+	if err != nil {
+		return nil, fmt.Errorf("failed to update email: %w", err)
+	}
+
+	return user, nil
+}
+
+func (s *AuthService) SetPassword(ctx context.Context, userID, newPassword string) (*model.User, error) {
+	user, err := s.userRepository.ByID(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get user: %w", err)
+	}
+
+	if user.HasPasswordConfigured() {
+		return nil, ErrPasswordAlreadySet
+	}
+
+	hashedPassword, err := s.HashPassword(newPassword)
+	if err != nil {
+		return nil, fmt.Errorf("failed to hash password: %w", err)
+	}
+
+	user.PasswordHash = &hashedPassword
+
+	err = s.userRepository.Update(ctx, user)
+	if err != nil {
+		return nil, fmt.Errorf("failed to set password: %w", err)
+	}
+
+	slog.Info("password set for passwordless account", "user_id", userID)
+
+	return user, nil
+}
+
+func (s *AuthService) RemovePassword(ctx context.Context, userID string) (*model.User, error) {
+	user, err := s.userRepository.ByID(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get user: %w", err)
+	}
+
+	if !user.HasPasswordConfigured() {
+		return nil, ErrAlreadyPasswordless
+	}
+
+	user.PasswordHash = nil
+
+	err = s.userRepository.Update(ctx, user)
+	if err != nil {
+		return nil, fmt.Errorf("failed to remove password: %w", err)
+	}
+
+	slog.Info("password removed, account is now passwordless", "user_id", userID)
+
+	return user, nil
+}
+
+// SendMagicLink generates a magic link and sends it to the user's email
+// SendMagicLink handles the combined login/signup flow
+// If user exists → sends magic link for login
+// If user is new → creates account and sends magic link for verification + first login
+func (s *AuthService) SendMagicLink(ctx context.Context, email string) (*MagicLinkStart, error) {
+	// Check if user exists
+	user, err := s.userRepository.ByEmail(ctx, email)
+	if err != nil {
+		// User doesn't exist - create new passwordless account
+		now := time.Now()
+		userID := uuid.New().String()
+
+		user = &model.User{
+			ID:        userID,
+			Email:     email,
+			CreatedAt: now,
+			// password_hash is NULL for passwordless accounts
+		}
+
+		err = s.userRepository.Create(ctx, user)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create user: %w", err)
+		}
+
+		// Create empty profile (name will be set during onboarding)
+		profile := &model.Profile{
+			ID:        uuid.New().String(),
+			UserID:    userID,
+			Name:      "", // Will be filled in onboarding
+			CreatedAt: now,
+		}
+
+		err = s.profileRepository.Create(ctx, profile)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create profile: %w", err)
+		}
+
+		// Create free subscription for new user
+		err = s.subscriptionService.CreateFreeSubscription(ctx, userID)
+		if err != nil {
+			slog.Warn("failed to create free subscription", "error", err, "user_id", userID)
+			// Don't fail user creation
+		}
+
+		slog.Info("new passwordless user created", "email", email, "user_id", userID)
+	}
+
+	// Delete any existing magic link tokens for this user
+	err = s.tokenRepository.DeleteByUserAndType(ctx, user.ID, model.TokenTypeMagicLink)
+	if err != nil {
+		slog.Warn("failed to delete old magic link tokens", "error", err, "user_id", user.ID)
+	}
+
+	// Generate magic link token
+	magicToken, err := s.GenerateToken()
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate token: %w", err)
+	}
+
+	expiresAt := time.Now().Add(s.emailTokenExpiry)
+
+	// Save token to database
+	token := &model.Token{
+		UserID:    user.ID,
+		Type:      model.TokenTypeMagicLink,
+		Token:     magicToken,
+		ExpiresAt: expiresAt,
+	}
+
+	err = s.tokenRepository.Create(ctx, token)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create token: %w", err)
+	}
+
+	if err := s.loginAttemptRepository.ExpirePendingForUser(ctx, user.ID); err != nil {
+		slog.Warn("failed to expire old login attempts", "error", err, "user_id", user.ID)
+	}
+
+	loginAttemptSecret, err := generateSessionToken()
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate login attempt secret: %w", err)
+	}
+
+	loginAttempt := &model.LoginAttempt{
+		UserID:         user.ID,
+		Email:          user.Email,
+		SecretHash:     hashLoginSecret(loginAttemptSecret),
+		MagicTokenHash: hashMagicToken(magicToken),
+		Status:         model.LoginAttemptStatusPending,
+		ExpiresAt:      expiresAt,
+	}
+	if err := s.loginAttemptRepository.Create(ctx, loginAttempt); err != nil {
+		return nil, fmt.Errorf("failed to create login attempt: %w", err)
+	}
+
+	// Get user's profile for name
+	profile, err := s.profileRepository.ByUserID(ctx, user.ID)
+
+	name := ""
+	if err == nil && profile != nil {
+		name = profile.Name
+	}
+
+	// Send magic link email
+	err = s.emailService.SendMagicLinkEmail(ctx, user.Email, magicToken, name)
+	if err != nil {
+		slog.Error("failed to send magic link email", "error", err, "email", user.Email)
+
+		return nil, fmt.Errorf("failed to send email: %w", err)
+	}
+
+	slog.Info("magic link sent", "email", user.Email, "login_attempt_id", loginAttempt.ID)
+
+	return &MagicLinkStart{
+		LoginAttemptID:     loginAttempt.ID,
+		LoginAttemptSecret: loginAttemptSecret,
+		ExpiresAt:          expiresAt,
+	}, nil
+}
+
+// SendForgotPasswordLink sends a forgot password link that will remove the password and log the user in
+// Reuses magic link infrastructure but sends different email
+func (s *AuthService) SendForgotPasswordLink(ctx context.Context, email string) error {
+	user, err := s.userRepository.ByEmail(ctx, email)
+	if err != nil {
+		if errors.Is(err, repository.ErrUserNotFound) {
+			return fmt.Errorf("forgot password user not found: %w", ErrForgotPasswordUserNotFound)
+		}
+
+		return fmt.Errorf("failed to get forgot password user: %w", err)
+	}
+
+	// Only works if user has a password
+	if !user.HasPasswordConfigured() {
+		return fmt.Errorf("forgot password passwordless account: %w", ErrForgotPasswordPasswordlessAccount)
+	}
+
+	// Delete any existing magic link tokens for this user
+	err = s.tokenRepository.DeleteByUserAndType(ctx, user.ID, model.TokenTypeMagicLink)
+	if err != nil {
+		slog.Warn("failed to delete old tokens", "error", err, "user_id", user.ID)
+	}
+
+	if err := s.loginAttemptRepository.ExpirePendingForUser(ctx, user.ID); err != nil {
+		slog.Warn("failed to expire old login attempts", "error", err, "user_id", user.ID)
+	}
+
+	// Generate magic link token (reuse same token type)
+	magicToken, err := s.GenerateToken()
+	if err != nil {
+		return fmt.Errorf("failed to generate token: %w", err)
+	}
+
+	// Save token to database
+	token := &model.Token{
+		UserID:    user.ID,
+		Type:      model.TokenTypeMagicLink,
+		Token:     magicToken,
+		ExpiresAt: time.Now().Add(s.emailTokenExpiry),
+	}
+
+	err = s.tokenRepository.Create(ctx, token)
+	if err != nil {
+		return fmt.Errorf("failed to create token: %w", err)
+	}
+
+	// Get user's profile for name
+	profile, err := s.profileRepository.ByUserID(ctx, user.ID)
+
+	name := ""
+	if err == nil && profile != nil {
+		name = profile.Name
+	}
+
+	// Send forgot password email (different template)
+	err = s.emailService.SendForgotPasswordEmail(ctx, user.Email, magicToken, name)
+	if err != nil {
+		slog.Error("failed to send forgot password email", "error", err, "email", user.Email)
+
+		return fmt.Errorf("failed to send email: %w", err)
+	}
+
+	slog.Info("forgot password link sent", "email", user.Email)
+
+	return nil
+}
+
+// VerifyMagicLink verifies the magic link token and returns the authenticated user
+func (s *AuthService) VerifyMagicLink(ctx context.Context, token string) (*model.User, error) {
+	// ConsumeToken atomically marks token as used (prevents race conditions)
+	tokenModel, err := s.tokenRepository.ConsumeToken(ctx, token)
+	if err != nil {
+		return nil, ErrInvalidMagicLink
+	}
+
+	// Verify token type
+	if tokenModel.Type != model.TokenTypeMagicLink {
+		return nil, ErrInvalidToken
+	}
+
+	// Get user
+	user, err := s.userRepository.ByID(ctx, tokenModel.UserID)
+	if err != nil {
+		return nil, fmt.Errorf("user not found: %w", err)
+	}
+
+	// Auto-verify email if not already verified (important for passwordless registration)
+	if user.EmailVerifiedAt == nil {
+		now := time.Now()
+		user.EmailVerifiedAt = &now
+
+		err = s.userRepository.Update(ctx, user)
+		if err != nil {
+			slog.Warn("failed to verify email", "error", err, "user_id", user.ID)
+		}
+		// Note: Welcome email is sent after onboarding (when we have the user's name)
+	}
+
+	if _, err := s.loginAttemptRepository.ApproveByMagicTokenHash(ctx, hashMagicToken(token), time.Now()); err != nil && !errors.Is(err, repository.ErrLoginAttemptNotFound) {
+		slog.Warn("failed to approve login attempt", "error", err, "user_id", user.ID)
+	}
+
+	slog.Info("user authenticated via magic link", "user_id", user.ID, "email", user.Email)
+
+	return user, nil
+}
+
+func (s *AuthService) LoginAttemptStatus(ctx context.Context, id, secret string) (string, error) {
+	if id == "" || secret == "" {
+		return "", ErrLoginAttemptMissing
+	}
+
+	attempt, err := s.loginAttemptRepository.ByIDAndSecretHash(ctx, id, hashLoginSecret(secret))
+	if err != nil {
+		if errors.Is(err, repository.ErrLoginAttemptNotFound) {
+			return "", ErrLoginAttemptMissing
+		}
+
+		return "", fmt.Errorf("get login attempt status: %w", err)
+	}
+
+	return attempt.EffectiveStatus(time.Now()), nil
+}
+
+func (s *AuthService) CompleteLoginAttempt(ctx context.Context, id, secret string) (*model.User, error) {
+	if id == "" || secret == "" {
+		return nil, ErrLoginAttemptMissing
+	}
+
+	attempt, err := s.loginAttemptRepository.Complete(ctx, id, hashLoginSecret(secret), time.Now())
+	if err != nil {
+		if errors.Is(err, repository.ErrLoginAttemptNotFound) {
+			return nil, ErrLoginAttemptMissing
+		}
+
+		return nil, fmt.Errorf("complete login attempt: %w", err)
+	}
+
+	user, err := s.userRepository.ByID(ctx, attempt.UserID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get login attempt user: %w", err)
+	}
+
+	return user, nil
+}
+
+// NeedsOnboarding checks if user needs to complete onboarding (name not set)
+func (s *AuthService) NeedsOnboarding(ctx context.Context, userID string) (bool, error) {
+	profile, err := s.profileRepository.ByUserID(ctx, userID)
+	if err != nil {
+		return false, fmt.Errorf("failed to get profile: %w", err)
+	}
+
+	// If name is empty, user needs onboarding
+	return profile.Name == "", nil
+}
+
+// CompleteOnboarding sets the user's name during onboarding
+func (s *AuthService) CompleteOnboarding(ctx context.Context, userID, name string) error {
+	if err := s.profileRepository.UpdateName(ctx, userID, name); err != nil {
+		return fmt.Errorf("failed to update profile: %w", err)
+	}
+
+	// Send welcome email now that we have the name
+	user, err := s.userRepository.ByID(ctx, userID)
+	if err == nil {
+		err = s.emailService.SendWelcomeEmail(ctx, user.Email, name)
+		if err != nil {
+			slog.Warn("failed to send welcome email", "error", err, "email", user.Email)
+		}
+	}
+
+	slog.Info("onboarding completed", "user_id", userID, "name", name)
+
+	return nil
+}
+
+// AuthenticateOAuth handles OAuth authentication (Google, GitHub, etc.)
+// It creates a new user if one doesn't exist, or returns existing user
+func (s *AuthService) AuthenticateOAuth(ctx context.Context, email, provider string) (*model.User, error) {
+	email = strings.TrimSpace(strings.ToLower(email))
+
+	err := validation.Validate(struct {
+		Email string `json:"email" validate:"required,email,max=254"`
+	}{Email: email})
+	if err != nil {
+		return nil, ErrInvalidEmail
+	}
+
+	// Check if user exists
+	user, err := s.userRepository.ByEmail(ctx, email)
+	if err != nil {
+		if !errors.Is(err, repository.ErrUserNotFound) {
+			return nil, fmt.Errorf("failed to lookup user: %w", err)
+		}
+
+		// User doesn't exist - create new account via OAuth
+		now := time.Now()
+		userID := uuid.New().String()
+
+		user = &model.User{
+			ID:              userID,
+			Email:           email,
+			EmailVerifiedAt: &now, // OAuth provider has verified email
+			CreatedAt:       now,
+			// password_hash is NULL for OAuth accounts
+		}
+
+		err = s.userRepository.Create(ctx, user)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create user: %w", err)
+		}
+
+		// Create empty profile (name will be set during onboarding)
+		profile := &model.Profile{
+			ID:        uuid.New().String(),
+			UserID:    userID,
+			Name:      "", // Will be filled in onboarding
+			CreatedAt: now,
+		}
+
+		err = s.profileRepository.Create(ctx, profile)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create profile: %w", err)
+		}
+
+		// Create free subscription for new user
+		err = s.subscriptionService.CreateFreeSubscription(ctx, userID)
+		if err != nil {
+			slog.Warn("failed to create free subscription", "error", err, "user_id", userID)
+			// Don't fail user creation
+		}
+
+		slog.Info("new OAuth user created", "email", email, "user_id", userID, "provider", provider)
+
+		return user, nil
+	}
+
+	// User exists - ensure email is verified (OAuth provider has verified it)
+	if user.EmailVerifiedAt == nil {
+		now := time.Now()
+		user.EmailVerifiedAt = &now
+
+		err = s.userRepository.Update(ctx, user)
+		if err != nil {
+			slog.Warn("failed to mark email as verified", "error", err, "user_id", user.ID)
+			// Don't fail login
+		}
+	}
+
+	slog.Info("user authenticated via OAuth", "user_id", user.ID, "email", user.Email, "provider", provider)
+
+	return user, nil
+}
+
+func (s *AuthService) setSessionCookie(w http.ResponseWriter, token string, expiry time.Time) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     SessionCookieName,
+		Value:    token,
+		Expires:  expiry,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   s.isProduction,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
