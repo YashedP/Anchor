@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -178,14 +179,12 @@ func (h *BillingHandler) Webhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	requestCtx := r.Context()
-
-	defer func() {
+	defer func(ctx context.Context) {
 		closeErr := r.Body.Close()
 		if closeErr != nil {
-			slog.ErrorContext(requestCtx, "failed to close request body", "error", closeErr)
+			slog.ErrorContext(ctx, "failed to close request body", "error", closeErr)
 		}
-	}()
+	}(r.Context())
 
 	err = h.paymentService.HandleWebhook(r.Context(), payload, r.Header)
 	if err != nil {

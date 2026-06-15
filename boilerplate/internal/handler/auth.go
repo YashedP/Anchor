@@ -353,14 +353,12 @@ func (h *authHandler) GoogleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	requestCtx := r.Context()
-
-	defer func() {
+	defer func(ctx context.Context) {
 		closeErr := resp.Body.Close()
 		if closeErr != nil {
-			slog.ErrorContext(requestCtx, "failed to close response body", "error", closeErr)
+			slog.ErrorContext(ctx, "failed to close response body", "error", closeErr)
 		}
-	}()
+	}(r.Context())
 
 	var userInfo struct {
 		Email string `json:"email"`
@@ -509,14 +507,12 @@ func (h *authHandler) GitHubCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	requestCtx := r.Context()
-
-	defer func() {
+	defer func(ctx context.Context) {
 		closeErr := resp.Body.Close()
 		if closeErr != nil {
-			slog.ErrorContext(requestCtx, "failed to close response body", "error", closeErr)
+			slog.ErrorContext(ctx, "failed to close response body", "error", closeErr)
 		}
-	}()
+	}(r.Context())
 
 	var userInfo struct {
 		Email string `json:"email"`
