@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 
@@ -73,7 +74,7 @@ func (h *SessionHandler) Session(w http.ResponseWriter, r *http.Request) error {
 	csrfToken := ctxkeys.Get(r.Context(), ctxkeys.CSRFToken)
 
 	if userID == "" {
-		writeSessionResponse(w, http.StatusOK, cfg, nil, nil, nil, csrfToken)
+		writeSessionResponse(r.Context(), w, http.StatusOK, cfg, nil, nil, nil, csrfToken)
 
 		return nil
 	}
@@ -98,12 +99,12 @@ func (h *SessionHandler) Session(w http.ResponseWriter, r *http.Request) error {
 		return fmt.Errorf("load session subscription: %w", err)
 	}
 
-	writeSessionResponse(w, http.StatusOK, cfg, user, profile, subscription, csrfToken)
+	writeSessionResponse(r.Context(), w, http.StatusOK, cfg, user, profile, subscription, csrfToken)
 
 	return nil
 }
 
-func writeSessionResponse(w http.ResponseWriter, status int, cfg *config.Config, user *model.User, profile *model.Profile, subscription *model.Subscription, csrfToken string) {
+func writeSessionResponse(ctx context.Context, w http.ResponseWriter, status int, cfg *config.Config, user *model.User, profile *model.Profile, subscription *model.Subscription, csrfToken string) {
 	response := sessionResponse{
 		Authenticated: false,
 		CSRFToken:     csrfToken,
@@ -143,7 +144,7 @@ func writeSessionResponse(w http.ResponseWriter, status int, cfg *config.Config,
 		response.Entitlements = newSessionEntitlements(subscription)
 	}
 
-	api.WriteJSON(w, status, response)
+	api.WriteJSON(ctx, w, status, response)
 }
 
 func newSessionEntitlements(subscription *model.Subscription) sessionEntitlements {

@@ -63,7 +63,7 @@ func (h *LegalHandler) APIShowPage(w http.ResponseWriter, r *http.Request) error
 		return fmt.Errorf("load legal page: %w", err)
 	}
 
-	api.WriteJSON(w, http.StatusOK, page)
+	api.WriteJSON(r.Context(), w, http.StatusOK, page)
 
 	return nil
 }

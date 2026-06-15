@@ -73,7 +73,7 @@ func (h *ProfileHandler) APIUpdateName(w http.ResponseWriter, r *http.Request) e
 		return fmt.Errorf("load updated api profile: %w", err)
 	}
 
-	api.WriteJSON(w, http.StatusOK, profile)
+	api.WriteJSON(r.Context(), w, http.StatusOK, profile)
 
 	return nil
 }

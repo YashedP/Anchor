@@ -66,7 +66,7 @@ func (h *BillingHandler) APISubscription(w http.ResponseWriter, r *http.Request)
 		return fmt.Errorf("load billing subscription: %w", err)
 	}
 
-	api.WriteJSON(w, http.StatusOK, billingSubscriptionResponse{
+	api.WriteJSON(r.Context(), w, http.StatusOK, billingSubscriptionResponse{
 		Subscription: subscription,
 		Entitlements: newSessionEntitlements(subscription),
 	})
@@ -121,7 +121,7 @@ func (h *BillingHandler) APICreateCheckout(w http.ResponseWriter, r *http.Reques
 		return fmt.Errorf("create checkout url: %w", err)
 	}
 
-	api.WriteJSON(w, http.StatusOK, URLResponse{URL: checkoutURL})
+	api.WriteJSON(r.Context(), w, http.StatusOK, URLResponse{URL: checkoutURL})
 
 	return nil
 }
@@ -154,7 +154,7 @@ func (h *BillingHandler) APICustomerPortal(w http.ResponseWriter, r *http.Reques
 		return fmt.Errorf("create customer portal url: %w", err)
 	}
 
-	api.WriteJSON(w, http.StatusOK, URLResponse{URL: portalURL})
+	api.WriteJSON(r.Context(), w, http.StatusOK, URLResponse{URL: portalURL})
 
 	return nil
 }
@@ -172,26 +172,28 @@ func (h *BillingHandler) APICustomerPortal(w http.ResponseWriter, r *http.Reques
 func (h *BillingHandler) Webhook(w http.ResponseWriter, r *http.Request) {
 	payload, err := io.ReadAll(r.Body)
 	if err != nil {
-		slog.Error("failed to read webhook payload", "error", err)
+		slog.ErrorContext(r.Context(), "failed to read webhook payload", "error", err)
 		http.Error(w, "Failed to read payload", http.StatusBadRequest)
 
 		return
 	}
 
+	requestCtx := r.Context()
+
 	defer func() {
 		closeErr := r.Body.Close()
 		if closeErr != nil {
-			slog.Error("failed to close request body", "error", closeErr)
+			slog.ErrorContext(requestCtx, "failed to close request body", "error", closeErr)
 		}
 	}()
 
 	err = h.paymentService.HandleWebhook(r.Context(), payload, r.Header)
 	if err != nil {
-		slog.Error("failed to handle webhook", "error", err, "provider", h.paymentService.Name())
+		slog.ErrorContext(r.Context(), "failed to handle webhook", "error", err, "provider", h.paymentService.Name())
 		http.Error(w, "Failed to process webhook", http.StatusBadRequest)
 
 		return
 	}
 
-	api.WriteJSON(w, http.StatusOK, WebhookResponse{Received: true})
+	api.WriteJSON(r.Context(), w, http.StatusOK, WebhookResponse{Received: true})
 }

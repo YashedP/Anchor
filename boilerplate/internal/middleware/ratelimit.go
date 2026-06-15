@@ -120,8 +120,7 @@ func RateLimitAuth() func(http.HandlerFunc) http.HandlerFunc {
 
 			// Check rate limit
 			if !limiter.Allow(ip) {
-				//nolint:gosec // Path and IP are sanitized before structured logging.
-				slog.Warn("rate limit exceeded",
+				slog.WarnContext(r.Context(), "rate limit exceeded",
 					"ip", ip,
 					"path", sanitizeRequestPath(r),
 				)
