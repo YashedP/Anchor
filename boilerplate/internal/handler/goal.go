@@ -229,7 +229,7 @@ func (h *GoalHandler) APICreate(w http.ResponseWriter, r *http.Request) error {
 func (h *GoalHandler) APIUpdate(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 
-	var body apiGoalReq\uest
+	var body apiGoalRequest
 	if err := api.DecodeJSON(r, &body); err != nil {
 		return err //nolint:wrapcheck
 	}
