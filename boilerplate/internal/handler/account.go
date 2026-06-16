@@ -154,7 +154,7 @@ func (h *AccountHandler) APIChangeEmail(w http.ResponseWriter, r *http.Request) 
 
 	user, err = h.authService.RequestEmailChange(r.Context(), userID, body.Email)
 	if err != nil {
-		slog.Warn("api email change failed", "error", err, "user_id", userID)
+		slog.WarnContext(r.Context(), "api email change failed", "error", err, "user_id", userID)
 
 		switch {
 		case errors.Is(err, service.ErrEmailAlreadyExists):
@@ -169,7 +169,7 @@ func (h *AccountHandler) APIChangeEmail(w http.ResponseWriter, r *http.Request) 
 		user.AvatarURL = h.fileService.URL(r.Context(), avatar)
 	}
 
-	api.WriteJSON(w, http.StatusOK, user.PrepareForResponse())
+	api.WriteJSON(r.Context(), w, http.StatusOK, user.PrepareForResponse())
 
 	return nil
 }
@@ -201,7 +201,7 @@ func (h *AccountHandler) APIChangePassword(w http.ResponseWriter, r *http.Reques
 
 	user, err := h.userService.UpdatePassword(r.Context(), userID, body.CurrentPassword, body.NewPassword)
 	if err != nil {
-		slog.Warn("api password change failed", "error", err, "user_id", userID)
+		slog.WarnContext(r.Context(), "api password change failed", "error", err, "user_id", userID)
 
 		switch {
 		case errors.Is(err, service.ErrInvalidCurrentPassword):
@@ -218,7 +218,7 @@ func (h *AccountHandler) APIChangePassword(w http.ResponseWriter, r *http.Reques
 		user.AvatarURL = h.fileService.URL(r.Context(), avatar)
 	}
 
-	api.WriteJSON(w, http.StatusOK, user.PrepareForResponse())
+	api.WriteJSON(r.Context(), w, http.StatusOK, user.PrepareForResponse())
 
 	return nil
 }
@@ -250,7 +250,7 @@ func (h *AccountHandler) APISetPassword(w http.ResponseWriter, r *http.Request) 
 
 	user, err := h.authService.SetPassword(r.Context(), userID, body.NewPassword)
 	if err != nil {
-		slog.Warn("api set password failed", "error", err, "user_id", userID)
+		slog.WarnContext(r.Context(), "api set password failed", "error", err, "user_id", userID)
 
 		switch {
 		case errors.Is(err, service.ErrPasswordAlreadySet):
@@ -265,7 +265,7 @@ func (h *AccountHandler) APISetPassword(w http.ResponseWriter, r *http.Request) 
 		user.AvatarURL = h.fileService.URL(r.Context(), avatar)
 	}
 
-	api.WriteJSON(w, http.StatusOK, user.PrepareForResponse())
+	api.WriteJSON(r.Context(), w, http.StatusOK, user.PrepareForResponse())
 
 	return nil
 }
@@ -285,7 +285,7 @@ func (h *AccountHandler) APIRemovePassword(w http.ResponseWriter, r *http.Reques
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 
 	if _, err := h.authService.RemovePassword(r.Context(), userID); err != nil {
-		slog.Warn("api remove password failed", "error", err, "user_id", userID)
+		slog.WarnContext(r.Context(), "api remove password failed", "error", err, "user_id", userID)
 
 		if errors.Is(err, service.ErrAlreadyPasswordless) {
 			return api.Validation(map[string]string{"password": "account is already passwordless"}) //nolint:wrapcheck
@@ -341,12 +341,12 @@ func (h *AccountHandler) APIUploadAvatar(w http.ResponseWriter, r *http.Request)
 	}
 
 	if err := h.fileService.DeleteUserAvatar(r.Context(), userID); err != nil {
-		slog.Warn("api delete old avatar failed", "error", err, "user_id", userID)
+		slog.WarnContext(r.Context(), "api delete old avatar failed", "error", err, "user_id", userID)
 	}
 
 	uploadedFile, err := h.fileService.Upload(r.Context(), userID, "user", userID, "avatar", file, header, true)
 	if err != nil {
-		slog.Error("api avatar upload failed", "error", err, "user_id", userID)
+		slog.ErrorContext(r.Context(), "api avatar upload failed", "error", err, "user_id", userID)
 
 		return fmt.Errorf("upload avatar: %w", err)
 	}
@@ -358,7 +358,7 @@ func (h *AccountHandler) APIUploadAvatar(w http.ResponseWriter, r *http.Request)
 
 	user.AvatarURL = h.fileService.URL(r.Context(), uploadedFile)
 
-	api.WriteJSON(w, http.StatusOK, user.PrepareForResponse())
+	api.WriteJSON(r.Context(), w, http.StatusOK, user.PrepareForResponse())
 
 	return nil
 }
@@ -419,7 +419,7 @@ func (h *AccountHandler) APIDeleteAvatar(w http.ResponseWriter, r *http.Request)
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 
 	if err := h.fileService.DeleteUserAvatar(r.Context(), userID); err != nil {
-		slog.Error("api avatar delete failed", "error", err, "user_id", userID)
+		slog.ErrorContext(r.Context(), "api avatar delete failed", "error", err, "user_id", userID)
 
 		return fmt.Errorf("delete avatar: %w", err)
 	}
@@ -457,7 +457,7 @@ func (h *AccountHandler) APIDeleteAccount(w http.ResponseWriter, r *http.Request
 	}
 
 	if err := h.userService.DeleteAccount(r.Context(), userID); err != nil {
-		slog.Error("api account delete failed", "error", err, "user_id", userID)
+		slog.ErrorContext(r.Context(), "api account delete failed", "error", err, "user_id", userID)
 
 		if errors.Is(err, service.ErrActiveSubscription) {
 			return api.Error(http.StatusConflict, "active_subscription", "Active subscription", "Cancel your paid subscription before deleting your account.") //nolint:wrapcheck

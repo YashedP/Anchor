@@ -84,7 +84,7 @@ func (s *FileService) Upload(ctx context.Context, userID, ownerType, ownerID, fi
 		// If DB insert fails, try to cleanup the uploaded file
 		delErr := s.storage.Delete(ctx, storagePath)
 		if delErr != nil {
-			slog.Error("failed to delete file from storage during cleanup", "error", delErr, "path", storagePath)
+			slog.ErrorContext(ctx, "failed to delete file from storage during cleanup", "error", delErr, "path", storagePath)
 		}
 
 		return nil, fmt.Errorf("failed to create file record: %w", err)
@@ -141,7 +141,7 @@ func (s *FileService) Delete(ctx context.Context, fileID string) error {
 	// Delete from storage (best effort)
 	delErr := s.storage.Delete(ctx, file.StoragePath)
 	if delErr != nil {
-		slog.Error("failed to delete file from storage", "error", delErr, "path", file.StoragePath)
+		slog.ErrorContext(ctx, "failed to delete file from storage", "error", delErr, "path", file.StoragePath)
 	}
 
 	// Delete from database
@@ -187,7 +187,7 @@ func (s *FileService) DeleteAllUserFilesFromStorage(ctx context.Context, userID 
 		err = s.storage.Delete(ctx, file.StoragePath)
 		if err != nil {
 			// Log but continue - physical file may already be gone
-			slog.Warn("failed to delete file from storage", "storage_path", file.StoragePath, "error", err)
+			slog.WarnContext(ctx, "failed to delete file from storage", "storage_path", file.StoragePath, "error", err)
 		}
 	}
 

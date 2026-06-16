@@ -103,7 +103,8 @@ func SetupRoutes(app *app.App) http.Handler {
 	// Global middleware - executed in order (top to bottom)
 	handler := middleware.Chain(
 		mux,
-		middleware.Config(app.Cfg), // Config must be first (needed by SecurityHeaders for S3 endpoint)
+		middleware.RequestContext,
+		middleware.Config(app.Cfg), // Config must precede middleware that reads app configuration.
 		middleware.NonceMiddleware,
 		middleware.SecurityHeaders, // Security headers for all responses (XSS, clickjacking, etc.)
 		middleware.RequestLogging,

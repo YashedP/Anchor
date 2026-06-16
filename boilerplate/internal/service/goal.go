@@ -91,7 +91,7 @@ func (s *GoalService) Create(ctx context.Context, userID, title, description str
 		// Rollback: delete the goal if entries creation fails
 		delErr := s.repo.Delete(ctx, userID, goal.ID)
 		if delErr != nil {
-			slog.Error("failed to delete goal during rollback", "error", delErr, "goalID", goal.ID)
+			slog.ErrorContext(ctx, "failed to delete goal during rollback", "error", delErr, "goal_id", goal.ID)
 		}
 
 		return nil, fmt.Errorf("failed to create goal entries: %w", err)

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -17,16 +18,16 @@ func Handle(next HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func WriteError(w http.ResponseWriter, _ *http.Request, err error) {
+func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 	var apiErr *ProblemError
 	if errors.As(err, &apiErr) {
-		WriteProblem(w, apiErr.Problem())
+		writeProblem(r.Context(), w, apiErr.Problem())
 
 		return
 	}
 
-	slog.Error("unhandled api error", "error", err)
-	WriteProblem(w, NewProblem(
+	slog.ErrorContext(r.Context(), "unhandled api error", "error", err)
+	writeProblem(r.Context(), w, NewProblem(
 		http.StatusInternalServerError,
 		"internal_error",
 		"Internal server error",
@@ -34,11 +35,11 @@ func WriteError(w http.ResponseWriter, _ *http.Request, err error) {
 	))
 }
 
-func WriteProblem(w http.ResponseWriter, problem Problem) {
+func writeProblem(ctx context.Context, w http.ResponseWriter, problem Problem) {
 	w.Header().Set("Content-Type", ProblemContentType)
 	w.WriteHeader(problem.Status)
 
 	if err := json.NewEncoder(w).Encode(problem); err != nil {
-		slog.Debug("failed to encode problem response", "error", err)
+		slog.DebugContext(ctx, "failed to encode problem response", "error", err)
 	}
 }

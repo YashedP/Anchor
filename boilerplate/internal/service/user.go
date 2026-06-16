@@ -113,7 +113,7 @@ func (s *UserService) DeleteAccount(ctx context.Context, userID string) error {
 	profile, err := s.profileRepository.ByUserID(ctx, userID)
 	if err != nil {
 		// Continue without profile name if not found
-		slog.Warn("failed to get profile for deletion email", "user_id", userID, "error", err)
+		slog.WarnContext(ctx, "failed to get profile for deletion email", "user_id", userID, "error", err)
 	}
 
 	name := "User"
@@ -124,12 +124,12 @@ func (s *UserService) DeleteAccount(ctx context.Context, userID string) error {
 	err = s.fileService.DeleteAllUserFilesFromStorage(ctx, userID)
 	if err != nil {
 		// Log warning but don't fail - orphaned files are better than failed deletion
-		slog.Warn("failed to delete user files from storage", "user_id", userID, "error", err)
+		slog.WarnContext(ctx, "failed to delete user files from storage", "user_id", userID, "error", err)
 	}
 
 	err = s.emailService.SendAccountDeletedEmail(ctx, user.Email, name)
 	if err != nil {
-		slog.Warn("failed to send account deleted email", "user_id", userID, "email", user.Email, "error", err)
+		slog.WarnContext(ctx, "failed to send account deleted email", "user_id", userID, "email", user.Email, "error", err)
 	}
 
 	// Delete user from database

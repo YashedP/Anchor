@@ -46,7 +46,7 @@ func (s *EmailService) SendForgotPasswordEmail(ctx context.Context, email, token
 	subject, body := forgotPasswordEmailTemplate(signInURL, s.appName)
 
 	if s.isDev {
-		slog.Info("email sent (dev mode)", "type", "forgot_password", "to", email, "subject", subject, "url", signInURL)
+		slog.InfoContext(ctx, "email sent (dev mode)", "type", "forgot_password", "to", email, "subject", subject, "url", signInURL)
 
 		return nil
 	}
@@ -64,7 +64,7 @@ func (s *EmailService) SendForgotPasswordEmail(ctx context.Context, email, token
 
 	_, err := s.client.Emails.SendWithContext(ctx, params)
 	if err == nil {
-		slog.Info("email sent", "type", "forgot_password", "to", email)
+		slog.InfoContext(ctx, "email sent", "type", "forgot_password", "to", email)
 	}
 
 	if err != nil {
@@ -79,7 +79,7 @@ func (s *EmailService) SendMagicLinkEmail(ctx context.Context, email, token, nam
 	subject, body := magicLinkEmailTemplate(magicURL, s.appName)
 
 	if s.isDev {
-		slog.Info("email sent (dev mode)", "type", "magic_link", "to", email, "subject", subject, "url", magicURL)
+		slog.InfoContext(ctx, "email sent (dev mode)", "type", "magic_link", "to", email, "subject", subject, "url", magicURL)
 
 		return nil
 	}
@@ -97,7 +97,7 @@ func (s *EmailService) SendMagicLinkEmail(ctx context.Context, email, token, nam
 
 	_, err := s.client.Emails.SendWithContext(ctx, params)
 	if err == nil {
-		slog.Info("email sent", "type", "magic_link", "to", email)
+		slog.InfoContext(ctx, "email sent", "type", "magic_link", "to", email)
 	}
 
 	if err != nil {
@@ -107,9 +107,9 @@ func (s *EmailService) SendMagicLinkEmail(ctx context.Context, email, token, nam
 	return nil
 }
 
-func (s *EmailService) SubscribeNewsletter(email string) error {
+func (s *EmailService) SubscribeNewsletter(ctx context.Context, email string) error {
 	if s.isDev {
-		slog.Info("newsletter subscription (dev mode)", "email", email)
+		slog.InfoContext(ctx, "newsletter subscription (dev mode)", "email", email)
 
 		return nil
 	}
@@ -132,7 +132,7 @@ func (s *EmailService) SubscribeNewsletter(email string) error {
 		return fmt.Errorf("create newsletter contact: %w", err)
 	}
 
-	slog.Info("newsletter subscription successful", "email", email)
+	slog.InfoContext(ctx, "newsletter subscription successful", "email", email)
 
 	return nil
 }
@@ -143,7 +143,7 @@ func (s *EmailService) SendWelcomeEmail(ctx context.Context, email, name string)
 	subject, body := welcomeEmailTemplate(name, dashboardURL, s.appName)
 
 	if s.isDev {
-		slog.Info("email sent (dev mode)", "type", "welcome", "to", email, "subject", subject, "url", dashboardURL)
+		slog.InfoContext(ctx, "email sent (dev mode)", "type", "welcome", "to", email, "subject", subject, "url", dashboardURL)
 
 		return nil
 	}
@@ -161,7 +161,7 @@ func (s *EmailService) SendWelcomeEmail(ctx context.Context, email, name string)
 
 	_, err := s.client.Emails.SendWithContext(ctx, params)
 	if err == nil {
-		slog.Info("email sent", "type", "welcome", "to", email)
+		slog.InfoContext(ctx, "email sent", "type", "welcome", "to", email)
 	}
 
 	if err != nil {
@@ -176,7 +176,7 @@ func (s *EmailService) SendEmailChangeVerification(ctx context.Context, newEmail
 	subject, body := emailChangeVerificationTemplate(userName, verifyURL, s.appName)
 
 	if s.isDev {
-		slog.Info("email sent (dev mode)", "type", "email_change_verification", "to", newEmail, "subject", subject, "url", verifyURL)
+		slog.InfoContext(ctx, "email sent (dev mode)", "type", "email_change_verification", "to", newEmail, "subject", subject, "url", verifyURL)
 
 		return nil
 	}
@@ -194,7 +194,7 @@ func (s *EmailService) SendEmailChangeVerification(ctx context.Context, newEmail
 
 	_, err := s.client.Emails.SendWithContext(ctx, params)
 	if err == nil {
-		slog.Info("email sent", "type", "email_change_verification", "to", newEmail)
+		slog.InfoContext(ctx, "email sent", "type", "email_change_verification", "to", newEmail)
 	}
 
 	if err != nil {
@@ -208,7 +208,7 @@ func (s *EmailService) SendEmailChangeNotification(ctx context.Context, oldEmail
 	subject, body := emailChangeNotificationTemplate(userName, newEmail, s.appName)
 
 	if s.isDev {
-		slog.Info("email sent (dev mode)", "type", "email_change_notification", "to", oldEmail, "new_email", newEmail)
+		slog.InfoContext(ctx, "email sent (dev mode)", "type", "email_change_notification", "to", oldEmail, "new_email", newEmail)
 
 		return nil
 	}
@@ -226,7 +226,7 @@ func (s *EmailService) SendEmailChangeNotification(ctx context.Context, oldEmail
 
 	_, err := s.client.Emails.SendWithContext(ctx, params)
 	if err == nil {
-		slog.Info("email sent", "type", "email_change_notification", "to", oldEmail)
+		slog.InfoContext(ctx, "email sent", "type", "email_change_notification", "to", oldEmail)
 	}
 
 	if err != nil {
@@ -240,7 +240,7 @@ func (s *EmailService) SendAccountDeletedEmail(ctx context.Context, email, name 
 	subject, body := accountDeletedEmailTemplate(name, s.appName)
 
 	if s.isDev {
-		slog.Info("email sent (dev mode)", "type", "account_deleted", "to", email, "subject", subject)
+		slog.InfoContext(ctx, "email sent (dev mode)", "type", "account_deleted", "to", email, "subject", subject)
 
 		return nil
 	}
@@ -258,7 +258,7 @@ func (s *EmailService) SendAccountDeletedEmail(ctx context.Context, email, name 
 
 	_, err := s.client.Emails.SendWithContext(ctx, params)
 	if err == nil {
-		slog.Info("email sent", "type", "account_deleted", "to", email)
+		slog.InfoContext(ctx, "email sent", "type", "account_deleted", "to", email)
 	}
 
 	if err != nil {

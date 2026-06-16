@@ -54,8 +54,7 @@ func CSRFProtection(next http.Handler) http.Handler {
 
 		// Validate token using constant-time comparison
 		if !validCSRFToken(token, submittedToken) {
-			//nolint:gosec // Path and IP are sanitized before structured logging.
-			slog.Warn("csrf validation failed",
+			slog.WarnContext(r.Context(), "csrf validation failed",
 				"path", sanitizeRequestPath(r),
 				"method", r.Method,
 				"ip", getClientIP(r),

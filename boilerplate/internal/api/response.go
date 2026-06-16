@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -15,13 +16,13 @@ type StatusResponse struct {
 	Status string `json:"status"`
 }
 
-func WriteJSON(w http.ResponseWriter, status int, value any) {
+func WriteJSON(ctx context.Context, w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", JSONContentType)
 	w.WriteHeader(status)
 
 	if value != nil {
 		if err := json.NewEncoder(w).Encode(value); err != nil {
-			slog.Debug("failed to encode json response", "error", err)
+			slog.DebugContext(ctx, "failed to encode json response", "error", err)
 		}
 	}
 }

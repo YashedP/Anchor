@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -55,7 +56,7 @@ func NewDocsHandler(docsService docsService) *DocsHandler {
 //	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/content/docs [get]
 func (h *DocsHandler) APIDocs(w http.ResponseWriter, r *http.Request) error {
-	return h.apiDocsPage(w, "")
+	return h.apiDocsPage(r.Context(), w, "")
 }
 
 // APIDocsPage returns a docs page by path.
@@ -81,10 +82,10 @@ func (h *DocsHandler) APIDocsPage(w http.ResponseWriter, r *http.Request) error 
 		return err //nolint:wrapcheck
 	}
 
-	return h.apiDocsPage(w, path.Path)
+	return h.apiDocsPage(r.Context(), w, path.Path)
 }
 
-func (h *DocsHandler) apiDocsPage(w http.ResponseWriter, slug string) error {
+func (h *DocsHandler) apiDocsPage(ctx context.Context, w http.ResponseWriter, slug string) error {
 	page, err := h.docsService.DocPage(slug)
 	if err != nil {
 		if errors.Is(err, service.ErrDocumentationPageNotFound) {
@@ -101,7 +102,7 @@ func (h *DocsHandler) apiDocsPage(w http.ResponseWriter, slug string) error {
 
 	prevPage, nextPage := h.docsService.PrevNextPages(page)
 
-	api.WriteJSON(w, http.StatusOK, docsResponse{
+	api.WriteJSON(ctx, w, http.StatusOK, docsResponse{
 		Tree:     docsTree,
 		Page:     page,
 		PrevPage: prevPage,

@@ -201,7 +201,7 @@ func (s *AuthService) VerifySession(ctx context.Context, token string) (*model.S
 	}
 
 	if err := s.sessionRepository.UpdateLastSeen(ctx, session.ID, now); err != nil {
-		slog.Warn("failed to update session last seen", "error", err, "session_id", session.ID)
+		slog.WarnContext(ctx, "failed to update session last seen", "error", err, "session_id", session.ID)
 	}
 
 	return session, nil
@@ -211,7 +211,7 @@ func (s *AuthService) RevokeSessionFromRequest(w http.ResponseWriter, r *http.Re
 	cookie, err := r.Cookie(SessionCookieName)
 	if err == nil && cookie.Value != "" {
 		if revokeErr := s.sessionRepository.RevokeByTokenHash(r.Context(), hashSessionToken(cookie.Value), time.Now()); revokeErr != nil && !errors.Is(revokeErr, repository.ErrSessionNotFound) {
-			slog.Warn("failed to revoke session", "error", revokeErr)
+			slog.WarnContext(r.Context(), "failed to revoke session", "error", revokeErr)
 		}
 	}
 
@@ -314,7 +314,7 @@ func (s *AuthService) RequestEmailChange(ctx context.Context, userID, newEmail s
 
 	err = s.tokenRepository.DeleteByUserAndType(ctx, user.ID, model.TokenTypeEmailChange)
 	if err != nil {
-		slog.Warn("failed to delete old email change tokens", "error", err, "user_id", user.ID)
+		slog.WarnContext(ctx, "failed to delete old email change tokens", "error", err, "user_id", user.ID)
 	}
 
 	user.PendingEmail = &newEmail
@@ -356,7 +356,7 @@ func (s *AuthService) RequestEmailChange(ctx context.Context, userID, newEmail s
 	err = s.emailService.SendEmailChangeNotification(ctx, user.Email, newEmail, name)
 	if err != nil {
 		// Log error but don't fail the request
-		slog.Warn("failed to send email change notification", "error", err, "user_id", user.ID)
+		slog.WarnContext(ctx, "failed to send email change notification", "error", err, "user_id", user.ID)
 	}
 
 	return user, nil
@@ -418,7 +418,7 @@ func (s *AuthService) SetPassword(ctx context.Context, userID, newPassword strin
 		return nil, fmt.Errorf("failed to set password: %w", err)
 	}
 
-	slog.Info("password set for passwordless account", "user_id", userID)
+	slog.InfoContext(ctx, "password set for passwordless account", "user_id", userID)
 
 	return user, nil
 }
@@ -440,7 +440,7 @@ func (s *AuthService) RemovePassword(ctx context.Context, userID string) (*model
 		return nil, fmt.Errorf("failed to remove password: %w", err)
 	}
 
-	slog.Info("password removed, account is now passwordless", "user_id", userID)
+	slog.InfoContext(ctx, "password removed, account is now passwordless", "user_id", userID)
 
 	return user, nil
 }
@@ -485,17 +485,17 @@ func (s *AuthService) SendMagicLink(ctx context.Context, email string) (*MagicLi
 		// Create free subscription for new user
 		err = s.subscriptionService.CreateFreeSubscription(ctx, userID)
 		if err != nil {
-			slog.Warn("failed to create free subscription", "error", err, "user_id", userID)
+			slog.WarnContext(ctx, "failed to create free subscription", "error", err, "user_id", userID)
 			// Don't fail user creation
 		}
 
-		slog.Info("new passwordless user created", "email", email, "user_id", userID)
+		slog.InfoContext(ctx, "new passwordless user created", "email", email, "user_id", userID)
 	}
 
 	// Delete any existing magic link tokens for this user
 	err = s.tokenRepository.DeleteByUserAndType(ctx, user.ID, model.TokenTypeMagicLink)
 	if err != nil {
-		slog.Warn("failed to delete old magic link tokens", "error", err, "user_id", user.ID)
+		slog.WarnContext(ctx, "failed to delete old magic link tokens", "error", err, "user_id", user.ID)
 	}
 
 	// Generate magic link token
@@ -520,7 +520,7 @@ func (s *AuthService) SendMagicLink(ctx context.Context, email string) (*MagicLi
 	}
 
 	if err := s.loginAttemptRepository.ExpirePendingForUser(ctx, user.ID); err != nil {
-		slog.Warn("failed to expire old login attempts", "error", err, "user_id", user.ID)
+		slog.WarnContext(ctx, "failed to expire old login attempts", "error", err, "user_id", user.ID)
 	}
 
 	loginAttemptSecret, err := generateSessionToken()
@@ -551,12 +551,12 @@ func (s *AuthService) SendMagicLink(ctx context.Context, email string) (*MagicLi
 	// Send magic link email
 	err = s.emailService.SendMagicLinkEmail(ctx, user.Email, magicToken, name)
 	if err != nil {
-		slog.Error("failed to send magic link email", "error", err, "email", user.Email)
+		slog.ErrorContext(ctx, "failed to send magic link email", "error", err, "email", user.Email)
 
 		return nil, fmt.Errorf("failed to send email: %w", err)
 	}
 
-	slog.Info("magic link sent", "email", user.Email, "login_attempt_id", loginAttempt.ID)
+	slog.InfoContext(ctx, "magic link sent", "email", user.Email, "login_attempt_id", loginAttempt.ID)
 
 	return &MagicLinkStart{
 		LoginAttemptID:     loginAttempt.ID,
@@ -585,11 +585,11 @@ func (s *AuthService) SendForgotPasswordLink(ctx context.Context, email string) 
 	// Delete any existing magic link tokens for this user
 	err = s.tokenRepository.DeleteByUserAndType(ctx, user.ID, model.TokenTypeMagicLink)
 	if err != nil {
-		slog.Warn("failed to delete old tokens", "error", err, "user_id", user.ID)
+		slog.WarnContext(ctx, "failed to delete old tokens", "error", err, "user_id", user.ID)
 	}
 
 	if err := s.loginAttemptRepository.ExpirePendingForUser(ctx, user.ID); err != nil {
-		slog.Warn("failed to expire old login attempts", "error", err, "user_id", user.ID)
+		slog.WarnContext(ctx, "failed to expire old login attempts", "error", err, "user_id", user.ID)
 	}
 
 	// Generate magic link token (reuse same token type)
@@ -622,12 +622,12 @@ func (s *AuthService) SendForgotPasswordLink(ctx context.Context, email string) 
 	// Send forgot password email (different template)
 	err = s.emailService.SendForgotPasswordEmail(ctx, user.Email, magicToken, name)
 	if err != nil {
-		slog.Error("failed to send forgot password email", "error", err, "email", user.Email)
+		slog.ErrorContext(ctx, "failed to send forgot password email", "error", err, "email", user.Email)
 
 		return fmt.Errorf("failed to send email: %w", err)
 	}
 
-	slog.Info("forgot password link sent", "email", user.Email)
+	slog.InfoContext(ctx, "forgot password link sent", "email", user.Email)
 
 	return nil
 }
@@ -658,16 +658,16 @@ func (s *AuthService) VerifyMagicLink(ctx context.Context, token string) (*model
 
 		err = s.userRepository.Update(ctx, user)
 		if err != nil {
-			slog.Warn("failed to verify email", "error", err, "user_id", user.ID)
+			slog.WarnContext(ctx, "failed to verify email", "error", err, "user_id", user.ID)
 		}
 		// Note: Welcome email is sent after onboarding (when we have the user's name)
 	}
 
 	if _, err := s.loginAttemptRepository.ApproveByMagicTokenHash(ctx, hashMagicToken(token), time.Now()); err != nil && !errors.Is(err, repository.ErrLoginAttemptNotFound) {
-		slog.Warn("failed to approve login attempt", "error", err, "user_id", user.ID)
+		slog.WarnContext(ctx, "failed to approve login attempt", "error", err, "user_id", user.ID)
 	}
 
-	slog.Info("user authenticated via magic link", "user_id", user.ID, "email", user.Email)
+	slog.InfoContext(ctx, "user authenticated via magic link", "user_id", user.ID, "email", user.Email)
 
 	return user, nil
 }
@@ -733,11 +733,11 @@ func (s *AuthService) CompleteOnboarding(ctx context.Context, userID, name strin
 	if err == nil {
 		err = s.emailService.SendWelcomeEmail(ctx, user.Email, name)
 		if err != nil {
-			slog.Warn("failed to send welcome email", "error", err, "email", user.Email)
+			slog.WarnContext(ctx, "failed to send welcome email", "error", err, "email", user.Email)
 		}
 	}
 
-	slog.Info("onboarding completed", "user_id", userID, "name", name)
+	slog.InfoContext(ctx, "onboarding completed", "user_id", userID, "name", name)
 
 	return nil
 }
@@ -794,11 +794,11 @@ func (s *AuthService) AuthenticateOAuth(ctx context.Context, email, provider str
 		// Create free subscription for new user
 		err = s.subscriptionService.CreateFreeSubscription(ctx, userID)
 		if err != nil {
-			slog.Warn("failed to create free subscription", "error", err, "user_id", userID)
+			slog.WarnContext(ctx, "failed to create free subscription", "error", err, "user_id", userID)
 			// Don't fail user creation
 		}
 
-		slog.Info("new OAuth user created", "email", email, "user_id", userID, "provider", provider)
+		slog.InfoContext(ctx, "new OAuth user created", "email", email, "user_id", userID, "provider", provider)
 
 		return user, nil
 	}
@@ -810,12 +810,12 @@ func (s *AuthService) AuthenticateOAuth(ctx context.Context, email, provider str
 
 		err = s.userRepository.Update(ctx, user)
 		if err != nil {
-			slog.Warn("failed to mark email as verified", "error", err, "user_id", user.ID)
+			slog.WarnContext(ctx, "failed to mark email as verified", "error", err, "user_id", user.ID)
 			// Don't fail login
 		}
 	}
 
-	slog.Info("user authenticated via OAuth", "user_id", user.ID, "email", user.Email, "provider", provider)
+	slog.InfoContext(ctx, "user authenticated via OAuth", "user_id", user.ID, "email", user.Email, "provider", provider)
 
 	return user, nil
 }

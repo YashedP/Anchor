@@ -62,6 +62,8 @@ func Init(isDev bool, sentryDSN string) {
 		handler = handlers[0]
 	}
 
+	handler = contextHandler{Handler: handler}
+
 	Log = slog.New(handler)
 	slog.SetDefault(Log)
 }

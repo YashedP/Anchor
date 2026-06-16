@@ -131,7 +131,7 @@ func (h *GoalHandler) APIGoals(w http.ResponseWriter, r *http.Request) error {
 		goals = goals[:request.Limit]
 	}
 
-	api.WriteJSON(w, http.StatusOK, goalsListResponse{
+	api.WriteJSON(r.Context(), w, http.StatusOK, goalsListResponse{
 		Items:      goals,
 		Limit:      request.Limit,
 		NextCursor: nextCursor,
@@ -167,7 +167,7 @@ func (h *GoalHandler) APIGoal(w http.ResponseWriter, r *http.Request) error {
 		return mapGoalAPIError(err)
 	}
 
-	api.WriteJSON(w, http.StatusOK, goalDetailResponse{
+	api.WriteJSON(r.Context(), w, http.StatusOK, goalDetailResponse{
 		Goal:    goal,
 		Entries: entries,
 	})
@@ -206,7 +206,7 @@ func (h *GoalHandler) APICreate(w http.ResponseWriter, r *http.Request) error {
 		return mapGoalAPIError(err)
 	}
 
-	api.WriteJSON(w, http.StatusCreated, goal)
+	api.WriteJSON(r.Context(), w, http.StatusCreated, goal)
 
 	return nil
 }
@@ -433,7 +433,7 @@ func (h *GoalHandler) apiGoalDetail(w http.ResponseWriter, r *http.Request, user
 		return mapGoalAPIError(err)
 	}
 
-	api.WriteJSON(w, http.StatusOK, goalDetailResponse{
+	api.WriteJSON(r.Context(), w, http.StatusOK, goalDetailResponse{
 		Goal:    goal,
 		Entries: entries,
 	})

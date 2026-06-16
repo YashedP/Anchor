@@ -51,8 +51,7 @@ func RequestLogging(next http.Handler) http.Handler {
 		next.ServeHTTP(rw, r)
 
 		duration := time.Since(start)
-		//nolint:gosec // Request path and remote address are sanitized before structured logging.
-		slog.Info("http request",
+		slog.InfoContext(r.Context(), "http request",
 			"method", r.Method,
 			"path", sanitizeRequestPath(r),
 			"status", rw.statusCode,
