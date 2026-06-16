@@ -1,0 +1,19 @@
+meta {
+  name: Verify Email Change
+  type: http
+  seq: 10
+}
+
+get {
+  url: {{base_url}}/auth/verify-email-change/{{email_change_token}}
+  body: none
+  auth: none
+}
+
+docs {
+  # Verify Email Change
+
+  Verifies an email-change token and redirects to the configured frontend
+  settings path. In local development, copy the token from the logged
+  `/auth/verify-email-change/{token}` URL into `email_change_token`.
+}

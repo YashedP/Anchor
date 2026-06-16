@@ -24,6 +24,7 @@ docs {
   # Payment Webhook
 
   Backend-owned payment webhook route. CSRF is intentionally skipped for
-  `/webhooks/*`. In local development with blank Stripe credentials, expect
-  `503 billing_provider_disabled`.
+  `/webhooks/*`. This route is normally called by the payment provider with a
+  valid signed payload and signature headers; the sample body is documentation
+  only and is not expected to pass verification as a manual request.
 }

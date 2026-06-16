@@ -10,9 +10,16 @@ get {
   auth: none
 }
 
+assert {
+  res.status: eq 200
+  res.body.url: isString
+}
+
 docs {
   # Get Customer Portal
 
-  Creates a Stripe customer portal session and returns its URL. In local
-  development with blank Stripe credentials, expect `503 billing_provider_disabled`.
+  Creates a Stripe customer portal session and returns its URL when Stripe is
+  configured and the user has a Stripe customer. Before a paid checkout creates
+  a customer, expect `422 billing_portal_unavailable`. With blank Stripe
+  credentials, expect `503 billing_provider_disabled`.
 }

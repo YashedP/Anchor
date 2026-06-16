@@ -1,5 +1,5 @@
 meta {
-  name: Public OpenAPI JSON
+  name: OpenAPI JSON
   type: http
   seq: 2
 }
@@ -16,7 +16,9 @@ assert {
 }
 
 docs {
-  # Public OpenAPI JSON
+  # OpenAPI JSON
 
-  Returns the public OpenAPI 3.1 JSON document used by Swagger UI.
+  Returns the OpenAPI 3.1 JSON document used by Swagger UI. The backend serves
+  one `/docs` surface: production returns the public spec and non-production
+  returns the internal spec.
 }

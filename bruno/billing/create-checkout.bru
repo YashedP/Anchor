@@ -22,9 +22,15 @@ body:json {
   }
 }
 
+assert {
+  res.status: eq 200
+  res.body.url: isString
+}
+
 docs {
   # Create Checkout
 
-  Creates a Stripe checkout session and returns its URL. In local development
-  with blank Stripe credentials, expect `503 billing_provider_disabled`.
+  Creates a Stripe checkout session and returns its URL when Stripe is
+  configured. In local development with blank Stripe credentials, expect
+  `503 billing_provider_disabled` instead of the happy-path assertion.
 }
