@@ -24,6 +24,7 @@ import (
 var (
 	ErrInvalidCredentials  = errors.New("invalid email or password")
 	ErrEmailAlreadyExists  = errors.New("email already exists")
+	ErrEmailAlreadySet     = errors.New("email already set")
 	ErrEmailNotVerified    = errors.New("email not verified")
 	ErrInvalidEmail        = errors.New("invalid email address")
 	ErrLoginAttemptMissing = errors.New("login attempt not found")
@@ -300,7 +301,7 @@ func (s *AuthService) RequestEmailChange(ctx context.Context, userID, newEmail s
 	}
 
 	if newEmail == user.Email {
-		return nil, fmt.Errorf("email is already set to this value: %w", ErrInvalidEmail)
+		return nil, ErrEmailAlreadySet
 	}
 
 	existingUser, err := s.userRepository.ByEmail(ctx, newEmail)

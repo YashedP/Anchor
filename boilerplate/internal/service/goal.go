@@ -37,6 +37,13 @@ type GoalService struct {
 	subscriptionService subscriptionReader
 }
 
+type GoalEntryUpdate struct {
+	Note           string
+	NoteSet        bool
+	CompletedAt    *time.Time
+	CompletedAtSet bool
+}
+
 func NewGoalService(
 	repo repository.GoalRepository,
 	entryRepo repository.GoalEntryRepository,
@@ -142,7 +149,7 @@ func (s *GoalService) CountUserGoals(ctx context.Context, userID string) (int, e
 	return count, nil
 }
 
-func (s *GoalService) Update(ctx context.Context, userID, goalID, title, description, status string) error {
+func (s *GoalService) Update(ctx context.Context, userID, goalID, title, description string) error {
 	// Verify ownership
 	goal, err := s.repo.ByID(ctx, userID, goalID)
 	if err != nil {
@@ -151,7 +158,6 @@ func (s *GoalService) Update(ctx context.Context, userID, goalID, title, descrip
 
 	goal.Title = title
 	goal.Description = description
-	goal.Status = status
 	goal.UpdatedAt = time.Now()
 
 	if err := s.repo.Update(ctx, goal); err != nil {
@@ -219,7 +225,7 @@ func (s *GoalService) EntryByGoalAndStep(ctx context.Context, goalID string, ste
 	return entry, nil
 }
 
-func (s *GoalService) UpdateEntry(ctx context.Context, userID, goalID string, step int, note string, completedAt *time.Time) error {
+func (s *GoalService) UpdateEntry(ctx context.Context, userID, goalID string, step int, update GoalEntryUpdate) error {
 	// Verify ownership
 	_, err := s.repo.ByID(ctx, userID, goalID)
 	if err != nil {
@@ -233,6 +239,16 @@ func (s *GoalService) UpdateEntry(ctx context.Context, userID, goalID string, st
 
 	if !entry.Completed {
 		return ErrEntryIncomplete
+	}
+
+	note := entry.Note
+	if update.NoteSet {
+		note = update.Note
+	}
+
+	completedAt := entry.CompletedAt
+	if update.CompletedAtSet {
+		completedAt = update.CompletedAt
 	}
 
 	if err := s.entryRepo.UpdateEntry(ctx, goalID, step, note, completedAt); err != nil {

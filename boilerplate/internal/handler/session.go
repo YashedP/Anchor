@@ -45,19 +45,12 @@ type sessionEntitlements struct {
 }
 
 type sessionPublicConfig struct {
-	AppName                string `json:"app_name"`
-	AppEnv                 string `json:"app_env"`
-	AppURL                 string `json:"app_url"`
-	SupportEmail           string `json:"support_email"`
-	GoogleOAuthEnabled     bool   `json:"google_oauth_enabled"`
-	GitHubOAuthEnabled     bool   `json:"github_oauth_enabled"`
-	FrontendAppPath        string `json:"frontend_app_path"`
-	FrontendOnboardingPath string `json:"frontend_onboarding_path"`
-	FrontendSettingsPath   string `json:"frontend_settings_path"`
-	FrontendBillingPath    string `json:"frontend_billing_path"`
-	FrontendAuthPath       string `json:"frontend_auth_path"`
-	FrontendAuthErrorPath  string `json:"frontend_auth_error_path"`
-	FrontendHomePath       string `json:"frontend_home_path"`
+	AppName            string `json:"app_name"`
+	AppEnv             string `json:"app_env"`
+	AppURL             string `json:"app_url"`
+	SupportEmail       string `json:"support_email"`
+	GoogleOAuthEnabled bool   `json:"google_oauth_enabled"`
+	GitHubOAuthEnabled bool   `json:"github_oauth_enabled"`
 }
 
 // Session returns the current frontend boot state.
@@ -113,19 +106,12 @@ func writeSessionResponse(ctx context.Context, w http.ResponseWriter, status int
 
 	if cfg != nil {
 		response.PublicConfig = sessionPublicConfig{
-			AppName:                cfg.AppName,
-			AppEnv:                 cfg.AppEnv,
-			AppURL:                 cfg.AppURL,
-			SupportEmail:           cfg.SupportEmail,
-			GoogleOAuthEnabled:     cfg.GoogleClientID != "",
-			GitHubOAuthEnabled:     cfg.GitHubClientID != "",
-			FrontendAppPath:        cfg.FrontendAppPath,
-			FrontendOnboardingPath: cfg.FrontendOnboardingPath,
-			FrontendSettingsPath:   cfg.FrontendSettingsPath,
-			FrontendBillingPath:    cfg.FrontendBillingPath,
-			FrontendAuthPath:       cfg.FrontendAuthPath,
-			FrontendAuthErrorPath:  cfg.FrontendAuthErrorPath,
-			FrontendHomePath:       cfg.FrontendHomePath,
+			AppName:            cfg.AppName,
+			AppEnv:             cfg.AppEnv,
+			AppURL:             cfg.AppURL,
+			SupportEmail:       cfg.SupportEmail,
+			GoogleOAuthEnabled: cfg.GoogleClientID != "",
+			GitHubOAuthEnabled: cfg.GitHubClientID != "",
 		}
 	}
 

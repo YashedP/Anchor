@@ -25,5 +25,13 @@ For first-time auth in development:
 9. Run `auth/complete-onboarding`.
 10. Optionally run `account/set-password` so `auth/password-login` works later.
 
+For email-change testing, run `account/change-email`, copy the token from the
+dev-mode email URL printed in the server logs, paste it into
+`email_change_token`, then run `auth/verify-email-change`.
+
 Requests that depend on a created goal use `goal_id`. After running
 `goals/create-goal`, copy the returned `id` into the environment.
+
+Swagger is served from one docs surface: `/docs/` for the UI and
+`/docs/doc.json` for the OpenAPI JSON. Production serves the public spec; local
+and other non-production environments serve the internal spec.

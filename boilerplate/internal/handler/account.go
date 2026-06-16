@@ -131,14 +131,9 @@ func NewAccountHandler(authService accountAuthService, userService accountUserSe
 func (h *AccountHandler) APIChangeEmail(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 
-	user, err := h.userService.ByID(r.Context(), userID)
-	if err != nil {
-		return fmt.Errorf("load account user: %w", err)
-	}
+	body := apiChangeEmailRequest{}
 
-	body := apiChangeEmailRequest{Email: user.Email}
-
-	body, err = api.DecodeMergePatch(r, body, "email")
+	body, err := api.DecodeMergePatch(r, body, "email")
 	if err != nil {
 		return err //nolint:wrapcheck
 	}
@@ -148,15 +143,13 @@ func (h *AccountHandler) APIChangeEmail(w http.ResponseWriter, r *http.Request) 
 		return err //nolint:wrapcheck
 	}
 
-	if body.Email == user.Email {
-		return api.Validation(map[string]string{"email": "email is already set to this value"}) //nolint:wrapcheck
-	}
-
-	user, err = h.authService.RequestEmailChange(r.Context(), userID, body.Email)
+	user, err := h.authService.RequestEmailChange(r.Context(), userID, body.Email)
 	if err != nil {
 		slog.WarnContext(r.Context(), "api email change failed", "error", err, "user_id", userID)
 
 		switch {
+		case errors.Is(err, service.ErrEmailAlreadySet):
+			return api.Validation(map[string]string{"email": "email is already set to this value"}) //nolint:wrapcheck
 		case errors.Is(err, service.ErrEmailAlreadyExists):
 			return api.Validation(map[string]string{"email": "email already exists"}) //nolint:wrapcheck
 		default:

@@ -227,20 +227,6 @@ components:
           type: string
         app_url:
           type: string
-        frontend_app_path:
-          type: string
-        frontend_auth_error_path:
-          type: string
-        frontend_auth_path:
-          type: string
-        frontend_billing_path:
-          type: string
-        frontend_home_path:
-          type: string
-        frontend_onboarding_path:
-          type: string
-        frontend_settings_path:
-          type: string
         github_oauth_enabled:
           type: boolean
         google_oauth_enabled:

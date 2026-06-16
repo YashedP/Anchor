@@ -19,14 +19,13 @@ type GoalHandler struct {
 }
 
 type goalService interface {
-	ByID(ctx context.Context, userID, goalID string) (*model.Goal, error)
 	Goals(ctx context.Context, userID, sortBy string, limit, offset int) ([]*model.Goal, error)
 	GoalWithEntries(ctx context.Context, userID, goalID string) (*model.Goal, []*model.GoalEntry, error)
 	Create(ctx context.Context, userID, title, description string) (*model.Goal, error)
-	Update(ctx context.Context, userID, goalID, title, description, status string) error
+	Update(ctx context.Context, userID, goalID, title, description string) error
 	Delete(ctx context.Context, userID, goalID string) error
 	CompleteEntry(ctx context.Context, userID, goalID string, step int) error
-	UpdateEntry(ctx context.Context, userID, goalID string, step int, note string, completedAt *time.Time) error
+	UpdateEntry(ctx context.Context, userID, goalID string, step int, update service.GoalEntryUpdate) error
 	UncompleteEntry(ctx context.Context, userID, goalID string, step int) error
 }
 
@@ -230,7 +229,7 @@ func (h *GoalHandler) APICreate(w http.ResponseWriter, r *http.Request) error {
 func (h *GoalHandler) APIUpdate(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 
-	var body apiGoalRequest
+	var body apiGoalReq\uest
 	if err := api.DecodeJSON(r, &body); err != nil {
 		return err //nolint:wrapcheck
 	}
@@ -244,12 +243,7 @@ func (h *GoalHandler) APIUpdate(w http.ResponseWriter, r *http.Request) error {
 		return err //nolint:wrapcheck
 	}
 
-	goal, err := h.goalService.ByID(r.Context(), userID, path.ID)
-	if err != nil {
-		return mapGoalAPIError(err)
-	}
-
-	if err := h.goalService.Update(r.Context(), userID, path.ID, body.Title, body.Description, goal.Status); err != nil {
+	if err := h.goalService.Update(r.Context(), userID, path.ID, body.Title, body.Description); err != nil {
 		return mapGoalAPIError(err)
 	}
 
@@ -351,31 +345,7 @@ func (h *GoalHandler) APIUpdateEntry(w http.ResponseWriter, r *http.Request) err
 
 	step := path.StepValue()
 
-	_, entries, err := h.goalService.GoalWithEntries(r.Context(), userID, path.ID)
-	if err != nil {
-		return mapGoalAPIError(err)
-	}
-
-	var entry *model.GoalEntry
-
-	for _, candidate := range entries {
-		if candidate.Step == step {
-			entry = candidate
-
-			break
-		}
-	}
-
-	if entry == nil {
-		return mapGoalAPIError(repository.ErrGoalEntryNotFound)
-	}
-
-	body := apiGoalEntryRequest{
-		Note:        entry.Note,
-		CompletedAt: entry.CompletedAt,
-	}
-
-	body, err = api.DecodeMergePatch(r, body, "note")
+	body, fields, err := api.DecodeMergePatchFields(r, apiGoalEntryRequest{}, "note")
 	if err != nil {
 		return err //nolint:wrapcheck
 	}
@@ -384,7 +354,15 @@ func (h *GoalHandler) APIUpdateEntry(w http.ResponseWriter, r *http.Request) err
 		return err //nolint:wrapcheck
 	}
 
-	if err := h.goalService.UpdateEntry(r.Context(), userID, path.ID, step, body.Note, body.CompletedAt); err != nil {
+	_, noteSet := fields["note"]
+	_, completedAtSet := fields["completed_at"]
+
+	if err := h.goalService.UpdateEntry(r.Context(), userID, path.ID, step, service.GoalEntryUpdate{
+		Note:           body.Note,
+		NoteSet:        noteSet,
+		CompletedAt:    body.CompletedAt,
+		CompletedAtSet: completedAtSet,
+	}); err != nil {
 		return mapGoalAPIError(err)
 	}
 
