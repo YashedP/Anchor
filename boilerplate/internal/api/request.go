@@ -51,7 +51,7 @@ func decodeJSON(r *http.Request, dst any) error {
 
 func DecodeJSON(r *http.Request, dst any) error {
 	if err := decodeJSON(r, dst); err != nil {
-		return BadRequest(err.Error())
+		return BadRequest("Invalid JSON")
 	}
 
 	return nil

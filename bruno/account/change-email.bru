@@ -11,7 +11,7 @@ patch {
 }
 
 headers {
-  Content-Type: application/merge-patch+json
+  Content-Type: application/json
   X-CSRF-Token: {{csrf_token}}
 }
 
@@ -27,7 +27,7 @@ assert {
 
 docs {
   # Change Email
-
+  
   Starts email-change verification and returns the updated user resource with
   `pending_email`.
 }

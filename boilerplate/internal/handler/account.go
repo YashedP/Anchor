@@ -136,14 +136,15 @@ func (h *AccountHandler) APIChangeEmail(w http.ResponseWriter, r *http.Request) 
 		return fmt.Errorf("load account user: %w", err)
 	}
 
-	user, err = api.MergePatch[*model.User, apiChangeEmailRequest](r, user, "email")
+	var userEmail apiChangeEmailRequest
+	err = api.DecodeJSON(r, &userEmail)
 
-	user.Email = strings.TrimSpace(strings.ToLower(user.Email))
-	if err := api.Validate(user); err != nil {
+	userEmail.Email = strings.TrimSpace(strings.ToLower(userEmail.Email))
+	if err := api.Validate(userEmail); err != nil {
 		return err //nolint:wrapcheck
 	}
 
-	user, err = h.authService.RequestEmailChange(r.Context(), user, user.Email)
+	user, err = h.authService.RequestEmailChange(r.Context(), user, userEmail.Email)
 	if err != nil {
 		slog.WarnContext(r.Context(), "api email change failed", "error", err, "user_id", userID)
 
