@@ -100,15 +100,6 @@ func (s *GoalService) Create(ctx context.Context, userID, title, description str
 	return goal, nil
 }
 
-func (s *GoalService) ByID(ctx context.Context, userID, goalID string) (*model.Goal, error) {
-	goal, err := s.repo.ByID(ctx, userID, goalID)
-	if err != nil {
-		return nil, fmt.Errorf("get goal: %w", err)
-	}
-
-	return goal, nil
-}
-
 func (s *GoalService) Goals(ctx context.Context, userID, sortBy string, limit, offset int) ([]*model.Goal, error) {
 	goals, err := s.repo.Goals(ctx, userID, sortBy, limit, offset)
 	if err != nil {
@@ -131,15 +122,6 @@ func (s *GoalService) GoalWithEntries(ctx context.Context, userID, goalID string
 	}
 
 	return goal, entries, nil
-}
-
-func (s *GoalService) CountUserGoals(ctx context.Context, userID string) (int, error) {
-	count, err := s.repo.CountUserGoals(ctx, userID)
-	if err != nil {
-		return 0, fmt.Errorf("count active goals: %w", err)
-	}
-
-	return count, nil
 }
 
 func (s *GoalService) Update(ctx context.Context, userID, goalID, title, description string) error {
@@ -207,15 +189,6 @@ func (s *GoalService) Delete(ctx context.Context, userID, goalID string) error {
 	}
 
 	return nil
-}
-
-func (s *GoalService) EntryByGoalAndStep(ctx context.Context, goalID string, step int) (*model.GoalEntry, error) {
-	entry, err := s.entryRepo.Entry(ctx, goalID, step)
-	if err != nil {
-		return nil, fmt.Errorf("get goal entry: %w", err)
-	}
-
-	return entry, nil
 }
 
 func (s *GoalService) UpdateEntry(ctx context.Context, goalID string, entry *model.GoalEntry) error {

@@ -177,6 +177,7 @@ func (s *FileService) AllUserFiles(ctx context.Context, userID string) ([]*model
 	return files, nil
 }
 
+// DeleteAllUserFilesFromStorage deletes all user files owned by a user
 func (s *FileService) DeleteAllUserFilesFromStorage(ctx context.Context, userID string) error {
 	files, err := s.fileRepo.AllUserFiles(ctx, userID)
 	if err != nil {
