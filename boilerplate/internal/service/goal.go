@@ -110,6 +110,7 @@ func (s *GoalService) Goals(ctx context.Context, userID, sortBy string, limit, o
 }
 
 func (s *GoalService) GoalWithEntries(ctx context.Context, userID, goalID string) (*model.Goal, []*model.GoalEntry, error) {
+	// TODO: We can remove these verify checks by just having a where clause of the user id in the SQL command in the repository layer so we do not need this at all. Go through the codebase as well so that we do not need anythhing like this
 	// Verify ownership
 	goal, err := s.repo.ByID(ctx, userID, goalID)
 	if err != nil {
@@ -125,6 +126,7 @@ func (s *GoalService) GoalWithEntries(ctx context.Context, userID, goalID string
 }
 
 func (s *GoalService) Update(ctx context.Context, userID, goalID, title, description string) error {
+	// TODO: We can remove these verify checks by just having a where clause of the user id in the SQL command in the repository layer so we do not need this at all. Go through the codebase as well so that we do not need anythhing like this
 	// Verify ownership
 	goal, err := s.repo.ByID(ctx, userID, goalID)
 	if err != nil {
@@ -143,6 +145,7 @@ func (s *GoalService) Update(ctx context.Context, userID, goalID, title, descrip
 }
 
 func (s *GoalService) CompleteEntry(ctx context.Context, userID, goalID string, step int) error {
+	// TODO: We can remove these verify checks by just having a where clause of the user id in the SQL command in the repository layer so we do not need this at all. Go through the codebase as well so that we do not need anythhing like this
 	// Verify ownership
 	goal, err := s.repo.ByID(ctx, userID, goalID)
 	if err != nil {
@@ -178,6 +181,7 @@ func (s *GoalService) CompleteEntry(ctx context.Context, userID, goalID string, 
 }
 
 func (s *GoalService) Delete(ctx context.Context, userID, goalID string) error {
+	// TODO: We can remove these verify checks by just having a where clause of the user id in the SQL command in the repository layer so we do not need this at all. Go through the codebase as well so that we do not need anythhing like this
 	// Verify ownership
 	_, err := s.repo.ByID(ctx, userID, goalID)
 	if err != nil {
@@ -204,6 +208,7 @@ func (s *GoalService) UpdateEntry(ctx context.Context, goalID string, entry *mod
 }
 
 func (s *GoalService) UncompleteEntry(ctx context.Context, userID, goalID string, step int) error {
+	// TODO: We can remove these verify checks by just having a where clause of the user id in the SQL command in the repository layer so we do not need this at all. Go through the codebase as well so that we do not need anythhing like this
 	// Verify ownership
 	goal, err := s.repo.ByID(ctx, userID, goalID)
 	if err != nil {
