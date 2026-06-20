@@ -24,6 +24,7 @@ import (
 var (
 	ErrInvalidCredentials  = errors.New("invalid email or password")
 	ErrEmailAlreadyExists  = errors.New("email already exists")
+	ErrEmailAlreadySet     = errors.New("email already set")
 	ErrEmailNotVerified    = errors.New("email not verified")
 	ErrInvalidEmail        = errors.New("invalid email address")
 	ErrLoginAttemptMissing = errors.New("login attempt not found")
@@ -69,8 +70,8 @@ type authSubscriptionService interface {
 }
 
 type authEmailService interface {
-	SendForgotPasswordEmail(ctx context.Context, email, token, name string) error
-	SendMagicLinkEmail(ctx context.Context, email, token, name string) error
+	SendForgotPasswordEmail(ctx context.Context, email, token string) error
+	SendMagicLinkEmail(ctx context.Context, email, token string) error
 	SendWelcomeEmail(ctx context.Context, email, name string) error
 	SendEmailChangeVerification(ctx context.Context, newEmail, token, userName string) error
 	SendEmailChangeNotification(ctx context.Context, oldEmail, newEmail, userName string) error
@@ -289,20 +290,7 @@ func getRequestIP(r *http.Request) string {
 	return r.RemoteAddr
 }
 
-func (s *AuthService) RequestEmailChange(ctx context.Context, userID, newEmail string) (*model.User, error) {
-	user, err := s.userRepository.ByID(ctx, userID)
-	if err != nil {
-		if errors.Is(err, repository.ErrUserNotFound) {
-			return nil, fmt.Errorf("user not found: %w", err)
-		}
-
-		return nil, fmt.Errorf("failed to get user: %w", err)
-	}
-
-	if newEmail == user.Email {
-		return nil, fmt.Errorf("email is already set to this value: %w", ErrInvalidEmail)
-	}
-
+func (s *AuthService) RequestEmailChange(ctx context.Context, user *model.User, newEmail string) (*model.User, error) {
 	existingUser, err := s.userRepository.ByEmail(ctx, newEmail)
 	if err != nil && !errors.Is(err, repository.ErrUserNotFound) {
 		return nil, fmt.Errorf("failed to check email: %w", err)
@@ -540,16 +528,8 @@ func (s *AuthService) SendMagicLink(ctx context.Context, email string) (*MagicLi
 		return nil, fmt.Errorf("failed to create login attempt: %w", err)
 	}
 
-	// Get user's profile for name
-	profile, err := s.profileRepository.ByUserID(ctx, user.ID)
-
-	name := ""
-	if err == nil && profile != nil {
-		name = profile.Name
-	}
-
 	// Send magic link email
-	err = s.emailService.SendMagicLinkEmail(ctx, user.Email, magicToken, name)
+	err = s.emailService.SendMagicLinkEmail(ctx, user.Email, magicToken)
 	if err != nil {
 		slog.ErrorContext(ctx, "failed to send magic link email", "error", err, "email", user.Email)
 
@@ -611,16 +591,8 @@ func (s *AuthService) SendForgotPasswordLink(ctx context.Context, email string) 
 		return fmt.Errorf("failed to create token: %w", err)
 	}
 
-	// Get user's profile for name
-	profile, err := s.profileRepository.ByUserID(ctx, user.ID)
-
-	name := ""
-	if err == nil && profile != nil {
-		name = profile.Name
-	}
-
 	// Send forgot password email (different template)
-	err = s.emailService.SendForgotPasswordEmail(ctx, user.Email, magicToken, name)
+	err = s.emailService.SendForgotPasswordEmail(ctx, user.Email, magicToken)
 	if err != nil {
 		slog.ErrorContext(ctx, "failed to send forgot password email", "error", err, "email", user.Email)
 

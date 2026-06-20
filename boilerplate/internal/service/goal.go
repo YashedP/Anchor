@@ -142,7 +142,7 @@ func (s *GoalService) CountUserGoals(ctx context.Context, userID string) (int, e
 	return count, nil
 }
 
-func (s *GoalService) Update(ctx context.Context, userID, goalID, title, description, status string) error {
+func (s *GoalService) Update(ctx context.Context, userID, goalID, title, description string) error {
 	// Verify ownership
 	goal, err := s.repo.ByID(ctx, userID, goalID)
 	if err != nil {
@@ -151,7 +151,6 @@ func (s *GoalService) Update(ctx context.Context, userID, goalID, title, descrip
 
 	goal.Title = title
 	goal.Description = description
-	goal.Status = status
 	goal.UpdatedAt = time.Now()
 
 	if err := s.repo.Update(ctx, goal); err != nil {
@@ -219,23 +218,12 @@ func (s *GoalService) EntryByGoalAndStep(ctx context.Context, goalID string, ste
 	return entry, nil
 }
 
-func (s *GoalService) UpdateEntry(ctx context.Context, userID, goalID string, step int, note string, completedAt *time.Time) error {
-	// Verify ownership
-	_, err := s.repo.ByID(ctx, userID, goalID)
-	if err != nil {
-		return fmt.Errorf("get goal before updating entry: %w", err)
-	}
-
-	entry, err := s.entryRepo.Entry(ctx, goalID, step)
-	if err != nil {
-		return fmt.Errorf("get goal entry before update: %w", err)
-	}
-
+func (s *GoalService) UpdateEntry(ctx context.Context, goalID string, entry *model.GoalEntry) error {
 	if !entry.Completed {
 		return ErrEntryIncomplete
 	}
 
-	if err := s.entryRepo.UpdateEntry(ctx, goalID, step, note, completedAt); err != nil {
+	if err := s.entryRepo.UpdateEntry(ctx, goalID, entry.Step, entry.Note, entry.CompletedAt); err != nil {
 		return fmt.Errorf("update goal entry: %w", err)
 	}
 

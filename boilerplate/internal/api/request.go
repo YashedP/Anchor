@@ -57,45 +57,83 @@ func DecodeJSON(r *http.Request, dst any) error {
 	return nil
 }
 
-//nolint:ireturn // The generic decoder returns the caller's concrete request type.
-func decodeMergePatch[T any](r *http.Request, current T, requiredFields ...string) (T, error) {
-	var result T
-
+func readMergePatch(r *http.Request) ([]byte, error) {
 	if r.Body == nil {
-		return result, ErrRequestBodyRequired
+		return nil, ErrRequestBodyRequired
 	}
 
 	contentType := r.Header.Get("Content-Type")
 	if contentType == "" {
-		return result, fmt.Errorf("%w: must be %s", ErrInvalidContentType, MergePatchContentType)
+		return nil, fmt.Errorf("%w: must be %s", ErrInvalidContentType, MergePatchContentType)
 	}
 
 	mediaType := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
 	if mediaType != MergePatchContentType {
-		return result, fmt.Errorf("%w: must be %s", ErrInvalidContentType, MergePatchContentType)
+		return nil, fmt.Errorf("%w: must be %s", ErrInvalidContentType, MergePatchContentType)
 	}
 
 	patch, err := io.ReadAll(io.LimitReader(r.Body, maxJSONBodyBytes+1))
 	if err != nil {
-		return result, fmt.Errorf("read merge patch body: %w", err)
+		return nil, fmt.Errorf("read merge patch body: %w", err)
 	}
 
 	if len(patch) == 0 {
-		return result, ErrRequestBodyRequired
+		return nil, ErrRequestBodyRequired
 	}
 
 	if len(patch) > maxJSONBodyBytes {
-		return result, fmt.Errorf("%w: must be smaller than %d bytes", ErrRequestBodyTooLarge, maxJSONBodyBytes)
+		return nil, fmt.Errorf("%w: must be smaller than %d bytes", ErrRequestBodyTooLarge, maxJSONBodyBytes)
 	}
 
 	var patchObject map[string]json.RawMessage
 	if err := json.Unmarshal(patch, &patchObject); err != nil {
-		return result, fmt.Errorf("decode merge patch object: %w", err)
+		return nil, fmt.Errorf("decode merge patch object: %w", err)
 	}
 
 	if patchObject == nil {
-		return result, ErrMultipleJSONObjects
+		return nil, ErrMultipleJSONObjects
 	}
+
+	return patch, nil
+}
+
+func ReadMergePatch(r *http.Request) ([]byte, error) {
+	patch, err := readMergePatch(r)
+	if err != nil {
+		return nil, BadRequest(err.Error())
+	}
+
+	return patch, nil
+}
+
+func validateMergePatch[T any](patch []byte) error {
+	var request T
+
+	decoder := json.NewDecoder(bytes.NewReader(patch))
+	decoder.DisallowUnknownFields()
+
+	if err := decoder.Decode(&request); err != nil {
+		return fmt.Errorf("decode merge patch request: %w", err)
+	}
+
+	if decoder.Decode(&struct{}{}) != io.EOF {
+		return ErrMultipleJSONObjects
+	}
+
+	return nil
+}
+
+func ValidateMergePatch[T any](patch []byte) error {
+	if err := validateMergePatch[T](patch); err != nil {
+		return BadRequest(err.Error())
+	}
+
+	return nil
+}
+
+//nolint:ireturn // The generic helper returns the caller's concrete request type.
+func mergePatch[T any](current T, patch []byte, requiredFields ...string) (T, error) {
+	var result T
 
 	currentJSON, err := json.Marshal(current)
 	if err != nil {
@@ -133,17 +171,29 @@ func decodeMergePatch[T any](r *http.Request, current T, requiredFields ...strin
 }
 
 //nolint:ireturn // The generic decoder returns the caller's concrete request type.
-func DecodeMergePatch[T any](r *http.Request, current T, requiredFields ...string) (T, error) {
-	result, err := decodeMergePatch(r, current, requiredFields...)
+func MergePatch[T any](current T, patch []byte, requiredFields ...string) (T, error) {
+	result, err := mergePatch(current, patch, requiredFields...)
 	if err != nil {
 		if isInternalMergePatchError(err) {
-			return result, fmt.Errorf("decode api merge patch: %w", err)
+			return result, fmt.Errorf("merge api patch: %w", err)
 		}
 
 		return result, BadRequest(err.Error())
 	}
 
 	return result, nil
+}
+
+//nolint:ireturn // The generic decoder returns the caller's concrete request type.
+func DecodeMergePatch[T any](r *http.Request, current T, requiredFields ...string) (T, error) {
+	patch, err := ReadMergePatch(r)
+	if err != nil {
+		var result T
+
+		return result, err
+	}
+
+	return MergePatch(current, patch, requiredFields...)
 }
 
 func isInternalMergePatchError(err error) bool {

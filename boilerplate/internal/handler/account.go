@@ -87,7 +87,7 @@ type AccountHandler struct {
 }
 
 type accountAuthService interface {
-	RequestEmailChange(ctx context.Context, userID, newEmail string) (*model.User, error)
+	RequestEmailChange(ctx context.Context, user *model.User, newEmail string) (*model.User, error)
 	SetPassword(ctx context.Context, userID, newPassword string) (*model.User, error)
 	RemovePassword(ctx context.Context, userID string) (*model.User, error)
 	RevokeSessionFromRequest(w http.ResponseWriter, r *http.Request)
@@ -151,8 +151,7 @@ func (h *AccountHandler) APIChangeEmail(w http.ResponseWriter, r *http.Request) 
 	if body.Email == user.Email {
 		return api.Validation(map[string]string{"email": "email is already set to this value"}) //nolint:wrapcheck
 	}
-
-	user, err = h.authService.RequestEmailChange(r.Context(), userID, body.Email)
+	user, err = h.authService.RequestEmailChange(r.Context(), user, body.Email)
 	if err != nil {
 		slog.WarnContext(r.Context(), "api email change failed", "error", err, "user_id", userID)
 

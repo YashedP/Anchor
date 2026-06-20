@@ -41,7 +41,7 @@ func NewEmailService(apiKey, fromEmail, audienceID, appURL, appName string, isDe
 	}
 }
 
-func (s *EmailService) SendForgotPasswordEmail(ctx context.Context, email, token, name string) error {
+func (s *EmailService) SendForgotPasswordEmail(ctx context.Context, email, token string) error {
 	signInURL := fmt.Sprintf("%s/auth/forgot-password/%s", s.appURL, token)
 	subject, body := forgotPasswordEmailTemplate(signInURL, s.appName)
 
@@ -74,7 +74,7 @@ func (s *EmailService) SendForgotPasswordEmail(ctx context.Context, email, token
 	return nil
 }
 
-func (s *EmailService) SendMagicLinkEmail(ctx context.Context, email, token, name string) error {
+func (s *EmailService) SendMagicLinkEmail(ctx context.Context, email, token string) error {
 	magicURL := fmt.Sprintf("%s/auth/magic-link/%s", s.appURL, token)
 	subject, body := magicLinkEmailTemplate(magicURL, s.appName)
 

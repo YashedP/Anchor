@@ -19,14 +19,13 @@ type GoalHandler struct {
 }
 
 type goalService interface {
-	ByID(ctx context.Context, userID, goalID string) (*model.Goal, error)
 	Goals(ctx context.Context, userID, sortBy string, limit, offset int) ([]*model.Goal, error)
 	GoalWithEntries(ctx context.Context, userID, goalID string) (*model.Goal, []*model.GoalEntry, error)
 	Create(ctx context.Context, userID, title, description string) (*model.Goal, error)
-	Update(ctx context.Context, userID, goalID, title, description, status string) error
+	Update(ctx context.Context, userID, goalID, title, description string) error
 	Delete(ctx context.Context, userID, goalID string) error
 	CompleteEntry(ctx context.Context, userID, goalID string, step int) error
-	UpdateEntry(ctx context.Context, userID, goalID string, step int, note string, completedAt *time.Time) error
+	UpdateEntry(ctx context.Context, goalID string, entry *model.GoalEntry) error
 	UncompleteEntry(ctx context.Context, userID, goalID string, step int) error
 }
 
@@ -244,12 +243,7 @@ func (h *GoalHandler) APIUpdate(w http.ResponseWriter, r *http.Request) error {
 		return err //nolint:wrapcheck
 	}
 
-	goal, err := h.goalService.ByID(r.Context(), userID, path.ID)
-	if err != nil {
-		return mapGoalAPIError(err)
-	}
-
-	if err := h.goalService.Update(r.Context(), userID, path.ID, body.Title, body.Description, goal.Status); err != nil {
+	if err := h.goalService.Update(r.Context(), userID, path.ID, body.Title, body.Description); err != nil {
 		return mapGoalAPIError(err)
 	}
 
@@ -370,21 +364,21 @@ func (h *GoalHandler) APIUpdateEntry(w http.ResponseWriter, r *http.Request) err
 		return mapGoalAPIError(repository.ErrGoalEntryNotFound)
 	}
 
-	body := apiGoalEntryRequest{
-		Note:        entry.Note,
-		CompletedAt: entry.CompletedAt,
-	}
-
-	body, err = api.DecodeMergePatch(r, body, "note")
+	patch, err := api.ReadMergePatch(r)
 	if err != nil {
 		return err //nolint:wrapcheck
 	}
 
-	if err := api.Validate(body); err != nil {
+	if err := api.ValidateMergePatch[apiGoalEntryRequest](patch); err != nil {
+		return err
+	}
+
+	entry, err = api.MergePatch(entry, patch, "note")
+	if err != nil {
 		return err //nolint:wrapcheck
 	}
 
-	if err := h.goalService.UpdateEntry(r.Context(), userID, path.ID, step, body.Note, body.CompletedAt); err != nil {
+	if err := h.goalService.UpdateEntry(r.Context(), path.ID, entry); err != nil {
 		return mapGoalAPIError(err)
 	}
 
