@@ -364,18 +364,9 @@ func (h *GoalHandler) APIUpdateEntry(w http.ResponseWriter, r *http.Request) err
 		return mapGoalAPIError(repository.ErrGoalEntryNotFound)
 	}
 
-	patch, err := api.ReadMergePatch(r)
+	entry, err = api.MergePatch[*model.GoalEntry, apiGoalEntryRequest](r, entry, "note")
 	if err != nil {
-		return err //nolint:wrapcheck
-	}
-
-	if err := api.ValidateMergePatch[apiGoalEntryRequest](patch); err != nil {
 		return err
-	}
-
-	entry, err = api.MergePatch(entry, patch, "note")
-	if err != nil {
-		return err //nolint:wrapcheck
 	}
 
 	if err := h.goalService.UpdateEntry(r.Context(), path.ID, entry); err != nil {

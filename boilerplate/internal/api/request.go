@@ -97,15 +97,6 @@ func readMergePatch(r *http.Request) ([]byte, error) {
 	return patch, nil
 }
 
-func ReadMergePatch(r *http.Request) ([]byte, error) {
-	patch, err := readMergePatch(r)
-	if err != nil {
-		return nil, BadRequest(err.Error())
-	}
-
-	return patch, nil
-}
-
 func validateMergePatch[T any](patch []byte) error {
 	var request T
 
@@ -118,14 +109,6 @@ func validateMergePatch[T any](patch []byte) error {
 
 	if decoder.Decode(&struct{}{}) != io.EOF {
 		return ErrMultipleJSONObjects
-	}
-
-	return nil
-}
-
-func ValidateMergePatch[T any](patch []byte) error {
-	if err := validateMergePatch[T](patch); err != nil {
-		return BadRequest(err.Error())
 	}
 
 	return nil
@@ -170,8 +153,19 @@ func mergePatch[T any](current T, patch []byte, requiredFields ...string) (T, er
 	return result, nil
 }
 
-//nolint:ireturn // The generic decoder returns the caller's concrete request type.
-func MergePatch[T any](current T, patch []byte, requiredFields ...string) (T, error) {
+// MergePatch, T is the end struct, V is the struct for validation to read from the request
+func MergePatch[T any, V any](r *http.Request, current T, requiredFields ...string) (T, error) {
+	patch, err := readMergePatch(r)
+	if err != nil {
+		var zero T
+		return zero, BadRequest(err.Error())
+	}
+
+	if err := validateMergePatch[V](patch); err != nil {
+		var zero T
+		return zero, BadRequest(err.Error())
+	}
+
 	result, err := mergePatch(current, patch, requiredFields...)
 	if err != nil {
 		if isInternalMergePatchError(err) {
@@ -182,18 +176,6 @@ func MergePatch[T any](current T, patch []byte, requiredFields ...string) (T, er
 	}
 
 	return result, nil
-}
-
-//nolint:ireturn // The generic decoder returns the caller's concrete request type.
-func DecodeMergePatch[T any](r *http.Request, current T, requiredFields ...string) (T, error) {
-	patch, err := ReadMergePatch(r)
-	if err != nil {
-		var result T
-
-		return result, err
-	}
-
-	return MergePatch(current, patch, requiredFields...)
 }
 
 func isInternalMergePatchError(err error) bool {
