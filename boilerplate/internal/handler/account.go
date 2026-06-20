@@ -148,9 +148,6 @@ func (h *AccountHandler) APIChangeEmail(w http.ResponseWriter, r *http.Request) 
 		return err //nolint:wrapcheck
 	}
 
-	if body.Email == user.Email {
-		return api.Validation(map[string]string{"email": "email is already set to this value"}) //nolint:wrapcheck
-	}
 	user, err = h.authService.RequestEmailChange(r.Context(), user, body.Email)
 	if err != nil {
 		slog.WarnContext(r.Context(), "api email change failed", "error", err, "user_id", userID)
@@ -158,6 +155,8 @@ func (h *AccountHandler) APIChangeEmail(w http.ResponseWriter, r *http.Request) 
 		switch {
 		case errors.Is(err, service.ErrEmailAlreadyExists):
 			return api.Validation(map[string]string{"email": "email already exists"}) //nolint:wrapcheck
+		case errors.Is(err, service.ErrEmailAlreadySet):
+			return api.Validation(map[string]string{"email": "email is already set to this value"}) //nolint:wrapcheck
 		default:
 			return fmt.Errorf("request email change: %w", err)
 		}

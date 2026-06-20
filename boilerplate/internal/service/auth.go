@@ -291,6 +291,10 @@ func getRequestIP(r *http.Request) string {
 }
 
 func (s *AuthService) RequestEmailChange(ctx context.Context, user *model.User, newEmail string) (*model.User, error) {
+	if user.Email == newEmail {
+		return nil, ErrEmailAlreadySet
+	}
+	
 	existingUser, err := s.userRepository.ByEmail(ctx, newEmail)
 	if err != nil && !errors.Is(err, repository.ErrUserNotFound) {
 		return nil, fmt.Errorf("failed to check email: %w", err)
