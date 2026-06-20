@@ -18,7 +18,6 @@ import (
 
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/repository"
-	"github.com/YashedP/go-boilerplate/internal/validation"
 )
 
 var (
@@ -294,7 +293,7 @@ func (s *AuthService) RequestEmailChange(ctx context.Context, user *model.User, 
 	if user.Email == newEmail {
 		return nil, ErrEmailAlreadySet
 	}
-	
+
 	existingUser, err := s.userRepository.ByEmail(ctx, newEmail)
 	if err != nil && !errors.Is(err, repository.ErrUserNotFound) {
 		return nil, fmt.Errorf("failed to check email: %w", err)
@@ -721,15 +720,6 @@ func (s *AuthService) CompleteOnboarding(ctx context.Context, userID, name strin
 // AuthenticateOAuth handles OAuth authentication (Google, GitHub, etc.)
 // It creates a new user if one doesn't exist, or returns existing user
 func (s *AuthService) AuthenticateOAuth(ctx context.Context, email, provider string) (*model.User, error) {
-	email = strings.TrimSpace(strings.ToLower(email))
-
-	err := validation.Validate(struct {
-		Email string `json:"email" validate:"required,email,max=254"`
-	}{Email: email})
-	if err != nil {
-		return nil, ErrInvalidEmail
-	}
-
 	// Check if user exists
 	user, err := s.userRepository.ByEmail(ctx, email)
 	if err != nil {

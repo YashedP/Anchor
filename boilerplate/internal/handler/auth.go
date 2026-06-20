@@ -21,6 +21,7 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/service"
+	"github.com/YashedP/go-boilerplate/internal/validation"
 )
 
 const (
@@ -361,7 +362,7 @@ func (h *authHandler) GoogleCallback(w http.ResponseWriter, r *http.Request) {
 	}(r.Context())
 
 	var userInfo struct {
-		Email string `json:"email"`
+		Email string `json:"email" validate:"required,email,max=254"`
 	}
 
 	err = json.NewDecoder(resp.Body).Decode(&userInfo)
@@ -372,10 +373,20 @@ func (h *authHandler) GoogleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Authenticate or create user
-	user, err := h.authService.AuthenticateOAuth(r.Context(), userInfo.Email, "google")
+	userEmail := strings.TrimSpace(strings.ToLower(userInfo.Email))
+
+	err = validation.Validate(userInfo)
 	if err != nil {
-		slog.ErrorContext(r.Context(), "oauth authentication failed", "error", err, "email", userInfo.Email)
+		slog.ErrorContext(r.Context(), "oauth validation failed", "error", err, "email", userEmail)
+		http.Redirect(w, r, cfg.FrontendAuthErrorPath, http.StatusSeeOther)
+
+		return
+	}
+
+	// Authenticate or create user
+	user, err := h.authService.AuthenticateOAuth(r.Context(), userEmail, "google")
+	if err != nil {
+		slog.ErrorContext(r.Context(), "oauth authentication failed", "error", err, "email", userEmail)
 		http.Redirect(w, r, cfg.FrontendAuthErrorPath, http.StatusSeeOther)
 
 		return
@@ -515,7 +526,7 @@ func (h *authHandler) GitHubCallback(w http.ResponseWriter, r *http.Request) {
 	}(r.Context())
 
 	var userInfo struct {
-		Email string `json:"email"`
+		Email string `json:"email" validate:"required,email,max=254"`
 	}
 
 	err = json.NewDecoder(resp.Body).Decode(&userInfo)
@@ -536,17 +547,20 @@ func (h *authHandler) GitHubCallback(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if userInfo.Email == "" {
-		slog.WarnContext(r.Context(), "github oauth: no email found")
+	userEmail := strings.TrimSpace(strings.ToLower(userInfo.Email))
+
+	err = validation.Validate(userInfo)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "oauth validation failed", "error", err, "email", userEmail)
 		http.Redirect(w, r, cfg.FrontendAuthErrorPath, http.StatusSeeOther)
 
 		return
 	}
 
 	// Authenticate or create user
-	user, err := h.authService.AuthenticateOAuth(r.Context(), userInfo.Email, "github")
+	user, err := h.authService.AuthenticateOAuth(r.Context(), userEmail, "github")
 	if err != nil {
-		slog.ErrorContext(r.Context(), "oauth authentication failed", "error", err, "email", userInfo.Email)
+		slog.ErrorContext(r.Context(), "oauth authentication failed", "error", err, "email", userEmail)
 		http.Redirect(w, r, cfg.FrontendAuthErrorPath, http.StatusSeeOther)
 
 		return
@@ -782,6 +796,8 @@ func (h *authHandler) APIPasswordAuth(w http.ResponseWriter, r *http.Request) er
 			return api.Forbidden("email_not_verified", "Verify your email before signing in with a password.") //nolint:wrapcheck
 		case errors.Is(err, service.ErrInvalidCredentials):
 			return api.Error(http.StatusUnauthorized, "invalid_credentials", "Invalid credentials", "Email or password is incorrect.") //nolint:wrapcheck
+		case errors.Is(err, service.ErrAlreadyPasswordless):
+			return api.Forbidden("user_no_password", "Set a password before signing in with a passord")
 		default:
 			return fmt.Errorf("password login: %w", err)
 		}
