@@ -797,7 +797,7 @@ func (h *authHandler) APIPasswordAuth(w http.ResponseWriter, r *http.Request) er
 		case errors.Is(err, service.ErrInvalidCredentials):
 			return api.Error(http.StatusUnauthorized, "invalid_credentials", "Invalid credentials", "Email or password is incorrect.") //nolint:wrapcheck
 		case errors.Is(err, service.ErrAlreadyPasswordless):
-			return api.Forbidden("user_no_password", "Set a password before signing in with a passord")
+			return api.Forbidden("user_no_password", "Set a password before signing in with a password.") //nolint:wrapcheck
 		default:
 			return fmt.Errorf("password login: %w", err)
 		}
