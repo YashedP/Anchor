@@ -50,19 +50,19 @@ type S3Config struct {
 
 var _ Storage = (*S3Storage)(nil)
 
-// New creates an S3-compatible storage instance from app config
+// NewS3Storage creates an S3-compatible storage instance from app config
 // Supports: Cloudflare R2 (recommended), AWS S3, DigitalOcean Spaces, Backblaze B2, etc.
 // Use separate buckets for dev and prod.
 //
 //nolint:ireturn // The app owns storage through this interface so local/dev backends can swap cleanly.
-func New(c *cfg.Config) (Storage, error) {
+func NewS3Storage(c *cfg.Config) (Storage, error) {
 	slog.Info("initializing S3 storage",
 		"bucket", c.S3Bucket,
 		"region", c.S3Region,
 		"endpoint", c.S3Endpoint,
 	)
 
-	return NewS3Storage(S3Config{
+	return newS3Storage(S3Config{
 		Region:               c.S3Region,
 		Bucket:               c.S3Bucket,
 		AccessKey:            c.S3AccessKey,
@@ -74,7 +74,7 @@ func New(c *cfg.Config) (Storage, error) {
 }
 
 // NewS3Storage creates a new S3 storage instance
-func NewS3Storage(cfg S3Config) (*S3Storage, error) {
+func newS3Storage(cfg S3Config) (*S3Storage, error) {
 	ctx := context.Background()
 
 	var opts []func(*config.LoadOptions) error

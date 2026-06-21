@@ -2,11 +2,13 @@ package routes
 
 import (
 	"net/http"
+	"path/filepath"
 
 	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/app"
 	"github.com/YashedP/go-boilerplate/internal/handler"
 	"github.com/YashedP/go-boilerplate/internal/middleware"
+	"github.com/YashedP/go-boilerplate/internal/storage"
 )
 
 func SetupRoutes(app *app.App) http.Handler {
@@ -38,6 +40,11 @@ func SetupRoutes(app *app.App) http.Handler {
 
 	// Swagger
 	registerSwaggerRoutes(mux, app.Cfg.IsProduction())
+
+	if _, ok := app.FileService.GetStorage().(*storage.LocalStorage); ok {
+		publicUploads := http.FileServer(http.Dir(filepath.Join(storage.LocalRoot, "public")))
+		mux.Handle("GET "+storage.LocalURLPrefix+"{path...}", http.StripPrefix(storage.LocalURLPrefix, publicUploads))
+	}
 
 	// API
 	mux.HandleFunc("GET /api/v1/session", api.Handle(apiSession.Session))

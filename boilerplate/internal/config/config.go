@@ -99,6 +99,8 @@ func Load() *Config {
 		slog.Info("no .env file found, using environment variables")
 	}
 
+	isProduction := envRequired("APP_ENV") == "production"
+
 	cfg := &Config{
 		// Application
 		AppName:      envString("APP_NAME", "Acme"),
@@ -133,16 +135,16 @@ func Load() *Config {
 
 		// Email (RESEND_API_KEY optional in development, required in production)
 		EmailFrom:        envString("EMAIL_FROM", "noreply@example.com"),
-		ResendAPIKey:     envString("RESEND_API_KEY", ""),
+		ResendAPIKey:     envStringRequiredIfProduction(isProduction, "RESEND_API_KEY", ""),
 		ResendAudienceID: envString("RESEND_AUDIENCE_ID", ""),
 
 		// Payment
-		StripeSecretKey:                envString("STRIPE_SECRET_KEY", ""),
-		StripeWebhookSecret:            envString("STRIPE_WEBHOOK_SECRET", ""),
-		StripePriceIDProMonthly:        envString("STRIPE_PRICE_ID_PRO_MONTHLY", ""),
-		StripePriceIDProYearly:         envString("STRIPE_PRICE_ID_PRO_YEARLY", ""),
-		StripePriceIDEnterpriseMonthly: envString("STRIPE_PRICE_ID_ENTERPRISE_MONTHLY", ""),
-		StripePriceIDEnterpriseYearly:  envString("STRIPE_PRICE_ID_ENTERPRISE_YEARLY", ""),
+		StripeSecretKey:                envStringRequiredIfProduction(isProduction, "STRIPE_SECRET_KEY", ""),
+		StripeWebhookSecret:            envStringRequiredIfProduction(isProduction, "STRIPE_WEBHOOK_SECRET", ""),
+		StripePriceIDProMonthly:        envStringRequiredIfProduction(isProduction, "STRIPE_PRICE_ID_PRO_MONTHLY", ""),
+		StripePriceIDProYearly:         envStringRequiredIfProduction(isProduction, "STRIPE_PRICE_ID_PRO_YEARLY", ""),
+		StripePriceIDEnterpriseMonthly: envStringRequiredIfProduction(isProduction, "STRIPE_PRICE_ID_ENTERPRISE_MONTHLY", ""),
+		StripePriceIDEnterpriseYearly:  envStringRequiredIfProduction(isProduction, "STRIPE_PRICE_ID_ENTERPRISE_YEARLY", ""),
 
 		// Analytics
 		UmamiWebsiteID:    envString("UMAMI_WEBSITE_ID", ""),
@@ -155,31 +157,16 @@ func Load() *Config {
 		SentryDSN: envString("SENTRY_DSN", ""),
 
 		// Storage (S3-compatible - required for avatar uploads)
-		S3Region:               envRequired("S3_REGION"),
-		S3Bucket:               envRequired("S3_BUCKET"),
-		S3AccessKey:            envRequired("S3_ACCESS_KEY"),
-		S3SecretKey:            envRequired("S3_SECRET_KEY"),
+		S3Region:               envStringRequiredIfProduction(isProduction, "S3_REGION", ""),
+		S3Bucket:               envStringRequiredIfProduction(isProduction, "S3_BUCKET", ""),
+		S3AccessKey:            envStringRequiredIfProduction(isProduction, "S3_ACCESS_KEY", ""),
+		S3SecretKey:            envStringRequiredIfProduction(isProduction, "S3_SECRET_KEY", ""),
 		S3Endpoint:             envString("S3_ENDPOINT", ""), // Optional: for non-AWS providers
 		S3PresignExpiryPublic:  envDuration("S3_PRESIGN_EXPIRY_PUBLIC", defaultPublicPresignExpiry),
 		S3PresignExpiryPrivate: envDuration("S3_PRESIGN_EXPIRY_PRIVATE", defaultPrivatePresignExpiry),
 	}
 
-	// Production: validate required services
-	if cfg.IsProduction() {
-		validateProduction(cfg)
-	}
-
 	return cfg
-}
-
-// validateProduction ensures all required services are configured for production deployments.
-// Development allows some services (like email) to use fallback modes for easier local testing.
-func validateProduction(cfg *Config) {
-	if cfg.ResendAPIKey == "" {
-		slog.Error("production deployment requires RESEND_API_KEY",
-			"hint", "set APP_ENV=development for local testing with email log mode")
-		os.Exit(1)
-	}
 }
 
 func envString(key, def string) string {
@@ -193,6 +180,14 @@ func envString(key, def string) string {
 
 func envURLRequired(key string) string {
 	return strings.TrimRight(envRequired(key), "/")
+}
+
+func envStringRequiredIfProduction(isProduction bool, key, def string) string {
+	if isProduction {
+		return envURLRequired(key)
+	}
+
+	return envString(key, def)
 }
 
 func envPath(key string, def string) string {

@@ -56,7 +56,12 @@ func New(cfg *config.Config) (*App, error) {
 	goalEntryRepository := repository.NewGoalEntryRepository(database)
 
 	// Storage
-	fileStorage, err := storage.New(cfg)
+	var fileStorage storage.Storage
+	if cfg.IsProduction() {
+		fileStorage, err = storage.NewS3Storage(cfg)
+	} else {
+		fileStorage, err = storage.NewLocalStorage(storage.LocalRoot)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize storage: %w", err)
 	}
@@ -76,17 +81,19 @@ func New(cfg *config.Config) (*App, error) {
 			cfg.EmailFrom,
 			cfg.ResendAudienceID,
 			cfg.AppURL,
-			cfg.AppName,	
+			cfg.AppName,
 		)
 	}
 
 	fileService := service.NewFileService(fileRepository, fileStorage)
 	subscriptionService := service.NewSubscriptionService(subscriptionRepository)
 
-	// Initialize payment provider based on config
-	paymentProvider, err := payment.NewProvider(cfg, subscriptionService)
-	if err != nil {
-		return nil, fmt.Errorf("failed to initialize payment provider: %w", err)
+	// Payment Provider
+	var paymentProvider payment.Provider
+	if cfg.IsProduction() {
+		paymentProvider = payment.NewStripeProvider(cfg, subscriptionService)
+	} else {
+		paymentProvider = payment.NewDisabledProvider()
 	}
 
 	goalService := service.NewGoalService(goalRepository, goalEntryRepository, subscriptionService)

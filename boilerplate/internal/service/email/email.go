@@ -23,6 +23,8 @@ type ResendEmailService struct {
 	appName    string
 }
 
+var _ EmailService = (*ResendEmailService)(nil)
+
 func NewEmailService(apiKey, fromEmail, audienceID, appURL, appName string) *ResendEmailService {
 	var client *resend.Client
 	client = resend.NewClient(apiKey)

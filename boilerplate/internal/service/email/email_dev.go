@@ -15,6 +15,8 @@ type DevEmailService struct {
 	appName    string
 }
 
+var _ EmailService = (*DevEmailService)(nil)
+
 func NewDevEmailService(fromEmail, audienceID, appURL, appName string) *DevEmailService {
 	return &DevEmailService{
 		fromEmail:  fromEmail,
