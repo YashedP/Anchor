@@ -373,20 +373,20 @@ func (h *authHandler) GoogleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	userEmail := strings.TrimSpace(strings.ToLower(userInfo.Email))
+	userInfo.Email = strings.TrimSpace(strings.ToLower(userInfo.Email))
 
 	err = validation.Validate(userInfo)
 	if err != nil {
-		slog.ErrorContext(r.Context(), "oauth validation failed", "error", err, "email", userEmail)
+		slog.ErrorContext(r.Context(), "oauth validation failed", "error", err, "email", userInfo.Email)
 		http.Redirect(w, r, cfg.FrontendAuthErrorPath, http.StatusSeeOther)
 
 		return
 	}
 
 	// Authenticate or create user
-	user, err := h.authService.AuthenticateOAuth(r.Context(), userEmail, "google")
+	user, err := h.authService.AuthenticateOAuth(r.Context(), userInfo.Email, "google")
 	if err != nil {
-		slog.ErrorContext(r.Context(), "oauth authentication failed", "error", err, "email", userEmail)
+		slog.ErrorContext(r.Context(), "oauth authentication failed", "error", err, "email", userInfo.Email)
 		http.Redirect(w, r, cfg.FrontendAuthErrorPath, http.StatusSeeOther)
 
 		return
@@ -547,20 +547,20 @@ func (h *authHandler) GitHubCallback(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	userEmail := strings.TrimSpace(strings.ToLower(userInfo.Email))
+	userInfo.Email = strings.TrimSpace(strings.ToLower(userInfo.Email))
 
 	err = validation.Validate(userInfo)
 	if err != nil {
-		slog.ErrorContext(r.Context(), "oauth validation failed", "error", err, "email", userEmail)
+		slog.ErrorContext(r.Context(), "oauth validation failed", "error", err, "email", userInfo.Email)
 		http.Redirect(w, r, cfg.FrontendAuthErrorPath, http.StatusSeeOther)
 
 		return
 	}
 
 	// Authenticate or create user
-	user, err := h.authService.AuthenticateOAuth(r.Context(), userEmail, "github")
+	user, err := h.authService.AuthenticateOAuth(r.Context(), userInfo.Email, "github")
 	if err != nil {
-		slog.ErrorContext(r.Context(), "oauth authentication failed", "error", err, "email", userEmail)
+		slog.ErrorContext(r.Context(), "oauth authentication failed", "error", err, "email", userInfo.Email)
 		http.Redirect(w, r, cfg.FrontendAuthErrorPath, http.StatusSeeOther)
 
 		return
