@@ -194,7 +194,3 @@ func (s *FileService) DeleteAllUserFilesFromStorage(ctx context.Context, userID 
 
 	return nil
 }
-
-func (s *FileService) GetStorage() fileStorage {
-	return s.storage
-}

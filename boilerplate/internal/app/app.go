@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"path/filepath"
 
 	"github.com/jmoiron/sqlx"
 
@@ -17,6 +18,7 @@ import (
 type App struct {
 	Cfg                 *config.Config
 	DB                  *sqlx.DB
+	StaticFileMounts    []StaticFileMount
 	AuthService         *service.AuthService
 	UserService         *service.UserService
 	ProfileService      *service.ProfileService
@@ -29,6 +31,11 @@ type App struct {
 	DocsService         *service.DocsService
 	LegalService        *service.LegalService
 	SitemapService      *service.SitemapService
+}
+
+type StaticFileMount struct {
+	URLPrefix string
+	Dir       string
 }
 
 func New(cfg *config.Config) (*App, error) {
@@ -56,12 +63,21 @@ func New(cfg *config.Config) (*App, error) {
 	goalEntryRepository := repository.NewGoalEntryRepository(database)
 
 	// Storage
-	var fileStorage storage.Storage
+	var (
+		fileStorage      storage.Storage
+		staticFileMounts []StaticFileMount
+	)
+
 	if cfg.IsProduction() {
 		fileStorage, err = storage.NewS3Storage(cfg)
 	} else {
 		fileStorage, err = storage.NewLocalStorage(storage.LocalRoot)
+		staticFileMounts = append(staticFileMounts, StaticFileMount{
+			URLPrefix: storage.LocalURLPrefix,
+			Dir:       filepath.Join(storage.LocalRoot, "public"),
+		})
 	}
+
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize storage: %w", err)
 	}
@@ -119,6 +135,7 @@ func New(cfg *config.Config) (*App, error) {
 	return &App{
 		Cfg:                 cfg,
 		DB:                  database,
+		StaticFileMounts:    staticFileMounts,
 		AuthService:         authService,
 		UserService:         userService,
 		ProfileService:      profileService,
