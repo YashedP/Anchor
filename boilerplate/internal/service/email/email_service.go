@@ -4,7 +4,7 @@ import (
 	"context"
 )
 
-// EmailService defines the interface that all payment providers must implement.
+// EmailService defines the interface that all email services must implement.
 // consumeriface:ignore
 type EmailService interface {
 	SendForgotPasswordEmail(ctx context.Context, email, token string) error
