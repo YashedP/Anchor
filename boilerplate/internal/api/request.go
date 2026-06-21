@@ -13,14 +13,16 @@ import (
 )
 
 var (
-	ErrRequestBodyRequired            = errors.New("request body is required")
-	ErrInvalidContentType             = errors.New("invalid content type")
-	ErrMultipleJSONObjects            = errors.New("request body must contain a single JSON object")
-	ErrRequestBodyTooLarge            = errors.New("request body too large")
-	ErrMergePatchRequiredFieldRemoved = errors.New("merge patch removed required field")
+	ErrRequestBodyRequired = errors.New("request body is required")
+	ErrInvalidContentType  = errors.New("invalid content type")
+	ErrMultipleJSONObjects = errors.New("request body must contain a single JSON object")
+	ErrRequestBodyTooLarge = errors.New("request body too large")
 )
 
-const maxJSONBodyBytes = 1 << 20
+const (
+	invalidMergePatchDetail = "Request body must be a valid JSON merge patch."
+	maxJSONBodyBytes        = 1 << 20
+)
 
 func decodeJSON(r *http.Request, dst any) error {
 	if r.Body == nil {
@@ -97,25 +99,8 @@ func readMergePatch(r *http.Request) ([]byte, error) {
 	return patch, nil
 }
 
-func validateMergePatch[T any](patch []byte) error {
-	var request T
-
-	decoder := json.NewDecoder(bytes.NewReader(patch))
-	decoder.DisallowUnknownFields()
-
-	if err := decoder.Decode(&request); err != nil {
-		return fmt.Errorf("decode merge patch request: %w", err)
-	}
-
-	if decoder.Decode(&struct{}{}) != io.EOF {
-		return ErrMultipleJSONObjects
-	}
-
-	return nil
-}
-
 //nolint:ireturn // The generic helper returns the caller's concrete request type.
-func mergePatch[T any](current T, patch []byte, requiredFields ...string) (T, error) {
+func mergePatch[T any](current T, patch []byte) (T, error) {
 	var result T
 
 	currentJSON, err := json.Marshal(current)
@@ -126,17 +111,6 @@ func mergePatch[T any](current T, patch []byte, requiredFields ...string) (T, er
 	merged, err := jsonpatch.MergePatch(currentJSON, patch)
 	if err != nil {
 		return result, fmt.Errorf("apply merge patch: %w", err)
-	}
-
-	var mergedObject map[string]json.RawMessage
-	if err := json.Unmarshal(merged, &mergedObject); err != nil {
-		return result, fmt.Errorf("decode merged resource: %w", err)
-	}
-
-	for _, field := range requiredFields {
-		if _, ok := mergedObject[field]; !ok {
-			return result, fmt.Errorf("%w: %s", ErrMergePatchRequiredFieldRemoved, field)
-		}
 	}
 
 	decoder := json.NewDecoder(bytes.NewReader(merged))
@@ -153,31 +127,60 @@ func mergePatch[T any](current T, patch []byte, requiredFields ...string) (T, er
 	return result, nil
 }
 
-// MergePatch, T is the end struct, V is the struct for validation to read from the request
-func MergePatch[T any, V any](r *http.Request, current T, requiredFields ...string) (T, error) {
+//nolint:ireturn // The generic helper returns the caller's concrete request type.
+func mergePatchShape[T any, V any](current T, patch []byte) (V, error) {
+	var request V
+
+	currentJSON, err := json.Marshal(current)
+	if err != nil {
+		return request, fmt.Errorf("marshal current merge patch request: %w", err)
+	}
+
+	if err := json.Unmarshal(currentJSON, &request); err != nil {
+		return request, fmt.Errorf("decode current merge patch request: %w", err)
+	}
+
+	return mergePatch(request, patch)
+}
+
+// MergePatch returns the merged resource and the merged request shape for validation.
+// T is the resource type to persist, and V is the API request type that constrains patch fields.
+//
+//nolint:ireturn // The generic helper returns the caller's concrete resource and request types.
+func MergePatch[T any, V any](r *http.Request, current T) (T, V, error) {
+	var (
+		zero    T
+		request V
+	)
+
 	patch, err := readMergePatch(r)
 	if err != nil {
-		var zero T
-		return zero, BadRequest(err.Error())
+		return zero, request, BadRequest(invalidMergePatchDetail)
 	}
 
-	if err := validateMergePatch[V](patch); err != nil {
-		var zero T
-		return zero, BadRequest(err.Error())
-	}
-
-	result, err := mergePatch(current, patch, requiredFields...)
+	request, err = mergePatchShape[T, V](current, patch)
 	if err != nil {
 		if isInternalMergePatchError(err) {
-			return result, fmt.Errorf("merge api patch: %w", err)
+			return zero, request, fmt.Errorf("merge api patch request: %w", err)
 		}
 
-		return result, BadRequest(err.Error())
+		return zero, request, BadRequest(invalidMergePatchDetail)
 	}
 
-	return result, nil
+	result, err := mergePatch(current, patch)
+	if err != nil {
+		if isInternalMergePatchError(err) {
+			return result, request, fmt.Errorf("merge api patch: %w", err)
+		}
+
+		return result, request, BadRequest(invalidMergePatchDetail)
+	}
+
+	return result, request, nil
 }
 
 func isInternalMergePatchError(err error) bool {
-	return strings.HasPrefix(err.Error(), "marshal current resource:")
+	return strings.HasPrefix(err.Error(), "marshal current resource:") ||
+		strings.HasPrefix(err.Error(), "marshal current merge patch request:") ||
+		strings.HasPrefix(err.Error(), "decode current merge patch request:")
 }

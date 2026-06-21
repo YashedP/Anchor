@@ -52,15 +52,17 @@ func (h *ProfileHandler) APIUpdateName(w http.ResponseWriter, r *http.Request) e
 		return fmt.Errorf("load api profile: %w", err)
 	}
 
-	profile, err = api.MergePatch[*model.Profile, apiNameRequest](r, profile, "name")
+	profile, body, err := api.MergePatch[*model.Profile, apiNameRequest](r, profile)
 	if err != nil {
 		return err
 	}
 
-	profile.Name = strings.TrimSpace(profile.Name)
-	if err := api.Validate(profile); err != nil {
+	body.Name = strings.TrimSpace(body.Name)
+	if err := api.Validate(body); err != nil {
 		return err //nolint:wrapcheck
 	}
+
+	profile.Name = body.Name
 
 	if err := h.profileService.UpdateName(r.Context(), userID, profile.Name); err != nil {
 		return fmt.Errorf("update profile name: %w", err)

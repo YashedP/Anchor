@@ -69,7 +69,7 @@ func SetupRoutes(app *app.App) http.Handler {
 	mux.HandleFunc("GET /api/v1/goals", api.Handle(middleware.RequireAPIOnboarding(goal.APIGoals)))
 	mux.HandleFunc("POST /api/v1/goals", api.Handle(middleware.RequireAPIOnboarding(goal.APICreate)))
 	mux.HandleFunc("GET /api/v1/goals/{id}", api.Handle(middleware.RequireAPIOnboarding(goal.APIGoal)))
-	mux.HandleFunc("PUT /api/v1/goals/{id}", api.Handle(middleware.RequireAPIOnboarding(goal.APIUpdate)))
+	mux.HandleFunc("PATCH /api/v1/goals/{id}", api.Handle(middleware.RequireAPIOnboarding(goal.APIUpdate)))
 	mux.HandleFunc("DELETE /api/v1/goals/{id}", api.Handle(middleware.RequireAPIOnboarding(goal.APIDelete)))
 	mux.HandleFunc("POST /api/v1/goals/{id}/entries/{step}/complete", api.Handle(middleware.RequireAPIOnboarding(goal.APICompleteEntry)))
 	mux.HandleFunc("PATCH /api/v1/goals/{id}/entries/{step}", api.Handle(middleware.RequireAPIOnboarding(goal.APIUpdateEntry)))

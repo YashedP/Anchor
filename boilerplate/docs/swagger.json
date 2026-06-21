@@ -131,6 +131,9 @@
                         "type": "string"
                     }
                 },
+                "required": [
+                    "note"
+                ],
                 "type": "object"
             },
             "handler.apiGoalRequest": {
@@ -2463,8 +2466,8 @@
                     "goals"
                 ]
             },
-            "put": {
-                "description": "Updates a goal title and description while preserving current status.",
+            "patch": {
+                "description": "Updates a goal title and description with an RFC 7396 merge patch while preserving current status.",
                 "parameters": [
                     {
                         "description": "Goal ID",
@@ -2482,11 +2485,16 @@
                             "schema": {
                                 "$ref": "#/components/schemas/handler.apiGoalRequest",
                                 "summary": "request",
-                                "description": "Goal request"
+                                "description": "Goal merge patch"
+                            }
+                        },
+                        "application/merge-patch+json": {
+                            "schema": {
+                                "type": "string"
                             }
                         }
                     },
-                    "description": "Goal request",
+                    "description": "Goal merge patch",
                     "required": true
                 },
                 "responses": {

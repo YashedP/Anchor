@@ -49,6 +49,15 @@ func NewGoalService(
 	}
 }
 
+func (s *GoalService) ByID(ctx context.Context, userID, goalID string) (*model.Goal, error) {
+	goal, err := s.repo.ByID(ctx, userID, goalID)
+	if err != nil {
+		return nil, fmt.Errorf("get goal: %w", err)
+	}
+
+	return goal, nil
+}
+
 func (s *GoalService) Create(ctx context.Context, userID, title, description string) (*model.Goal, error) {
 	subscription, err := s.subscriptionService.Subscription(ctx, userID)
 	if err != nil {
@@ -110,14 +119,12 @@ func (s *GoalService) Goals(ctx context.Context, userID, sortBy string, limit, o
 }
 
 func (s *GoalService) GoalWithEntries(ctx context.Context, userID, goalID string) (*model.Goal, []*model.GoalEntry, error) {
-	// TODO: We can remove these verify checks by just having a where clause of the user id in the SQL command in the repository layer so we do not need this at all. Go through the codebase as well so that we do not need anythhing like this
-	// Verify ownership
 	goal, err := s.repo.ByID(ctx, userID, goalID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("get goal: %w", err)
 	}
 
-	entries, err := s.entryRepo.Entries(ctx, goalID)
+	entries, err := s.entryRepo.Entries(ctx, userID, goalID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("list goal entries: %w", err)
 	}
@@ -125,28 +132,18 @@ func (s *GoalService) GoalWithEntries(ctx context.Context, userID, goalID string
 	return goal, entries, nil
 }
 
-func (s *GoalService) Update(ctx context.Context, userID, goalID, title, description string) error {
-	// TODO: We can remove these verify checks by just having a where clause of the user id in the SQL command in the repository layer so we do not need this at all. Go through the codebase as well so that we do not need anythhing like this
-	// Verify ownership
-	goal, err := s.repo.ByID(ctx, userID, goalID)
+func (s *GoalService) Update(ctx context.Context, userID string, goal *model.Goal) (*model.Goal, error) {
+	goal.UserID = userID
+
+	goal, err := s.repo.Update(ctx, goal)
 	if err != nil {
-		return fmt.Errorf("get goal before update: %w", err)
+		return nil, fmt.Errorf("update goal: %w", err)
 	}
 
-	goal.Title = title
-	goal.Description = description
-	goal.UpdatedAt = time.Now()
-
-	if err := s.repo.Update(ctx, goal); err != nil {
-		return fmt.Errorf("update goal: %w", err)
-	}
-
-	return nil
+	return goal, nil
 }
 
 func (s *GoalService) CompleteEntry(ctx context.Context, userID, goalID string, step int) error {
-	// TODO: We can remove these verify checks by just having a where clause of the user id in the SQL command in the repository layer so we do not need this at all. Go through the codebase as well so that we do not need anythhing like this
-	// Verify ownership
 	goal, err := s.repo.ByID(ctx, userID, goalID)
 	if err != nil {
 		return fmt.Errorf("get goal before completing entry: %w", err)
@@ -160,7 +157,7 @@ func (s *GoalService) CompleteEntry(ctx context.Context, userID, goalID string, 
 		return ErrInvalidStep
 	}
 
-	err = s.entryRepo.CompleteEntry(ctx, goalID, step)
+	err = s.entryRepo.CompleteEntry(ctx, userID, goalID, step)
 	if err != nil {
 		return fmt.Errorf("complete goal entry: %w", err)
 	}
@@ -173,7 +170,7 @@ func (s *GoalService) CompleteEntry(ctx context.Context, userID, goalID string, 
 
 	goal.UpdatedAt = time.Now()
 
-	if err := s.repo.Update(ctx, goal); err != nil {
+	if _, err := s.repo.Update(ctx, goal); err != nil {
 		return fmt.Errorf("update goal after completing entry: %w", err)
 	}
 
@@ -181,13 +178,6 @@ func (s *GoalService) CompleteEntry(ctx context.Context, userID, goalID string, 
 }
 
 func (s *GoalService) Delete(ctx context.Context, userID, goalID string) error {
-	// TODO: We can remove these verify checks by just having a where clause of the user id in the SQL command in the repository layer so we do not need this at all. Go through the codebase as well so that we do not need anythhing like this
-	// Verify ownership
-	_, err := s.repo.ByID(ctx, userID, goalID)
-	if err != nil {
-		return fmt.Errorf("get goal before delete: %w", err)
-	}
-
 	if err := s.repo.Delete(ctx, userID, goalID); err != nil {
 		return fmt.Errorf("delete goal: %w", err)
 	}
@@ -195,12 +185,12 @@ func (s *GoalService) Delete(ctx context.Context, userID, goalID string) error {
 	return nil
 }
 
-func (s *GoalService) UpdateEntry(ctx context.Context, goalID string, entry *model.GoalEntry) error {
+func (s *GoalService) UpdateEntry(ctx context.Context, userID, goalID string, entry *model.GoalEntry) error {
 	if !entry.Completed {
 		return ErrEntryIncomplete
 	}
 
-	if err := s.entryRepo.UpdateEntry(ctx, goalID, entry.Step, entry.Note, entry.CompletedAt); err != nil {
+	if err := s.entryRepo.UpdateEntry(ctx, userID, goalID, entry.Step, entry.Note, entry.CompletedAt); err != nil {
 		return fmt.Errorf("update goal entry: %w", err)
 	}
 
@@ -208,8 +198,6 @@ func (s *GoalService) UpdateEntry(ctx context.Context, goalID string, entry *mod
 }
 
 func (s *GoalService) UncompleteEntry(ctx context.Context, userID, goalID string, step int) error {
-	// TODO: We can remove these verify checks by just having a where clause of the user id in the SQL command in the repository layer so we do not need this at all. Go through the codebase as well so that we do not need anythhing like this
-	// Verify ownership
 	goal, err := s.repo.ByID(ctx, userID, goalID)
 	if err != nil {
 		return fmt.Errorf("get goal before uncompleting entry: %w", err)
@@ -219,7 +207,7 @@ func (s *GoalService) UncompleteEntry(ctx context.Context, userID, goalID string
 		return ErrUncompleteLatestOnly
 	}
 
-	err = s.entryRepo.UncompleteEntry(ctx, goalID, step)
+	err = s.entryRepo.UncompleteEntry(ctx, userID, goalID, step)
 	if err != nil {
 		return fmt.Errorf("uncomplete goal entry: %w", err)
 	}
@@ -232,7 +220,7 @@ func (s *GoalService) UncompleteEntry(ctx context.Context, userID, goalID string
 
 	goal.UpdatedAt = time.Now()
 
-	if err := s.repo.Update(ctx, goal); err != nil {
+	if _, err := s.repo.Update(ctx, goal); err != nil {
 		return fmt.Errorf("update goal after uncompleting entry: %w", err)
 	}
 

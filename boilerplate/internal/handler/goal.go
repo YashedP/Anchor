@@ -19,13 +19,14 @@ type GoalHandler struct {
 }
 
 type goalService interface {
+	ByID(ctx context.Context, userID, goalID string) (*model.Goal, error)
 	Goals(ctx context.Context, userID, sortBy string, limit, offset int) ([]*model.Goal, error)
 	GoalWithEntries(ctx context.Context, userID, goalID string) (*model.Goal, []*model.GoalEntry, error)
 	Create(ctx context.Context, userID, title, description string) (*model.Goal, error)
-	Update(ctx context.Context, userID, goalID, title, description string) error
+	Update(ctx context.Context, userID string, goal *model.Goal) (*model.Goal, error)
 	Delete(ctx context.Context, userID, goalID string) error
 	CompleteEntry(ctx context.Context, userID, goalID string, step int) error
-	UpdateEntry(ctx context.Context, goalID string, entry *model.GoalEntry) error
+	UpdateEntry(ctx context.Context, userID, goalID string, entry *model.GoalEntry) error
 	UncompleteEntry(ctx context.Context, userID, goalID string, step int) error
 }
 
@@ -41,7 +42,7 @@ type apiGoalRequest struct {
 }
 
 type apiGoalEntryRequest struct {
-	Note        string     `json:"note"`
+	Note        string     `json:"note"         validate:"required"`
 	CompletedAt *time.Time `json:"completed_at"`
 }
 
@@ -213,11 +214,12 @@ func (h *GoalHandler) APICreate(w http.ResponseWriter, r *http.Request) error {
 // APIUpdate updates a goal.
 //
 //	@Summary		Update goal
-//	@Description	Updates a goal title and description while preserving current status.
+//	@Description	Updates a goal title and description with an RFC 7396 merge patch while preserving current status.
 //	@Tags			goals
+//	@Accept			application/merge-patch+json
 //	@Produce		json
 //	@Param			id		path		string			true	"Goal ID"
-//	@Param			request	body		apiGoalRequest	true	"Goal request"
+//	@Param			request	body		apiGoalRequest	true	"Goal merge patch"
 //	@Success		200		{object}	goalDetailResponse
 //	@Failure		400		{object}	api.Problem
 //	@Failure		401		{object}	api.Problem
@@ -225,25 +227,31 @@ func (h *GoalHandler) APICreate(w http.ResponseWriter, r *http.Request) error {
 //	@Failure		404		{object}	api.Problem
 //	@Failure		422		{object}	api.Problem
 //	@Failure		500		{object}	api.Problem
-//	@Router			/api/v1/goals/{id} [put]
+//	@Router			/api/v1/goals/{id} [patch]
 func (h *GoalHandler) APIUpdate(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
-
-	var body apiGoalRequest
-	if err := api.DecodeJSON(r, &body); err != nil {
-		return err //nolint:wrapcheck
-	}
-
-	if err := api.Validate(body); err != nil {
-		return err //nolint:wrapcheck
-	}
 
 	path := apiGoalPathRequest{ID: r.PathValue("id")}
 	if err := api.Validate(path); err != nil {
 		return err //nolint:wrapcheck
 	}
 
-	if err := h.goalService.Update(r.Context(), userID, path.ID, body.Title, body.Description); err != nil {
+	goal, err := h.goalService.ByID(r.Context(), userID, path.ID)
+	if err != nil {
+		return mapGoalAPIError(err)
+	}
+
+	goal, body, err := api.MergePatch[*model.Goal, apiGoalRequest](r, goal)
+	if err != nil {
+		return err
+	}
+
+	if err := api.Validate(body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	_, err = h.goalService.Update(r.Context(), userID, goal)
+	if err != nil {
 		return mapGoalAPIError(err)
 	}
 
@@ -364,12 +372,16 @@ func (h *GoalHandler) APIUpdateEntry(w http.ResponseWriter, r *http.Request) err
 		return mapGoalAPIError(repository.ErrGoalEntryNotFound)
 	}
 
-	entry, err = api.MergePatch[*model.GoalEntry, apiGoalEntryRequest](r, entry, "note")
+	entry, body, err := api.MergePatch[*model.GoalEntry, apiGoalEntryRequest](r, entry)
 	if err != nil {
 		return err
 	}
 
-	if err := h.goalService.UpdateEntry(r.Context(), path.ID, entry); err != nil {
+	if err := api.Validate(body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	if err := h.goalService.UpdateEntry(r.Context(), userID, path.ID, entry); err != nil {
 		return mapGoalAPIError(err)
 	}
 

@@ -29,7 +29,7 @@ type GoalRepository interface {
 	ByID(ctx context.Context, userID, goalID string) (*model.Goal, error)
 	Goals(ctx context.Context, userID, sortBy string, limit, offset int) ([]*model.Goal, error)
 	CountUserGoals(ctx context.Context, userID string) (int, error)
-	Update(ctx context.Context, goal *model.Goal) error
+	Update(ctx context.Context, goal *model.Goal) (*model.Goal, error)
 	Delete(ctx context.Context, userID, goalID string) error
 }
 
@@ -118,7 +118,9 @@ func (r *goalRepository) CountUserGoals(ctx context.Context, userID string) (int
 	return count, nil
 }
 
-func (r *goalRepository) Update(ctx context.Context, goal *model.Goal) error {
+func (r *goalRepository) Update(ctx context.Context, goal *model.Goal) (*model.Goal, error) {
+	goal.UpdatedAt = time.Now()
+
 	query := `UPDATE goals
 	          SET title = $1, description = $2, status = $3, current_step = $4, updated_at = $5
 	          WHERE id = $6 AND user_id = $7`
@@ -128,24 +130,24 @@ func (r *goalRepository) Update(ctx context.Context, goal *model.Goal) error {
 		goal.Description,
 		goal.Status,
 		goal.CurrentStep,
-		time.Now(),
+		goal.UpdatedAt,
 		goal.ID,
 		goal.UserID,
 	)
 	if err != nil {
-		return fmt.Errorf("update goal: %w", err)
+		return nil, fmt.Errorf("update goal: %w", err)
 	}
 
 	rows, err := result.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("check updated goal rows: %w", err)
+		return nil, fmt.Errorf("check updated goal rows: %w", err)
 	}
 
 	if rows == 0 {
-		return ErrGoalNotFound
+		return nil, ErrGoalNotFound
 	}
 
-	return nil
+	return goal, nil
 }
 
 func (r *goalRepository) Delete(ctx context.Context, userID, goalID string) error {

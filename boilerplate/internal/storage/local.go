@@ -1,5 +1,7 @@
 package storage
 
+// TODO: Validate that local storage works
+
 import (
 	"context"
 	"errors"
