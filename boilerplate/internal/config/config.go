@@ -184,7 +184,7 @@ func envURLRequired(key string) string {
 
 func envStringRequiredIfProduction(isProduction bool, key, def string) string {
 	if isProduction {
-		return envURLRequired(key)
+		return envRequired(key)
 	}
 
 	return envString(key, def)
