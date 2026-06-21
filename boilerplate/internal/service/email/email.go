@@ -1,4 +1,4 @@
-package service
+package email
 
 import (
 	"context"
@@ -12,48 +12,33 @@ import (
 )
 
 var (
-	ErrEmailServiceNotConfigured       = errors.New("email service not configured")
 	ErrNewsletterAudienceNotConfigured = errors.New("newsletter audience not configured")
 )
 
-type EmailService struct {
+type ResendEmailService struct {
 	client     *resend.Client
 	fromEmail  string
 	audienceID string
-	isDev      bool
 	appURL     string
 	appName    string
 }
 
-func NewEmailService(apiKey, fromEmail, audienceID, appURL, appName string, isDev bool) *EmailService {
+func NewEmailService(apiKey, fromEmail, audienceID, appURL, appName string) *ResendEmailService {
 	var client *resend.Client
-	if apiKey != "" && !isDev {
-		client = resend.NewClient(apiKey)
-	}
+	client = resend.NewClient(apiKey)
 
-	return &EmailService{
+	return &ResendEmailService{
 		client:     client,
 		fromEmail:  fromEmail,
 		audienceID: audienceID,
-		isDev:      isDev,
 		appURL:     appURL,
 		appName:    appName,
 	}
 }
 
-func (s *EmailService) SendForgotPasswordEmail(ctx context.Context, email, token string) error {
+func (s *ResendEmailService) SendForgotPasswordEmail(ctx context.Context, email, token string) error {
 	signInURL := fmt.Sprintf("%s/auth/forgot-password/%s", s.appURL, token)
 	subject, body := forgotPasswordEmailTemplate(signInURL, s.appName)
-
-	if s.isDev {
-		slog.InfoContext(ctx, "email sent (dev mode)", "type", "forgot_password", "to", email, "subject", subject, "url", signInURL)
-
-		return nil
-	}
-
-	if s.client == nil {
-		return ErrEmailServiceNotConfigured
-	}
 
 	params := &resend.SendEmailRequest{
 		From:    s.fromEmail,
@@ -74,19 +59,9 @@ func (s *EmailService) SendForgotPasswordEmail(ctx context.Context, email, token
 	return nil
 }
 
-func (s *EmailService) SendMagicLinkEmail(ctx context.Context, email, token string) error {
+func (s *ResendEmailService) SendMagicLinkEmail(ctx context.Context, email, token string) error {
 	magicURL := fmt.Sprintf("%s/auth/magic-link/%s", s.appURL, token)
 	subject, body := magicLinkEmailTemplate(magicURL, s.appName)
-
-	if s.isDev {
-		slog.InfoContext(ctx, "email sent (dev mode)", "type", "magic_link", "to", email, "subject", subject, "url", magicURL)
-
-		return nil
-	}
-
-	if s.client == nil {
-		return ErrEmailServiceNotConfigured
-	}
 
 	params := &resend.SendEmailRequest{
 		From:    s.fromEmail,
@@ -107,17 +82,7 @@ func (s *EmailService) SendMagicLinkEmail(ctx context.Context, email, token stri
 	return nil
 }
 
-func (s *EmailService) SubscribeNewsletter(ctx context.Context, email string) error {
-	if s.isDev {
-		slog.InfoContext(ctx, "newsletter subscription (dev mode)", "email", email)
-
-		return nil
-	}
-
-	if s.client == nil {
-		return ErrEmailServiceNotConfigured
-	}
-
+func (s *ResendEmailService) SubscribeNewsletter(ctx context.Context, email string) error {
 	if s.audienceID == "" {
 		return ErrNewsletterAudienceNotConfigured
 	}
@@ -137,20 +102,10 @@ func (s *EmailService) SubscribeNewsletter(ctx context.Context, email string) er
 	return nil
 }
 
-func (s *EmailService) SendWelcomeEmail(ctx context.Context, email, name string) error {
+func (s *ResendEmailService) SendWelcomeEmail(ctx context.Context, email, name string) error {
 	cfg := ctxkeys.Get(ctx, ctxkeys.Config)
 	dashboardURL := s.appURL + cfg.FrontendAppPath
 	subject, body := welcomeEmailTemplate(name, dashboardURL, s.appName)
-
-	if s.isDev {
-		slog.InfoContext(ctx, "email sent (dev mode)", "type", "welcome", "to", email, "subject", subject, "url", dashboardURL)
-
-		return nil
-	}
-
-	if s.client == nil {
-		return ErrEmailServiceNotConfigured
-	}
 
 	params := &resend.SendEmailRequest{
 		From:    s.fromEmail,
@@ -171,19 +126,9 @@ func (s *EmailService) SendWelcomeEmail(ctx context.Context, email, name string)
 	return nil
 }
 
-func (s *EmailService) SendEmailChangeVerification(ctx context.Context, newEmail, token, userName string) error {
+func (s *ResendEmailService) SendEmailChangeVerification(ctx context.Context, newEmail, token, userName string) error {
 	verifyURL := fmt.Sprintf("%s/auth/verify-email-change/%s", s.appURL, token)
 	subject, body := emailChangeVerificationTemplate(userName, verifyURL, s.appName)
-
-	if s.isDev {
-		slog.InfoContext(ctx, "email sent (dev mode)", "type", "email_change_verification", "to", newEmail, "subject", subject, "url", verifyURL)
-
-		return nil
-	}
-
-	if s.client == nil {
-		return ErrEmailServiceNotConfigured
-	}
 
 	params := &resend.SendEmailRequest{
 		From:    s.fromEmail,
@@ -204,18 +149,8 @@ func (s *EmailService) SendEmailChangeVerification(ctx context.Context, newEmail
 	return nil
 }
 
-func (s *EmailService) SendEmailChangeNotification(ctx context.Context, oldEmail, newEmail, userName string) error {
+func (s *ResendEmailService) SendEmailChangeNotification(ctx context.Context, oldEmail, newEmail, userName string) error {
 	subject, body := emailChangeNotificationTemplate(userName, newEmail, s.appName)
-
-	if s.isDev {
-		slog.InfoContext(ctx, "email sent (dev mode)", "type", "email_change_notification", "to", oldEmail, "new_email", newEmail)
-
-		return nil
-	}
-
-	if s.client == nil {
-		return ErrEmailServiceNotConfigured
-	}
 
 	params := &resend.SendEmailRequest{
 		From:    s.fromEmail,
@@ -236,18 +171,8 @@ func (s *EmailService) SendEmailChangeNotification(ctx context.Context, oldEmail
 	return nil
 }
 
-func (s *EmailService) SendAccountDeletedEmail(ctx context.Context, email, name string) error {
+func (s *ResendEmailService) SendAccountDeletedEmail(ctx context.Context, email, name string) error {
 	subject, body := accountDeletedEmailTemplate(name, s.appName)
-
-	if s.isDev {
-		slog.InfoContext(ctx, "email sent (dev mode)", "type", "account_deleted", "to", email, "subject", subject)
-
-		return nil
-	}
-
-	if s.client == nil {
-		return ErrEmailServiceNotConfigured
-	}
 
 	params := &resend.SendEmailRequest{
 		From:    s.fromEmail,

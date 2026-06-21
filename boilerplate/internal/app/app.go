@@ -9,6 +9,7 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/db"
 	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/service"
+	"github.com/YashedP/go-boilerplate/internal/service/email"
 	"github.com/YashedP/go-boilerplate/internal/service/payment"
 	"github.com/YashedP/go-boilerplate/internal/storage"
 )
@@ -19,7 +20,7 @@ type App struct {
 	AuthService         *service.AuthService
 	UserService         *service.UserService
 	ProfileService      *service.ProfileService
-	EmailService        *service.EmailService
+	EmailService        email.EmailService
 	FileService         *service.FileService
 	SubscriptionService *service.SubscriptionService
 	PaymentService      payment.Provider
@@ -61,14 +62,24 @@ func New(cfg *config.Config) (*App, error) {
 	}
 
 	// Services
-	emailService := service.NewEmailService(
-		cfg.ResendAPIKey,
-		cfg.EmailFrom,
-		cfg.ResendAudienceID,
-		cfg.AppURL,
-		cfg.AppName,
-		cfg.IsDevelopment(),
-	)
+	var emailService email.EmailService
+	if cfg.IsProduction() {
+		emailService = email.NewEmailService(
+			cfg.ResendAPIKey,
+			cfg.EmailFrom,
+			cfg.ResendAudienceID,
+			cfg.AppURL,
+			cfg.AppName,
+		)
+	} else {
+		emailService = email.NewDevEmailService(
+			cfg.EmailFrom,
+			cfg.ResendAudienceID,
+			cfg.AppURL,
+			cfg.AppName,	
+		)
+	}
+
 	fileService := service.NewFileService(fileRepository, fileStorage)
 	subscriptionService := service.NewSubscriptionService(subscriptionRepository)
 
