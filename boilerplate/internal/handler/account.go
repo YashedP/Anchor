@@ -117,9 +117,9 @@ func NewAccountHandler(authService accountAuthService, userService accountUserSe
 // APIChangeEmail requests an email address change.
 //
 //	@Summary		Request email change
-//	@Description	Starts email change verification for the authenticated user with an RFC 7396 merge patch and returns the updated user resource. Requires Content-Type: application/merge-patch+json.
+//	@Description	Starts email change verification for the user.
 //	@Tags			account
-//	@Accept			application/merge-patch+json
+//	@Accept			application/json
 //	@Produce		json
 //	@Param			request	body		apiChangeEmailRequest	true	"Email change merge patch"
 //	@Success		200		{object}	model.User
@@ -138,6 +138,9 @@ func (h *AccountHandler) APIChangeEmail(w http.ResponseWriter, r *http.Request) 
 
 	var userEmail apiChangeEmailRequest
 	err = api.DecodeJSON(r, &userEmail)
+	if err != nil {
+		return err
+	}
 
 	userEmail.Email = strings.TrimSpace(strings.ToLower(userEmail.Email))
 	if err := api.Validate(userEmail); err != nil {

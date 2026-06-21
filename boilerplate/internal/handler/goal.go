@@ -22,10 +22,11 @@ type goalService interface {
 	ByID(ctx context.Context, userID, goalID string) (*model.Goal, error)
 	Goals(ctx context.Context, userID, sortBy string, limit, offset int) ([]*model.Goal, error)
 	GoalWithEntries(ctx context.Context, userID, goalID string) (*model.Goal, []*model.GoalEntry, error)
+	Entries(ctx context.Context, userID, goalID string) ([]*model.GoalEntry, error)
 	Create(ctx context.Context, userID, title, description string) (*model.Goal, error)
 	Update(ctx context.Context, userID string, goal *model.Goal) (*model.Goal, error)
 	Delete(ctx context.Context, userID, goalID string) error
-	CompleteEntry(ctx context.Context, userID, goalID string, step int) error
+	CompleteEntry(ctx context.Context, userID, goalID string, step int) (*model.Goal, error)
 	UpdateEntry(ctx context.Context, userID, goalID string, entry *model.GoalEntry) error
 	UncompleteEntry(ctx context.Context, userID, goalID string, step int) error
 }
@@ -250,12 +251,19 @@ func (h *GoalHandler) APIUpdate(w http.ResponseWriter, r *http.Request) error {
 		return err //nolint:wrapcheck
 	}
 
-	_, err = h.goalService.Update(r.Context(), userID, goal)
+	goal, err = h.goalService.Update(r.Context(), userID, goal)
 	if err != nil {
 		return mapGoalAPIError(err)
 	}
 
-	return h.apiGoalDetail(w, r, userID, path.ID)
+	entries, err := h.goalService.Entries(r.Context(), userID, path.ID)
+	if err != nil {
+		return mapGoalAPIError(err)
+	}
+
+	writeGoalDetail(w, r, goal, entries)
+
+	return nil
 }
 
 // APIDelete deletes a goal.
@@ -315,11 +323,19 @@ func (h *GoalHandler) APICompleteEntry(w http.ResponseWriter, r *http.Request) e
 		return err //nolint:wrapcheck
 	}
 
-	if err := h.goalService.CompleteEntry(r.Context(), userID, path.ID, path.StepValue()); err != nil {
+	goal, err := h.goalService.CompleteEntry(r.Context(), userID, path.ID, path.StepValue())
+	if err != nil {
 		return mapGoalAPIError(err)
 	}
 
-	return h.apiGoalDetail(w, r, userID, path.ID)
+	entries, err := h.goalService.Entries(r.Context(), userID, path.ID)
+	if err != nil {
+		return mapGoalAPIError(err)
+	}
+
+	writeGoalDetail(w, r, goal, entries)
+
+	return nil
 }
 
 // APIUpdateEntry updates a completed goal entry.
@@ -353,16 +369,19 @@ func (h *GoalHandler) APIUpdateEntry(w http.ResponseWriter, r *http.Request) err
 
 	step := path.StepValue()
 
-	_, entries, err := h.goalService.GoalWithEntries(r.Context(), userID, path.ID)
+	goal, entries, err := h.goalService.GoalWithEntries(r.Context(), userID, path.ID)
 	if err != nil {
 		return mapGoalAPIError(err)
 	}
 
 	var entry *model.GoalEntry
 
-	for _, candidate := range entries {
+	entryIndex := -1
+
+	for i, candidate := range entries {
 		if candidate.Step == step {
 			entry = candidate
+			entryIndex = i
 
 			break
 		}
@@ -385,7 +404,10 @@ func (h *GoalHandler) APIUpdateEntry(w http.ResponseWriter, r *http.Request) err
 		return mapGoalAPIError(err)
 	}
 
-	return h.apiGoalDetail(w, r, userID, path.ID)
+	entries[entryIndex] = entry
+	writeGoalDetail(w, r, goal, entries)
+
+	return nil
 }
 
 // APIUncompleteEntry marks the latest completed goal entry incomplete.
@@ -424,18 +446,11 @@ func (h *GoalHandler) APIUncompleteEntry(w http.ResponseWriter, r *http.Request)
 	return nil
 }
 
-func (h *GoalHandler) apiGoalDetail(w http.ResponseWriter, r *http.Request, userID, goalID string) error {
-	goal, entries, err := h.goalService.GoalWithEntries(r.Context(), userID, goalID)
-	if err != nil {
-		return mapGoalAPIError(err)
-	}
-
+func writeGoalDetail(w http.ResponseWriter, r *http.Request, goal *model.Goal, entries []*model.GoalEntry) {
 	api.WriteJSON(r.Context(), w, http.StatusOK, goalDetailResponse{
 		Goal:    goal,
 		Entries: entries,
 	})
-
-	return nil
 }
 
 func mapGoalAPIError(err error) error {

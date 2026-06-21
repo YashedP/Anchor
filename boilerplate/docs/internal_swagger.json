@@ -843,19 +843,21 @@
         },
         "/api/v1/account/email": {
             "patch": {
-                "description": "Starts email change verification for the authenticated user with an RFC 7396 merge patch and returns the updated user resource. Requires Content-Type: application/merge-patch+json.",
+                "description": "Starts email change verification for the user.",
                 "requestBody": {
                     "content": {
                         "application/json": {
                             "schema": {
-                                "$ref": "#/components/schemas/handler.apiChangeEmailRequest",
-                                "summary": "request",
-                                "description": "Email change merge patch"
-                            }
-                        },
-                        "application/merge-patch+json": {
-                            "schema": {
-                                "type": "string"
+                                "oneOf": [
+                                    {
+                                        "type": "object"
+                                    },
+                                    {
+                                        "$ref": "#/components/schemas/handler.apiChangeEmailRequest",
+                                        "summary": "request",
+                                        "description": "Email change merge patch"
+                                    }
+                                ]
                             }
                         }
                     },

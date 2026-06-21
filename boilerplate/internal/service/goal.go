@@ -132,6 +132,15 @@ func (s *GoalService) GoalWithEntries(ctx context.Context, userID, goalID string
 	return goal, entries, nil
 }
 
+func (s *GoalService) Entries(ctx context.Context, userID, goalID string) ([]*model.GoalEntry, error) {
+	entries, err := s.entryRepo.Entries(ctx, userID, goalID)
+	if err != nil {
+		return nil, fmt.Errorf("list goal entries: %w", err)
+	}
+
+	return entries, nil
+}
+
 func (s *GoalService) Update(ctx context.Context, userID string, goal *model.Goal) (*model.Goal, error) {
 	goal.UserID = userID
 
@@ -143,23 +152,23 @@ func (s *GoalService) Update(ctx context.Context, userID string, goal *model.Goa
 	return goal, nil
 }
 
-func (s *GoalService) CompleteEntry(ctx context.Context, userID, goalID string, step int) error {
+func (s *GoalService) CompleteEntry(ctx context.Context, userID, goalID string, step int) (*model.Goal, error) {
 	goal, err := s.repo.ByID(ctx, userID, goalID)
 	if err != nil {
-		return fmt.Errorf("get goal before completing entry: %w", err)
+		return nil, fmt.Errorf("get goal before completing entry: %w", err)
 	}
 
 	if goal.Status == model.GoalStatusCompleted {
-		return ErrGoalAlreadyCompleted
+		return nil, ErrGoalAlreadyCompleted
 	}
 
 	if step != goal.CurrentStep+1 {
-		return ErrInvalidStep
+		return nil, ErrInvalidStep
 	}
 
 	err = s.entryRepo.CompleteEntry(ctx, userID, goalID, step)
 	if err != nil {
-		return fmt.Errorf("complete goal entry: %w", err)
+		return nil, fmt.Errorf("complete goal entry: %w", err)
 	}
 
 	goal.CurrentStep = step
@@ -170,11 +179,12 @@ func (s *GoalService) CompleteEntry(ctx context.Context, userID, goalID string, 
 
 	goal.UpdatedAt = time.Now()
 
-	if _, err := s.repo.Update(ctx, goal); err != nil {
-		return fmt.Errorf("update goal after completing entry: %w", err)
+	goal, err = s.repo.Update(ctx, goal)
+	if err != nil {
+		return nil, fmt.Errorf("update goal after completing entry: %w", err)
 	}
 
-	return nil
+	return goal, nil
 }
 
 func (s *GoalService) Delete(ctx context.Context, userID, goalID string) error {

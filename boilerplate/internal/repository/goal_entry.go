@@ -2,7 +2,6 @@ package repository
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"time"
@@ -18,17 +17,13 @@ var (
 	ErrInvalidGoalEntryCount = errors.New("invalid goal entry count")
 )
 
-const (
-	goalEntryColumns       = "id, goal_id, step, completed, note, completed_at, created_at"
-	goalEntrySelectColumns = "ge.id, ge.goal_id, ge.step, ge.completed, ge.note, ge.completed_at, ge.created_at"
-)
+const goalEntrySelectColumns = "ge.id, ge.goal_id, ge.step, ge.completed, ge.note, ge.completed_at, ge.created_at"
 
 // GoalEntryRepository defines persistence operations for goal entries.
 // consumeriface:ignore
 type GoalEntryRepository interface {
 	CreateEntries(ctx context.Context, goalID string, count int) error
 	Entries(ctx context.Context, userID, goalID string) ([]*model.GoalEntry, error)
-	Entry(ctx context.Context, goalID string, step int) (*model.GoalEntry, error)
 	CompleteEntry(ctx context.Context, userID, goalID string, step int) error
 	UpdateEntry(ctx context.Context, userID, goalID string, step int, note string, completedAt *time.Time) error
 	UncompleteEntry(ctx context.Context, userID, goalID string, step int) error
@@ -91,22 +86,6 @@ func (r *goalEntryRepository) Entries(ctx context.Context, userID, goalID string
 	}
 
 	return entries, nil
-}
-
-func (r *goalEntryRepository) Entry(ctx context.Context, goalID string, step int) (*model.GoalEntry, error) {
-	entry := &model.GoalEntry{}
-	query := `SELECT ` + goalEntryColumns + ` FROM goal_entries WHERE goal_id = $1 AND step = $2`
-
-	err := r.db.GetContext(ctx, entry, query, goalID, step)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrGoalEntryNotFound
-	}
-
-	if err != nil {
-		return nil, fmt.Errorf("get goal entry: %w", err)
-	}
-
-	return entry, nil
 }
 
 func (r *goalEntryRepository) CompleteEntry(ctx context.Context, userID, goalID string, step int) error {
