@@ -9,7 +9,22 @@
 
 ## Custom rules
 
-// TODO: Before merging into main, we have to define all of our custom rules and codebase patterns that we declared in this merge
+### Project-specific implementation rules
+
+- Keep Handler -> Service -> Repository responsibilities strict: handlers parse HTTP input, normalize request values, validate DTOs, and write responses; services own business workflows and invariants; repositories own SQL scoping and persistence behavior.
+- Normalize request data before validation, then use the same normalized value downstream. Do not validate one value and persist, authenticate, or query with another.
+- For RFC 7396 merge-patch endpoints, use `api.MergePatch[T, V](r, current)`: `T` is the resource/model being patched, `V` is the API request DTO that constrains allowed patch fields, and callers validate the returned `V` for request contract validation.
+- Keep merge-patch semantics in handlers/API helpers, not services. Services should receive final domain state or explicit final values.
+- Use PATCH with `application/merge-patch+json` only when partial update semantics are intended. If an endpoint expects full JSON, document and test it as `application/json`.
+- Keep routes, Swagger annotations, generated docs, and Bruno requests in sync whenever endpoint methods, content types, status codes, or response shapes change. After API contract changes, run `make docs` and review the generated diff.
+- Prefer returning updated domain objects from mutation services when the service already has updated state. Reuse known state instead of reloading the same resource just to build a response.
+- Scope child-resource repository operations through parent ownership. Use joins or `EXISTS` checks against the parent owner instead of yielding another user's data.
+- Ownership matters at the persistence boundary. Repository methods that read, update, or delete owned data should accept the owner/user scope when possible and enforce it in SQL.
+- Avoid preflight ownership reads before mutations when the repository method already scopes by owner and checks rows affected.
+- Client-facing bad-request errors should be generic enough to avoid leaking parser or internal details; keep detailed wrapped errors internal for logs/debugging.
+- Do not log sensitive values. Never log raw tokens, secrets, credentials, auth headers, or unsanitized request-derived values. Dev-only workflow logs must stay intentional and must not leak into production behavior.
+- Before relying on lint results, run `golangci-lint cache clean && make lint`; stale lint cache can hide or preserve old diagnostics.
+
 ## Repo conventions
 
 - Consumers own dependency interfaces. Define interfaces in the package/type that consumes the dependency, not next to the concrete implementation.
