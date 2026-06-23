@@ -92,6 +92,9 @@
                             "enterprise"
                         ],
                         "type": "string"
+                    },
+                    "provider": {
+                        "type": "string"
                     }
                 },
                 "required": [
@@ -213,6 +216,23 @@
                 "required": [
                     "email",
                     "password"
+                ],
+                "type": "object"
+            },
+            "handler.apiResetPasswordRequest": {
+                "properties": {
+                    "confirm_password": {
+                        "type": "string"
+                    },
+                    "new_password": {
+                        "maxLength": 72,
+                        "minLength": 12,
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "confirm_password",
+                    "new_password"
                 ],
                 "type": "object"
             },
@@ -634,17 +654,32 @@
                 },
                 "type": "object"
             }
+        },
+        "securitySchemes": {
+            "CSRFToken": {
+                "description": "CSRF token returned by GET /api/v1/session.",
+                "in": "header",
+                "name": "X-CSRF-Token",
+                "type": "apiKey"
+            },
+            "SessionCookie": {
+                "description": "Opaque browser session cookie.",
+                "in": "cookie",
+                "name": "session_id",
+                "type": "apiKey"
+            }
         }
+    },
+    "externalDocs": {
+        "description": "",
+        "url": ""
     },
     "info": {
         "description": "Backend-only Go API service for authentication, billing, content, and product data.",
         "title": "Boilerplate API",
         "version": "1.0.0"
     },
-    "externalDocs": {
-        "description": "",
-        "url": ""
-    },
+    "openapi": "3.1.0",
     "paths": {
         "/api/v1/account": {
             "delete": {
@@ -654,8 +689,8 @@
                         "application/json": {
                             "schema": {
                                 "$ref": "#/components/schemas/handler.apiDeleteAccountRequest",
-                                "summary": "request",
-                                "description": "Account deletion request"
+                                "description": "Account deletion request",
+                                "summary": "request"
                             }
                         }
                     },
@@ -717,6 +752,12 @@
                         "description": "Internal Server Error"
                     }
                 },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
                 "summary": "Delete account",
                 "tags": [
                     "account"
@@ -751,6 +792,12 @@
                         "description": "Internal Server Error"
                     }
                 },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
                 "summary": "Delete avatar",
                 "tags": [
                     "account"
@@ -760,14 +807,17 @@
                 "description": "Uploads a public profile avatar using multipart form field avatar.",
                 "requestBody": {
                     "content": {
-                        "application/x-www-form-urlencoded": {
-                            "schema": {
-                                "title": "avatar",
-                                "type": "file"
-                            }
-                        },
                         "multipart/form-data": {
                             "schema": {
+                                "properties": {
+                                    "avatar": {
+                                        "format": "binary",
+                                        "type": "string"
+                                    }
+                                },
+                                "required": [
+                                    "avatar"
+                                ],
                                 "type": "object"
                             }
                         }
@@ -827,6 +877,12 @@
                         "description": "Internal Server Error"
                     }
                 },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
                 "summary": "Upload avatar",
                 "tags": [
                     "account"
@@ -835,7 +891,7 @@
         },
         "/api/v1/account/email": {
             "patch": {
-                "description": "Starts email change verification for the user.",
+                "description": "Stores a pending email address and sends a verification message. The account email changes only after token verification.",
                 "requestBody": {
                     "content": {
                         "application/json": {
@@ -846,14 +902,14 @@
                                     },
                                     {
                                         "$ref": "#/components/schemas/handler.apiChangeEmailRequest",
-                                        "summary": "request",
-                                        "description": "Email change merge patch"
+                                        "description": "Email change request",
+                                        "summary": "request"
                                     }
                                 ]
                             }
                         }
                     },
-                    "description": "Email change merge patch",
+                    "description": "Email change request",
                     "required": true
                 },
                 "responses": {
@@ -908,6 +964,12 @@
                         "description": "Internal Server Error"
                     }
                 },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
                 "summary": "Request email change",
                 "tags": [
                     "account"
@@ -952,6 +1014,12 @@
                         "description": "Internal Server Error"
                     }
                 },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
                 "summary": "Remove password",
                 "tags": [
                     "account"
@@ -964,8 +1032,8 @@
                         "application/json": {
                             "schema": {
                                 "$ref": "#/components/schemas/handler.apiChangePasswordRequest",
-                                "summary": "request",
-                                "description": "Password change request"
+                                "description": "Password change request",
+                                "summary": "request"
                             }
                         }
                     },
@@ -1024,6 +1092,12 @@
                         "description": "Internal Server Error"
                     }
                 },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
                 "summary": "Change password",
                 "tags": [
                     "account"
@@ -1038,8 +1112,8 @@
                         "application/json": {
                             "schema": {
                                 "$ref": "#/components/schemas/handler.apiSetPasswordRequest",
-                                "summary": "request",
-                                "description": "Password set request"
+                                "description": "Password set request",
+                                "summary": "request"
                             }
                         }
                     },
@@ -1098,6 +1172,12 @@
                         "description": "Internal Server Error"
                     }
                 },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
                 "summary": "Set password",
                 "tags": [
                     "account"
@@ -1112,8 +1192,8 @@
                         "application/json": {
                             "schema": {
                                 "$ref": "#/components/schemas/handler.apiEmailRequest",
-                                "summary": "request",
-                                "description": "Forgot password request"
+                                "description": "Forgot password request",
+                                "summary": "request"
                             }
                         }
                     },
@@ -1151,6 +1231,16 @@
                         },
                         "description": "Unprocessable Entity"
                     },
+                    "429": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Too Many Requests"
+                    },
                     "500": {
                         "content": {
                             "application/json": {
@@ -1162,6 +1252,11 @@
                         "description": "Internal Server Error"
                     }
                 },
+                "security": [
+                    {
+                        "CSRFToken": []
+                    }
+                ],
                 "summary": "Send forgot password link",
                 "tags": [
                     "auth"
@@ -1296,6 +1391,11 @@
                         "description": "Internal Server Error"
                     }
                 },
+                "security": [
+                    {
+                        "CSRFToken": []
+                    }
+                ],
                 "summary": "Complete login attempt",
                 "tags": [
                     "auth"
@@ -1320,6 +1420,12 @@
                         "description": "Unauthorized"
                     }
                 },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
                 "summary": "Logout",
                 "tags": [
                     "auth"
@@ -1334,8 +1440,8 @@
                         "application/json": {
                             "schema": {
                                 "$ref": "#/components/schemas/handler.apiEmailRequest",
-                                "summary": "request",
-                                "description": "Magic link request"
+                                "description": "Magic link request",
+                                "summary": "request"
                             }
                         }
                     },
@@ -1383,6 +1489,16 @@
                         },
                         "description": "Unprocessable Entity"
                     },
+                    "429": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Too Many Requests"
+                    },
                     "500": {
                         "content": {
                             "application/json": {
@@ -1394,6 +1510,11 @@
                         "description": "Internal Server Error"
                     }
                 },
+                "security": [
+                    {
+                        "CSRFToken": []
+                    }
+                ],
                 "summary": "Send magic link",
                 "tags": [
                     "auth"
@@ -1408,8 +1529,8 @@
                         "application/json": {
                             "schema": {
                                 "$ref": "#/components/schemas/handler.apiOnboardingRequest",
-                                "summary": "request",
-                                "description": "Onboarding request"
+                                "description": "Onboarding request",
+                                "summary": "request"
                             }
                         }
                     },
@@ -1468,6 +1589,12 @@
                         "description": "Internal Server Error"
                     }
                 },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
                 "summary": "Complete onboarding",
                 "tags": [
                     "auth"
@@ -1482,8 +1609,8 @@
                         "application/json": {
                             "schema": {
                                 "$ref": "#/components/schemas/handler.apiPasswordLoginRequest",
-                                "summary": "request",
-                                "description": "Password login request"
+                                "description": "Password login request",
+                                "summary": "request"
                             }
                         }
                     },
@@ -1521,16 +1648,6 @@
                         },
                         "description": "Unauthorized"
                     },
-                    "403": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Forbidden"
-                    },
                     "422": {
                         "content": {
                             "application/json": {
@@ -1540,6 +1657,16 @@
                             }
                         },
                         "description": "Unprocessable Entity"
+                    },
+                    "429": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Too Many Requests"
                     },
                     "500": {
                         "content": {
@@ -1552,7 +1679,101 @@
                         "description": "Internal Server Error"
                     }
                 },
+                "security": [
+                    {
+                        "CSRFToken": []
+                    }
+                ],
                 "summary": "Password login",
+                "tags": [
+                    "auth"
+                ]
+            }
+        },
+        "/api/v1/auth/reset-password": {
+            "post": {
+                "description": "Replaces the password using the HttpOnly reset-grant cookie and creates a new server-side session.",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/handler.apiResetPasswordRequest",
+                                "description": "Password reset request",
+                                "summary": "request"
+                            }
+                        }
+                    },
+                    "description": "Password reset request",
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/handler.sessionResponse"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Bad Request"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "429": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Too Many Requests"
+                    },
+                    "500": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    }
+                },
+                "security": [
+                    {
+                        "CSRFToken": []
+                    }
+                ],
+                "summary": "Reset password",
                 "tags": [
                     "auth"
                 ]
@@ -1560,14 +1781,14 @@
         },
         "/api/v1/billing/checkout": {
             "post": {
-                "description": "Creates a Stripe checkout session and returns its provider URL.",
+                "description": "Creates a checkout session with the selected payment provider and returns its URL.",
                 "requestBody": {
                     "content": {
                         "application/json": {
                             "schema": {
                                 "$ref": "#/components/schemas/handler.apiCreateCheckoutRequest",
-                                "summary": "request",
-                                "description": "Checkout request"
+                                "description": "Checkout request",
+                                "summary": "request"
                             }
                         }
                     },
@@ -1636,6 +1857,12 @@
                         "description": "Internal Server Error"
                     }
                 },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
                 "summary": "Create checkout session",
                 "tags": [
                     "billing"
@@ -1644,7 +1871,7 @@
         },
         "/api/v1/billing/portal": {
             "get": {
-                "description": "Creates a Stripe customer portal session and returns its provider URL.",
+                "description": "Creates a customer portal session using the provider associated with the current subscription.",
                 "responses": {
                     "200": {
                         "content": {
@@ -1697,6 +1924,11 @@
                         "description": "Internal Server Error"
                     }
                 },
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "summary": "Create customer portal session",
                 "tags": [
                     "billing"
@@ -1748,6 +1980,11 @@
                         "description": "Internal Server Error"
                     }
                 },
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "summary": "Get billing subscription",
                 "tags": [
                     "billing"
@@ -2012,10 +2249,10 @@
         },
         "/api/v1/content/docs/{path}": {
             "get": {
-                "description": "Returns a docs page by path with the docs navigation tree and adjacent pages.",
+                "description": "Returns a docs page by slash-separated path with the docs navigation tree and adjacent pages. The runtime route accepts nested paths such as guides/best-practices through Go's {path...} wildcard. OpenAPI represents this as {path}, so generated clients may not preserve embedded slashes.",
                 "parameters": [
                     {
-                        "description": "Docs page path",
+                        "description": "Slash-separated docs page path; nested values are supported",
                         "in": "path",
                         "name": "path",
                         "required": true,
@@ -2226,6 +2463,11 @@
                         "description": "Internal Server Error"
                     }
                 },
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "summary": "List goals",
                 "tags": [
                     "goals"
@@ -2238,8 +2480,8 @@
                         "application/json": {
                             "schema": {
                                 "$ref": "#/components/schemas/handler.apiGoalRequest",
-                                "summary": "request",
-                                "description": "Goal request"
+                                "description": "Goal request",
+                                "summary": "request"
                             }
                         }
                     },
@@ -2308,6 +2550,12 @@
                         "description": "Internal Server Error"
                     }
                 },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
                 "summary": "Create goal",
                 "tags": [
                     "goals"
@@ -2383,6 +2631,12 @@
                         "description": "Internal Server Error"
                     }
                 },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
                 "summary": "Delete goal",
                 "tags": [
                     "goals"
@@ -2463,6 +2717,11 @@
                         "description": "Internal Server Error"
                     }
                 },
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
                 "summary": "Get goal",
                 "tags": [
                     "goals"
@@ -2483,16 +2742,9 @@
                 ],
                 "requestBody": {
                     "content": {
-                        "application/json": {
-                            "schema": {
-                                "$ref": "#/components/schemas/handler.apiGoalRequest",
-                                "summary": "request",
-                                "description": "Goal merge patch"
-                            }
-                        },
                         "application/merge-patch+json": {
                             "schema": {
-                                "type": "string"
+                                "$ref": "#/components/schemas/handler.apiGoalRequest"
                             }
                         }
                     },
@@ -2571,6 +2823,12 @@
                         "description": "Internal Server Error"
                     }
                 },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
                 "summary": "Update goal",
                 "tags": [
                     "goals"
@@ -2665,6 +2923,12 @@
                         "description": "Internal Server Error"
                     }
                 },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
                 "summary": "Uncomplete goal entry",
                 "tags": [
                     "goals"
@@ -2694,16 +2958,9 @@
                 ],
                 "requestBody": {
                     "content": {
-                        "application/json": {
-                            "schema": {
-                                "$ref": "#/components/schemas/handler.apiGoalEntryRequest",
-                                "summary": "request",
-                                "description": "Entry merge patch"
-                            }
-                        },
                         "application/merge-patch+json": {
                             "schema": {
-                                "type": "string"
+                                "$ref": "#/components/schemas/handler.apiGoalEntryRequest"
                             }
                         }
                     },
@@ -2782,6 +3039,12 @@
                         "description": "Internal Server Error"
                     }
                 },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
                 "summary": "Update goal entry",
                 "tags": [
                     "goals"
@@ -2883,6 +3146,12 @@
                         "description": "Internal Server Error"
                     }
                 },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
                 "summary": "Complete goal entry",
                 "tags": [
                     "goals"
@@ -2897,8 +3166,8 @@
                         "application/json": {
                             "schema": {
                                 "$ref": "#/components/schemas/handler.apiNewsletterSubscribeRequest",
-                                "summary": "request",
-                                "description": "Newsletter subscription request"
+                                "description": "Newsletter subscription request",
+                                "summary": "request"
                             }
                         }
                     },
@@ -2937,6 +3206,11 @@
                         "description": "Unprocessable Entity"
                     }
                 },
+                "security": [
+                    {
+                        "CSRFToken": []
+                    }
+                ],
                 "summary": "Subscribe to newsletter",
                 "tags": [
                     "newsletter"
@@ -2948,16 +3222,9 @@
                 "description": "Updates the authenticated user's display name with an RFC 7396 merge patch. Requires Content-Type: application/merge-patch+json.",
                 "requestBody": {
                     "content": {
-                        "application/json": {
-                            "schema": {
-                                "$ref": "#/components/schemas/handler.apiNameRequest",
-                                "summary": "request",
-                                "description": "Profile name merge patch"
-                            }
-                        },
                         "application/merge-patch+json": {
                             "schema": {
-                                "type": "string"
+                                "$ref": "#/components/schemas/handler.apiNameRequest"
                             }
                         }
                     },
@@ -3016,6 +3283,12 @@
                         "description": "Internal Server Error"
                     }
                 },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
                 "summary": "Update profile name",
                 "tags": [
                     "profile"
@@ -3044,7 +3317,6 @@
             }
         }
     },
-    "openapi": "3.1.0",
     "servers": [
         {
             "description": "Local development server",

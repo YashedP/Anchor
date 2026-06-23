@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/jmoiron/sqlx"
 
@@ -45,10 +44,8 @@ func (r *userRepository) Create(ctx context.Context, user *model.User) error {
 
 	_, err := r.db.ExecContext(ctx, query, user.ID, user.Email, user.PasswordHash, user.EmailVerifiedAt, user.CreatedAt)
 	if err != nil {
-		// Check for unique constraint violation (works for both SQLite and PostgreSQL)
-		errStr := err.Error()
-		if strings.Contains(errStr, "UNIQUE constraint failed") || strings.Contains(errStr, "duplicate key value") {
-			return ErrDuplicateEmail
+		if classified := classifyUserWriteError(err); errors.Is(classified, ErrDuplicateEmail) {
+			return classified
 		}
 
 		return fmt.Errorf("create user: %w", err)
@@ -92,12 +89,16 @@ func (r *userRepository) ByEmail(ctx context.Context, email string) (*model.User
 func (r *userRepository) Update(ctx context.Context, user *model.User) error {
 	query := `UPDATE users SET email = $1, password_hash = $2, pending_email = $3, email_verified_at = $4 WHERE id = $5`
 
-	_, err := r.db.ExecContext(ctx, query, user.Email, user.PasswordHash, user.PendingEmail, user.EmailVerifiedAt, user.ID)
+	result, err := r.db.ExecContext(ctx, query, user.Email, user.PasswordHash, user.PendingEmail, user.EmailVerifiedAt, user.ID)
 	if err != nil {
+		if classified := classifyUserWriteError(err); errors.Is(classified, ErrDuplicateEmail) {
+			return classified
+		}
+
 		return fmt.Errorf("update user: %w", err)
 	}
 
-	return nil
+	return requireAffected(result, ErrUserNotFound)
 }
 
 func (r *userRepository) Delete(ctx context.Context, id string) error {

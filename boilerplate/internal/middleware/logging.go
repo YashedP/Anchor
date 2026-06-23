@@ -8,6 +8,10 @@ import (
 	"time"
 )
 
+type clientIPResolver interface {
+	Resolve(request *http.Request) string
+}
+
 // responseWriter wraps http.ResponseWriter to capture status code
 type responseWriter struct {
 	http.ResponseWriter
@@ -37,28 +41,34 @@ func (rw *responseWriter) Write(b []byte) (int, error) {
 	return written, nil
 }
 
+func (rw *responseWriter) Unwrap() http.ResponseWriter {
+	return rw.ResponseWriter
+}
+
 // RequestLogging logs HTTP requests with method, path, status, and duration
-func RequestLogging(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
+func RequestLogging(resolver clientIPResolver) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			start := time.Now()
 
-		rw := &responseWriter{
-			ResponseWriter: w,
-			statusCode:     http.StatusOK,
-			written:        false,
-		}
+			rw := &responseWriter{
+				ResponseWriter: w,
+				statusCode:     http.StatusOK,
+				written:        false,
+			}
 
-		next.ServeHTTP(rw, r)
+			next.ServeHTTP(rw, r)
 
-		duration := time.Since(start)
-		slog.InfoContext(r.Context(), "http request",
-			"method", r.Method,
-			"path", sanitizeRequestPath(r),
-			"status", rw.statusCode,
-			"duration_ms", duration.Milliseconds(),
-			"remote_addr", getClientIP(r),
-		)
-	})
+			duration := time.Since(start)
+			slog.InfoContext(r.Context(), "http request",
+				"method", r.Method,
+				"path", sanitizeRequestPath(r),
+				"status", rw.statusCode,
+				"duration_ms", duration.Milliseconds(),
+				"remote_addr", resolver.Resolve(r),
+			)
+		})
+	}
 }
 
 func sanitizeLogValue(value string) string {

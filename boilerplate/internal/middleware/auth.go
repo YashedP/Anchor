@@ -2,12 +2,14 @@ package middleware
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/service"
 )
 
@@ -34,18 +36,28 @@ func AuthMiddleware(authService authSessionService, profileService authProfileSe
 
 			session, err := authService.VerifySession(r.Context(), cookie.Value)
 			if err != nil {
-				// Invalid session, clear cookie and continue
-				authService.ClearSessionCookie(w)
-				next.ServeHTTP(w, r)
+				if errors.Is(err, repository.ErrSessionNotFound) {
+					authService.ClearSessionCookie(w)
+					next.ServeHTTP(w, r)
+
+					return
+				}
+
+				writeAuthInfrastructureError(w, r, err)
 
 				return
 			}
 
 			profile, err := profileService.ByUserID(r.Context(), session.UserID)
 			if err != nil {
-				// Profile not found - this shouldn't happen but handle gracefully
-				authService.ClearSessionCookie(w)
-				next.ServeHTTP(w, r)
+				if errors.Is(err, repository.ErrProfileNotFound) {
+					authService.ClearSessionCookie(w)
+					next.ServeHTTP(w, r)
+
+					return
+				}
+
+				writeAuthInfrastructureError(w, r, err)
 
 				return
 			}
@@ -56,6 +68,16 @@ func AuthMiddleware(authService authSessionService, profileService authProfileSe
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+func writeAuthInfrastructureError(w http.ResponseWriter, r *http.Request, err error) {
+	if IsAPIRequest(r) {
+		api.WriteError(w, r, err)
+
+		return
+	}
+
+	http.Error(w, "Internal server error", http.StatusInternalServerError)
 }
 
 // RequireAuth ensures the user is authenticated and has completed onboarding

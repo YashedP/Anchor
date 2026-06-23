@@ -6,8 +6,10 @@ import (
 
 	"github.com/jmoiron/sqlx"
 
+	"github.com/YashedP/go-boilerplate/internal/clientip"
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/db"
+	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/service"
 	"github.com/YashedP/go-boilerplate/internal/service/email"
@@ -19,13 +21,14 @@ type App struct {
 	Cfg                 *config.Config
 	DB                  *sqlx.DB
 	StaticFileMounts    []StaticFileMount
+	ClientIPResolver    *clientip.Resolver
 	AuthService         *service.AuthService
 	UserService         *service.UserService
 	ProfileService      *service.ProfileService
 	EmailService        email.EmailService
 	FileService         *service.FileService
 	SubscriptionService *service.SubscriptionService
-	PaymentService      payment.Provider
+	PaymentService      *payment.Registry
 	GoalService         *service.GoalService
 	BlogService         *service.BlogService
 	DocsService         *service.DocsService
@@ -39,6 +42,11 @@ type StaticFileMount struct {
 }
 
 func New(cfg *config.Config) (*App, error) {
+	clientIPResolver, err := clientip.NewResolver(cfg.TrustedProxyCIDRs)
+	if err != nil {
+		return nil, fmt.Errorf("initialize client IP resolver: %w", err)
+	}
+
 	// Initialize database
 	database, err := db.Init(cfg.DBDriver, cfg.DBConnection)
 	if err != nil {
@@ -53,6 +61,7 @@ func New(cfg *config.Config) (*App, error) {
 
 	// Repositories
 	userRepository := repository.NewUserRepository(database)
+	authRepository := repository.NewAuthRepository(database)
 	profileRepository := repository.NewProfileRepository(database)
 	tokenRepository := repository.NewTokenRepository(database)
 	sessionRepository := repository.NewSessionRepository(database)
@@ -105,27 +114,38 @@ func New(cfg *config.Config) (*App, error) {
 	subscriptionService := service.NewSubscriptionService(subscriptionRepository)
 
 	// Payment Provider
-	var paymentProvider payment.Provider
+	var (
+		paymentProvider        payment.Provider
+		defaultPaymentProvider string
+	)
 	if cfg.IsProduction() {
 		paymentProvider = payment.NewStripeProvider(cfg, subscriptionService)
+		defaultPaymentProvider = model.ProviderStripe
 	} else {
 		paymentProvider = payment.NewDisabledProvider()
+		defaultPaymentProvider = paymentProvider.Name()
+	}
+
+	paymentRegistry, err := payment.NewRegistry(defaultPaymentProvider, paymentProvider)
+	if err != nil {
+		return nil, fmt.Errorf("failed to initialize payment providers: %w", err)
 	}
 
 	goalService := service.NewGoalService(goalRepository, goalEntryRepository, subscriptionService)
 	authService := service.NewAuthService(
+		authRepository,
 		userRepository,
 		profileRepository,
 		tokenRepository,
 		sessionRepository,
 		loginAttemptRepository,
-		subscriptionService,
 		emailService,
+		clientIPResolver,
 		cfg.IsProduction(),
 		cfg.SessionExpiry,
 		cfg.EmailTokenExpiry,
 	)
-	userService := service.NewUserService(userRepository, profileRepository, fileService, emailService, subscriptionService)
+	userService := service.NewUserService(authRepository, userRepository, profileRepository, fileService, emailService, subscriptionService)
 	profileService := service.NewProfileService(profileRepository)
 	blogService := service.NewBlogService(cfg.ContentPath)
 	docsService := service.NewDocsService(cfg.ContentPath)
@@ -136,13 +156,14 @@ func New(cfg *config.Config) (*App, error) {
 		Cfg:                 cfg,
 		DB:                  database,
 		StaticFileMounts:    staticFileMounts,
+		ClientIPResolver:    clientIPResolver,
 		AuthService:         authService,
 		UserService:         userService,
 		ProfileService:      profileService,
 		EmailService:        emailService,
 		FileService:         fileService,
 		SubscriptionService: subscriptionService,
-		PaymentService:      paymentProvider,
+		PaymentService:      paymentRegistry,
 		GoalService:         goalService,
 		BlogService:         blogService,
 		DocsService:         docsService,

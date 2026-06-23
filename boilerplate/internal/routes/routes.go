@@ -30,7 +30,7 @@ func SetupRoutes(app *app.App) http.Handler {
 	// ============================================================================
 
 	// Auth - Authentication flow (rate limited)
-	rateLimiter := middleware.RateLimitAuth()
+	rateLimiter := middleware.RateLimitAuth(app.ClientIPResolver)
 
 	// SEO
 	mux.HandleFunc("GET /robots.txt", seo.Robots)
@@ -53,6 +53,7 @@ func SetupRoutes(app *app.App) http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/logout", api.Handle(middleware.RequireAPIAuth(auth.APILogout)))
 	mux.HandleFunc("POST /api/v1/auth/onboarding", api.Handle(middleware.RequireAPIAuth(auth.APICompleteOnboarding)))
 	mux.HandleFunc("POST /api/v1/auth/forgot-password", rateLimiter(api.Handle(auth.APIForgotPassword)))
+	mux.HandleFunc("POST /api/v1/auth/reset-password", rateLimiter(api.Handle(auth.APIResetPassword)))
 	mux.HandleFunc("PATCH /api/v1/profile/name", api.Handle(middleware.RequireAPIAuth(profile.APIUpdateName)))
 	mux.HandleFunc("PATCH /api/v1/account/email", api.Handle(middleware.RequireAPIAuth(account.APIChangeEmail)))
 	mux.HandleFunc("POST /api/v1/account/password", api.Handle(middleware.RequireAPIAuth(account.APIChangePassword)))
@@ -96,7 +97,7 @@ func SetupRoutes(app *app.App) http.Handler {
 	// ============================================================================
 
 	// Stripe payment webhook
-	mux.HandleFunc("POST /webhooks/payment", billing.Webhook)
+	mux.HandleFunc("POST /webhooks/payment/{provider}", billing.Webhook)
 
 	// ============================================================================
 	// FALLBACK
@@ -112,8 +113,8 @@ func SetupRoutes(app *app.App) http.Handler {
 		middleware.Config(app.Cfg), // Config must precede middleware that reads app configuration.
 		middleware.NonceMiddleware,
 		middleware.SecurityHeaders, // Security headers for all responses (XSS, clickjacking, etc.)
-		middleware.RequestLogging,
-		middleware.CSRFProtection, // CSRF protection for all state-changing requests
+		middleware.RequestLogging(app.ClientIPResolver),
+		middleware.CSRFProtection(app.ClientIPResolver, app.PaymentService.IsWebhookRequest), // CSRF protection for all state-changing requests
 		middleware.AuthMiddleware(app.AuthService, app.ProfileService),
 		middleware.WithURLPath,
 	)

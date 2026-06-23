@@ -1,15 +1,17 @@
 vars {
   base_url: http://localhost:8090
-  email: yashjani144@gmail.com
-  new_email: yashjani144@gmail.com
+  email: developer@example.com
+  new_email: developer-new@example.com
   display_name: Local Developer
-  password: yash123789123
+  password: correct-horse-battery-42!
   new_password: correct-horse-battery-43!
-  csrf_token: SHWCDFWHOl08p5A88yFYGdBeSnKffy8p2vlukWLG0tk
-  magic_link_token: 8b3798a9fdf0ed4614df62ff1c3992c405e49b86477675d7e0ac5cbc7d489f88
-  login_attempt_id: 4d1674a6-f018-4880-a353-d44ed64e6933
-  forgot_password_token: 
-  goal_id: 
+  csrf_token:
+  magic_link_token:
+  login_attempt_id:
+  forgot_password_token:
+  email_change_token:
+  payment_provider: disabled
+  goal_id:
   goal_step: 1
   avatar_path: ./fixtures/avatar.png
   blog_slug: choosing-your-first-100-day-challenge
@@ -17,3 +19,12 @@ vars {
   docs_page: introduction
   legal_page: privacy
 }
+vars:secret [
+  password
+  new_password
+  csrf_token
+  magic_link_token
+  login_attempt_id
+  forgot_password_token
+  email_change_token
+]

@@ -1,0 +1,292 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jmoiron/sqlx"
+
+	"github.com/YashedP/go-boilerplate/internal/model"
+)
+
+var (
+	ErrPasswordResetGrantNotFound = errors.New("password reset grant not found")
+	ErrPasswordStateChanged       = errors.New("password changed concurrently")
+)
+
+// AuthRepository owns transactions spanning authentication-related tables.
+// consumeriface:ignore
+type AuthRepository interface {
+	ProvisionAccount(ctx context.Context, user *model.User, profile *model.Profile, subscription *model.Subscription) error
+	ConsumeTokenAndCreateResetGrant(ctx context.Context, token, expectedType string, grant *model.PasswordResetGrant, now time.Time) error
+	UpdatePasswordAndRevokeOthers(ctx context.Context, userID, currentSessionID, expectedPasswordHash, newPasswordHash string, now time.Time) error
+	CompletePasswordReset(ctx context.Context, grantHash, passwordHash string, session *model.Session, now time.Time) (*model.User, error)
+}
+
+func (r *authRepository) ConsumeTokenAndCreateResetGrant(
+	ctx context.Context,
+	token, expectedType string,
+	grant *model.PasswordResetGrant,
+	now time.Time,
+) error {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin reset verification transaction: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	err = tx.QueryRowxContext(ctx, `
+		UPDATE tokens
+		SET used_at = $1
+		WHERE token = $2
+		  AND type = $3
+		  AND used_at IS NULL
+		  AND expires_at > $1
+		RETURNING user_id
+	`, now, token, expectedType).Scan(&grant.UserID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrTokenNotFound
+	}
+
+	if err != nil {
+		return fmt.Errorf("consume reset verification token: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM password_reset_grants WHERE user_id = $1 AND used_at IS NULL
+	`, grant.UserID); err != nil {
+		return fmt.Errorf("delete previous reset grants: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO password_reset_grants (
+			id, user_id, token_hash, expires_at, used_at, created_at
+		) VALUES ($1, $2, $3, $4, $5, $6)
+	`, grant.ID, grant.UserID, grant.TokenHash, grant.ExpiresAt, grant.UsedAt, grant.CreatedAt); err != nil {
+		return fmt.Errorf("create password reset grant: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit reset verification transaction: %w", err)
+	}
+
+	return nil
+}
+
+type authRepository struct {
+	db *sqlx.DB
+}
+
+var _ AuthRepository = (*authRepository)(nil)
+
+//nolint:funcorder // Constructor follows the aggregate method declaration to keep the interface flow readable.
+func NewAuthRepository(db *sqlx.DB) *authRepository {
+	return &authRepository{db: db}
+}
+
+func (r *authRepository) ProvisionAccount(
+	ctx context.Context,
+	user *model.User,
+	profile *model.Profile,
+	subscription *model.Subscription,
+) error {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin account provisioning transaction: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO users (id, email, password_hash, email_verified_at, created_at)
+		VALUES ($1, $2, $3, $4, $5)
+	`, user.ID, user.Email, user.PasswordHash, user.EmailVerifiedAt, user.CreatedAt); err != nil {
+		if classified := classifyUserWriteError(err); errors.Is(classified, ErrDuplicateEmail) {
+			return classified
+		}
+
+		return fmt.Errorf("create provisioned user: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO profiles (id, user_id, name, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5)
+	`, profile.ID, profile.UserID, profile.Name, profile.CreatedAt, profile.UpdatedAt); err != nil {
+		return fmt.Errorf("create provisioned profile: %w", err)
+	}
+
+	if err := insertSubscription(ctx, tx, subscription); err != nil {
+		return fmt.Errorf("create provisioned subscription: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit account provisioning transaction: %w", err)
+	}
+
+	return nil
+}
+
+func (r *authRepository) UpdatePasswordAndRevokeOthers(
+	ctx context.Context,
+	userID, currentSessionID, expectedPasswordHash, newPasswordHash string,
+	now time.Time,
+) error {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin password change transaction: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	result, err := tx.ExecContext(ctx, `
+		UPDATE users
+		SET password_hash = $1
+		WHERE id = $2 AND password_hash = $3
+	`, newPasswordHash, userID, expectedPasswordHash)
+	if err != nil {
+		return fmt.Errorf("update password: %w", err)
+	}
+
+	if err := requireAffected(result, ErrPasswordStateChanged); err != nil {
+		return err
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE sessions
+		SET revoked_at = $1
+		WHERE user_id = $2 AND id <> $3 AND revoked_at IS NULL
+	`, now, userID, currentSessionID); err != nil {
+		return fmt.Errorf("revoke other sessions: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit password change transaction: %w", err)
+	}
+
+	return nil
+}
+
+func (r *authRepository) CompletePasswordReset(
+	ctx context.Context,
+	grantHash, passwordHash string,
+	session *model.Session,
+	now time.Time,
+) (*model.User, error) {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin password reset transaction: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	var userID string
+
+	err = tx.QueryRowxContext(ctx, `
+		UPDATE password_reset_grants
+		SET used_at = $1
+		WHERE token_hash = $2 AND used_at IS NULL AND expires_at > $1
+		RETURNING user_id
+	`, now, grantHash).Scan(&userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrPasswordResetGrantNotFound
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("consume password reset grant: %w", err)
+	}
+
+	result, err := tx.ExecContext(ctx, `UPDATE users SET password_hash = $1 WHERE id = $2`, passwordHash, userID)
+	if err != nil {
+		return nil, fmt.Errorf("replace recovered password: %w", err)
+	}
+
+	if err := requireAffected(result, ErrUserNotFound); err != nil {
+		return nil, err
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE sessions SET revoked_at = $1 WHERE user_id = $2 AND revoked_at IS NULL
+	`, now, userID); err != nil {
+		return nil, fmt.Errorf("revoke recovered user sessions: %w", err)
+	}
+
+	session.UserID = userID
+	if err := insertSession(ctx, tx, session); err != nil {
+		return nil, err
+	}
+
+	user := &model.User{}
+	if err := tx.GetContext(ctx, user, `SELECT `+userColumns+` FROM users WHERE id = $1`, userID); err != nil {
+		return nil, fmt.Errorf("load recovered user: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit password reset transaction: %w", err)
+	}
+
+	return user, nil
+}
+
+type sqlExecutor interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func insertSubscription(ctx context.Context, executor sqlExecutor, sub *model.Subscription) error {
+	query := `
+		INSERT INTO subscriptions (
+			id, user_id, plan_id, status, provider,
+			provider_customer_id, provider_subscription_id,
+			current_period_end, amount, currency, interval,
+			created_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+	`
+
+	if _, err := executor.ExecContext(ctx, query,
+		sub.ID,
+		sub.UserID,
+		sub.PlanID,
+		sub.Status,
+		sub.Provider,
+		sub.ProviderCustomerID,
+		sub.ProviderSubscriptionID,
+		sub.CurrentPeriodEnd,
+		sub.Amount,
+		sub.Currency,
+		sub.Interval,
+		sub.CreatedAt,
+		sub.UpdatedAt,
+	); err != nil {
+		return fmt.Errorf("insert subscription: %w", err)
+	}
+
+	return nil
+}
+
+func insertSession(ctx context.Context, executor sqlExecutor, session *model.Session) error {
+	query := `
+		INSERT INTO sessions (
+			id, user_id, token_hash, user_agent, ip_address,
+			expires_at, revoked_at, created_at, last_seen_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+	`
+
+	if _, err := executor.ExecContext(ctx, query,
+		session.ID,
+		session.UserID,
+		session.TokenHash,
+		session.UserAgent,
+		session.IPAddress,
+		session.ExpiresAt,
+		session.RevokedAt,
+		session.CreatedAt,
+		session.LastSeenAt,
+	); err != nil {
+		return fmt.Errorf("insert session: %w", err)
+	}
+
+	return nil
+}

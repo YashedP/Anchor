@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -30,6 +31,11 @@ const (
 	oauthStateBytes        = 32
 )
 
+var (
+	ErrProviderEmailRequestFailed   = errors.New("provider email request failed")
+	ErrProviderVerifiedEmailMissing = errors.New("provider verified email missing")
+)
+
 type authHandler struct {
 	authService         authAuthService
 	userService         userReader
@@ -43,10 +49,12 @@ type authHandler struct {
 //nolint:interfacebloat
 type authAuthService interface {
 	VerifyMagicLink(ctx context.Context, token string) (*model.User, error)
+	VerifyForgotPassword(ctx context.Context, token string) (*service.PasswordResetStart, error)
 	SendMagicLink(ctx context.Context, email string) (*service.MagicLinkStart, error)
 	VerifyEmailChange(ctx context.Context, token string) (*model.User, error)
-	RemovePassword(ctx context.Context, userID string) (*model.User, error)
 	SendForgotPasswordLink(ctx context.Context, email string) error
+	SetPasswordResetCookie(w http.ResponseWriter, secret string, expiry time.Time)
+	ResetPassword(w http.ResponseWriter, r *http.Request, grantSecret, newPassword string) (*model.User, error)
 	AuthenticateOAuth(ctx context.Context, email, provider string) (*model.User, error)
 	LoginAttemptStatus(ctx context.Context, id, secret string) (string, error)
 	CompleteLoginAttempt(ctx context.Context, id, secret string) (*model.User, error)
@@ -72,8 +80,8 @@ type subscriptionReader interface {
 }
 
 type avatarURLService interface {
-	Avatar(ctx context.Context, ownerType, ownerID string) (*model.File, error)
-	URL(ctx context.Context, file *model.File) string
+	Avatar(ctx context.Context, userID, ownerType, ownerID string) (*model.File, error)
+	URL(ctx context.Context, file *model.File) (string, error)
 }
 
 func NewAuthHandler(authService authAuthService, userService userReader, profileService profileReader, subscriptionService subscriptionReader, fileService avatarURLService, cfg *config.Config) *authHandler {
@@ -119,6 +127,15 @@ type apiPasswordLoginRequest struct {
 	Password string `json:"password" validate:"required"`
 }
 
+type apiResetPasswordRequest struct {
+	NewPassword     string `json:"new_password"     validate:"required,min=12,max=72"`
+	ConfirmPassword string `json:"confirm_password" validate:"required,eqfield=NewPassword"`
+}
+
+func (r apiResetPasswordRequest) Validate() error {
+	return validateNewPassword(r.NewPassword)
+}
+
 type apiOnboardingRequest struct {
 	Name string `json:"name" validate:"required,max=100"`
 }
@@ -131,7 +148,7 @@ type oauthCallbackQueryRequest struct {
 // VerifyForgotPassword verifies a forgot-password token.
 //
 //	@Summary		Verify forgot password token
-//	@Description	Consumes a forgot-password token, starts a session, and redirects to the configured frontend settings path.
+//	@Description	Consumes a forgot-password token, creates a short-lived reset grant, and redirects to the frontend reset form.
 //	@Tags			auth,internal
 //	@Produce		plain
 //	@Param			token	path	string	true	"Forgot password token"
@@ -142,7 +159,7 @@ func (h *authHandler) VerifyForgotPassword(w http.ResponseWriter, r *http.Reques
 	token := r.PathValue("token")
 	cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
 
-	user, err := h.authService.VerifyMagicLink(r.Context(), token)
+	start, err := h.authService.VerifyForgotPassword(r.Context(), token)
 	if err != nil {
 		slog.WarnContext(r.Context(), "forgot password verification failed", "error", err)
 		http.Redirect(w, r, cfg.FrontendAuthErrorPath, http.StatusSeeOther)
@@ -150,28 +167,8 @@ func (h *authHandler) VerifyForgotPassword(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	if user.HasPasswordConfigured() {
-		_, err = h.authService.RemovePassword(r.Context(), user.ID)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "failed to remove password during forgot password flow", "error", err, "user_id", user.ID)
-			http.Redirect(w, r, cfg.FrontendAuthErrorPath, http.StatusSeeOther)
-
-			return
-		}
-
-		slog.InfoContext(r.Context(), "password removed via forgot password flow", "user_id", user.ID)
-	}
-
-	if !h.startSession(w, r, user, "forgot password") {
-		http.Redirect(w, r, cfg.FrontendAuthErrorPath, http.StatusSeeOther)
-
-		return
-	}
-
-	slog.InfoContext(r.Context(), "user logged in via forgot password flow", "user_id", user.ID, "email", user.Email)
-
-	// Redirect to settings with query param for toast notification
-	http.Redirect(w, r, cfg.FrontendSettingsPath+"?password_removed=1", http.StatusSeeOther)
+	h.authService.SetPasswordResetCookie(w, start.GrantSecret, start.ExpiresAt)
+	http.Redirect(w, r, cfg.FrontendResetPath, http.StatusSeeOther)
 }
 
 // VerifyEmailChange verifies an email-change token.
@@ -291,6 +288,7 @@ func (h *authHandler) GoogleAuth(w http.ResponseWriter, r *http.Request) {
 //	@Param			code	query	string	true	"OAuth code"
 //	@Success		303		"Redirect to frontend"
 //	@Failure		303		"Redirect to frontend auth error"
+//	@Failure		429		{string}	string	"Too many requests"
 //	@Router			/auth/google/callback [get]
 func (h *authHandler) GoogleCallback(w http.ResponseWriter, r *http.Request) {
 	cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
@@ -361,32 +359,25 @@ func (h *authHandler) GoogleCallback(w http.ResponseWriter, r *http.Request) {
 		}
 	}(r.Context())
 
-	var userInfo struct {
-		Email string `json:"email" validate:"required,email,max=254"`
-	}
-
-	err = json.NewDecoder(resp.Body).Decode(&userInfo)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "failed to decode google user info", "error", err)
+	if resp.StatusCode != http.StatusOK {
+		slog.ErrorContext(r.Context(), "google user info request failed", "status", resp.StatusCode)
 		http.Redirect(w, r, cfg.FrontendAuthErrorPath, http.StatusSeeOther)
 
 		return
 	}
 
-	userInfo.Email = strings.TrimSpace(strings.ToLower(userInfo.Email))
-
-	err = validation.Validate(userInfo)
+	userEmail, err := parseGoogleVerifiedEmail(resp.Body)
 	if err != nil {
-		slog.ErrorContext(r.Context(), "oauth validation failed", "error", err, "email", userInfo.Email)
+		slog.WarnContext(r.Context(), "google oauth verified email unavailable", "error", err)
 		http.Redirect(w, r, cfg.FrontendAuthErrorPath, http.StatusSeeOther)
 
 		return
 	}
 
 	// Authenticate or create user
-	user, err := h.authService.AuthenticateOAuth(r.Context(), userInfo.Email, "google")
+	user, err := h.authService.AuthenticateOAuth(r.Context(), userEmail, "google")
 	if err != nil {
-		slog.ErrorContext(r.Context(), "oauth authentication failed", "error", err, "email", userInfo.Email)
+		slog.ErrorContext(r.Context(), "oauth authentication failed", "error", err, "email", userEmail)
 		http.Redirect(w, r, cfg.FrontendAuthErrorPath, http.StatusSeeOther)
 
 		return
@@ -411,6 +402,30 @@ func (h *authHandler) GoogleCallback(w http.ResponseWriter, r *http.Request) {
 	} else {
 		http.Redirect(w, r, cfg.FrontendAppPath, http.StatusSeeOther)
 	}
+}
+
+func parseGoogleVerifiedEmail(reader io.Reader) (string, error) {
+	var userInfo struct {
+		Email         string `json:"email"`
+		VerifiedEmail bool   `json:"verified_email"`
+	}
+
+	if err := json.NewDecoder(reader).Decode(&userInfo); err != nil {
+		return "", fmt.Errorf("decode google user info: %w", err)
+	}
+
+	if !userInfo.VerifiedEmail {
+		return "", ErrProviderVerifiedEmailMissing
+	}
+
+	normalized := strings.TrimSpace(strings.ToLower(userInfo.Email))
+	if err := validation.Validate(struct {
+		Email string `validate:"required,email,max=254"`
+	}{Email: normalized}); err != nil {
+		return "", fmt.Errorf("validate google email: %w", err)
+	}
+
+	return normalized, nil
 }
 
 // GitHubAuth redirects user to GitHub OAuth consent screen.
@@ -455,6 +470,7 @@ func (h *authHandler) GitHubAuth(w http.ResponseWriter, r *http.Request) {
 //	@Param			code	query	string	true	"OAuth code"
 //	@Success		303		"Redirect to frontend"
 //	@Failure		303		"Redirect to frontend auth error"
+//	@Failure		429		{string}	string	"Too many requests"
 //	@Router			/auth/github/callback [get]
 func (h *authHandler) GitHubCallback(w http.ResponseWriter, r *http.Request) {
 	cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
@@ -499,68 +515,20 @@ func (h *authHandler) GitHubCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get user info from GitHub
 	client := h.githubOAuthConfig.Client(r.Context(), token)
 
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, "https://api.github.com/user", nil)
+	userEmail, err := fetchGitHubPrimaryEmail(r.Context(), client)
 	if err != nil {
-		slog.ErrorContext(r.Context(), "failed to build github user request", "error", err)
-		http.Redirect(w, r, cfg.FrontendAuthErrorPath, http.StatusSeeOther)
-
-		return
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "failed to get github user info", "error", err)
-		http.Redirect(w, r, cfg.FrontendAuthErrorPath, http.StatusSeeOther)
-
-		return
-	}
-
-	defer func(ctx context.Context) {
-		closeErr := resp.Body.Close()
-		if closeErr != nil {
-			slog.ErrorContext(ctx, "failed to close response body", "error", closeErr)
-		}
-	}(r.Context())
-
-	var userInfo struct {
-		Email string `json:"email" validate:"required,email,max=254"`
-	}
-
-	err = json.NewDecoder(resp.Body).Decode(&userInfo)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "failed to decode github user info", "error", err)
-		http.Redirect(w, r, cfg.FrontendAuthErrorPath, http.StatusSeeOther)
-
-		return
-	}
-
-	if userInfo.Email == "" {
-		userInfo.Email, err = fetchGitHubPrimaryEmail(r.Context(), client)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "failed to get github user emails", "error", err)
-			http.Redirect(w, r, cfg.FrontendAuthErrorPath, http.StatusSeeOther)
-
-			return
-		}
-	}
-
-	userInfo.Email = strings.TrimSpace(strings.ToLower(userInfo.Email))
-
-	err = validation.Validate(userInfo)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "oauth validation failed", "error", err, "email", userInfo.Email)
+		slog.ErrorContext(r.Context(), "failed to get verified github email", "error", err)
 		http.Redirect(w, r, cfg.FrontendAuthErrorPath, http.StatusSeeOther)
 
 		return
 	}
 
 	// Authenticate or create user
-	user, err := h.authService.AuthenticateOAuth(r.Context(), userInfo.Email, "github")
+	user, err := h.authService.AuthenticateOAuth(r.Context(), userEmail, "github")
 	if err != nil {
-		slog.ErrorContext(r.Context(), "oauth authentication failed", "error", err, "email", userInfo.Email)
+		slog.ErrorContext(r.Context(), "oauth authentication failed", "error", err, "email", userEmail)
 		http.Redirect(w, r, cfg.FrontendAuthErrorPath, http.StatusSeeOther)
 
 		return
@@ -617,9 +585,14 @@ func fetchGitHubPrimaryEmail(ctx context.Context, client *http.Client) (string, 
 		}
 	}()
 
+	if emailResp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("%w: status %d", ErrProviderEmailRequestFailed, emailResp.StatusCode)
+	}
+
 	var emails []struct {
-		Email   string `json:"email"`
-		Primary bool   `json:"primary"`
+		Email    string `json:"email"`
+		Primary  bool   `json:"primary"`
+		Verified bool   `json:"verified"`
 	}
 
 	err = json.NewDecoder(emailResp.Body).Decode(&emails)
@@ -628,12 +601,19 @@ func fetchGitHubPrimaryEmail(ctx context.Context, client *http.Client) (string, 
 	}
 
 	for _, email := range emails {
-		if email.Primary {
-			return email.Email, nil
+		if email.Primary && email.Verified {
+			normalized := strings.TrimSpace(strings.ToLower(email.Email))
+			if err := validation.Validate(struct {
+				Email string `validate:"required,email,max=254"`
+			}{Email: normalized}); err != nil {
+				return "", fmt.Errorf("validate github primary email: %w", err)
+			}
+
+			return normalized, nil
 		}
 	}
 
-	return "", nil
+	return "", ErrProviderVerifiedEmailMissing
 }
 
 // APISendMagicLink sends a magic link for login or signup.
@@ -642,12 +622,14 @@ func fetchGitHubPrimaryEmail(ctx context.Context, client *http.Client) (string, 
 //	@Description	Sends a magic link to an existing or new user email address.
 //	@Tags			auth
 //	@Produce		json
-//	@Param			request	body		apiEmailRequest	true	"Magic link request"
-//	@Success		202		{object}	apiMagicLinkResponse
-//	@Failure		400		{object}	api.Problem
-//	@Failure		403		{object}	api.Problem
-//	@Failure		422		{object}	api.Problem
-//	@Failure		500		{object}	api.Problem
+//	@Param			request	body	apiEmailRequest	true	"Magic link request"
+//	@Security		CSRFToken
+//	@Success		202	{object}	apiMagicLinkResponse
+//	@Failure		400	{object}	api.Problem
+//	@Failure		403	{object}	api.Problem
+//	@Failure		429	{object}	api.Problem
+//	@Failure		422	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/auth/magic-link [post]
 func (h *authHandler) APISendMagicLink(w http.ResponseWriter, r *http.Request) error {
 	var body apiEmailRequest
@@ -722,7 +704,8 @@ func (h *authHandler) APILoginAttempt(w http.ResponseWriter, r *http.Request) er
 //	@Description	Creates a server-side session for the original browser after its magic link has been approved on any device. Requires the HttpOnly login attempt cookie and a valid CSRF token.
 //	@Tags			auth
 //	@Produce		json
-//	@Param			id	path		string	true	"Login attempt ID"
+//	@Param			id	path	string	true	"Login attempt ID"
+//	@Security		CSRFToken
 //	@Success		200	{object}	sessionResponse
 //	@Failure		401	{object}	api.Problem
 //	@Failure		403	{object}	api.Problem
@@ -768,13 +751,14 @@ func (h *authHandler) APICompleteLoginAttempt(w http.ResponseWriter, r *http.Req
 //	@Description	Authenticates a verified user with password credentials and sets a server-side session cookie.
 //	@Tags			auth
 //	@Produce		json
-//	@Param			request	body		apiPasswordLoginRequest	true	"Password login request"
-//	@Success		200		{object}	sessionResponse
-//	@Failure		400		{object}	api.Problem
-//	@Failure		401		{object}	api.Problem
-//	@Failure		403		{object}	api.Problem
-//	@Failure		422		{object}	api.Problem
-//	@Failure		500		{object}	api.Problem
+//	@Param			request	body	apiPasswordLoginRequest	true	"Password login request"
+//	@Security		CSRFToken
+//	@Success		200	{object}	sessionResponse
+//	@Failure		400	{object}	api.Problem
+//	@Failure		401	{object}	api.Problem
+//	@Failure		429	{object}	api.Problem
+//	@Failure		422	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/auth/password [post]
 func (h *authHandler) APIPasswordAuth(w http.ResponseWriter, r *http.Request) error {
 	var body apiPasswordLoginRequest
@@ -791,16 +775,7 @@ func (h *authHandler) APIPasswordAuth(w http.ResponseWriter, r *http.Request) er
 	if err != nil {
 		slog.WarnContext(r.Context(), "api password login failed", "error", err, "email", body.Email)
 
-		switch {
-		case errors.Is(err, service.ErrEmailNotVerified):
-			return api.Forbidden("email_not_verified", "Verify your email before signing in with a password.") //nolint:wrapcheck
-		case errors.Is(err, service.ErrInvalidCredentials):
-			return api.Error(http.StatusUnauthorized, "invalid_credentials", "Invalid credentials", "Email or password is incorrect.") //nolint:wrapcheck
-		case errors.Is(err, service.ErrAlreadyPasswordless):
-			return api.Forbidden("user_no_password", "Set a password before signing in with a password.") //nolint:wrapcheck
-		default:
-			return fmt.Errorf("password login: %w", err)
-		}
+		return mapPasswordLoginError(err)
 	}
 
 	if _, err := h.authService.CreateSession(w, r, user); err != nil {
@@ -812,12 +787,24 @@ func (h *authHandler) APIPasswordAuth(w http.ResponseWriter, r *http.Request) er
 	return h.apiSessionForUser(w, r, http.StatusOK, user.ID)
 }
 
+func mapPasswordLoginError(err error) error {
+	switch {
+	case errors.Is(err, service.ErrInvalidCredentials),
+		errors.Is(err, service.ErrEmailNotVerified),
+		errors.Is(err, service.ErrPasswordlessAccount):
+		return api.Error(http.StatusUnauthorized, "invalid_credentials", "Invalid credentials", "Email or password is incorrect.") //nolint:wrapcheck
+	default:
+		return fmt.Errorf("password login: %w", err)
+	}
+}
+
 // APILogout revokes the current session.
 //
 //	@Summary		Logout
 //	@Description	Revokes the active server-side session and clears the session cookie.
 //	@Tags			auth
 //	@Produce		json
+//	@Security		SessionCookie && CSRFToken
 //	@Success		204
 //	@Failure		401	{object}	api.Problem
 //	@Router			/api/v1/auth/logout [post]
@@ -834,12 +821,13 @@ func (h *authHandler) APILogout(w http.ResponseWriter, r *http.Request) error {
 //	@Description	Sets the current user's display name and returns updated session boot state.
 //	@Tags			auth
 //	@Produce		json
-//	@Param			request	body		apiOnboardingRequest	true	"Onboarding request"
-//	@Success		200		{object}	sessionResponse
-//	@Failure		400		{object}	api.Problem
-//	@Failure		401		{object}	api.Problem
-//	@Failure		422		{object}	api.Problem
-//	@Failure		500		{object}	api.Problem
+//	@Param			request	body	apiOnboardingRequest	true	"Onboarding request"
+//	@Security		SessionCookie && CSRFToken
+//	@Success		200	{object}	sessionResponse
+//	@Failure		400	{object}	api.Problem
+//	@Failure		401	{object}	api.Problem
+//	@Failure		422	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/auth/onboarding [post]
 func (h *authHandler) APICompleteOnboarding(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
@@ -869,11 +857,13 @@ func (h *authHandler) APICompleteOnboarding(w http.ResponseWriter, r *http.Reque
 //	@Description	Sends a password reset link when possible and always returns accepted for valid email format.
 //	@Tags			auth
 //	@Produce		json
-//	@Param			request	body		apiEmailRequest	true	"Forgot password request"
-//	@Success		202		{object}	api.StatusResponse
-//	@Failure		400		{object}	api.Problem
-//	@Failure		422		{object}	api.Problem
-//	@Failure		500		{object}	api.Problem
+//	@Param			request	body	apiEmailRequest	true	"Forgot password request"
+//	@Security		CSRFToken
+//	@Success		202	{object}	api.StatusResponse
+//	@Failure		400	{object}	api.Problem
+//	@Failure		429	{object}	api.Problem
+//	@Failure		422	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/auth/forgot-password [post]
 func (h *authHandler) APIForgotPassword(w http.ResponseWriter, r *http.Request) error {
 	var body apiEmailRequest
@@ -904,6 +894,48 @@ func (h *authHandler) APIForgotPassword(w http.ResponseWriter, r *http.Request) 
 	return nil
 }
 
+// APIResetPassword completes password recovery.
+//
+//	@Summary		Reset password
+//	@Description	Replaces the password using the HttpOnly reset-grant cookie and creates a new server-side session.
+//	@Tags			auth
+//	@Produce		json
+//	@Param			request	body	apiResetPasswordRequest	true	"Password reset request"
+//	@Security		CSRFToken
+//	@Success		200	{object}	sessionResponse
+//	@Failure		400	{object}	api.Problem
+//	@Failure		401	{object}	api.Problem
+//	@Failure		429	{object}	api.Problem
+//	@Failure		422	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
+//	@Router			/api/v1/auth/reset-password [post]
+func (h *authHandler) APIResetPassword(w http.ResponseWriter, r *http.Request) error {
+	grantCookie, err := r.Cookie(service.PasswordResetCookieName)
+	if err != nil || grantCookie.Value == "" {
+		return api.Unauthorized() //nolint:wrapcheck
+	}
+
+	var body apiResetPasswordRequest
+	if err := api.DecodeJSON(r, &body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	if err := api.Validate(body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	user, err := h.authService.ResetPassword(w, r, grantCookie.Value, body.NewPassword)
+	if err != nil {
+		if errors.Is(err, service.ErrInvalidVerifyToken) {
+			return api.Unauthorized() //nolint:wrapcheck
+		}
+
+		return fmt.Errorf("reset password: %w", err)
+	}
+
+	return h.apiSessionForUser(w, r, http.StatusOK, user.ID)
+}
+
 func (h *authHandler) startSession(w http.ResponseWriter, r *http.Request, user *model.User, source string) bool {
 	if _, err := h.authService.CreateSession(w, r, user); err != nil {
 		slog.ErrorContext(r.Context(), "failed to create session", "error", err, "user_id", user.ID, "source", source)
@@ -920,9 +952,12 @@ func (h *authHandler) apiSessionForUser(w http.ResponseWriter, r *http.Request, 
 		return fmt.Errorf("load api session user: %w", err)
 	}
 
-	avatar, err := h.fileService.Avatar(r.Context(), "user", user.ID)
+	avatar, err := h.fileService.Avatar(r.Context(), user.ID, "user", user.ID)
 	if err == nil {
-		user.AvatarURL = h.fileService.URL(r.Context(), avatar)
+		user.AvatarURL, err = h.fileService.URL(r.Context(), avatar)
+		if err != nil {
+			return fmt.Errorf("generate api session avatar URL: %w", err)
+		}
 	}
 
 	profile, err := h.profileService.ByUserID(r.Context(), userID)

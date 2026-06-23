@@ -23,7 +23,7 @@ var (
 // consumeriface:ignore
 type TokenRepository interface {
 	Create(ctx context.Context, token *model.Token) error
-	ConsumeToken(ctx context.Context, token string) (*model.Token, error)
+	ConsumeToken(ctx context.Context, token, expectedType string) (*model.Token, error)
 	DeleteByUserAndType(ctx context.Context, userID, tokenType string) error
 }
 
@@ -69,7 +69,7 @@ func (r *tokenRepository) Create(ctx context.Context, token *model.Token) error 
 // ConsumeToken atomically marks token as used and returns it
 // This prevents race conditions where two requests could use the same token
 // Only the first request will succeed, the second will get ErrTokenNotFound
-func (r *tokenRepository) ConsumeToken(ctx context.Context, token string) (*model.Token, error) {
+func (r *tokenRepository) ConsumeToken(ctx context.Context, token, expectedType string) (*model.Token, error) {
 	var t model.Token
 
 	now := time.Now()
@@ -80,12 +80,13 @@ func (r *tokenRepository) ConsumeToken(ctx context.Context, token string) (*mode
 		UPDATE tokens
 		SET used_at = $1
 		WHERE token = $2
+		AND type = $3
 		AND used_at IS NULL
-		AND expires_at > $3
+		AND expires_at > $4
 		RETURNING *
 	`
 
-	err := r.db.GetContext(ctx, &t, query, now, token, now)
+	err := r.db.GetContext(ctx, &t, query, now, token, expectedType, now)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrTokenNotFound
 	}

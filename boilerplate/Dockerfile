@@ -22,9 +22,10 @@ RUN apk add --no-cache ca-certificates sqlite
 # Set environment variable for runtime
 ENV APP_ENV=production
 
-# Copy the binary and content directory
+# Copy the binary and runtime assets.
 COPY --from=build /app/main .
 COPY --from=build /app/content ./content
+COPY --from=build /app/docs/swagger.json /app/docs/internal_swagger.json ./docs/
 
 # Expose the port
 EXPOSE 8090

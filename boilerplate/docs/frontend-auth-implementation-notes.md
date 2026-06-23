@@ -61,6 +61,7 @@ paths from config:
 - `/auth`
 - `/auth/onboarding`
 - `/auth/error`
+- `/auth/reset-password`
 - `/app/*`
 
 During backend-only local testing, these routes may return 404 because no
@@ -117,6 +118,21 @@ X-CSRF-Token: <csrf_token>
 This applies to POST, PUT, PATCH, and DELETE requests. Safe methods such as GET
 do not require the header. Payment webhooks are backend-owned and intentionally
 skip CSRF.
+
+## Password Recovery
+
+1. Submit the email to `POST /api/v1/auth/forgot-password`.
+2. Open `/auth/forgot-password/{token}` from the email.
+3. The backend consumes the purpose-bound token, sets an HttpOnly
+   `password_reset_grant` cookie, and redirects to `/auth/reset-password`.
+4. Fetch `GET /api/v1/session` for the CSRF token.
+5. Submit `POST /api/v1/auth/reset-password` with `new_password`,
+   `confirm_password`, and `X-CSRF-Token`.
+6. The backend replaces the password, revokes every old session, creates one
+   session for this browser, and clears the reset grant.
+
+The account remains password-protected throughout recovery; verification never
+temporarily removes the existing password.
 
 ## Token Reuse And Expiry
 

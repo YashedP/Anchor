@@ -1,8 +1,14 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/YashedP/go-boilerplate/internal/app"
@@ -17,33 +23,47 @@ const (
 	readTimeout       = 15 * time.Second
 	writeTimeout      = 30 * time.Second
 	idleTimeout       = 60 * time.Second
+	shutdownTimeout   = 10 * time.Second
 )
 
-//	@title					Boilerplate API
-//	@version				1.0.0
-//	@description			Backend-only Go API service for authentication, billing, content, and product data.
-//	@servers.url			http://localhost:8090/
-//	@servers.description	Local development server
+//	@title						Boilerplate API
+//	@version					1.0.0
+//	@description				Backend-only Go API service for authentication, billing, content, and product data.
+//	@servers.url				http://localhost:8090/
+//	@servers.description		Local development server
+//	@securityDefinitions.apikey	SessionCookie
+//	@in							cookie
+//	@name						session_id
+//	@description				Opaque browser session cookie.
+//	@securityDefinitions.apikey	CSRFToken
+//	@in							header
+//	@name						X-CSRF-Token
+//	@description				CSRF token returned by GET /api/v1/session.
 
 func main() {
-	cfg := config.Load()
+	if err := runMain(); err != nil {
+		slog.Error("server stopped with error", "error", err)
+		os.Exit(1)
+	}
+}
+
+func runMain() error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	cfg, err := config.Load()
+	if err != nil {
+		return fmt.Errorf("load configuration: %w", err)
+	}
 
 	logger.Init(cfg.IsDevelopment(), cfg.SentryDSN)
 
-	app, err := app.New(cfg)
+	application, err := app.New(cfg)
 	if err != nil {
-		slog.Error("failed to initialize app", "error", err)
-		panic(err)
+		return fmt.Errorf("initialize app: %w", err)
 	}
 
-	defer func() {
-		closeErr := app.Close()
-		if closeErr != nil {
-			slog.Error("failed to close app", "error", closeErr)
-		}
-	}()
-
-	handler := routes.SetupRoutes(app)
+	handler := routes.SetupRoutes(application)
 
 	slog.Info("server starting", "port", cfg.Port, "env", cfg.AppEnv, "url", "http://localhost:"+cfg.Port)
 
@@ -56,8 +76,54 @@ func main() {
 		IdleTimeout:       idleTimeout,
 	}
 
-	if err = server.ListenAndServe(); err != nil {
-		slog.Error("server failed", "error", err)
-		panic(err)
+	serveErr := serve(ctx, server, shutdownTimeout)
+	closeErr := application.Close()
+
+	switch {
+	case serveErr != nil && closeErr != nil:
+		return errors.Join(serveErr, fmt.Errorf("close app: %w", closeErr))
+	case serveErr != nil:
+		return serveErr
+	case closeErr != nil:
+		return fmt.Errorf("close app: %w", closeErr)
+	default:
+		return nil
+	}
+}
+
+type serverLifecycle interface {
+	ListenAndServe() error
+	Shutdown(ctx context.Context) error
+}
+
+func serve(ctx context.Context, server serverLifecycle, timeout time.Duration) error {
+	errCh := make(chan error, 1)
+
+	go func() {
+		errCh <- server.ListenAndServe()
+	}()
+
+	select {
+	case err := <-errCh:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+
+		return fmt.Errorf("listen and serve: %w", err)
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+		defer cancel()
+
+		// Shutdown intentionally uses a non-canceled child so in-flight requests get the grace period.
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			return fmt.Errorf("shutdown server: %w", err)
+		}
+
+		err := <-errCh
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return fmt.Errorf("listen and serve after shutdown: %w", err)
+		}
+
+		return nil
 	}
 }

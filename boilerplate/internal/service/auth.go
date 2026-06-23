@@ -40,9 +40,11 @@ var (
 )
 
 const (
-	SessionCookieName      = "session_id"
-	LoginAttemptCookieName = "login_attempt_secret"
-	sessionTokenBytes      = 32
+	SessionCookieName        = "session_id"
+	LoginAttemptCookieName   = "login_attempt_secret"
+	PasswordResetCookieName  = "password_reset_grant"
+	sessionTokenBytes        = 32
+	passwordResetGrantExpiry = 10 * time.Minute
 )
 
 type MagicLinkStart struct {
@@ -51,21 +53,27 @@ type MagicLinkStart struct {
 	ExpiresAt          time.Time
 }
 
+type PasswordResetStart struct {
+	GrantSecret string
+	ExpiresAt   time.Time
+}
+
 type AuthService struct {
+	authRepository         repository.AuthRepository
 	userRepository         repository.UserRepository
 	profileRepository      repository.ProfileRepository
 	tokenRepository        repository.TokenRepository
 	sessionRepository      repository.SessionRepository
 	loginAttemptRepository repository.LoginAttemptRepository
-	subscriptionService    authSubscriptionService
 	emailService           authEmailService
+	clientIPResolver       clientIPResolver
 	isProduction           bool
 	sessionExpiry          time.Duration
 	emailTokenExpiry       time.Duration
 }
 
-type authSubscriptionService interface {
-	CreateFreeSubscription(ctx context.Context, userID string) error
+type clientIPResolver interface {
+	Resolve(request *http.Request) string
 }
 
 type authEmailService interface {
@@ -77,25 +85,27 @@ type authEmailService interface {
 }
 
 func NewAuthService(
+	authRepository repository.AuthRepository,
 	userRepository repository.UserRepository,
 	profileRepository repository.ProfileRepository,
 	tokenRepository repository.TokenRepository,
 	sessionRepository repository.SessionRepository,
 	loginAttemptRepository repository.LoginAttemptRepository,
-	subscriptionService authSubscriptionService,
 	emailService authEmailService,
+	clientIPResolver clientIPResolver,
 	isProduction bool,
 	sessionExpiry time.Duration,
 	emailTokenExpiry time.Duration,
 ) *AuthService {
 	return &AuthService{
+		authRepository:         authRepository,
 		userRepository:         userRepository,
 		profileRepository:      profileRepository,
 		tokenRepository:        tokenRepository,
 		sessionRepository:      sessionRepository,
 		loginAttemptRepository: loginAttemptRepository,
-		subscriptionService:    subscriptionService,
 		emailService:           emailService,
+		clientIPResolver:       clientIPResolver,
 		isProduction:           isProduction,
 		sessionExpiry:          sessionExpiry,
 		emailTokenExpiry:       emailTokenExpiry,
@@ -159,21 +169,9 @@ func (s *AuthService) GenerateToken() (string, error) {
 }
 
 func (s *AuthService) CreateSession(w http.ResponseWriter, r *http.Request, user *model.User) (*model.Session, error) {
-	token, err := generateSessionToken()
+	token, session, err := s.newSession(r, user.ID)
 	if err != nil {
 		return nil, err
-	}
-
-	now := time.Now()
-	session := &model.Session{
-		ID:         uuid.New().String(),
-		UserID:     user.ID,
-		TokenHash:  hashSessionToken(token),
-		UserAgent:  r.UserAgent(),
-		IPAddress:  getRequestIP(r),
-		ExpiresAt:  now.Add(s.sessionExpiry),
-		CreatedAt:  now,
-		LastSeenAt: now,
 	}
 
 	if err := s.sessionRepository.Create(r.Context(), session); err != nil {
@@ -185,8 +183,30 @@ func (s *AuthService) CreateSession(w http.ResponseWriter, r *http.Request, user
 	return session, nil
 }
 
+//nolint:funcorder // Kept beside CreateSession because both construct the same session state.
+func (s *AuthService) newSession(r *http.Request, userID string) (string, *model.Session, error) {
+	token, err := generateSessionToken()
+	if err != nil {
+		return "", nil, err
+	}
+
+	now := time.Now()
+
+	return token, &model.Session{
+		ID:         uuid.New().String(),
+		UserID:     userID,
+		TokenHash:  hashSessionToken(token),
+		UserAgent:  r.UserAgent(),
+		IPAddress:  s.clientIPResolver.Resolve(r),
+		ExpiresAt:  now.Add(s.sessionExpiry),
+		CreatedAt:  now,
+		LastSeenAt: now,
+	}, nil
+}
+
 func (s *AuthService) VerifySession(ctx context.Context, token string) (*model.Session, error) {
-	if token == "" {
+	decoded, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil || len(decoded) != sessionTokenBytes {
 		return nil, repository.ErrSessionNotFound
 	}
 
@@ -277,18 +297,6 @@ func hashMagicToken(token string) string {
 	return hashSessionToken(token)
 }
 
-func getRequestIP(r *http.Request) string {
-	if forwardedFor := r.Header.Get("X-Forwarded-For"); forwardedFor != "" {
-		return strings.TrimSpace(strings.Split(forwardedFor, ",")[0])
-	}
-
-	if realIP := r.Header.Get("X-Real-IP"); realIP != "" {
-		return strings.TrimSpace(realIP)
-	}
-
-	return r.RemoteAddr
-}
-
 func (s *AuthService) RequestEmailChange(ctx context.Context, user *model.User, newEmail string) (*model.User, error) {
 	if user.Email == newEmail {
 		return nil, ErrEmailAlreadySet
@@ -356,13 +364,9 @@ func (s *AuthService) RequestEmailChange(ctx context.Context, user *model.User, 
 // VerifyEmailChange completes the email change after verification
 func (s *AuthService) VerifyEmailChange(ctx context.Context, token string) (*model.User, error) {
 	// ConsumeToken atomically marks token as used (prevents race conditions)
-	tokenModel, err := s.tokenRepository.ConsumeToken(ctx, token)
+	tokenModel, err := s.tokenRepository.ConsumeToken(ctx, token, model.TokenTypeEmailChange)
 	if err != nil {
 		return nil, ErrInvalidVerifyToken
-	}
-
-	if tokenModel.Type != model.TokenTypeEmailChange {
-		return nil, ErrInvalidToken
 	}
 
 	user, err := s.userRepository.ByID(ctx, tokenModel.UserID)
@@ -444,6 +448,10 @@ func (s *AuthService) SendMagicLink(ctx context.Context, email string) (*MagicLi
 	// Check if user exists
 	user, err := s.userRepository.ByEmail(ctx, email)
 	if err != nil {
+		if !errors.Is(err, repository.ErrUserNotFound) {
+			return nil, fmt.Errorf("failed to lookup magic link user: %w", err)
+		}
+
 		// User doesn't exist - create new passwordless account
 		now := time.Now()
 		userID := uuid.New().String()
@@ -455,35 +463,23 @@ func (s *AuthService) SendMagicLink(ctx context.Context, email string) (*MagicLi
 			// password_hash is NULL for passwordless accounts
 		}
 
-		err = s.userRepository.Create(ctx, user)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create user: %w", err)
-		}
-
 		// Create empty profile (name will be set during onboarding)
 		profile := &model.Profile{
 			ID:        uuid.New().String(),
 			UserID:    userID,
 			Name:      "", // Will be filled in onboarding
 			CreatedAt: now,
+			UpdatedAt: now,
 		}
 
-		err = s.profileRepository.Create(ctx, profile)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create profile: %w", err)
-		}
-
-		// Create free subscription for new user
-		err = s.subscriptionService.CreateFreeSubscription(ctx, userID)
-		if err != nil {
-			slog.WarnContext(ctx, "failed to create free subscription", "error", err, "user_id", userID)
-			// Don't fail user creation
+		subscription := newFreeSubscription(userID, now)
+		if err := s.authRepository.ProvisionAccount(ctx, user, profile, subscription); err != nil {
+			return nil, fmt.Errorf("provision magic link account: %w", err)
 		}
 
 		slog.InfoContext(ctx, "new passwordless user created", "email", email, "user_id", userID)
 	}
 
-	// Delete any existing magic link tokens for this user
 	err = s.tokenRepository.DeleteByUserAndType(ctx, user.ID, model.TokenTypeMagicLink)
 	if err != nil {
 		slog.WarnContext(ctx, "failed to delete old magic link tokens", "error", err, "user_id", user.ID)
@@ -548,8 +544,7 @@ func (s *AuthService) SendMagicLink(ctx context.Context, email string) (*MagicLi
 	}, nil
 }
 
-// SendForgotPasswordLink sends a forgot password link that will remove the password and log the user in
-// Reuses magic link infrastructure but sends different email
+// SendForgotPasswordLink sends a purpose-bound password recovery link.
 func (s *AuthService) SendForgotPasswordLink(ctx context.Context, email string) error {
 	user, err := s.userRepository.ByEmail(ctx, email)
 	if err != nil {
@@ -565,18 +560,12 @@ func (s *AuthService) SendForgotPasswordLink(ctx context.Context, email string) 
 		return fmt.Errorf("forgot password passwordless account: %w", ErrForgotPasswordPasswordlessAccount)
 	}
 
-	// Delete any existing magic link tokens for this user
-	err = s.tokenRepository.DeleteByUserAndType(ctx, user.ID, model.TokenTypeMagicLink)
+	err = s.tokenRepository.DeleteByUserAndType(ctx, user.ID, model.TokenTypeForgotPassword)
 	if err != nil {
 		slog.WarnContext(ctx, "failed to delete old tokens", "error", err, "user_id", user.ID)
 	}
 
-	if err := s.loginAttemptRepository.ExpirePendingForUser(ctx, user.ID); err != nil {
-		slog.WarnContext(ctx, "failed to expire old login attempts", "error", err, "user_id", user.ID)
-	}
-
-	// Generate magic link token (reuse same token type)
-	magicToken, err := s.GenerateToken()
+	resetToken, err := s.GenerateToken()
 	if err != nil {
 		return fmt.Errorf("failed to generate token: %w", err)
 	}
@@ -584,8 +573,8 @@ func (s *AuthService) SendForgotPasswordLink(ctx context.Context, email string) 
 	// Save token to database
 	token := &model.Token{
 		UserID:    user.ID,
-		Type:      model.TokenTypeMagicLink,
-		Token:     magicToken,
+		Type:      model.TokenTypeForgotPassword,
+		Token:     resetToken,
 		ExpiresAt: time.Now().Add(s.emailTokenExpiry),
 	}
 
@@ -595,7 +584,7 @@ func (s *AuthService) SendForgotPasswordLink(ctx context.Context, email string) 
 	}
 
 	// Send forgot password email (different template)
-	err = s.emailService.SendForgotPasswordEmail(ctx, user.Email, magicToken)
+	err = s.emailService.SendForgotPasswordEmail(ctx, user.Email, resetToken)
 	if err != nil {
 		slog.ErrorContext(ctx, "failed to send forgot password email", "error", err, "email", user.Email)
 
@@ -610,14 +599,9 @@ func (s *AuthService) SendForgotPasswordLink(ctx context.Context, email string) 
 // VerifyMagicLink verifies the magic link token and returns the authenticated user
 func (s *AuthService) VerifyMagicLink(ctx context.Context, token string) (*model.User, error) {
 	// ConsumeToken atomically marks token as used (prevents race conditions)
-	tokenModel, err := s.tokenRepository.ConsumeToken(ctx, token)
+	tokenModel, err := s.tokenRepository.ConsumeToken(ctx, token, model.TokenTypeMagicLink)
 	if err != nil {
 		return nil, ErrInvalidMagicLink
-	}
-
-	// Verify token type
-	if tokenModel.Type != model.TokenTypeMagicLink {
-		return nil, ErrInvalidToken
 	}
 
 	// Get user
@@ -739,29 +723,18 @@ func (s *AuthService) AuthenticateOAuth(ctx context.Context, email, provider str
 			// password_hash is NULL for OAuth accounts
 		}
 
-		err = s.userRepository.Create(ctx, user)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create user: %w", err)
-		}
-
 		// Create empty profile (name will be set during onboarding)
 		profile := &model.Profile{
 			ID:        uuid.New().String(),
 			UserID:    userID,
 			Name:      "", // Will be filled in onboarding
 			CreatedAt: now,
+			UpdatedAt: now,
 		}
 
-		err = s.profileRepository.Create(ctx, profile)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create profile: %w", err)
-		}
-
-		// Create free subscription for new user
-		err = s.subscriptionService.CreateFreeSubscription(ctx, userID)
-		if err != nil {
-			slog.WarnContext(ctx, "failed to create free subscription", "error", err, "user_id", userID)
-			// Don't fail user creation
+		subscription := newFreeSubscription(userID, now)
+		if err := s.authRepository.ProvisionAccount(ctx, user, profile, subscription); err != nil {
+			return nil, fmt.Errorf("provision oauth account: %w", err)
 		}
 
 		slog.InfoContext(ctx, "new OAuth user created", "email", email, "user_id", userID, "provider", provider)
@@ -784,6 +757,109 @@ func (s *AuthService) AuthenticateOAuth(ctx context.Context, email, provider str
 	slog.InfoContext(ctx, "user authenticated via OAuth", "user_id", user.ID, "email", user.Email, "provider", provider)
 
 	return user, nil
+}
+
+func newFreeSubscription(userID string, now time.Time) *model.Subscription {
+	return &model.Subscription{
+		ID:        uuid.New().String(),
+		UserID:    userID,
+		PlanID:    model.SubscriptionPlanFree,
+		Status:    model.SubscriptionStatusActive,
+		Provider:  model.ProviderNone,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+}
+
+func (s *AuthService) VerifyForgotPassword(ctx context.Context, token string) (*PasswordResetStart, error) {
+	secret, err := generateSessionToken()
+	if err != nil {
+		return nil, fmt.Errorf("generate password reset grant: %w", err)
+	}
+
+	expiresAt := time.Now().Add(passwordResetGrantExpiry)
+	grant := &model.PasswordResetGrant{
+		ID:        uuid.New().String(),
+		TokenHash: hashSessionToken(secret),
+		ExpiresAt: expiresAt,
+		CreatedAt: time.Now(),
+	}
+
+	if err := s.authRepository.ConsumeTokenAndCreateResetGrant(
+		ctx,
+		token,
+		model.TokenTypeForgotPassword,
+		grant,
+		grant.CreatedAt,
+	); err != nil {
+		if errors.Is(err, repository.ErrTokenNotFound) {
+			return nil, ErrInvalidVerifyToken
+		}
+
+		return nil, fmt.Errorf("verify password reset token: %w", err)
+	}
+
+	return &PasswordResetStart{GrantSecret: secret, ExpiresAt: expiresAt}, nil
+}
+
+func (s *AuthService) SetPasswordResetCookie(w http.ResponseWriter, secret string, expiry time.Time) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     PasswordResetCookieName,
+		Value:    secret,
+		Expires:  expiry,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   s.isProduction,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func (s *AuthService) ResetPassword(
+	w http.ResponseWriter,
+	r *http.Request,
+	grantSecret, newPassword string,
+) (*model.User, error) {
+	passwordHash, err := s.HashPassword(newPassword)
+	if err != nil {
+		return nil, fmt.Errorf("hash recovered password: %w", err)
+	}
+
+	sessionToken, session, err := s.newSession(r, "")
+	if err != nil {
+		return nil, err
+	}
+
+	user, err := s.authRepository.CompletePasswordReset(
+		r.Context(),
+		hashSessionToken(grantSecret),
+		passwordHash,
+		session,
+		time.Now(),
+	)
+	if err != nil {
+		if errors.Is(err, repository.ErrPasswordResetGrantNotFound) {
+			return nil, ErrInvalidVerifyToken
+		}
+
+		return nil, fmt.Errorf("complete password reset: %w", err)
+	}
+
+	s.setSessionCookie(w, sessionToken, session.ExpiresAt)
+	s.clearPasswordResetCookie(w)
+
+	return user, nil
+}
+
+func (s *AuthService) clearPasswordResetCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     PasswordResetCookieName,
+		Value:    "",
+		MaxAge:   -1,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   s.isProduction,
+		SameSite: http.SameSiteLaxMode,
+	})
 }
 
 func (s *AuthService) setSessionCookie(w http.ResponseWriter, token string, expiry time.Time) {

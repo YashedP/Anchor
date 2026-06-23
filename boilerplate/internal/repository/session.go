@@ -24,6 +24,8 @@ type SessionRepository interface {
 	UpdateLastSeen(ctx context.Context, id string, lastSeenAt time.Time) error
 	Revoke(ctx context.Context, id string, revokedAt time.Time) error
 	RevokeByTokenHash(ctx context.Context, tokenHash string, revokedAt time.Time) error
+	RevokeAllForUser(ctx context.Context, userID string, revokedAt time.Time) error
+	RevokeAllExcept(ctx context.Context, userID, sessionID string, revokedAt time.Time) error
 	DeleteExpired(ctx context.Context, now time.Time) error
 }
 
@@ -111,6 +113,26 @@ func (r *sessionRepository) RevokeByTokenHash(ctx context.Context, tokenHash str
 	}
 
 	return requireAffected(result, ErrSessionNotFound)
+}
+
+func (r *sessionRepository) RevokeAllForUser(ctx context.Context, userID string, revokedAt time.Time) error {
+	query := `UPDATE sessions SET revoked_at = $1 WHERE user_id = $2 AND revoked_at IS NULL`
+
+	if _, err := r.db.ExecContext(ctx, query, revokedAt, userID); err != nil {
+		return fmt.Errorf("revoke all user sessions: %w", err)
+	}
+
+	return nil
+}
+
+func (r *sessionRepository) RevokeAllExcept(ctx context.Context, userID, sessionID string, revokedAt time.Time) error {
+	query := `UPDATE sessions SET revoked_at = $1 WHERE user_id = $2 AND id <> $3 AND revoked_at IS NULL`
+
+	if _, err := r.db.ExecContext(ctx, query, revokedAt, userID, sessionID); err != nil {
+		return fmt.Errorf("revoke other user sessions: %w", err)
+	}
+
+	return nil
 }
 
 func (r *sessionRepository) DeleteExpired(ctx context.Context, now time.Time) error {

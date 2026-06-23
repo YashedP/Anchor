@@ -2,10 +2,13 @@ package middleware
 
 import (
 	"log/slog"
+	"math"
 	"net/http"
-	"strings"
+	"strconv"
 	"sync"
 	"time"
+
+	"github.com/YashedP/go-boilerplate/internal/api"
 )
 
 const (
@@ -21,6 +24,7 @@ type RateLimiter struct {
 	requests map[string][]time.Time
 	limit    int           // Max requests allowed
 	window   time.Duration // Time window for rate limiting
+	now      func() time.Time
 }
 
 // NewRateLimiter creates a new rate limiter
@@ -29,6 +33,7 @@ func NewRateLimiter(limit int, window time.Duration) *RateLimiter {
 		requests: make(map[string][]time.Time),
 		limit:    limit,
 		window:   window,
+		now:      time.Now,
 	}
 
 	// Start cleanup goroutine to prevent memory leak
@@ -38,11 +43,11 @@ func NewRateLimiter(limit int, window time.Duration) *RateLimiter {
 }
 
 // Allow checks if request from IP should be allowed
-func (rl *RateLimiter) Allow(ip string) bool {
+func (rl *RateLimiter) Allow(ip string) (bool, time.Duration) {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
-	now := time.Now()
+	now := rl.now()
 	cutoff := now.Add(-rl.window)
 
 	// Get requests for this IP
@@ -61,14 +66,16 @@ func (rl *RateLimiter) Allow(ip string) bool {
 	if len(validRequests) >= rl.limit {
 		rl.requests[ip] = validRequests
 
-		return false
+		retryAfter := max(0, validRequests[0].Add(rl.window).Sub(now))
+
+		return false, retryAfter
 	}
 
 	// Add current request
 	validRequests = append(validRequests, now)
 	rl.requests[ip] = validRequests
 
-	return true
+	return true, 0
 }
 
 // cleanupLoop periodically removes old entries to prevent memory leak
@@ -110,21 +117,34 @@ func (rl *RateLimiter) cleanup() {
 
 // RateLimitAuth creates middleware for auth endpoints
 // Limits: 5 requests per 15 minutes per IP
-func RateLimitAuth() func(http.HandlerFunc) http.HandlerFunc {
+func RateLimitAuth(resolver clientIPResolver) func(http.HandlerFunc) http.HandlerFunc {
 	limiter := NewRateLimiter(authRateLimitRequests, authRateLimitWindow)
 
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			// Get real IP (handle proxies)
-			ip := getClientIP(r)
+			ip := resolver.Resolve(r)
 
 			// Check rate limit
-			if !limiter.Allow(ip) {
+			allowed, retryAfter := limiter.Allow(ip)
+			if !allowed {
 				slog.WarnContext(r.Context(), "rate limit exceeded",
 					"ip", ip,
 					"path", sanitizeRequestPath(r),
 				)
-				http.Error(w, "Too many requests. Please try again later.", http.StatusTooManyRequests)
+
+				retrySeconds := max(1, int(math.Ceil(retryAfter.Seconds())))
+				w.Header().Set("Retry-After", strconv.Itoa(retrySeconds))
+
+				if IsAPIRequest(r) {
+					api.WriteError(w, r, api.Error(
+						http.StatusTooManyRequests,
+						"rate_limited",
+						"Too many requests",
+						"Too many authentication attempts. Try again later.",
+					))
+				} else {
+					http.Error(w, "Too many requests. Please try again later.", http.StatusTooManyRequests)
+				}
 
 				return
 			}
@@ -132,32 +152,4 @@ func RateLimitAuth() func(http.HandlerFunc) http.HandlerFunc {
 			next(w, r)
 		}
 	}
-}
-
-// getClientIP extracts real client IP from request
-func getClientIP(r *http.Request) string {
-	// Check X-Forwarded-For header (proxy/load balancer)
-	xff := r.Header.Get("X-Forwarded-For")
-	if xff != "" {
-		// Take first IP in list
-		ips := strings.Split(xff, ",")
-		if len(ips) > 0 {
-			return sanitizeLogValue(strings.TrimSpace(ips[0]))
-		}
-	}
-
-	// Check X-Real-IP header
-	xri := r.Header.Get("X-Real-IP")
-	if xri != "" {
-		return sanitizeLogValue(strings.TrimSpace(xri))
-	}
-
-	// Fallback to RemoteAddr
-	ip := r.RemoteAddr
-	// Remove port if present
-	if idx := strings.LastIndex(ip, ":"); idx != -1 {
-		ip = ip[:idx]
-	}
-
-	return sanitizeLogValue(ip)
 }

@@ -77,9 +77,12 @@ func (h *SessionHandler) Session(w http.ResponseWriter, r *http.Request) error {
 		return fmt.Errorf("load session user: %w", err)
 	}
 
-	avatar, err := h.fileService.Avatar(r.Context(), "user", user.ID)
+	avatar, err := h.fileService.Avatar(r.Context(), user.ID, "user", user.ID)
 	if err == nil {
-		user.AvatarURL = h.fileService.URL(r.Context(), avatar)
+		user.AvatarURL, err = h.fileService.URL(r.Context(), avatar)
+		if err != nil {
+			return fmt.Errorf("generate session avatar URL: %w", err)
+		}
 	}
 
 	profile, err := h.profileService.ByUserID(r.Context(), userID)

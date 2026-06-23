@@ -14,14 +14,23 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/service/payment"
 )
 
+const paymentWebhookBodyLimit = 1 << 20
+
 type BillingHandler struct {
 	subscriptionService subscriptionReader
 	userService         userReader
 	profileService      profileReader
-	paymentService      payment.Provider
+	paymentService      billingPaymentService
 }
 
-func NewBillingHandler(subscriptionService subscriptionReader, userService userReader, profileService profileReader, paymentService payment.Provider) *BillingHandler {
+type billingPaymentService interface {
+	DefaultName() string
+	CreateCheckoutURL(ctx context.Context, providerName, userID, planID, interval, customerEmail, customerName string) (string, error)
+	CustomerPortalURL(ctx context.Context, providerName, userID string) (string, error)
+	HandleWebhook(ctx context.Context, providerName string, payload []byte, headers http.Header) error
+}
+
+func NewBillingHandler(subscriptionService subscriptionReader, userService userReader, profileService profileReader, paymentService billingPaymentService) *BillingHandler {
 	return &BillingHandler{
 		subscriptionService: subscriptionService,
 		userService:         userService,
@@ -36,8 +45,9 @@ type billingSubscriptionResponse struct {
 }
 
 type apiCreateCheckoutRequest struct {
-	PlanID   string `json:"plan_id"    validate:"required,oneof=pro enterprise"`
-	Interval string `default:"monthly" json:"interval"                          validate:"omitempty,oneof=monthly yearly"`
+	PlanID   string `json:"plan_id"            validate:"required,oneof=pro enterprise"`
+	Interval string `default:"monthly"         json:"interval"                          validate:"omitempty,oneof=monthly yearly"`
+	Provider string `json:"provider,omitempty"`
 }
 
 type URLResponse struct {
@@ -54,6 +64,7 @@ type WebhookResponse struct {
 //	@Description	Returns the authenticated user's current subscription and entitlements.
 //	@Tags			billing
 //	@Produce		json
+//	@Security		SessionCookie
 //	@Success		200	{object}	billingSubscriptionResponse
 //	@Failure		401	{object}	api.Problem
 //	@Failure		403	{object}	api.Problem
@@ -75,19 +86,20 @@ func (h *BillingHandler) APISubscription(w http.ResponseWriter, r *http.Request)
 	return nil
 }
 
-// APICreateCheckout creates a Stripe checkout session.
+// APICreateCheckout creates a payment-provider checkout session.
 //
 //	@Summary		Create checkout session
-//	@Description	Creates a Stripe checkout session and returns its provider URL.
+//	@Description	Creates a checkout session with the selected payment provider and returns its URL.
 //	@Tags			billing
 //	@Produce		json
-//	@Param			request	body		apiCreateCheckoutRequest	true	"Checkout request"
-//	@Success		200		{object}	URLResponse
-//	@Failure		400		{object}	api.Problem
-//	@Failure		401		{object}	api.Problem
-//	@Failure		403		{object}	api.Problem
-//	@Failure		422		{object}	api.Problem
-//	@Failure		500		{object}	api.Problem
+//	@Param			request	body	apiCreateCheckoutRequest	true	"Checkout request"
+//	@Security		SessionCookie && CSRFToken
+//	@Success		200	{object}	URLResponse
+//	@Failure		400	{object}	api.Problem
+//	@Failure		401	{object}	api.Problem
+//	@Failure		403	{object}	api.Problem
+//	@Failure		422	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/billing/checkout [post]
 func (h *BillingHandler) APICreateCheckout(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
@@ -117,8 +129,25 @@ func (h *BillingHandler) APICreateCheckout(w http.ResponseWriter, r *http.Reques
 		return fmt.Errorf("load checkout profile: %w", err)
 	}
 
-	checkoutURL, err := h.paymentService.CreateCheckoutURL(r.Context(), userID, body.PlanID, interval, user.Email, profile.Name)
+	providerName := body.Provider
+	if providerName == "" {
+		providerName = h.paymentService.DefaultName()
+	}
+
+	checkoutURL, err := h.paymentService.CreateCheckoutURL(r.Context(), providerName, userID, body.PlanID, interval, user.Email, profile.Name)
 	if err != nil {
+		switch {
+		case errors.Is(err, payment.ErrProviderNotFound):
+			return api.Validation(map[string]string{"provider": "unsupported payment provider"}) //nolint:wrapcheck
+		case errors.Is(err, payment.ErrProviderNotConfigured):
+			return api.Error( //nolint:wrapcheck
+				http.StatusServiceUnavailable,
+				"billing_unavailable",
+				"Billing unavailable",
+				"Billing is not configured in this environment.",
+			)
+		}
+
 		return fmt.Errorf("create checkout url: %w", err)
 	}
 
@@ -127,12 +156,13 @@ func (h *BillingHandler) APICreateCheckout(w http.ResponseWriter, r *http.Reques
 	return nil
 }
 
-// APICustomerPortal creates a Stripe customer portal session.
+// APICustomerPortal creates the current subscription provider's customer portal session.
 //
 //	@Summary		Create customer portal session
-//	@Description	Creates a Stripe customer portal session and returns its provider URL.
+//	@Description	Creates a customer portal session using the provider associated with the current subscription.
 //	@Tags			billing
 //	@Produce		json
+//	@Security		SessionCookie
 //	@Success		200	{object}	URLResponse
 //	@Failure		401	{object}	api.Problem
 //	@Failure		403	{object}	api.Problem
@@ -142,13 +172,34 @@ func (h *BillingHandler) APICreateCheckout(w http.ResponseWriter, r *http.Reques
 func (h *BillingHandler) APICustomerPortal(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 
-	portalURL, err := h.paymentService.CustomerPortalURL(r.Context(), userID)
+	subscription, err := h.subscriptionService.Subscription(r.Context(), userID)
 	if err != nil {
-		if errors.Is(err, payment.ErrCustomerPortalUnavailable) {
+		return fmt.Errorf("load portal subscription: %w", err)
+	}
+
+	if subscription.Provider == model.ProviderNone {
+		return api.Error(http.StatusUnprocessableEntity, //nolint:wrapcheck
+			"billing_portal_unavailable",
+			"Billing portal unavailable",
+			"A billing portal is only available after a paid checkout has created a provider customer.",
+		)
+	}
+
+	portalURL, err := h.paymentService.CustomerPortalURL(r.Context(), subscription.Provider, userID)
+	if err != nil {
+		switch {
+		case errors.Is(err, payment.ErrCustomerPortalUnavailable):
 			return api.Error(http.StatusUnprocessableEntity, //nolint:wrapcheck
 				"billing_portal_unavailable",
 				"Billing portal unavailable",
-				"A billing portal is only available after a paid checkout has created a Stripe customer.",
+				"A billing portal is only available after a paid checkout has created a provider customer.",
+			)
+		case errors.Is(err, payment.ErrProviderNotConfigured):
+			return api.Error( //nolint:wrapcheck
+				http.StatusServiceUnavailable,
+				"billing_unavailable",
+				"Billing unavailable",
+				"Billing is not configured in this environment.",
 			)
 		}
 
@@ -163,22 +214,19 @@ func (h *BillingHandler) APICustomerPortal(w http.ResponseWriter, r *http.Reques
 // Webhook handles payment provider webhook events.
 //
 //	@Summary		Handle payment webhook
-//	@Description	Receives and verifies payment provider webhook events, then applies subscription updates.
+//	@Description	Receives provider-signed webhook events, verifies the provider signature, and applies subscription updates. This route does not use browser session or CSRF authentication.
 //	@Tags			billing,internal
 //	@Accept			json
 //	@Produce		json
-//	@Success		200	{object}	WebhookResponse
-//	@Failure		400	{string}	string	"Failed to process webhook"
-//	@Router			/webhooks/payment [post]
+//	@Param			provider	path		string	true	"Payment provider name"
+//	@Success		200			{object}	WebhookResponse
+//	@Failure		400			{string}	string	"Failed to process webhook"
+//	@Failure		404			{string}	string	"Unknown payment provider"
+//	@Failure		413			{string}	string	"Webhook payload too large"
+//	@Failure		500			{string}	string	"Failed to process webhook"
+//	@Router			/webhooks/payment/{provider} [post]
 func (h *BillingHandler) Webhook(w http.ResponseWriter, r *http.Request) {
-	payload, err := io.ReadAll(r.Body)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "failed to read webhook payload", "error", err)
-		http.Error(w, "Failed to read payload", http.StatusBadRequest)
-
-		return
-	}
-
+	r.Body = http.MaxBytesReader(w, r.Body, paymentWebhookBodyLimit)
 	defer func(ctx context.Context) {
 		closeErr := r.Body.Close()
 		if closeErr != nil {
@@ -186,10 +234,38 @@ func (h *BillingHandler) Webhook(w http.ResponseWriter, r *http.Request) {
 		}
 	}(r.Context())
 
-	err = h.paymentService.HandleWebhook(r.Context(), payload, r.Header)
+	payload, err := io.ReadAll(r.Body)
 	if err != nil {
-		slog.ErrorContext(r.Context(), "failed to handle webhook", "error", err, "provider", h.paymentService.Name())
-		http.Error(w, "Failed to process webhook", http.StatusBadRequest)
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			http.Error(w, "Webhook payload too large", http.StatusRequestEntityTooLarge)
+
+			return
+		}
+
+		slog.ErrorContext(r.Context(), "failed to read webhook payload", "error", err)
+		http.Error(w, "Failed to read payload", http.StatusBadRequest)
+
+		return
+	}
+
+	providerName := r.PathValue("provider")
+
+	err = h.paymentService.HandleWebhook(r.Context(), providerName, payload, r.Header)
+	if err != nil {
+		switch {
+		case errors.Is(err, payment.ErrProviderNotFound):
+			http.Error(w, "Unknown payment provider", http.StatusNotFound)
+
+			return
+		case errors.Is(err, payment.ErrInvalidWebhook):
+			http.Error(w, "Failed to process webhook", http.StatusBadRequest)
+
+			return
+		}
+
+		slog.ErrorContext(r.Context(), "failed to handle webhook", "error", err, "provider", providerName)
+		http.Error(w, "Failed to process webhook", http.StatusInternalServerError)
 
 		return
 	}

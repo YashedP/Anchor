@@ -95,14 +95,14 @@ type accountAuthService interface {
 
 type accountUserService interface {
 	ByID(ctx context.Context, id string) (*model.User, error)
-	UpdatePassword(ctx context.Context, userID, currentPassword, newPassword string) (*model.User, error)
+	UpdatePassword(ctx context.Context, userID, currentSessionID, currentPassword, newPassword string) (*model.User, error)
 	DeleteAccount(ctx context.Context, userID string) error
 }
 
 type accountFileService interface {
-	Upload(ctx context.Context, userID, ownerType, ownerID, fileType string, file multipart.File, header *multipart.FileHeader, isPublic bool) (*model.File, error)
-	Avatar(ctx context.Context, ownerType, ownerID string) (*model.File, error)
-	URL(ctx context.Context, file *model.File) string
+	ReplaceAvatar(ctx context.Context, userID string, file multipart.File, header *multipart.FileHeader) (*model.File, error)
+	Avatar(ctx context.Context, userID, ownerType, ownerID string) (*model.File, error)
+	URL(ctx context.Context, file *model.File) (string, error)
 	DeleteUserAvatar(ctx context.Context, userID string) error
 }
 
@@ -117,16 +117,17 @@ func NewAccountHandler(authService accountAuthService, userService accountUserSe
 // APIChangeEmail requests an email address change.
 //
 //	@Summary		Request email change
-//	@Description	Starts email change verification for the user.
+//	@Description	Stores a pending email address and sends a verification message. The account email changes only after token verification.
 //	@Tags			account
 //	@Accept			application/json
 //	@Produce		json
-//	@Param			request	body		apiChangeEmailRequest	true	"Email change merge patch"
-//	@Success		200		{object}	model.User
-//	@Failure		400		{object}	api.Problem
-//	@Failure		401		{object}	api.Problem
-//	@Failure		422		{object}	api.Problem
-//	@Failure		500		{object}	api.Problem
+//	@Param			request	body	apiChangeEmailRequest	true	"Email change request"
+//	@Security		SessionCookie && CSRFToken
+//	@Success		200	{object}	model.User
+//	@Failure		400	{object}	api.Problem
+//	@Failure		401	{object}	api.Problem
+//	@Failure		422	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/account/email [patch]
 func (h *AccountHandler) APIChangeEmail(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
@@ -137,9 +138,10 @@ func (h *AccountHandler) APIChangeEmail(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var userEmail apiChangeEmailRequest
+
 	err = api.DecodeJSON(r, &userEmail)
 	if err != nil {
-		return err
+		return err //nolint:wrapcheck
 	}
 
 	userEmail.Email = strings.TrimSpace(strings.ToLower(userEmail.Email))
@@ -161,9 +163,12 @@ func (h *AccountHandler) APIChangeEmail(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	avatar, err := h.fileService.Avatar(r.Context(), "user", user.ID)
+	avatar, err := h.fileService.Avatar(r.Context(), userID, "user", user.ID)
 	if err == nil {
-		user.AvatarURL = h.fileService.URL(r.Context(), avatar)
+		user.AvatarURL, err = h.fileService.URL(r.Context(), avatar)
+		if err != nil {
+			return fmt.Errorf("generate account avatar URL: %w", err)
+		}
 	}
 
 	api.WriteJSON(r.Context(), w, http.StatusOK, user.PrepareForResponse())
@@ -177,15 +182,17 @@ func (h *AccountHandler) APIChangeEmail(w http.ResponseWriter, r *http.Request) 
 //	@Description	Changes password for an authenticated password account.
 //	@Tags			account
 //	@Produce		json
-//	@Param			request	body		apiChangePasswordRequest	true	"Password change request"
-//	@Success		200		{object}	model.User
-//	@Failure		400		{object}	api.Problem
-//	@Failure		401		{object}	api.Problem
-//	@Failure		422		{object}	api.Problem
-//	@Failure		500		{object}	api.Problem
+//	@Param			request	body	apiChangePasswordRequest	true	"Password change request"
+//	@Security		SessionCookie && CSRFToken
+//	@Success		200	{object}	model.User
+//	@Failure		400	{object}	api.Problem
+//	@Failure		401	{object}	api.Problem
+//	@Failure		422	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/account/password [post]
 func (h *AccountHandler) APIChangePassword(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
 
 	var body apiChangePasswordRequest
 	if err := api.DecodeJSON(r, &body); err != nil {
@@ -196,7 +203,7 @@ func (h *AccountHandler) APIChangePassword(w http.ResponseWriter, r *http.Reques
 		return err //nolint:wrapcheck
 	}
 
-	user, err := h.userService.UpdatePassword(r.Context(), userID, body.CurrentPassword, body.NewPassword)
+	user, err := h.userService.UpdatePassword(r.Context(), userID, sessionID, body.CurrentPassword, body.NewPassword)
 	if err != nil {
 		slog.WarnContext(r.Context(), "api password change failed", "error", err, "user_id", userID)
 
@@ -210,9 +217,12 @@ func (h *AccountHandler) APIChangePassword(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	avatar, err := h.fileService.Avatar(r.Context(), "user", user.ID)
+	avatar, err := h.fileService.Avatar(r.Context(), userID, "user", user.ID)
 	if err == nil {
-		user.AvatarURL = h.fileService.URL(r.Context(), avatar)
+		user.AvatarURL, err = h.fileService.URL(r.Context(), avatar)
+		if err != nil {
+			return fmt.Errorf("generate account avatar URL: %w", err)
+		}
 	}
 
 	api.WriteJSON(r.Context(), w, http.StatusOK, user.PrepareForResponse())
@@ -226,12 +236,13 @@ func (h *AccountHandler) APIChangePassword(w http.ResponseWriter, r *http.Reques
 //	@Description	Adds password authentication to the authenticated user's account.
 //	@Tags			account
 //	@Produce		json
-//	@Param			request	body		apiSetPasswordRequest	true	"Password set request"
-//	@Success		200		{object}	model.User
-//	@Failure		400		{object}	api.Problem
-//	@Failure		401		{object}	api.Problem
-//	@Failure		422		{object}	api.Problem
-//	@Failure		500		{object}	api.Problem
+//	@Param			request	body	apiSetPasswordRequest	true	"Password set request"
+//	@Security		SessionCookie && CSRFToken
+//	@Success		200	{object}	model.User
+//	@Failure		400	{object}	api.Problem
+//	@Failure		401	{object}	api.Problem
+//	@Failure		422	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/account/password/set [post]
 func (h *AccountHandler) APISetPassword(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
@@ -257,9 +268,12 @@ func (h *AccountHandler) APISetPassword(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	avatar, err := h.fileService.Avatar(r.Context(), "user", user.ID)
+	avatar, err := h.fileService.Avatar(r.Context(), userID, "user", user.ID)
 	if err == nil {
-		user.AvatarURL = h.fileService.URL(r.Context(), avatar)
+		user.AvatarURL, err = h.fileService.URL(r.Context(), avatar)
+		if err != nil {
+			return fmt.Errorf("generate account avatar URL: %w", err)
+		}
 	}
 
 	api.WriteJSON(r.Context(), w, http.StatusOK, user.PrepareForResponse())
@@ -273,6 +287,7 @@ func (h *AccountHandler) APISetPassword(w http.ResponseWriter, r *http.Request) 
 //	@Description	Removes password authentication from the authenticated user's account.
 //	@Tags			account
 //	@Produce		json
+//	@Security		SessionCookie && CSRFToken
 //	@Success		204
 //	@Failure		401	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
@@ -304,11 +319,12 @@ func (h *AccountHandler) APIRemovePassword(w http.ResponseWriter, r *http.Reques
 //	@Accept			multipart/form-data
 //	@Produce		json
 //	@Param			avatar	formData	file	true	"Avatar image"
-//	@Success		200		{object}	model.User
-//	@Failure		400		{object}	api.Problem
-//	@Failure		401		{object}	api.Problem
-//	@Failure		422		{object}	api.Problem
-//	@Failure		500		{object}	api.Problem
+//	@Security		SessionCookie && CSRFToken
+//	@Success		200	{object}	model.User
+//	@Failure		400	{object}	api.Problem
+//	@Failure		401	{object}	api.Problem
+//	@Failure		422	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/account/avatar [post]
 func (h *AccountHandler) APIUploadAvatar(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
@@ -337,11 +353,7 @@ func (h *AccountHandler) APIUploadAvatar(w http.ResponseWriter, r *http.Request)
 		return err
 	}
 
-	if err := h.fileService.DeleteUserAvatar(r.Context(), userID); err != nil {
-		slog.WarnContext(r.Context(), "api delete old avatar failed", "error", err, "user_id", userID)
-	}
-
-	uploadedFile, err := h.fileService.Upload(r.Context(), userID, "user", userID, "avatar", file, header, true)
+	uploadedFile, err := h.fileService.ReplaceAvatar(r.Context(), userID, file, header)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "api avatar upload failed", "error", err, "user_id", userID)
 
@@ -353,7 +365,10 @@ func (h *AccountHandler) APIUploadAvatar(w http.ResponseWriter, r *http.Request)
 		return fmt.Errorf("load current account user: %w", err)
 	}
 
-	user.AvatarURL = h.fileService.URL(r.Context(), uploadedFile)
+	user.AvatarURL, err = h.fileService.URL(r.Context(), uploadedFile)
+	if err != nil {
+		return fmt.Errorf("generate uploaded avatar URL: %w", err)
+	}
 
 	api.WriteJSON(r.Context(), w, http.StatusOK, user.PrepareForResponse())
 
@@ -408,6 +423,7 @@ func validateAvatarFile(header *multipart.FileHeader) error {
 //	@Description	Deletes the authenticated user's profile avatar if present.
 //	@Tags			account
 //	@Produce		json
+//	@Security		SessionCookie && CSRFToken
 //	@Success		204
 //	@Failure		401	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
@@ -433,6 +449,7 @@ func (h *AccountHandler) APIDeleteAvatar(w http.ResponseWriter, r *http.Request)
 //	@Tags			account
 //	@Produce		json
 //	@Param			request	body	apiDeleteAccountRequest	true	"Account deletion request"
+//	@Security		SessionCookie && CSRFToken
 //	@Success		204
 //	@Failure		400	{object}	api.Problem
 //	@Failure		401	{object}	api.Problem

@@ -29,6 +29,11 @@ For email-change testing, run `account/change-email`, copy the token from the
 dev-mode email URL printed in the server logs, paste it into
 `email_change_token`, then run `auth/verify-email-change`.
 
+For password recovery, run `auth/forgot-password`, copy the token from the
+dev-mode email URL into `forgot_password_token`, run
+`auth/verify-forgot-password`, refresh `csrf_token` from the session endpoint,
+then run `auth/reset-password` in the same Bruno cookie jar.
+
 Requests that depend on a created goal use `goal_id`. After running
 `goals/create-goal`, copy the returned `id` into the environment.
 

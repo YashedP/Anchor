@@ -1,6 +1,7 @@
 package storage
 
-// TODO: Validate that local storage works
+//nolint:godox // The local-storage validation TODO remains intentionally tracked.
+// TODO: Validate that local storage works.
 
 import (
 	"context"

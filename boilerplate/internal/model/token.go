@@ -15,8 +15,9 @@ type Token struct {
 }
 
 const (
-	TokenTypeEmailChange = "email_change"
-	TokenTypeMagicLink   = "magic_link"
+	TokenTypeEmailChange    = "email_change"
+	TokenTypeForgotPassword = "forgot_password"
+	TokenTypeMagicLink      = "magic_link"
 )
 
 func (t *Token) IsExpired() bool {

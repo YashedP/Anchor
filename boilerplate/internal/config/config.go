@@ -1,12 +1,21 @@
 package config
 
 import (
+	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/joho/godotenv"
+)
+
+var (
+	ErrInvalidAppEnvironment = errors.New("APP_ENV must be exactly development or production")
+	ErrAppURLRequired        = errors.New("APP_URL is required")
+	ErrS3CredentialPair      = errors.New("S3_ACCESS_KEY and S3_SECRET_KEY must be provided together")
+	ErrProductionConfig      = errors.New("required production configuration is missing")
 )
 
 const (
@@ -23,6 +32,7 @@ const (
 	defaultFrontendBillingPath    = "/app/billing"
 	defaultFrontendAuthPath       = "/auth"
 	defaultFrontendAuthErrorPath  = "/auth/error"
+	defaultFrontendResetPath      = "/auth/reset-password"
 	defaultFrontendHomePath       = "/"
 )
 
@@ -43,6 +53,7 @@ type Config struct {
 	FrontendBillingPath    string
 	FrontendAuthPath       string
 	FrontendAuthErrorPath  string
+	FrontendResetPath      string
 	FrontendHomePath       string
 
 	// Database (optional driver switch via ENV, default: sqlite)
@@ -50,8 +61,9 @@ type Config struct {
 	DBConnection string
 
 	// Security
-	SessionExpiry    time.Duration
-	EmailTokenExpiry time.Duration
+	SessionExpiry     time.Duration
+	EmailTokenExpiry  time.Duration
+	TrustedProxyCIDRs string
 
 	// OAuth
 	GoogleClientID     string
@@ -92,20 +104,18 @@ type Config struct {
 	S3PresignExpiryPrivate time.Duration // Expiry for private files (documents, uploads) - default: 1 hour
 }
 
-func Load() *Config {
+func Load() (*Config, error) {
 	// Load .env file if it exists
 	err := godotenv.Load()
 	if err != nil {
 		slog.Info("no .env file found, using environment variables")
 	}
 
-	isProduction := envRequired("APP_ENV") == "production"
-
 	cfg := &Config{
 		// Application
 		AppName:      envString("APP_NAME", "Acme"),
-		AppEnv:       envRequired("APP_ENV"),    // Required: 'development' or 'production'
-		AppURL:       envURLRequired("APP_URL"), // Required: base URL for email links and OAuth redirects
+		AppEnv:       envString("APP_ENV", ""),
+		AppURL:       strings.TrimRight(envString("APP_URL", ""), "/"),
 		Port:         envString("PORT", "8090"),
 		AppTagline:   envString("APP_TAGLINE", "Build better products faster"),
 		SupportEmail: envString("SUPPORT_EMAIL", "hello@example.com"),
@@ -117,6 +127,7 @@ func Load() *Config {
 		FrontendBillingPath:    envPath("FRONTEND_BILLING_PATH", defaultFrontendBillingPath),
 		FrontendAuthPath:       envPath("FRONTEND_AUTH_PATH", defaultFrontendAuthPath),
 		FrontendAuthErrorPath:  envPath("FRONTEND_AUTH_ERROR_PATH", defaultFrontendAuthErrorPath),
+		FrontendResetPath:      envPath("FRONTEND_RESET_PASSWORD_PATH", defaultFrontendResetPath),
 		FrontendHomePath:       envPath("FRONTEND_HOME_PATH", defaultFrontendHomePath),
 
 		// Database
@@ -124,8 +135,9 @@ func Load() *Config {
 		DBConnection: envString("DB_CONNECTION", "./data/acme.db?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)"),
 
 		// Security
-		SessionExpiry:    envDuration("SESSION_EXPIRY", defaultSessionExpiry),
-		EmailTokenExpiry: envDuration("EMAIL_TOKEN_EXPIRY", defaultEmailTokenExpiry),
+		SessionExpiry:     envDuration("SESSION_EXPIRY", defaultSessionExpiry),
+		EmailTokenExpiry:  envDuration("EMAIL_TOKEN_EXPIRY", defaultEmailTokenExpiry),
+		TrustedProxyCIDRs: envString("TRUSTED_PROXY_CIDRS", ""),
 
 		// OAuth
 		GoogleClientID:     envString("GOOGLE_CLIENT_ID", ""),
@@ -133,18 +145,18 @@ func Load() *Config {
 		GitHubClientID:     envString("GITHUB_CLIENT_ID", ""),
 		GitHubClientSecret: envString("GITHUB_CLIENT_SECRET", ""),
 
-		// Email (RESEND_API_KEY optional in development, required in production)
+		// Email
 		EmailFrom:        envString("EMAIL_FROM", "noreply@example.com"),
-		ResendAPIKey:     envStringRequiredIfProduction(isProduction, "RESEND_API_KEY", ""),
+		ResendAPIKey:     envString("RESEND_API_KEY", ""),
 		ResendAudienceID: envString("RESEND_AUDIENCE_ID", ""),
 
 		// Payment
-		StripeSecretKey:                envStringRequiredIfProduction(isProduction, "STRIPE_SECRET_KEY", ""),
-		StripeWebhookSecret:            envStringRequiredIfProduction(isProduction, "STRIPE_WEBHOOK_SECRET", ""),
-		StripePriceIDProMonthly:        envStringRequiredIfProduction(isProduction, "STRIPE_PRICE_ID_PRO_MONTHLY", ""),
-		StripePriceIDProYearly:         envStringRequiredIfProduction(isProduction, "STRIPE_PRICE_ID_PRO_YEARLY", ""),
-		StripePriceIDEnterpriseMonthly: envStringRequiredIfProduction(isProduction, "STRIPE_PRICE_ID_ENTERPRISE_MONTHLY", ""),
-		StripePriceIDEnterpriseYearly:  envStringRequiredIfProduction(isProduction, "STRIPE_PRICE_ID_ENTERPRISE_YEARLY", ""),
+		StripeSecretKey:                envString("STRIPE_SECRET_KEY", ""),
+		StripeWebhookSecret:            envString("STRIPE_WEBHOOK_SECRET", ""),
+		StripePriceIDProMonthly:        envString("STRIPE_PRICE_ID_PRO_MONTHLY", ""),
+		StripePriceIDProYearly:         envString("STRIPE_PRICE_ID_PRO_YEARLY", ""),
+		StripePriceIDEnterpriseMonthly: envString("STRIPE_PRICE_ID_ENTERPRISE_MONTHLY", ""),
+		StripePriceIDEnterpriseYearly:  envString("STRIPE_PRICE_ID_ENTERPRISE_YEARLY", ""),
 
 		// Analytics
 		UmamiWebsiteID:    envString("UMAMI_WEBSITE_ID", ""),
@@ -156,17 +168,21 @@ func Load() *Config {
 		// Observability
 		SentryDSN: envString("SENTRY_DSN", ""),
 
-		// Storage (S3-compatible - required for avatar uploads)
-		S3Region:               envStringRequiredIfProduction(isProduction, "S3_REGION", ""),
-		S3Bucket:               envStringRequiredIfProduction(isProduction, "S3_BUCKET", ""),
-		S3AccessKey:            envStringRequiredIfProduction(isProduction, "S3_ACCESS_KEY", ""),
-		S3SecretKey:            envStringRequiredIfProduction(isProduction, "S3_SECRET_KEY", ""),
+		// Storage
+		S3Region:               envString("S3_REGION", ""),
+		S3Bucket:               envString("S3_BUCKET", ""),
+		S3AccessKey:            envString("S3_ACCESS_KEY", ""),
+		S3SecretKey:            envString("S3_SECRET_KEY", ""),
 		S3Endpoint:             envString("S3_ENDPOINT", ""), // Optional: for non-AWS providers
 		S3PresignExpiryPublic:  envDuration("S3_PRESIGN_EXPIRY_PUBLIC", defaultPublicPresignExpiry),
 		S3PresignExpiryPrivate: envDuration("S3_PRESIGN_EXPIRY_PRIVATE", defaultPrivatePresignExpiry),
 	}
 
-	return cfg
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+
+	return cfg, nil
 }
 
 func envString(key, def string) string {
@@ -176,18 +192,6 @@ func envString(key, def string) string {
 	}
 
 	return value
-}
-
-func envURLRequired(key string) string {
-	return strings.TrimRight(envRequired(key), "/")
-}
-
-func envStringRequiredIfProduction(isProduction bool, key, def string) string {
-	if isProduction {
-		return envRequired(key)
-	}
-
-	return envString(key, def)
 }
 
 func envPath(key string, def string) string {
@@ -215,19 +219,48 @@ func envDuration(key string, def time.Duration) time.Duration {
 	return d
 }
 
-func envRequired(key string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-
-	slog.Error("config required env var missing", "key", key)
-	os.Exit(1)
-
-	return ""
-}
-
 func (c *Config) IsDevelopment() bool {
 	return c.AppEnv == "development"
+}
+
+func (c *Config) Validate() error {
+	switch c.AppEnv {
+	case "development", "production":
+	default:
+		return ErrInvalidAppEnvironment
+	}
+
+	if c.AppURL == "" {
+		return ErrAppURLRequired
+	}
+
+	if (c.S3AccessKey == "") != (c.S3SecretKey == "") {
+		return ErrS3CredentialPair
+	}
+
+	if !c.IsProduction() {
+		return nil
+	}
+
+	required := map[string]string{
+		"RESEND_API_KEY":                     c.ResendAPIKey,
+		"STRIPE_SECRET_KEY":                  c.StripeSecretKey,
+		"STRIPE_WEBHOOK_SECRET":              c.StripeWebhookSecret,
+		"STRIPE_PRICE_ID_PRO_MONTHLY":        c.StripePriceIDProMonthly,
+		"STRIPE_PRICE_ID_PRO_YEARLY":         c.StripePriceIDProYearly,
+		"STRIPE_PRICE_ID_ENTERPRISE_MONTHLY": c.StripePriceIDEnterpriseMonthly,
+		"STRIPE_PRICE_ID_ENTERPRISE_YEARLY":  c.StripePriceIDEnterpriseYearly,
+		"S3_REGION":                          c.S3Region,
+		"S3_BUCKET":                          c.S3Bucket,
+	}
+
+	for key, value := range required {
+		if value == "" {
+			return fmt.Errorf("%w: %s", ErrProductionConfig, key)
+		}
+	}
+
+	return nil
 }
 
 func (c *Config) IsProduction() bool {
@@ -253,6 +286,7 @@ func (c *Config) Sanitized() *Config {
 		FrontendBillingPath:    c.FrontendBillingPath,
 		FrontendAuthPath:       c.FrontendAuthPath,
 		FrontendAuthErrorPath:  c.FrontendAuthErrorPath,
+		FrontendResetPath:      c.FrontendResetPath,
 		FrontendHomePath:       c.FrontendHomePath,
 
 		EmailFrom: c.EmailFrom,

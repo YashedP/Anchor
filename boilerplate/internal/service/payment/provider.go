@@ -6,7 +6,10 @@ import (
 	"net/http"
 )
 
-var ErrCustomerPortalUnavailable = errors.New("customer portal unavailable")
+var (
+	ErrCustomerPortalUnavailable = errors.New("customer portal unavailable")
+	ErrInvalidWebhook            = errors.New("invalid payment webhook")
+)
 
 // Provider defines the interface that all payment providers must implement.
 // consumeriface:ignore
@@ -22,4 +25,7 @@ type Provider interface {
 
 	// Name returns the provider name.
 	Name() string
+
+	// WebhookEnabled reports whether the provider verifies signed webhook requests.
+	WebhookEnabled() bool
 }

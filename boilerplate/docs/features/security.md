@@ -20,7 +20,10 @@ Clients get the token from:
 GET /api/v1/session
 ```
 
-Webhooks under `/webhooks/*` are excluded from CSRF validation.
+CSRF is bypassed only for registered
+`POST /webhooks/payment/{provider}` routes. Unknown providers and all other
+state-changing routes remain protected. Provider signature verification remains
+mandatory.
 
 ## API Errors
 
@@ -33,3 +36,12 @@ The security middleware sets frame, MIME-sniffing, referrer, permissions, and CS
 ## Rate Limits
 
 Auth initiation routes are rate-limited, including password login, magic link, forgot password, and OAuth entry/callback routes.
+
+Client IP resolution trusts `X-Forwarded-For` and `X-Real-IP` only when the
+immediate peer is inside `TRUSTED_PROXY_CIDRS`. With no trusted proxies, the
+backend always uses `RemoteAddr`.
+
+This is separate from the recommended same-site frontend proxy. The frontend
+proxy controls which application paths reach the backend; trusted-proxy CIDRs
+control whether the immediate network peer may supply client-IP forwarding
+headers.

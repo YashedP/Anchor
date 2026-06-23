@@ -1,5 +1,5 @@
 GO ?= go
-SWAG ?= swag
+SWAG ?= $(shell $(GO) env GOPATH)/bin/swag
 GOLANGCI_LINT ?= $(shell $(GO) env GOPATH)/bin/golangci-lint
 APP_BIN ?= server
 DOCKER_IMAGE ?= boilerplate-backend
@@ -7,7 +7,7 @@ PORT ?= 8090
 
 .DEFAULT_GOAL := help
 
-.PHONY: help setup deps tools run test build docs lint lint-interfaces docker-build docker-run
+.PHONY: help setup deps tools run test race coverage build docs verify lint lint-interfaces docker-build docker-run
 
 help: ## Show available commands
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make <target>\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*##/ {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -29,6 +29,13 @@ run: setup ## Start the API server
 test: ## Run all Go tests
 	$(GO) test ./...
 
+race: ## Run all Go tests with the race detector
+	$(GO) test -race ./...
+
+coverage: ## Generate and print Go coverage summary
+	@test -f coverage.out || $(GO) test -coverprofile=coverage.out ./...
+	$(GO) tool cover -func=coverage.out
+
 build: ## Build the server binary
 	$(GO) build -o $(APP_BIN) ./cmd/server
 
@@ -36,6 +43,9 @@ docs: ## Regenerate Swagger docs
 	$(SWAG) --version | grep 'v2\.'
 	$(SWAG) init -v3.1 -d cmd/server,internal/handler,internal/api,internal/model -g main.go -o docs --tags '!internal' --outputTypes json,yaml
 	$(SWAG) init -v3.1 -d cmd/server,internal/handler,internal/api,internal/model -g main.go -o docs --instanceName internal --outputTypes json,yaml
+	$(GO) run ./cmd/openapicontract normalize docs/swagger.json docs/swagger.yaml
+	$(GO) run ./cmd/openapicontract normalize docs/internal_swagger.json docs/internal_swagger.yaml
+	$(GO) run ./cmd/openapicontract verify docs/swagger.json docs/swagger.yaml docs/internal_swagger.json docs/internal_swagger.yaml internal/routes/routes.go ../bruno
 
 lint: lint-interfaces ## Run linters
 	$(GOLANGCI_LINT) run ./...
@@ -43,8 +53,37 @@ lint: lint-interfaces ## Run linters
 lint-interfaces: ## Run consumer-owned interface analyzer
 	$(GO) run ./cmd/consumeriface ./...
 
+verify: ## Run the local release verification gate
+	git diff --check
+	$(GO) test ./...
+	$(GO) test -race ./...
+	$(GO) test -coverprofile=coverage.out ./...
+	$(GO) build -o $(APP_BIN) ./cmd/server
+	$(MAKE) docs
+	@before_file="$$(mktemp)"; after_file="$$(mktemp)"; \
+	shasum docs/swagger.json docs/swagger.yaml docs/internal_swagger.json docs/internal_swagger.yaml > "$$before_file"; \
+	$(MAKE) docs; \
+	shasum docs/swagger.json docs/swagger.yaml docs/internal_swagger.json docs/internal_swagger.yaml > "$$after_file"; \
+	if ! cmp -s "$$before_file" "$$after_file"; then \
+		echo "make docs is not stable"; \
+		diff "$$before_file" "$$after_file" || true; \
+		rm -f "$$before_file" "$$after_file"; \
+		exit 1; \
+	fi; \
+	rm -f "$$before_file" "$$after_file"
+	$(GOLANGCI_LINT) cache clean
+	$(MAKE) lint
+	@test -s coverage.out
+	@grep -q '^mode:' coverage.out
+	@grep -qv '^mode:' coverage.out
+
 docker-build: ## Build the Docker image
 	docker build -t $(DOCKER_IMAGE) .
 
 docker-run: setup ## Run the Docker image on PORT
-	docker run --rm --env-file .env -v "$(CURDIR)/.env:/app/.env:ro" -p $(PORT):$(PORT) $(DOCKER_IMAGE)
+	mkdir -p data uploads
+	docker run --rm --env-file .env \
+		-v "$(CURDIR)/.env:/app/.env:ro" \
+		-v "$(CURDIR)/data:/app/data" \
+		-v "$(CURDIR)/uploads:/app/uploads" \
+		-p $(PORT):$(PORT) $(DOCKER_IMAGE)

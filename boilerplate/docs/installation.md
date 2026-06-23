@@ -29,9 +29,21 @@ go test ./...
 go build ./cmd/server
 make docs
 make lint
+make verify
 ```
 
-`make docs` regenerates Swagger files in `docs/`.
+`make docs` regenerates Swagger files in `docs/`, normalizes known Swag OpenAPI
+3 gaps, validates both specifications, and audits route and Bruno coverage.
+
+`make verify` is the local release gate. It runs whitespace checks, normal and
+race-enabled tests, a coverage profile, build, stable Swagger generation, and a
+clean-cache lint pass. It writes `coverage.out`; use `make coverage` to print a
+human-readable coverage summary. Review and commit generated Swagger diffs when
+API contracts intentionally change.
+
+`make docker-build` verifies the production container image when Docker is
+available locally. It is separate from `make verify` because Docker is optional
+for local development.
 
 ## Frontend Development
 

@@ -28,6 +28,7 @@ assert {
 docs {
   # Change Email
   
-  Starts email-change verification and returns the updated user resource with
-  `pending_email`.
+  Stores `new_email` as the pending address, sends a verification message, and
+  returns the user with `pending_email`. The account email changes only after
+  `auth/verify-email-change` consumes the token.
 }

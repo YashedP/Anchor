@@ -18,7 +18,8 @@ headers {
 body:json {
   {
     "plan_id": "pro",
-    "interval": "monthly"
+    "interval": "monthly",
+    "provider": "{{payment_provider}}"
   }
 }
 
@@ -30,7 +31,6 @@ assert {
 docs {
   # Create Checkout
 
-  Creates a Stripe checkout session and returns its URL when Stripe is
-  configured. In local development with blank Stripe credentials, expect
-  `503 billing_provider_disabled` instead of the happy-path assertion.
+  Creates a checkout session with the selected provider and returns its URL.
+  Use a configured provider when running the happy-path assertion.
 }

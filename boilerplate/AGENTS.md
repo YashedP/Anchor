@@ -12,17 +12,29 @@
 ### Project-specific implementation rules
 
 - Keep Handler -> Service -> Repository responsibilities strict: handlers parse HTTP input, normalize request values, validate DTOs, and write responses; services own business workflows and invariants; repositories own SQL scoping and persistence behavior.
+- Propagate `context.Context` through handlers, services, repositories, providers, and storage operations. Use context-aware database and logging APIs; do not replace a request context with `context.Background()` inside a request flow.
 - Normalize request data before validation, then use the same normalized value downstream. Do not validate one value and persist, authenticate, or query with another.
+- Use the shared API infrastructure instead of hand-rolling request and response behavior: `api.Handle` for error-returning API handlers; `api.DecodeJSON`, `api.ParseQuery`, `api.MergePatch`, and `api.Validate` for input; and `api.WriteJSON`, `api.WriteNoContent`, and Problem Details for output.
+- Define request validation with DTO tags and optional `Validate() error` methods for cross-field or domain checks. Public validation fields must use JSON/query names and safe client-facing messages.
 - For RFC 7396 merge-patch endpoints, use `api.MergePatch[T, V](r, current)`: `T` is the resource/model being patched, `V` is the API request DTO that constrains allowed patch fields, and callers validate the returned `V` for request contract validation.
 - Keep merge-patch semantics in handlers/API helpers, not services. Services should receive final domain state or explicit final values.
 - Use PATCH with `application/merge-patch+json` only when partial update semantics are intended. If an endpoint expects full JSON, document and test it as `application/json`.
 - Keep routes, Swagger annotations, generated docs, and Bruno requests in sync whenever endpoint methods, content types, status codes, or response shapes change. After API contract changes, run `make docs` and review the generated diff.
 - Prefer returning updated domain objects from mutation services when the service already has updated state. Reuse known state instead of reloading the same resource just to build a response.
+- Wrap internal errors with `%w`, preserve sentinel errors for `errors.Is`, and translate them into API errors at handler boundaries. Do not compare error strings or expose wrapped internal errors to clients.
+- Keep repository SQL explicit and predictable: use context-aware `sqlx` methods, select explicit column lists instead of `SELECT *`, translate `sql.ErrNoRows` and zero affected rows into sentinel errors, and wrap other database failures with operation context.
 - Scope child-resource repository operations through parent ownership. Use joins or `EXISTS` checks against the parent owner instead of yielding another user's data.
 - Ownership matters at the persistence boundary. Repository methods that read, update, or delete owned data should accept the owner/user scope when possible and enforce it in SQL.
 - Avoid preflight ownership reads before mutations when the repository method already scopes by owner and checks rows affected.
+- Make one-time credential consumption and state transitions atomic. Prefer conditional `UPDATE ... RETURNING` operations over separate read-then-write steps.
+- Store opaque session and browser-handoff secrets as hashes, keep raw secrets limited to the client cookie or link that needs them, and use constant-time comparisons for security tokens where applicable.
+- Sanitize data at exposure boundaries: put only `Config.Sanitized()` into request context, mark sensitive model fields with `json:"-"`, and prepare account models before returning them so credentials cannot serialize.
+- Treat middleware order as application behavior. Preserve dependencies such as request correlation before logging, sanitized config before consumers, CSRF before protected handlers, and authentication context before authorization checks.
+- Keep webhooks defensive: verify provider signatures before processing, limit CSRF exemptions to webhook routes, handle duplicate or out-of-order events idempotently when safe, and document intentionally ignored errors with narrow lint comments.
+- Keep environment-specific implementation selection in `internal/app/app.go`. Production wires real providers and required configuration; development wires explicit dev or disabled implementations without leaking concrete infrastructure through service APIs.
+- Keep migrations and repository SQL compatible with both SQLite and PostgreSQL unless a change explicitly narrows database support.
 - Client-facing bad-request errors should be generic enough to avoid leaking parser or internal details; keep detailed wrapped errors internal for logs/debugging.
-- Do not log sensitive values. Never log raw tokens, secrets, credentials, auth headers, or unsanitized request-derived values. Dev-only workflow logs must stay intentional and must not leak into production behavior.
+- Do not log sensitive values. Never log raw tokens, secrets, credentials, auth headers, or unsanitized request-derived values. Dev-only workflow logs must be intentional and must not leak into production behavior; internal IDs may be logged only when needed for diagnostics or audit trails.
 - Before relying on lint results, run `golangci-lint cache clean && make lint`; stale lint cache can hide or preserve old diagnostics.
 
 ## Repo conventions
@@ -36,7 +48,6 @@
 - Repositories are the persistence boundary exception: `internal/repository` owns cohesive `*Repository` interfaces, and concrete SQL repositories assert they satisfy them. Services should depend on `repository.*Repository` for database access.
 - Avoid broad producer-owned interfaces such as exported "all methods" service contracts unless the package is defining a true infrastructure or provider boundary, such as repositories or `payment.Provider`.
 - Mark intentional producer-owned repository, storage, or provider contracts with `//consumeriface:ignore` directly above the interface declaration. Do not add package-path or interface-name exceptions to the analyzer.
-- Do not log sensitive values. Never log raw tokens, secrets, credentials, auth headers, or unsanitized request-derived values. Internal IDs may be logged only when needed for diagnostics or audit trails.
 
 <!-- ============================================================================ -->
 <!-- END CUSTOM RULES. boilerplate-maintained content below.                      -->
