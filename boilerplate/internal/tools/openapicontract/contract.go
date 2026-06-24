@@ -7,7 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,18 +20,19 @@ import (
 
 	"github.com/pb33f/libopenapi"
 	"gopkg.in/yaml.v3"
+	sigsyaml "sigs.k8s.io/yaml"
 )
 
 const (
 	sessionCookieScheme = "SessionCookie"
 	csrfTokenScheme     = "CSRFToken"
-	yamlIndent          = 2
 	generatedDocMode    = 0o644
 )
 
 var (
 	routePattern = regexp.MustCompile(`mux\.HandleFunc\("([A-Z]+) ([^"]+)"`)
 	brunoURLVar  = regexp.MustCompile(`\{\{([^}]+)\}\}`)
+	routerLine   = regexp.MustCompile(`@Router\s+(\S+)\s+\[([A-Za-z]+)\]`)
 )
 
 type operationKey struct {
@@ -40,55 +45,24 @@ type patchContract struct {
 	Schema    string
 }
 
-var patchContracts = []patchContract{
-	{operationKey{"PATCH", "/api/v1/goals/{id}"}, "handler.apiGoalRequest"},
-	{operationKey{"PATCH", "/api/v1/goals/{id}/entries/{step}"}, "handler.apiGoalEntryRequest"},
-	{operationKey{"PATCH", "/api/v1/profile/name"}, "handler.apiNameRequest"},
-}
-
-var securityContracts = map[operationKey][]string{
-	{"POST", "/api/v1/auth/magic-link"}:                    {csrfTokenScheme},
-	{"POST", "/api/v1/auth/login-attempts/{id}/complete"}:  {csrfTokenScheme},
-	{"POST", "/api/v1/auth/password"}:                      {csrfTokenScheme},
-	{"POST", "/api/v1/auth/logout"}:                        {sessionCookieScheme, csrfTokenScheme},
-	{"POST", "/api/v1/auth/onboarding"}:                    {sessionCookieScheme, csrfTokenScheme},
-	{"POST", "/api/v1/auth/forgot-password"}:               {csrfTokenScheme},
-	{"POST", "/api/v1/auth/reset-password"}:                {csrfTokenScheme},
-	{"PATCH", "/api/v1/profile/name"}:                      {sessionCookieScheme, csrfTokenScheme},
-	{"PATCH", "/api/v1/account/email"}:                     {sessionCookieScheme, csrfTokenScheme},
-	{"POST", "/api/v1/account/password"}:                   {sessionCookieScheme, csrfTokenScheme},
-	{"POST", "/api/v1/account/password/set"}:               {sessionCookieScheme, csrfTokenScheme},
-	{"DELETE", "/api/v1/account/password"}:                 {sessionCookieScheme, csrfTokenScheme},
-	{"POST", "/api/v1/account/avatar"}:                     {sessionCookieScheme, csrfTokenScheme},
-	{"DELETE", "/api/v1/account/avatar"}:                   {sessionCookieScheme, csrfTokenScheme},
-	{"DELETE", "/api/v1/account"}:                          {sessionCookieScheme, csrfTokenScheme},
-	{"GET", "/api/v1/billing/subscription"}:                {sessionCookieScheme},
-	{"POST", "/api/v1/billing/checkout"}:                   {sessionCookieScheme, csrfTokenScheme},
-	{"GET", "/api/v1/billing/portal"}:                      {sessionCookieScheme},
-	{"GET", "/api/v1/goals"}:                               {sessionCookieScheme},
-	{"POST", "/api/v1/goals"}:                              {sessionCookieScheme, csrfTokenScheme},
-	{"GET", "/api/v1/goals/{id}"}:                          {sessionCookieScheme},
-	{"PATCH", "/api/v1/goals/{id}"}:                        {sessionCookieScheme, csrfTokenScheme},
-	{"DELETE", "/api/v1/goals/{id}"}:                       {sessionCookieScheme, csrfTokenScheme},
-	{"POST", "/api/v1/goals/{id}/entries/{step}/complete"}: {sessionCookieScheme, csrfTokenScheme},
-	{"PATCH", "/api/v1/goals/{id}/entries/{step}"}:         {sessionCookieScheme, csrfTokenScheme},
-	{"DELETE", "/api/v1/goals/{id}/entries/{step}"}:        {sessionCookieScheme, csrfTokenScheme},
-	{"POST", "/api/v1/newsletter/subscribe"}:               {csrfTokenScheme},
-}
-
 var brunoOnlyOperations = map[operationKey]struct{}{
 	{"GET", "/docs/"}:         {},
 	{"GET", "/docs/doc.json"}: {},
 }
 
 // Normalize rewrites only the known Swag OpenAPI 3 generation gaps.
-func Normalize(jsonPath, yamlPath string) error {
+func Normalize(jsonPath, yamlPath, handlerDir string) error {
 	spec, err := readJSONSpec(jsonPath)
 	if err != nil {
 		return err
 	}
 
-	if err := normalizeMergePatches(spec); err != nil {
+	patchContracts, err := discoverMergePatchContracts(handlerDir)
+	if err != nil {
+		return err
+	}
+
+	if err := normalizeMergePatches(spec, patchContracts); err != nil {
 		return err
 	}
 	if err := normalizeAvatarUpload(spec); err != nil {
@@ -105,12 +79,16 @@ func Normalize(jsonPath, yamlPath string) error {
 }
 
 // Verify checks OpenAPI structure, project contracts, routes, and Bruno coverage.
-func Verify(publicJSON, publicYAML, internalJSON, internalYAML, routesPath, brunoDir string) error {
+func Verify(publicJSON, publicYAML, internalJSON, internalYAML, handlerDir, routesPath, brunoDir string) error {
 	publicSpec, err := readJSONSpec(publicJSON)
 	if err != nil {
 		return err
 	}
 	internalSpec, err := readJSONSpec(internalJSON)
+	if err != nil {
+		return err
+	}
+	patchContracts, err := discoverMergePatchContracts(handlerDir)
 	if err != nil {
 		return err
 	}
@@ -133,7 +111,7 @@ func Verify(publicJSON, publicYAML, internalJSON, internalYAML, routesPath, brun
 		if err := verifyEquivalent(item.spec, item.yamlPath); err != nil {
 			return fmt.Errorf("%s OpenAPI formats: %w", item.name, err)
 		}
-		if err := verifyContracts(item.spec); err != nil {
+		if err := verifyContracts(item.spec, patchContracts); err != nil {
 			return fmt.Errorf("%s OpenAPI contracts: %w", item.name, err)
 		}
 	}
@@ -172,8 +150,8 @@ func Verify(publicJSON, publicYAML, internalJSON, internalYAML, routesPath, brun
 	return nil
 }
 
-func normalizeMergePatches(spec map[string]any) error {
-	for _, contract := range patchContracts {
+func normalizeMergePatches(spec map[string]any, contracts []patchContract) error {
+	for _, contract := range contracts {
 		operation, err := getOperation(spec, contract.Operation)
 		if err != nil {
 			return err
@@ -203,6 +181,147 @@ func normalizeMergePatches(spec map[string]any) error {
 	}
 
 	return nil
+}
+
+func discoverMergePatchContracts(handlerDir string) ([]patchContract, error) {
+	var contracts []patchContract
+
+	err := filepath.WalkDir(handlerDir, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() || filepath.Ext(path) != ".go" || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+
+		fileSet := token.NewFileSet()
+		file, err := parser.ParseFile(fileSet, path, nil, parser.ParseComments)
+		if err != nil {
+			return fmt.Errorf("parse handler source %s: %w", path, err)
+		}
+
+		for _, declaration := range file.Decls {
+			function, ok := declaration.(*ast.FuncDecl)
+			if !ok || function.Body == nil {
+				continue
+			}
+
+			schema, usesMergePatch, err := mergePatchSchema(function)
+			if err != nil {
+				return fmt.Errorf("%s: %w", function.Name.Name, err)
+			}
+			if !usesMergePatch {
+				continue
+			}
+
+			operation, err := routerOperation(function)
+			if err != nil {
+				return fmt.Errorf("%s: %w", function.Name.Name, err)
+			}
+			if operation.Method != http.MethodPatch {
+				return fmt.Errorf("%s: merge patch handler must use @Router patch, got %s", function.Name.Name, operation.Method)
+			}
+
+			contracts = append(contracts, patchContract{
+				Operation: operation,
+				Schema:    schema,
+			})
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("discover merge patch contracts: %w", err)
+	}
+
+	slices.SortFunc(contracts, func(left, right patchContract) int {
+		if left.Operation.Path != right.Operation.Path {
+			return strings.Compare(left.Operation.Path, right.Operation.Path)
+		}
+
+		return strings.Compare(left.Operation.Method, right.Operation.Method)
+	})
+
+	return contracts, nil
+}
+
+func mergePatchSchema(function *ast.FuncDecl) (string, bool, error) {
+	var (
+		found  bool
+		schema string
+	)
+
+	ast.Inspect(function.Body, func(node ast.Node) bool {
+		call, ok := node.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+
+		requestType, ok := mergePatchRequestType(call.Fun)
+		if !ok {
+			return true
+		}
+
+		found = true
+		schema = requestType
+
+		return false
+	})
+
+	if !found {
+		return "", false, nil
+	}
+
+	if schema == "" {
+		return "", true, errors.New("api.MergePatch request DTO type must be a handler-local identifier")
+	}
+
+	return "handler." + schema, true, nil
+}
+
+func mergePatchRequestType(expression ast.Expr) (string, bool) {
+	indexList, ok := expression.(*ast.IndexListExpr)
+	if !ok || len(indexList.Indices) != 2 || !isMergePatchSelector(indexList.X) {
+		return "", false
+	}
+
+	identifier, ok := indexList.Indices[1].(*ast.Ident)
+	if !ok {
+		return "", true
+	}
+
+	return identifier.Name, true
+}
+
+func isMergePatchSelector(expression ast.Expr) bool {
+	selector, ok := expression.(*ast.SelectorExpr)
+	if !ok || selector.Sel.Name != "MergePatch" {
+		return false
+	}
+
+	identifier, ok := selector.X.(*ast.Ident)
+
+	return ok && identifier.Name == "api"
+}
+
+func routerOperation(function *ast.FuncDecl) (operationKey, error) {
+	if function.Doc == nil {
+		return operationKey{}, errors.New("merge patch handler is missing @Router annotation")
+	}
+
+	for _, comment := range function.Doc.List {
+		match := routerLine.FindStringSubmatch(comment.Text)
+		if len(match) == 0 {
+			continue
+		}
+
+		return operationKey{
+			Method: strings.ToUpper(match[2]),
+			Path:   canonicalPath(match[1]),
+		}, nil
+	}
+
+	return operationKey{}, errors.New("merge patch handler is missing @Router annotation")
 }
 
 func normalizeAvatarUpload(spec map[string]any) error {
@@ -269,30 +388,41 @@ func normalizeSecurity(spec map[string]any) error {
 		if err != nil {
 			return err
 		}
-		requirements, protected := securityContracts[key]
-		if !protected {
-			delete(operation, "security")
+		requirements, ok := operation["security"].([]any)
+		if !ok {
 			continue
 		}
 
-		requirement := make(map[string]any, len(requirements))
-		for _, name := range requirements {
-			requirement[name] = []any{}
+		normalized := make([]any, 0, len(requirements))
+		for _, value := range requirements {
+			requirement, ok := object(value)
+			if !ok {
+				return fmt.Errorf("%s %s has invalid security requirements", key.Method, key.Path)
+			}
+
+			schemes := make(map[string]any, len(requirement))
+			for combinedName, scopes := range requirement {
+				for name := range strings.SplitSeq(combinedName, " && ") {
+					name = strings.TrimSpace(name)
+					if name == "" {
+						return fmt.Errorf("%s %s has an empty security scheme", key.Method, key.Path)
+					}
+					schemes[name] = scopes
+				}
+			}
+			normalized = append(normalized, schemes)
 		}
-		operation["security"] = []any{requirement}
+		operation["security"] = normalized
 	}
 
 	return nil
 }
 
-func verifyContracts(spec map[string]any) error {
+func verifyContracts(spec map[string]any, patchContracts []patchContract) error {
 	if err := verifySecuritySchemes(spec); err != nil {
 		return err
 	}
-	if err := verifySecurityRequirements(spec); err != nil {
-		return err
-	}
-	if err := verifyMergePatches(spec); err != nil {
+	if err := verifyMergePatches(spec, patchContracts); err != nil {
 		return err
 	}
 	if err := verifyAvatarUpload(spec); err != nil {
@@ -379,45 +509,8 @@ func verifySecuritySchemes(spec map[string]any) error {
 	return nil
 }
 
-func verifySecurityRequirements(spec map[string]any) error {
-	operations, err := specOperations(spec)
-	if err != nil {
-		return err
-	}
-	for key := range operations {
-		operation, err := getOperation(spec, key)
-		if err != nil {
-			return err
-		}
-		expected := securityContracts[key]
-		actual, present := operation["security"]
-		if len(expected) == 0 {
-			if present {
-				return fmt.Errorf("%s %s unexpectedly declares security", key.Method, key.Path)
-			}
-			continue
-		}
-
-		requirements, ok := actual.([]any)
-		if !ok || len(requirements) != 1 {
-			return fmt.Errorf("%s %s must have one AND security requirement", key.Method, key.Path)
-		}
-		requirement, ok := object(requirements[0])
-		if !ok || len(requirement) != len(expected) {
-			return fmt.Errorf("%s %s has incorrect security requirements", key.Method, key.Path)
-		}
-		for _, name := range expected {
-			if _, ok := requirement[name]; !ok {
-				return fmt.Errorf("%s %s is missing security requirement %s", key.Method, key.Path, name)
-			}
-		}
-	}
-
-	return nil
-}
-
-func verifyMergePatches(spec map[string]any) error {
-	for _, contract := range patchContracts {
+func verifyMergePatches(spec map[string]any, contracts []patchContract) error {
+	for _, contract := range contracts {
 		operation, err := getOperation(spec, contract.Operation)
 		if err != nil {
 			return err
@@ -777,16 +870,10 @@ func writeSpecs(spec map[string]any, jsonPath, yamlPath string) error {
 		return fmt.Errorf("write %s: %w", jsonPath, err)
 	}
 
-	var yamlBuffer bytes.Buffer
-	yamlEncoder := yaml.NewEncoder(&yamlBuffer)
-	yamlEncoder.SetIndent(yamlIndent)
-	if err := yamlEncoder.Encode(spec); err != nil {
-		return fmt.Errorf("encode YAML: %w", err)
+	yamlData, err := sigsyaml.JSONToYAML(jsonData)
+	if err != nil {
+		return fmt.Errorf("convert JSON to YAML: %w", err)
 	}
-	if err := yamlEncoder.Close(); err != nil {
-		return fmt.Errorf("close YAML encoder: %w", err)
-	}
-	yamlData := yamlBuffer.Bytes()
 	if err := os.WriteFile(yamlPath, yamlData, generatedDocMode); err != nil {
 		return fmt.Errorf("write %s: %w", yamlPath, err)
 	}

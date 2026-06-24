@@ -43,9 +43,9 @@ docs: ## Regenerate Swagger docs
 	$(SWAG) --version | grep 'v2\.'
 	$(SWAG) init -v3.1 -d cmd/server,internal/handler,internal/api,internal/model -g main.go -o docs --tags '!internal' --outputTypes json,yaml
 	$(SWAG) init -v3.1 -d cmd/server,internal/handler,internal/api,internal/model -g main.go -o docs --instanceName internal --outputTypes json,yaml
-	$(GO) run ./cmd/openapicontract normalize docs/swagger.json docs/swagger.yaml
-	$(GO) run ./cmd/openapicontract normalize docs/internal_swagger.json docs/internal_swagger.yaml
-	$(GO) run ./cmd/openapicontract verify docs/swagger.json docs/swagger.yaml docs/internal_swagger.json docs/internal_swagger.yaml internal/routes/routes.go ../bruno
+	$(GO) run ./cmd/openapicontract normalize docs/swagger.json docs/swagger.yaml internal/handler
+	$(GO) run ./cmd/openapicontract normalize docs/internal_swagger.json docs/internal_swagger.yaml internal/handler
+	$(GO) run ./cmd/openapicontract verify docs/swagger.json docs/swagger.yaml docs/internal_swagger.json docs/internal_swagger.yaml internal/handler internal/routes/routes.go ../bruno
 
 lint: lint-interfaces ## Run linters
 	$(GOLANGCI_LINT) run ./...

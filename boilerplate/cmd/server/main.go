@@ -26,19 +26,11 @@ const (
 	shutdownTimeout   = 10 * time.Second
 )
 
-//	@title						Boilerplate API
-//	@version					1.0.0
-//	@description				Backend-only Go API service for authentication, billing, content, and product data.
-//	@servers.url				http://localhost:8090/
-//	@servers.description		Local development server
-//	@securityDefinitions.apikey	SessionCookie
-//	@in							cookie
-//	@name						session_id
-//	@description				Opaque browser session cookie.
-//	@securityDefinitions.apikey	CSRFToken
-//	@in							header
-//	@name						X-CSRF-Token
-//	@description				CSRF token returned by GET /api/v1/session.
+//	@title					Boilerplate API
+//	@version				1.0.0
+//	@description			Backend-only Go API service for authentication, billing, content, and product data.
+//	@servers.url			http://localhost:8090/
+//	@servers.description	Local development server
 
 func main() {
 	if err := runMain(); err != nil {
