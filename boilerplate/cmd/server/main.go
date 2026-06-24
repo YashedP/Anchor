@@ -83,12 +83,7 @@ func runMain() error {
 	}
 }
 
-type serverLifecycle interface {
-	ListenAndServe() error
-	Shutdown(ctx context.Context) error
-}
-
-func serve(ctx context.Context, server serverLifecycle, timeout time.Duration) error {
+func serve(ctx context.Context, server *http.Server, timeout time.Duration) error {
 	errCh := make(chan error, 1)
 
 	go func() {
