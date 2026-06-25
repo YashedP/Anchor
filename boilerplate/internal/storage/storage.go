@@ -3,17 +3,26 @@ package storage
 import (
 	"context"
 	"io"
+	"time"
 )
 
 // Storage defines the interface for file storage operations.
 // consumeriface:ignore
 type Storage interface {
-	// Save stores a file at the given path
-	Save(ctx context.Context, path string, file io.Reader) error
+	PutObject(ctx context.Context, key string, body io.Reader, opts PutObjectOptions) error
+	GetObject(ctx context.Context, key string) (*Object, error)
+	DeleteObject(ctx context.Context, key string) error
+}
 
-	// Delete removes a file at the given path
-	Delete(ctx context.Context, path string) error
+type PutObjectOptions struct {
+	ContentType  string
+	CacheControl string
+}
 
-	// URL returns the public URL for accessing the file
-	URL(ctx context.Context, path string) string
+type Object struct {
+	Body          io.ReadCloser
+	ContentType   string
+	ContentLength int64
+	ETag          string
+	LastModified  time.Time
 }

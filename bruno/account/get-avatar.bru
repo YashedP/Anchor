@@ -1,0 +1,22 @@
+meta {
+  name: Get Avatar
+  type: http
+  seq: 6
+}
+
+get {
+  url: {{base_url}}/api/v1/account/avatar
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+}
+
+docs {
+  # Get Avatar
+
+  Streams the authenticated user's avatar through the application. Object
+  storage remains private and is not exposed directly to browsers.
+}

@@ -39,11 +39,6 @@ func SetupRoutes(app *app.App) http.Handler {
 	// Swagger
 	registerSwaggerRoutes(mux, app.Cfg.IsProduction())
 
-	for _, mount := range app.StaticFileMounts {
-		files := http.FileServer(http.Dir(mount.Dir))
-		mux.Handle("GET "+mount.URLPrefix+"{path...}", http.StripPrefix(mount.URLPrefix, files))
-	}
-
 	// API
 	mux.HandleFunc("GET /api/v1/session", api.Handle(apiSession.Session))
 	mux.HandleFunc("POST /api/v1/auth/magic-link", rateLimiter(api.Handle(auth.APISendMagicLink)))
@@ -59,6 +54,7 @@ func SetupRoutes(app *app.App) http.Handler {
 	mux.HandleFunc("POST /api/v1/account/password", api.Handle(middleware.RequireAPIAuth(account.APIChangePassword)))
 	mux.HandleFunc("POST /api/v1/account/password/set", api.Handle(middleware.RequireAPIAuth(account.APISetPassword)))
 	mux.HandleFunc("DELETE /api/v1/account/password", api.Handle(middleware.RequireAPIAuth(account.APIRemovePassword)))
+	mux.HandleFunc("GET /api/v1/account/avatar", api.Handle(middleware.RequireAPIAuth(account.APIAvatar)))
 	mux.HandleFunc("POST /api/v1/account/avatar", api.Handle(middleware.RequireAPIAuth(account.APIUploadAvatar)))
 	mux.HandleFunc("DELETE /api/v1/account/avatar", api.Handle(middleware.RequireAPIAuth(account.APIDeleteAvatar)))
 	mux.HandleFunc("DELETE /api/v1/account", api.Handle(middleware.RequireAPIAuth(account.APIDeleteAccount)))

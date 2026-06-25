@@ -28,7 +28,6 @@ func SecurityHeaders(next http.Handler) http.Handler {
 			nonce = ""
 		}
 
-		// Get config to check for S3 endpoint (for CSP img-src)
 		cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
 		// X-Frame-Options: Prevents clickjacking attacks
 		//
@@ -191,13 +190,7 @@ func SecurityHeaders(next http.Handler) http.Handler {
 			return
 		}
 
-		// Build img-src directive dynamically with S3 endpoint if configured
-		// Allows loading images from S3-compatible storage (Cloudflare R2, AWS S3, DO Spaces, etc.)
 		imgSrc := "img-src 'self' data: https:"
-		if cfg != nil && cfg.S3Endpoint != "" {
-			// Add custom S3 endpoint to whitelist (e.g. R2 endpoint URL)
-			imgSrc += " " + cfg.S3Endpoint
-		}
 
 		// Umami host (default cloud.umami.is, configurable for self-hosted)
 		// Cloud requires multiple gateway domains, self-hosted only needs the single host

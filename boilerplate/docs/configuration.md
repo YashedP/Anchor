@@ -69,9 +69,10 @@ subscriptions use the neutral provider value `none`.
 
 ## Email, Storage, And Observability
 
-Set Resend variables for transactional email, S3-compatible storage variables for avatar uploads, and optional Sentry/analytics variables as needed.
+Set Resend variables for transactional email, S3-compatible object storage variables for avatar uploads, and optional Sentry/analytics variables as needed.
 
-Production S3 storage requires `S3_REGION` and `S3_BUCKET`. Static
-`S3_ACCESS_KEY` and `S3_SECRET_KEY` values must be supplied together, but both
-may be omitted when the AWS SDK default credential chain provides workload
-identity.
+S3-compatible storage is required in every environment. Set `S3_REGION` and
+`S3_BUCKET`; for SeaweedFS and other custom endpoints, also set `S3_ENDPOINT`
+and keep `S3_FORCE_PATH_STYLE=true`. Static `S3_ACCESS_KEY` and
+`S3_SECRET_KEY` values must be supplied together, but both may be omitted when
+the AWS SDK default credential chain provides workload identity.

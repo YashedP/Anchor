@@ -363,8 +363,7 @@ Run this plan after Plan 1 interfaces and authentication flows settle.
 Harden provider integrations and runtime behavior around configuration,
 webhooks, payment-event ordering, storage access, email cancellation, server
 shutdown, container packaging, and development tooling. Preserve the existing
-production logging fields in this pass and leave the local-storage validation
-TODO unchanged.
+production logging fields in this pass.
 
 Run this plan after Plans 1 and 2 because it depends on the finalized
 multi-provider, subscription, webhook-routing, and error contracts.
@@ -473,7 +472,7 @@ return `413`; internal persistence failures return `5xx` for retry.
 - Change file URL APIs as needed so private URL generation can return an error
   to the caller.
 - Propagate private presign failures with operation context.
-- Keep explicitly public files on their intended public URL behavior.
+- Keep explicitly exposable files on their intended domain-specific route behavior.
 - Do not let a caller receive a URL that appears usable while silently
   weakening the requested access model.
 
@@ -526,11 +525,9 @@ credential chain.
 - Copy the generated public and internal Swagger JSON specifications required
   by runtime docs routes into the production image.
 - Keep content assets in the production image.
-- Update local Docker execution to persist both `data/` and `uploads/` through
-  host mounts or named volumes.
-- Ensure the mounted paths match the configured SQLite and local-storage
-  locations.
-- Keep local development persistence changes separate from production storage
+- Update local Docker execution to persist `data/` through a host mount or named
+  volume.
+- Keep local development persistence changes separate from object storage
   architecture.
 
 ### Tool Resolution And Lint Cleanup
@@ -540,7 +537,6 @@ credential chain.
 - Keep `make tools` responsible for installing the pinned Swag version.
 - Resolve all 11 current clean-cache lint findings in the implementation.
 - Use targeted fixes that preserve behavior and architecture.
-- Leave the TODO in `internal/storage/local.go` unchanged.
 - Before accepting lint results, run
   `golangci-lint cache clean && make lint`.
 
@@ -711,8 +707,7 @@ provider behavior, and response contracts are stable.
   support information, environment, application URL, and OAuth availability.
 - Remove wording that says frontend redirect paths are returned in
   `public_config`.
-- Document local development storage and the `/uploads/` serving behavior in
-  addition to S3-compatible production storage.
+- Document S3-compatible storage and app-served avatar behavior.
 - Align storage credential documentation with Plan 3:
   - Static access and secret keys must be supplied together.
   - Both may be omitted when the AWS SDK credential chain supplies workload

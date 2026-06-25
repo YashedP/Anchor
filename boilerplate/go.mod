@@ -24,6 +24,7 @@ require (
 	github.com/yuin/goldmark v1.7.13
 	go.abhg.dev/goldmark/frontmatter v0.2.0
 	golang.org/x/crypto v0.52.0
+	golang.org/x/image v0.32.0
 	golang.org/x/oauth2 v0.32.0
 	golang.org/x/text v0.37.0
 	golang.org/x/tools v0.44.0

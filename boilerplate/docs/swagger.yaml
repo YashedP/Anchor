@@ -529,6 +529,39 @@ paths:
       summary: Delete avatar
       tags:
       - account
+    get:
+      description: Streams the authenticated user's profile avatar. Object storage
+        remains private.
+      responses:
+        "200":
+          content:
+            application/octet-stream:
+              schema:
+                type: file
+          description: OK
+        "401":
+          content:
+            application/octet-stream:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "404":
+          content:
+            application/octet-stream:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Not Found
+        "500":
+          content:
+            application/octet-stream:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - SessionCookie: []
+      summary: Get avatar
+      tags:
+      - account
     post:
       description: Uploads a public profile avatar using multipart form field avatar.
       requestBody:

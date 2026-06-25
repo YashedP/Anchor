@@ -31,7 +31,7 @@ API failures return Problem Details JSON with a stable `code` field. Auth failur
 
 ## Headers
 
-The security middleware sets frame, MIME-sniffing, referrer, permissions, and CSP headers. Configure storage and analytics hosts through environment variables.
+The security middleware sets frame, MIME-sniffing, referrer, permissions, and CSP headers. Configure analytics hosts through environment variables. Public files are served through the application, so object storage endpoints do not need to be browser-visible.
 
 ## Rate Limits
 

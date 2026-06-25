@@ -15,14 +15,12 @@ var (
 	ErrInvalidAppEnvironment = errors.New("APP_ENV must be exactly development or production")
 	ErrAppURLRequired        = errors.New("APP_URL is required")
 	ErrS3CredentialPair      = errors.New("S3_ACCESS_KEY and S3_SECRET_KEY must be provided together")
-	ErrProductionConfig      = errors.New("required production configuration is missing")
+	ErrProductionConfig      = errors.New("required configuration is missing")
 )
 
 const (
-	defaultSessionExpiry        = 7 * 24 * time.Hour
-	defaultEmailTokenExpiry     = 10 * time.Minute
-	defaultPublicPresignExpiry  = 7 * 24 * time.Hour
-	defaultPrivatePresignExpiry = time.Hour
+	defaultSessionExpiry    = 7 * 24 * time.Hour
+	defaultEmailTokenExpiry = 10 * time.Minute
 )
 
 const (
@@ -95,13 +93,12 @@ type Config struct {
 	SentryDSN string
 
 	// Storage (S3-compatible: Cloudflare R2, AWS S3, DigitalOcean Spaces, Backblaze B2, etc.)
-	S3Region               string
-	S3Bucket               string
-	S3AccessKey            string
-	S3SecretKey            string
-	S3Endpoint             string        // Optional: for non-AWS providers (R2, DO Spaces, B2, etc.)
-	S3PresignExpiryPublic  time.Duration // Expiry for public files (avatars, profile pics) - default: 7 days
-	S3PresignExpiryPrivate time.Duration // Expiry for private files (documents, uploads) - default: 1 hour
+	S3Region         string
+	S3Bucket         string
+	S3AccessKey      string
+	S3SecretKey      string
+	S3Endpoint       string // Optional: for non-AWS providers (R2, DO Spaces, B2, etc.)
+	S3ForcePathStyle bool
 }
 
 func Load() (*Config, error) {
@@ -169,13 +166,12 @@ func Load() (*Config, error) {
 		SentryDSN: envString("SENTRY_DSN", ""),
 
 		// Storage
-		S3Region:               envString("S3_REGION", ""),
-		S3Bucket:               envString("S3_BUCKET", ""),
-		S3AccessKey:            envString("S3_ACCESS_KEY", ""),
-		S3SecretKey:            envString("S3_SECRET_KEY", ""),
-		S3Endpoint:             envString("S3_ENDPOINT", ""), // Optional: for non-AWS providers
-		S3PresignExpiryPublic:  envDuration("S3_PRESIGN_EXPIRY_PUBLIC", defaultPublicPresignExpiry),
-		S3PresignExpiryPrivate: envDuration("S3_PRESIGN_EXPIRY_PRIVATE", defaultPrivatePresignExpiry),
+		S3Region:         envString("S3_REGION", ""),
+		S3Bucket:         envString("S3_BUCKET", ""),
+		S3AccessKey:      envString("S3_ACCESS_KEY", ""),
+		S3SecretKey:      envString("S3_SECRET_KEY", ""),
+		S3Endpoint:       envString("S3_ENDPOINT", ""), // Optional: for non-AWS providers
+		S3ForcePathStyle: envBool("S3_FORCE_PATH_STYLE", envString("S3_ENDPOINT", "") != ""),
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -219,6 +215,24 @@ func envDuration(key string, def time.Duration) time.Duration {
 	return d
 }
 
+func envBool(key string, def bool) bool {
+	value, ok := os.LookupEnv(key)
+	if !ok || value == "" {
+		return def
+	}
+
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "true", "1", "yes", "y", "on":
+		return true
+	case "false", "0", "no", "n", "off":
+		return false
+	default:
+		slog.Warn("config invalid boolean, using default", "key", key, "value", value, "default", def)
+
+		return def
+	}
+}
+
 func (c *Config) IsDevelopment() bool {
 	return c.AppEnv == "development"
 }
@@ -238,20 +252,21 @@ func (c *Config) Validate() error {
 		return ErrS3CredentialPair
 	}
 
-	if !c.IsProduction() {
-		return nil
+	required := map[string]string{
+		"S3_REGION": c.S3Region,
+		"S3_BUCKET": c.S3Bucket,
 	}
 
-	required := map[string]string{
-		"RESEND_API_KEY":                     c.ResendAPIKey,
-		"STRIPE_SECRET_KEY":                  c.StripeSecretKey,
-		"STRIPE_WEBHOOK_SECRET":              c.StripeWebhookSecret,
-		"STRIPE_PRICE_ID_PRO_MONTHLY":        c.StripePriceIDProMonthly,
-		"STRIPE_PRICE_ID_PRO_YEARLY":         c.StripePriceIDProYearly,
-		"STRIPE_PRICE_ID_ENTERPRISE_MONTHLY": c.StripePriceIDEnterpriseMonthly,
-		"STRIPE_PRICE_ID_ENTERPRISE_YEARLY":  c.StripePriceIDEnterpriseYearly,
-		"S3_REGION":                          c.S3Region,
-		"S3_BUCKET":                          c.S3Bucket,
+	if c.IsDevelopment() {
+		required["S3_ENDPOINT"] = c.S3Endpoint
+	} else {
+		required["RESEND_API_KEY"] = c.ResendAPIKey
+		required["STRIPE_SECRET_KEY"] = c.StripeSecretKey
+		required["STRIPE_WEBHOOK_SECRET"] = c.StripeWebhookSecret
+		required["STRIPE_PRICE_ID_PRO_MONTHLY"] = c.StripePriceIDProMonthly
+		required["STRIPE_PRICE_ID_PRO_YEARLY"] = c.StripePriceIDProYearly
+		required["STRIPE_PRICE_ID_ENTERPRISE_MONTHLY"] = c.StripePriceIDEnterpriseMonthly
+		required["STRIPE_PRICE_ID_ENTERPRISE_YEARLY"] = c.StripePriceIDEnterpriseYearly
 	}
 
 	for key, value := range required {
@@ -299,7 +314,5 @@ func (c *Config) Sanitized() *Config {
 		PlausibleDomain:   c.PlausibleDomain,
 		PlausibleHost:     c.PlausibleHost,
 		GoogleAnalyticsID: c.GoogleAnalyticsID,
-
-		S3Endpoint: c.S3Endpoint, // Needed for CSP policies
 	}
 }

@@ -1,41 +1,48 @@
 ---
 title: "Storage"
-description: "S3-compatible file storage"
+description: "S3-compatible object storage"
 order: 13
 ---
 
 # Storage
 
-Boilerplate uses local filesystem storage in development and S3-compatible
-storage in production.
+Boilerplate requires S3-compatible object storage in every environment. The
+application owns file access and streams the authenticated user's avatar through
+an account route, so the object store can stay private on the host or container
+network.
 
-## Local Development
-
-Development files are stored below `STORAGE_LOCAL_ROOT`. Public objects are
-served by the backend from `/uploads/`; for example, a stored public avatar is
-available beneath `http://localhost:8090/uploads/`. This mount is development
-infrastructure and is not enabled in production.
-
-## Production Config
+## Configuration
 
 ```env
-S3_REGION=auto
+S3_REGION=us-east-1
 S3_BUCKET=my-app-dev
 S3_ACCESS_KEY=
 S3_SECRET_KEY=
-S3_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com
+S3_ENDPOINT=http://localhost:8333
+S3_FORCE_PATH_STYLE=true
 ```
 
-Use Cloudflare R2, AWS S3, DigitalOcean Spaces, Backblaze B2, or another compatible service.
-Production requires the region and bucket. Static access and secret keys must
-be supplied together; omit both to use the AWS SDK default credential chain,
-including IAM roles, web identity, or container task roles.
+Use SeaweedFS, AWS S3, Cloudflare R2, DigitalOcean Spaces, Backblaze B2, MinIO,
+or another S3-compatible service. Static access and secret keys must be supplied
+together; omit both only when the AWS SDK default credential chain provides
+workload identity.
+
+`S3_FORCE_PATH_STYLE` defaults to true when `S3_ENDPOINT` is set. SeaweedFS
+requires path-style access. AWS S3 can leave `S3_ENDPOINT` empty and use virtual
+host style.
 
 ## Avatar API
 
 - `POST /api/v1/account/avatar` uploads multipart field `avatar`.
-- `DELETE /api/v1/account/avatar` removes the current avatar.
+- Uploads are capped at 5 MB, validated as images, normalized to JPEG, and stored
+  in object storage.
+- Returned user resources include the app-owned avatar URL
+  `/api/v1/account/avatar`.
+- `GET /api/v1/account/avatar` streams the authenticated user's current avatar.
+- `DELETE /api/v1/account/avatar` removes the current avatar record and object.
 
-Returned user resources include the canonical avatar URL when present.
-Private URL generation fails closed: a presign error is returned instead of
-falling back to a public or direct object URL.
+SeaweedFS and other object stores are not exposed directly to browsers in the
+default application flow. Future products should add domain-specific file routes
+case by case. Presigned URLs can be added later for large files or direct
+browser transfers if the deployment intentionally exposes the object store
+through a hardened HTTPS endpoint.

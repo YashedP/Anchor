@@ -81,9 +81,8 @@ docker-build: ## Build the Docker image
 	docker build -t $(DOCKER_IMAGE) .
 
 docker-run: setup ## Run the Docker image on PORT
-	mkdir -p data uploads
+	mkdir -p data
 	docker run --rm --env-file .env \
 		-v "$(CURDIR)/.env:/app/.env:ro" \
 		-v "$(CURDIR)/data:/app/data" \
-		-v "$(CURDIR)/uploads:/app/uploads" \
 		-p $(PORT):$(PORT) $(DOCKER_IMAGE)

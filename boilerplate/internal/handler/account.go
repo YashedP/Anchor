@@ -9,12 +9,15 @@ import (
 	"mime/multipart"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/service"
+	"github.com/YashedP/go-boilerplate/internal/storage"
 )
 
 const bytesPerMegabyte = 1 << 20
@@ -103,6 +106,7 @@ type accountFileService interface {
 	ReplaceAvatar(ctx context.Context, userID string, file multipart.File, header *multipart.FileHeader) (*model.File, error)
 	Avatar(ctx context.Context, userID, ownerType, ownerID string) (*model.File, error)
 	URL(ctx context.Context, file *model.File) (string, error)
+	Open(ctx context.Context, file *model.File) (*storage.Object, error)
 	DeleteUserAvatar(ctx context.Context, userID string) error
 }
 
@@ -307,6 +311,68 @@ func (h *AccountHandler) APIRemovePassword(w http.ResponseWriter, r *http.Reques
 	}
 
 	api.WriteNoContent(w)
+
+	return nil
+}
+
+// APIAvatar streams the authenticated user's profile avatar.
+//
+//	@Summary		Get avatar
+//	@Description	Streams the authenticated user's profile avatar. Object storage remains private.
+//	@Tags			account
+//	@Produce		octet-stream
+//	@Security		SessionCookie
+//	@Success		200	{file}		file
+//	@Failure		401	{object}	api.Problem
+//	@Failure		404	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
+//	@Router			/api/v1/account/avatar [get]
+func (h *AccountHandler) APIAvatar(w http.ResponseWriter, r *http.Request) error {
+	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+
+	avatar, err := h.fileService.Avatar(r.Context(), userID, "user", userID)
+	if err != nil {
+		if errors.Is(err, repository.ErrFileNotFound) {
+			return api.Error(http.StatusNotFound, "avatar_not_found", "Avatar not found", "The current user does not have an avatar.") //nolint:wrapcheck
+		}
+
+		return fmt.Errorf("load account avatar: %w", err)
+	}
+
+	object, err := h.fileService.Open(r.Context(), avatar)
+	if err != nil {
+		return fmt.Errorf("open account avatar: %w", err)
+	}
+
+	defer func() { _ = object.Body.Close() }()
+
+	contentType := object.ContentType
+	if contentType == "" {
+		contentType = avatar.MimeType
+	}
+
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", "private, max-age=300")
+
+	if object.ContentLength >= 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(object.ContentLength, 10))
+	}
+
+	if object.ETag != "" {
+		w.Header().Set("ETag", object.ETag)
+	}
+
+	if !object.LastModified.IsZero() {
+		w.Header().Set("Last-Modified", object.LastModified.UTC().Format(http.TimeFormat))
+	}
+
+	if _, err := io.Copy(w, object.Body); err != nil {
+		return fmt.Errorf("stream account avatar: %w", err)
+	}
 
 	return nil
 }

@@ -9,6 +9,7 @@ order: 2
 ## Requirements
 
 - Go 1.25+
+- S3-compatible object storage, such as SeaweedFS
 - Optional: `golangci-lint` for `make lint`
 
 ## Setup
@@ -21,6 +22,8 @@ make run
 ```
 
 The server listens on `http://localhost:8090` by default.
+Start SeaweedFS or another S3-compatible backend before running the app; see the
+SeaweedFS guide for a local single-server setup.
 
 ## Common Commands
 
