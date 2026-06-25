@@ -3,13 +3,6 @@ vars {
   email:
   new_email:
   display_name:
-  password:
-  new_password:
-  csrf_token:
-  magic_link_token:
-  login_attempt_id:
-  forgot_password_token:
-  email_change_token:
   payment_provider: stripe
   goal_id:
   goal_step: 1
@@ -20,11 +13,11 @@ vars {
   legal_page: privacy
 }
 vars:secret [
-  password
-  new_password
-  csrf_token
-  magic_link_token
-  login_attempt_id
-  forgot_password_token
+  password,
+  new_password,
+  csrf_token,
+  magic_link_token,
+  login_attempt_id,
+  forgot_password_token,
   email_change_token
 ]

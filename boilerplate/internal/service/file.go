@@ -13,6 +13,7 @@ import (
 	"path"
 	"time"
 
+	"github.com/disintegration/imaging"
 	"github.com/google/uuid"
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
@@ -130,7 +131,7 @@ func newFileModel(
 }
 
 func processAvatar(file multipart.File) ([]byte, error) {
-	img, _, err := image.Decode(file)
+	img, err := imaging.Decode(file, imaging.AutoOrientation(true))
 	if err != nil {
 		return nil, fmt.Errorf("decode avatar image: %w", err)
 	}

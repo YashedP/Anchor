@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/jmoiron/sqlx"
@@ -34,17 +35,23 @@ type App struct {
 	SitemapService      *service.SitemapService
 }
 
-func New(cfg *config.Config) (*App, error) {
+func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	clientIPResolver, err := clientip.NewResolver(cfg.TrustedProxyCIDRs)
 	if err != nil {
 		return nil, fmt.Errorf("initialize client IP resolver: %w", err)
 	}
 
 	// Initialize database
-	database, err := db.Init(cfg.DBDriver, cfg.DBConnection)
+	database, err := db.Init(ctx, cfg.DBDriver, cfg.DBConnection)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize database: %w", err)
 	}
+
+	defer func() {
+		if err != nil {
+			_ = database.Close()
+		}
+	}()
 
 	// Run database migrations
 	err = db.RunMigrations(database.DB, cfg.DBDriver)
@@ -65,7 +72,7 @@ func New(cfg *config.Config) (*App, error) {
 	goalEntryRepository := repository.NewGoalEntryRepository(database)
 
 	// Storage
-	fileStorage, err := storage.NewS3Storage(cfg)
+	fileStorage, err := storage.NewS3Storage(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize storage: %w", err)
 	}

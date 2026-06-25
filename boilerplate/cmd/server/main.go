@@ -50,8 +50,12 @@ func runMain() error {
 
 	logger.Init(cfg.IsDevelopment(), cfg.SentryDSN)
 
-	application, err := app.New(cfg)
+	application, err := app.New(ctx, cfg)
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return nil
+		}
+
 		return fmt.Errorf("initialize app: %w", err)
 	}
 

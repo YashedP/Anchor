@@ -20,7 +20,7 @@ const (
 	connMaxLifetime = 5 * time.Minute
 )
 
-func Init(driver, connection string) (*sqlx.DB, error) {
+func Init(ctx context.Context, driver, connection string) (*sqlx.DB, error) {
 	// SQLite: create data directory if needed
 	if driver == "sqlite" {
 		dir := filepath.Dir(connection)
@@ -43,7 +43,7 @@ func Init(driver, connection string) (*sqlx.DB, error) {
 
 	slog.Info("database connected", "driver", driver)
 
-	err = db.PingContext(context.Background())
+	err = db.PingContext(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to ping database: %w", err)
 	}

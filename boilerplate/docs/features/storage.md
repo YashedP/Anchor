@@ -11,6 +11,10 @@ application owns file access and streams the authenticated user's avatar through
 an account route, so the object store can stay private on the host or container
 network.
 
+Note: this is intentional. Avatar bytes flow through the backend response
+because S3-compatible storage is expected to be reachable by the app, not
+directly by public browsers.
+
 ## Configuration
 
 ```env

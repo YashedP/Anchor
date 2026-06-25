@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -26,10 +27,13 @@ const (
 // S3Storage implements FileStorage for S3-compatible storage
 // Works with AWS S3, Cloudflare R2, DigitalOcean Spaces, Backblaze B2, etc.
 type S3Storage struct {
-	client   s3Client
-	bucket   string
-	region   string
-	endpoint string // Optional: for custom endpoints (R2, SeaweedFS, DO Spaces, etc.)
+	client              s3Client
+	bucket              string
+	region              string
+	endpoint            string // Optional: for custom endpoints (R2, SeaweedFS, DO Spaces, etc.)
+	ensureBucketTimeout time.Duration
+	ensureBucketBackoff time.Duration
+	ensureBucketRetries int
 }
 
 type s3Client interface {
@@ -57,14 +61,14 @@ var _ Storage = (*S3Storage)(nil)
 // Use separate buckets for dev and prod.
 //
 //nolint:ireturn // The app owns storage through this interface so local/dev backends can swap cleanly.
-func NewS3Storage(c *cfg.Config) (Storage, error) {
+func NewS3Storage(ctx context.Context, c *cfg.Config) (Storage, error) {
 	slog.Info("initializing S3 storage",
 		"bucket", c.S3Bucket,
 		"region", c.S3Region,
 		"endpoint", c.S3Endpoint,
 	)
 
-	return newS3Storage(S3Config{
+	return newS3Storage(ctx, S3Config{
 		Region:         c.S3Region,
 		Bucket:         c.S3Bucket,
 		AccessKey:      c.S3AccessKey,
@@ -75,9 +79,7 @@ func NewS3Storage(c *cfg.Config) (Storage, error) {
 }
 
 // NewS3Storage creates a new S3 storage instance
-func newS3Storage(cfg S3Config) (*S3Storage, error) {
-	ctx := context.Background()
-
+func newS3Storage(ctx context.Context, cfg S3Config) (*S3Storage, error) {
 	var opts []func(*config.LoadOptions) error
 
 	opts = append(opts, config.WithRegion(cfg.Region))
@@ -106,10 +108,13 @@ func newS3Storage(cfg S3Config) (*S3Storage, error) {
 	}
 
 	storage := &S3Storage{
-		client:   client,
-		bucket:   cfg.Bucket,
-		region:   cfg.Region,
-		endpoint: cfg.Endpoint,
+		client:              client,
+		bucket:              cfg.Bucket,
+		region:              cfg.Region,
+		endpoint:            cfg.Endpoint,
+		ensureBucketTimeout: ensureBucketTimeout,
+		ensureBucketBackoff: ensureBucketBackoff,
+		ensureBucketRetries: ensureBucketRetries,
 	}
 
 	// Auto-create bucket if it doesn't exist
@@ -146,9 +151,6 @@ func (s *S3Storage) PutObject(ctx context.Context, key string, body io.Reader, o
 }
 
 func (s *S3Storage) GetObject(ctx context.Context, key string) (*Object, error) {
-	ctx, cancel := context.WithTimeout(ctx, objectActionTimeout)
-	defer cancel()
-
 	output, err := s.client.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String(s.bucket),
 		Key:    aws.String(key),
@@ -198,12 +200,12 @@ func (s *S3Storage) DeleteObject(ctx context.Context, key string) error {
 // ensureBucket checks if bucket exists, creates it if not
 // Retries connection for up to 30s to handle slow container startup
 func (s *S3Storage) ensureBucket(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, ensureBucketTimeout)
+	ctx, cancel := context.WithTimeout(ctx, s.ensureBucketTimeout)
 	defer cancel()
 
 	var lastErr error
 
-	for attempt := 1; attempt <= ensureBucketRetries; attempt++ {
+	for attempt := 1; attempt <= s.ensureBucketRetries; attempt++ {
 		// Check if bucket exists
 		_, err := s.client.HeadBucket(ctx, &s3.HeadBucketInput{
 			Bucket: aws.String(s.bucket),
@@ -225,8 +227,16 @@ func (s *S3Storage) ensureBucket(ctx context.Context) error {
 		lastErr = err
 
 		slog.Debug("waiting for S3 storage", "attempt", attempt, "bucket", s.bucket)
-		time.Sleep(ensureBucketBackoff)
+		select {
+		case <-time.After(s.ensureBucketBackoff):
+		case <-ctx.Done():
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return fmt.Errorf("S3 storage initialization canceled: %w", ctx.Err())
+			}
+
+			return fmt.Errorf("S3 storage not available after %s: %w", s.ensureBucketTimeout, lastErr)
+		}
 	}
 
-	return fmt.Errorf("S3 storage not available after %s: %w", ensureBucketTimeout, lastErr)
+	return fmt.Errorf("S3 storage not available after %s: %w", s.ensureBucketTimeout, lastErr)
 }
