@@ -13,7 +13,6 @@ import (
 
 var (
 	ErrInvalidAppEnvironment = errors.New("APP_ENV must be exactly development or production")
-	ErrAppURLRequired        = errors.New("APP_URL is required")
 	ErrS3CredentialPair      = errors.New("S3_ACCESS_KEY and S3_SECRET_KEY must be provided together")
 	ErrProductionConfig      = errors.New("required configuration is missing")
 )
@@ -93,11 +92,13 @@ type Config struct {
 	SentryDSN string
 
 	// Storage (S3-compatible: Cloudflare R2, AWS S3, DigitalOcean Spaces, Backblaze B2, etc.)
-	S3Region         string
-	S3Bucket         string
-	S3AccessKey      string
-	S3SecretKey      string
-	S3Endpoint       string // Optional: for non-AWS providers (R2, DO Spaces, B2, etc.)
+	S3Region    string
+	S3Bucket    string
+	S3AccessKey string
+	S3SecretKey string
+	S3Endpoint  string // Optional: for non-AWS providers (R2, DO Spaces, B2, etc.)
+	// S3ForcePathStyle sends requests to /bucket/key instead of bucket.endpoint/key.
+	// SeaweedFS and many S3-compatible local providers require path-style access.
 	S3ForcePathStyle bool
 }
 
@@ -108,11 +109,18 @@ func Load() (*Config, error) {
 		slog.Info("no .env file found, using environment variables")
 	}
 
+	var missing missingConfig
+
+	appEnv := envStringRequired(&missing, "APP_ENV")
+	isDevelopment := appEnv == "development"
+	isProduction := appEnv == "production"
+	s3Endpoint := envStringRequiredIfDevelopment(&missing, isDevelopment, "S3_ENDPOINT", "")
+
 	cfg := &Config{
 		// Application
 		AppName:      envString("APP_NAME", "Acme"),
-		AppEnv:       envString("APP_ENV", ""),
-		AppURL:       strings.TrimRight(envString("APP_URL", ""), "/"),
+		AppEnv:       appEnv,                              // Required: 'development' or 'production'
+		AppURL:       envURLRequired(&missing, "APP_URL"), // Required: base URL for email links and OAuth redirects
 		Port:         envString("PORT", "8090"),
 		AppTagline:   envString("APP_TAGLINE", "Build better products faster"),
 		SupportEmail: envString("SUPPORT_EMAIL", "hello@example.com"),
@@ -142,18 +150,18 @@ func Load() (*Config, error) {
 		GitHubClientID:     envString("GITHUB_CLIENT_ID", ""),
 		GitHubClientSecret: envString("GITHUB_CLIENT_SECRET", ""),
 
-		// Email
+		// Email (RESEND_API_KEY optional in development, required in production)
 		EmailFrom:        envString("EMAIL_FROM", "noreply@example.com"),
-		ResendAPIKey:     envString("RESEND_API_KEY", ""),
+		ResendAPIKey:     envStringRequiredIfProduction(&missing, isProduction, "RESEND_API_KEY", ""),
 		ResendAudienceID: envString("RESEND_AUDIENCE_ID", ""),
 
 		// Payment
-		StripeSecretKey:                envString("STRIPE_SECRET_KEY", ""),
-		StripeWebhookSecret:            envString("STRIPE_WEBHOOK_SECRET", ""),
-		StripePriceIDProMonthly:        envString("STRIPE_PRICE_ID_PRO_MONTHLY", ""),
-		StripePriceIDProYearly:         envString("STRIPE_PRICE_ID_PRO_YEARLY", ""),
-		StripePriceIDEnterpriseMonthly: envString("STRIPE_PRICE_ID_ENTERPRISE_MONTHLY", ""),
-		StripePriceIDEnterpriseYearly:  envString("STRIPE_PRICE_ID_ENTERPRISE_YEARLY", ""),
+		StripeSecretKey:                envStringRequiredIfProduction(&missing, isProduction, "STRIPE_SECRET_KEY", ""),
+		StripeWebhookSecret:            envStringRequiredIfProduction(&missing, isProduction, "STRIPE_WEBHOOK_SECRET", ""),
+		StripePriceIDProMonthly:        envStringRequiredIfProduction(&missing, isProduction, "STRIPE_PRICE_ID_PRO_MONTHLY", ""),
+		StripePriceIDProYearly:         envStringRequiredIfProduction(&missing, isProduction, "STRIPE_PRICE_ID_PRO_YEARLY", ""),
+		StripePriceIDEnterpriseMonthly: envStringRequiredIfProduction(&missing, isProduction, "STRIPE_PRICE_ID_ENTERPRISE_MONTHLY", ""),
+		StripePriceIDEnterpriseYearly:  envStringRequiredIfProduction(&missing, isProduction, "STRIPE_PRICE_ID_ENTERPRISE_YEARLY", ""),
 
 		// Analytics
 		UmamiWebsiteID:    envString("UMAMI_WEBSITE_ID", ""),
@@ -166,12 +174,16 @@ func Load() (*Config, error) {
 		SentryDSN: envString("SENTRY_DSN", ""),
 
 		// Storage
-		S3Region:         envString("S3_REGION", ""),
-		S3Bucket:         envString("S3_BUCKET", ""),
+		S3Region:         envStringRequired(&missing, "S3_REGION"),
+		S3Bucket:         envStringRequired(&missing, "S3_BUCKET"),
 		S3AccessKey:      envString("S3_ACCESS_KEY", ""),
 		S3SecretKey:      envString("S3_SECRET_KEY", ""),
-		S3Endpoint:       envString("S3_ENDPOINT", ""), // Optional: for non-AWS providers
-		S3ForcePathStyle: envBool("S3_FORCE_PATH_STYLE", envString("S3_ENDPOINT", "") != ""),
+		S3Endpoint:       s3Endpoint, // Optional: for non-AWS providers
+		S3ForcePathStyle: envBool("S3_FORCE_PATH_STYLE", s3Endpoint != ""),
+	}
+
+	if err := missing.Err(); err != nil {
+		return nil, err
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -181,6 +193,20 @@ func Load() (*Config, error) {
 	return cfg, nil
 }
 
+type missingConfig []string
+
+func (m *missingConfig) add(key string) {
+	*m = append(*m, key)
+}
+
+func (m missingConfig) Err() error {
+	if len(m) == 0 {
+		return nil
+	}
+
+	return fmt.Errorf("%w: %s", ErrProductionConfig, strings.Join(m, ", "))
+}
+
 func envString(key, def string) string {
 	value := os.Getenv(key)
 	if value == "" {
@@ -188,6 +214,35 @@ func envString(key, def string) string {
 	}
 
 	return value
+}
+
+func envStringRequired(missing *missingConfig, key string) string {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		missing.add(key)
+	}
+
+	return value
+}
+
+func envURLRequired(missing *missingConfig, key string) string {
+	return strings.TrimRight(envStringRequired(missing, key), "/")
+}
+
+func envStringRequiredIfProduction(missing *missingConfig, isProduction bool, key, def string) string {
+	if isProduction {
+		return envStringRequired(missing, key)
+	}
+
+	return envString(key, def)
+}
+
+func envStringRequiredIfDevelopment(missing *missingConfig, isDevelopment bool, key, def string) string {
+	if isDevelopment {
+		return envStringRequired(missing, key)
+	}
+
+	return envString(key, def)
 }
 
 func envPath(key string, def string) string {
@@ -217,7 +272,7 @@ func envDuration(key string, def time.Duration) time.Duration {
 
 func envBool(key string, def bool) bool {
 	value, ok := os.LookupEnv(key)
-	if !ok || value == "" {
+	if !ok || strings.TrimSpace(value) == "" {
 		return def
 	}
 
@@ -244,35 +299,8 @@ func (c *Config) Validate() error {
 		return ErrInvalidAppEnvironment
 	}
 
-	if c.AppURL == "" {
-		return ErrAppURLRequired
-	}
-
 	if (c.S3AccessKey == "") != (c.S3SecretKey == "") {
 		return ErrS3CredentialPair
-	}
-
-	required := map[string]string{
-		"S3_REGION": c.S3Region,
-		"S3_BUCKET": c.S3Bucket,
-	}
-
-	if c.IsDevelopment() {
-		required["S3_ENDPOINT"] = c.S3Endpoint
-	} else {
-		required["RESEND_API_KEY"] = c.ResendAPIKey
-		required["STRIPE_SECRET_KEY"] = c.StripeSecretKey
-		required["STRIPE_WEBHOOK_SECRET"] = c.StripeWebhookSecret
-		required["STRIPE_PRICE_ID_PRO_MONTHLY"] = c.StripePriceIDProMonthly
-		required["STRIPE_PRICE_ID_PRO_YEARLY"] = c.StripePriceIDProYearly
-		required["STRIPE_PRICE_ID_ENTERPRISE_MONTHLY"] = c.StripePriceIDEnterpriseMonthly
-		required["STRIPE_PRICE_ID_ENTERPRISE_YEARLY"] = c.StripePriceIDEnterpriseYearly
-	}
-
-	for key, value := range required {
-		if value == "" {
-			return fmt.Errorf("%w: %s", ErrProductionConfig, key)
-		}
 	}
 
 	return nil
