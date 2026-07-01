@@ -15,7 +15,6 @@ var ErrNewsletterAudienceNotConfigured = errors.New("newsletter audience not con
 
 type ResendEmailService struct {
 	client     *resend.Client
-	contacts   contactCreator
 	fromEmail  string
 	audienceID string
 	appURL     string
@@ -24,16 +23,11 @@ type ResendEmailService struct {
 
 var _ EmailService = (*ResendEmailService)(nil)
 
-type contactCreator interface {
-	CreateWithContext(ctx context.Context, params *resend.CreateContactRequest) (resend.CreateContactResponse, error)
-}
-
 func NewEmailService(apiKey, fromEmail, audienceID, appURL, appName string) *ResendEmailService {
 	client := resend.NewClient(apiKey)
 
 	return &ResendEmailService{
 		client:     client,
-		contacts:   client.Contacts,
 		fromEmail:  fromEmail,
 		audienceID: audienceID,
 		appURL:     appURL,
@@ -97,7 +91,7 @@ func (s *ResendEmailService) SubscribeNewsletter(ctx context.Context, email stri
 		AudienceId: s.audienceID,
 	}
 
-	_, err := s.contacts.CreateWithContext(ctx, params)
+	_, err := s.client.Contacts.CreateWithContext(ctx, params)
 	if err != nil {
 		return fmt.Errorf("create newsletter contact: %w", err)
 	}

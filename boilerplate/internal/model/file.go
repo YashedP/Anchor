@@ -19,6 +19,5 @@ type File struct {
 	MimeType     string    `db:"mime_type"`
 	Size         int64     `db:"size"`
 	StoragePath  string    `db:"storage_path"`
-	Public       bool      `db:"public"` // true = exposable by a domain-specific route, false = private/internal file
 	CreatedAt    time.Time `db:"created_at"`
 }

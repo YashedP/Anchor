@@ -36,7 +36,10 @@ type App struct {
 }
 
 func New(ctx context.Context, cfg *config.Config) (*App, error) {
-	clientIPResolver, err := clientip.NewResolver(cfg.TrustedProxyCIDRs)
+	clientIPResolver, err := clientip.NewResolver(clientip.Options{
+		TrustedProxyCIDRs: cfg.TrustedProxyCIDRs,
+		HeaderStrategy:    cfg.ClientIPStrategy,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("initialize client IP resolver: %w", err)
 	}

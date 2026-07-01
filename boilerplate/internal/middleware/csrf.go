@@ -6,12 +6,11 @@ import (
 	"encoding/base64"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 )
-
-type csrfExemption func(request *http.Request) bool
 
 const (
 	csrfCookieName       = "csrf_token"
@@ -23,7 +22,7 @@ const (
 )
 
 // CSRFProtection validates CSRF tokens on all state-changing requests
-func CSRFProtection(resolver clientIPResolver, exempt csrfExemption) func(http.Handler) http.Handler {
+func CSRFProtection(resolver clientIPResolver) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// Skip CSRF check for safe methods (GET, HEAD, OPTIONS)
@@ -36,7 +35,7 @@ func CSRFProtection(resolver clientIPResolver, exempt csrfExemption) func(http.H
 			}
 
 			// Skip CSRF check for webhooks (external services)
-			if exempt != nil && exempt(r) {
+			if strings.HasPrefix(r.URL.Path, "/webhooks/") {
 				next.ServeHTTP(w, r)
 
 				return

@@ -61,6 +61,7 @@ type Config struct {
 	SessionExpiry     time.Duration
 	EmailTokenExpiry  time.Duration
 	TrustedProxyCIDRs string
+	ClientIPStrategy  string
 
 	// OAuth
 	GoogleClientID     string
@@ -112,9 +113,8 @@ func Load() (*Config, error) {
 	var missing missingConfig
 
 	appEnv := envStringRequired(&missing, "APP_ENV")
-	isDevelopment := appEnv == "development"
 	isProduction := appEnv == "production"
-	s3Endpoint := envStringRequiredIfDevelopment(&missing, isDevelopment, "S3_ENDPOINT", "")
+	s3Endpoint := envURLStringRequiredIfProduction(&missing, isProduction, "S3_ENDPOINT", "")
 
 	cfg := &Config{
 		// Application
@@ -143,6 +143,7 @@ func Load() (*Config, error) {
 		SessionExpiry:     envDuration("SESSION_EXPIRY", defaultSessionExpiry),
 		EmailTokenExpiry:  envDuration("EMAIL_TOKEN_EXPIRY", defaultEmailTokenExpiry),
 		TrustedProxyCIDRs: envString("TRUSTED_PROXY_CIDRS", ""),
+		ClientIPStrategy:  envString("CLIENT_IP_HEADER_STRATEGY", "generic"),
 
 		// OAuth
 		GoogleClientID:     envString("GOOGLE_CLIENT_ID", ""),
@@ -225,6 +226,10 @@ func envStringRequired(missing *missingConfig, key string) string {
 	return value
 }
 
+func envURL(key, def string) string {
+	return strings.TrimRight(envString(key, def), "/")
+}
+
 func envURLRequired(missing *missingConfig, key string) string {
 	return strings.TrimRight(envStringRequired(missing, key), "/")
 }
@@ -237,12 +242,12 @@ func envStringRequiredIfProduction(missing *missingConfig, isProduction bool, ke
 	return envString(key, def)
 }
 
-func envStringRequiredIfDevelopment(missing *missingConfig, isDevelopment bool, key, def string) string {
-	if isDevelopment {
-		return envStringRequired(missing, key)
+func envURLStringRequiredIfProduction(missing *missingConfig, isProduction bool, key, def string) string {
+	if isProduction {
+		return envURLRequired(missing, key)
 	}
 
-	return envString(key, def)
+	return envURL(key, def)
 }
 
 func envPath(key string, def string) string {

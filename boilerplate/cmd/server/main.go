@@ -102,6 +102,7 @@ func serve(ctx context.Context, server *http.Server, timeout time.Duration) erro
 
 		return fmt.Errorf("listen and serve: %w", err)
 	case <-ctx.Done():
+		// Create a fresh new context with a new timeout to finish outstanding requests within that timeout
 		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 		defer cancel()
 

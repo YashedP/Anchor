@@ -80,6 +80,7 @@ func writeAuthInfrastructureError(w http.ResponseWriter, r *http.Request, err er
 	http.Error(w, "Internal server error", http.StatusInternalServerError)
 }
 
+// TODO: Do we truly remove this? Codex wanted to
 // RequireAuth ensures the user is authenticated and has completed onboarding
 func RequireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

@@ -13,8 +13,7 @@ type User struct {
 	CreatedAt       time.Time  `db:"created_at"        json:"created_at"`
 
 	// Computed fields (not in database)
-	AvatarURL   string `db:"-" json:"avatar_url,omitempty"`
-	HasPassword bool   `db:"-" json:"has_password"`
+	HasPassword bool `db:"-" json:"has_password"`
 }
 
 func (u *User) HasPasswordConfigured() bool {

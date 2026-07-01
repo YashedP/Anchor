@@ -88,7 +88,7 @@ func (s *UserService) UpdatePassword(
 	}
 
 	hashStr := string(hashedPassword)
-	if err := s.authRepository.UpdatePasswordAndRevokeOthers(
+	if err := s.authRepository.UpdatePasswordAndRevokeOtherSessions(
 		ctx,
 		userID,
 		currentSessionID,

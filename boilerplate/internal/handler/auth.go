@@ -41,7 +41,6 @@ type authHandler struct {
 	userService         userReader
 	profileService      profileReader
 	subscriptionService subscriptionReader
-	fileService         avatarURLService
 	googleOAuthConfig   *oauth2.Config
 	githubOAuthConfig   *oauth2.Config
 }
@@ -79,18 +78,12 @@ type subscriptionReader interface {
 	Subscription(ctx context.Context, userID string) (*model.Subscription, error)
 }
 
-type avatarURLService interface {
-	Avatar(ctx context.Context, userID, ownerType, ownerID string) (*model.File, error)
-	URL(ctx context.Context, file *model.File) (string, error)
-}
-
-func NewAuthHandler(authService authAuthService, userService userReader, profileService profileReader, subscriptionService subscriptionReader, fileService avatarURLService, cfg *config.Config) *authHandler {
+func NewAuthHandler(authService authAuthService, userService userReader, profileService profileReader, subscriptionService subscriptionReader, cfg *config.Config) *authHandler {
 	return &authHandler{
 		authService:         authService,
 		userService:         userService,
 		profileService:      profileService,
 		subscriptionService: subscriptionService,
-		fileService:         fileService,
 		googleOAuthConfig: &oauth2.Config{
 			ClientID:     cfg.GoogleClientID,
 			ClientSecret: cfg.GoogleClientSecret,
@@ -950,14 +943,6 @@ func (h *authHandler) apiSessionForUser(w http.ResponseWriter, r *http.Request, 
 	user, err := h.userService.ByID(r.Context(), userID)
 	if err != nil {
 		return fmt.Errorf("load api session user: %w", err)
-	}
-
-	avatar, err := h.fileService.Avatar(r.Context(), user.ID, "user", user.ID)
-	if err == nil {
-		user.AvatarURL, err = h.fileService.URL(r.Context(), avatar)
-		if err != nil {
-			return fmt.Errorf("generate api session avatar URL: %w", err)
-		}
 	}
 
 	profile, err := h.profileService.ByUserID(r.Context(), userID)

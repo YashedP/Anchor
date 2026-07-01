@@ -22,7 +22,7 @@ var (
 type AuthRepository interface {
 	ProvisionAccount(ctx context.Context, user *model.User, profile *model.Profile, subscription *model.Subscription) error
 	ConsumeTokenAndCreateResetGrant(ctx context.Context, token, expectedType string, grant *model.PasswordResetGrant, now time.Time) error
-	UpdatePasswordAndRevokeOthers(ctx context.Context, userID, currentSessionID, expectedPasswordHash, newPasswordHash string, now time.Time) error
+	UpdatePasswordAndRevokeOtherSessions(ctx context.Context, userID, currentSessionID, expectedPasswordHash, newPasswordHash string, now time.Time) error
 	CompletePasswordReset(ctx context.Context, grantHash, passwordHash string, session *model.Session, now time.Time) (*model.User, error)
 }
 
@@ -130,7 +130,7 @@ func (r *authRepository) ProvisionAccount(
 	return nil
 }
 
-func (r *authRepository) UpdatePasswordAndRevokeOthers(
+func (r *authRepository) UpdatePasswordAndRevokeOtherSessions(
 	ctx context.Context,
 	userID, currentSessionID, expectedPasswordHash, newPasswordHash string,
 	now time.Time,
@@ -151,7 +151,7 @@ func (r *authRepository) UpdatePasswordAndRevokeOthers(
 		return fmt.Errorf("update password: %w", err)
 	}
 
-	if err := requireAffected(result, ErrPasswordStateChanged); err != nil {
+	if err := requireAffectedRows(result, ErrPasswordStateChanged); err != nil {
 		return err
 	}
 
@@ -204,7 +204,7 @@ func (r *authRepository) CompletePasswordReset(
 		return nil, fmt.Errorf("replace recovered password: %w", err)
 	}
 
-	if err := requireAffected(result, ErrUserNotFound); err != nil {
+	if err := requireAffectedRows(result, ErrUserNotFound); err != nil {
 		return nil, err
 	}
 

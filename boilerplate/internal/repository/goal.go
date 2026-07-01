@@ -287,7 +287,7 @@ func (r *goalRepository) CompleteEntry(
 		return nil, fmt.Errorf("complete goal entry: %w", err)
 	}
 
-	if err := requireAffected(result, ErrGoalTransitionConflict); err != nil {
+	if err := requireAffectedRows(result, ErrGoalTransitionConflict); err != nil {
 		return nil, err
 	}
 
@@ -360,7 +360,7 @@ func (r *goalRepository) UncompleteEntry(
 		return nil, fmt.Errorf("uncomplete goal entry: %w", err)
 	}
 
-	if err := requireAffected(result, ErrGoalTransitionConflict); err != nil {
+	if err := requireAffectedRows(result, ErrGoalTransitionConflict); err != nil {
 		return nil, err
 	}
 

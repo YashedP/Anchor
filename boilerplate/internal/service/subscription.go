@@ -24,6 +24,7 @@ func (s *SubscriptionService) IsNotFound(err error) bool {
 	return errors.Is(err, repository.ErrSubscriptionNotFound)
 }
 
+// TODO: Do we truly remove this? Codex wanted to
 func (s *SubscriptionService) CreateFreeSubscription(ctx context.Context, userID string) error {
 	now := time.Now()
 	subscription := &model.Subscription{
@@ -91,6 +92,7 @@ func (s *SubscriptionService) UpdateSubscription(ctx context.Context, sub *model
 	return nil
 }
 
+// TODO: Do we truly remove this? Codex wanted to
 func (s *SubscriptionService) DowngradeToFree(ctx context.Context, sub *model.Subscription) error {
 	sub.PlanID = model.SubscriptionPlanFree
 	sub.Status = model.SubscriptionStatusActive

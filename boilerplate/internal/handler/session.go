@@ -15,15 +15,13 @@ type SessionHandler struct {
 	userService         userReader
 	profileService      profileReader
 	subscriptionService subscriptionReader
-	fileService         avatarURLService
 }
 
-func NewSessionHandler(userService userReader, profileService profileReader, subscriptionService subscriptionReader, fileService avatarURLService) *SessionHandler {
+func NewSessionHandler(userService userReader, profileService profileReader, subscriptionService subscriptionReader) *SessionHandler {
 	return &SessionHandler{
 		userService:         userService,
 		profileService:      profileService,
 		subscriptionService: subscriptionService,
-		fileService:         fileService,
 	}
 }
 
@@ -75,14 +73,6 @@ func (h *SessionHandler) Session(w http.ResponseWriter, r *http.Request) error {
 	user, err := h.userService.ByID(r.Context(), userID)
 	if err != nil {
 		return fmt.Errorf("load session user: %w", err)
-	}
-
-	avatar, err := h.fileService.Avatar(r.Context(), user.ID, "user", user.ID)
-	if err == nil {
-		user.AvatarURL, err = h.fileService.URL(r.Context(), avatar)
-		if err != nil {
-			return fmt.Errorf("generate session avatar URL: %w", err)
-		}
 	}
 
 	profile, err := h.profileService.ByUserID(r.Context(), userID)

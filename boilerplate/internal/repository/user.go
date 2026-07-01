@@ -98,7 +98,7 @@ func (r *userRepository) Update(ctx context.Context, user *model.User) error {
 		return fmt.Errorf("update user: %w", err)
 	}
 
-	return requireAffected(result, ErrUserNotFound)
+	return requireAffectedRows(result, ErrUserNotFound)
 }
 
 func (r *userRepository) Delete(ctx context.Context, id string) error {

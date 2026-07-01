@@ -50,13 +50,3 @@ func Init(ctx context.Context, driver, connection string) (*sqlx.DB, error) {
 
 	return db, nil
 }
-
-func Close(db *sqlx.DB) error {
-	if db != nil {
-		if err := db.Close(); err != nil {
-			return fmt.Errorf("failed to close database: %w", err)
-		}
-	}
-
-	return nil
-}

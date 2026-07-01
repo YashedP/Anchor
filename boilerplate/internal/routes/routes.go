@@ -16,12 +16,12 @@ func SetupRoutes(app *app.App) http.Handler {
 	docs := handler.NewDocsHandler(app.DocsService)
 	legal := handler.NewLegalHandler(app.LegalService)
 	newsletter := handler.NewNewsletterHandler(app.EmailService)
-	auth := handler.NewAuthHandler(app.AuthService, app.UserService, app.ProfileService, app.SubscriptionService, app.FileService, app.Cfg)
+	auth := handler.NewAuthHandler(app.AuthService, app.UserService, app.ProfileService, app.SubscriptionService, app.Cfg)
 	account := handler.NewAccountHandler(app.AuthService, app.UserService, app.FileService)
 	profile := handler.NewProfileHandler(app.ProfileService)
 	goal := handler.NewGoalHandler(app.GoalService)
 	billing := handler.NewBillingHandler(app.SubscriptionService, app.UserService, app.ProfileService, app.PaymentService)
-	apiSession := handler.NewSessionHandler(app.UserService, app.ProfileService, app.SubscriptionService, app.FileService)
+	apiSession := handler.NewSessionHandler(app.UserService, app.ProfileService, app.SubscriptionService)
 
 	mux := http.NewServeMux()
 
@@ -110,7 +110,7 @@ func SetupRoutes(app *app.App) http.Handler {
 		middleware.NonceMiddleware,
 		middleware.SecurityHeaders, // Security headers for all responses (XSS, clickjacking, etc.)
 		middleware.RequestLogging(app.ClientIPResolver),
-		middleware.CSRFProtection(app.ClientIPResolver, app.PaymentService.IsWebhookRequest), // CSRF protection for all state-changing requests
+		middleware.CSRFProtection(app.ClientIPResolver), // CSRF protection for all state-changing requests
 		middleware.AuthMiddleware(app.AuthService, app.ProfileService),
 		middleware.WithURLPath,
 	)

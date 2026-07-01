@@ -60,13 +60,14 @@ func (h *DocsHandler) APIDocs(w http.ResponseWriter, r *http.Request) error {
 }
 
 // APIDocsPage returns a docs page by path.
+// Runtime route uses {path...}; OpenAPI documents this as {path}.
 //
 //	@Summary		Get docs page
-//	@Description	Returns a docs page by slash-separated path with the docs navigation tree and adjacent pages. The runtime route accepts nested paths such as guides/best-practices through Go's {path...} wildcard. OpenAPI represents this as {path}, so generated clients may not preserve embedded slashes.
+//	@Description	Returns a docs page, navigation tree, and adjacent pages.
 //	@Tags			content
 //	@Produce		json
 //
-//	@Param			path	path		string	true	"Slash-separated docs page path; nested values are supported"
+//	@Param			path	path		string	true	"Docs page path"
 //	@Success		200		{object}	docsResponse
 //	@Failure		404		{object}	api.Problem
 //	@Failure		422		{object}	api.Problem

@@ -69,7 +69,6 @@ CREATE TABLE IF NOT EXISTS files (
     mime_type TEXT,
     size INTEGER,
     storage_path TEXT NOT NULL,
-    public BOOLEAN DEFAULT true,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );

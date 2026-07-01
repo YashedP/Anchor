@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 )
 
 var (
@@ -45,26 +44,6 @@ func NewRegistry(defaultName string, providers ...Provider) (*Registry, error) {
 
 func (r *Registry) DefaultName() string {
 	return r.defaultName
-}
-
-func (r *Registry) IsWebhookRequest(request *http.Request) bool {
-	if request.Method != http.MethodPost {
-		return false
-	}
-
-	const prefix = "/webhooks/payment/"
-	if !strings.HasPrefix(request.URL.Path, prefix) {
-		return false
-	}
-
-	name := strings.TrimPrefix(request.URL.Path, prefix)
-	if name == "" || strings.Contains(name, "/") {
-		return false
-	}
-
-	provider, ok := r.providers[name]
-
-	return ok && provider.WebhookEnabled()
 }
 
 func (r *Registry) CreateCheckoutURL(

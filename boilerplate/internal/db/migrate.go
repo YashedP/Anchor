@@ -64,6 +64,7 @@ func RunMigrations(db *sql.DB, driver string) error {
 	return nil
 }
 
+// TODO: Curious where this was used in the og codebase, because codex wanted to remove it
 func MigrateDown(db *sql.DB, driver string) error {
 	err := setupGoose(driver)
 	if err != nil {

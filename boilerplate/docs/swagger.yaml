@@ -417,9 +417,6 @@ components:
       type: object
     model.User:
       properties:
-        avatar_url:
-          description: Computed fields (not in database)
-          type: string
         created_at:
           type: string
         email:
@@ -427,6 +424,7 @@ components:
         email_verified_at:
           type: string
         has_password:
+          description: Computed fields (not in database)
           type: boolean
         id:
           type: string
@@ -530,8 +528,8 @@ paths:
       tags:
       - account
     get:
-      description: Streams the authenticated user's profile avatar. Object storage
-        remains private.
+      description: Streams the authenticated user's profile avatar. Supports conditional
+        requests and returns 304 when the cached avatar is current.
       responses:
         "200":
           content:
@@ -539,6 +537,8 @@ paths:
               schema:
                 type: file
           description: OK
+        "304":
+          description: Not Modified
         "401":
           content:
             application/octet-stream:
@@ -563,7 +563,7 @@ paths:
       tags:
       - account
     post:
-      description: Uploads a public profile avatar using multipart form field avatar.
+      description: Uploads a profile avatar using multipart form field avatar.
       requestBody:
         content:
           multipart/form-data:
@@ -578,12 +578,8 @@ paths:
         description: Avatar image
         required: true
       responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/model.User'
-          description: OK
+        "204":
+          description: No Content
         "400":
           content:
             application/json:
@@ -1456,12 +1452,9 @@ paths:
       - content
   /api/v1/content/docs/{path}:
     get:
-      description: Returns a docs page by slash-separated path with the docs navigation
-        tree and adjacent pages. The runtime route accepts nested paths such as guides/best-practices
-        through Go's {path...} wildcard. OpenAPI represents this as {path}, so generated
-        clients may not preserve embedded slashes.
+      description: Returns a docs page, navigation tree, and adjacent pages.
       parameters:
-      - description: Slash-separated docs page path; nested values are supported
+      - description: Docs page path
         in: path
         name: path
         required: true

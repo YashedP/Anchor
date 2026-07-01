@@ -24,12 +24,13 @@ import (
 )
 
 const (
-	avatarDimension        = 512
-	avatarJPEGQuality      = 88
-	centerDivisor          = 2
-	avatarContentType      = "image/jpeg"
-	publicFileCacheControl = "public, max-age=31536000, immutable"
+	avatarDimension   = 512
+	avatarJPEGQuality = 88
+	centerDivisor     = 2
+	avatarContentType = "image/jpeg"
 )
+
+var ErrInvalidAvatarImage = errors.New("invalid avatar image")
 
 type FileService struct {
 	fileRepo repository.FileRepository
@@ -43,27 +44,43 @@ func NewFileService(fileRepo repository.FileRepository, storage storage.Storage)
 	}
 }
 
-// Upload uploads a file and creates a database record
-// Note: File validation (type, size, content) should be done by the caller before calling Upload
-func (s *FileService) Upload(ctx context.Context, userID, ownerType, ownerID, fileType string, file multipart.File, header *multipart.FileHeader, isPublic bool) (*model.File, error) {
-	fileModel := newFileModel(userID, ownerType, ownerID, fileType, header.Filename, header.Header.Get("Content-Type"), header.Size, path.Ext(header.Filename), isPublic)
+type fileModelSpec struct {
+	UserID             string
+	OwnerType          string
+	OwnerID            string
+	Type               string
+	Filename           string
+	OriginalName       string
+	MimeType           string
+	Size               int64
+	StoragePath        string
+	GeneratedExtension string
+}
 
-	if err := s.storage.PutObject(ctx, fileModel.StoragePath, file, putOptions(fileModel)); err != nil {
-		return nil, fmt.Errorf("failed to save file: %w", err)
+func newFileModel(spec fileModelSpec) *model.File {
+	filename := spec.Filename
+	if filename == "" {
+		filename = fmt.Sprintf("%s%s", uuid.New().String(), spec.GeneratedExtension)
 	}
 
-	err := s.fileRepo.Create(ctx, fileModel)
-	if err != nil {
-		// If DB insert fails, try to cleanup the uploaded file
-		delErr := s.storage.DeleteObject(ctx, fileModel.StoragePath)
-		if delErr != nil {
-			slog.ErrorContext(ctx, "failed to delete file from storage during cleanup", "error", delErr, "path", fileModel.StoragePath)
-		}
-
-		return nil, fmt.Errorf("failed to create file record: %w", err)
+	storagePath := spec.StoragePath
+	if storagePath == "" {
+		storagePath = path.Join(spec.Type+"s", filename)
 	}
 
-	return fileModel, nil
+	return &model.File{
+		ID:           uuid.New().String(),
+		UserID:       spec.UserID,
+		OwnerType:    spec.OwnerType,
+		OwnerID:      spec.OwnerID,
+		Type:         spec.Type,
+		Filename:     filename,
+		OriginalName: spec.OriginalName,
+		MimeType:     spec.MimeType,
+		Size:         spec.Size,
+		StoragePath:  storagePath,
+		CreatedAt:    time.Now(),
+	}
 }
 
 func (s *FileService) ReplaceAvatar(
@@ -77,63 +94,33 @@ func (s *FileService) ReplaceAvatar(
 		return nil, fmt.Errorf("process avatar: %w", err)
 	}
 
-	replacement := newFileModel(userID, "user", userID, model.FileTypeAvatar, header.Filename, avatarContentType, int64(len(processed)), ".jpg", true)
+	replacement := newFileModel(fileModelSpec{
+		UserID:       userID,
+		OwnerType:    "user",
+		OwnerID:      userID,
+		Type:         model.FileTypeAvatar,
+		Filename:     "avatar.jpg",
+		OriginalName: header.Filename,
+		MimeType:     avatarContentType,
+		Size:         int64(len(processed)),
+		StoragePath:  path.Join("users", userID, "avatar.jpg"),
+	})
 
 	if err := s.storage.PutObject(ctx, replacement.StoragePath, bytes.NewReader(processed), putOptions(replacement)); err != nil {
 		return nil, fmt.Errorf("save replacement avatar: %w", err)
 	}
 
-	previous, err := s.fileRepo.ReplaceAvatar(ctx, replacement)
-	if err != nil {
-		if cleanupErr := s.storage.DeleteObject(ctx, replacement.StoragePath); cleanupErr != nil {
-			slog.WarnContext(ctx, "failed to clean up replacement avatar", "error", cleanupErr, "path", replacement.StoragePath)
-		}
-
+	if err := s.fileRepo.ReplaceAvatar(ctx, replacement); err != nil {
 		return nil, fmt.Errorf("replace avatar record: %w", err)
-	}
-
-	if previous != nil {
-		if cleanupErr := s.storage.DeleteObject(ctx, previous.StoragePath); cleanupErr != nil {
-			slog.WarnContext(ctx, "failed to delete previous avatar", "error", cleanupErr, "path", previous.StoragePath)
-		}
 	}
 
 	return replacement, nil
 }
 
-func newFileModel(
-	userID, ownerType, ownerID, fileType, originalName, contentType string,
-	size int64,
-	ext string,
-	isPublic bool,
-) *model.File {
-	filename := fmt.Sprintf("%s%s", uuid.New().String(), ext)
-
-	prefix := "private"
-	if isPublic {
-		prefix = "public"
-	}
-
-	return &model.File{
-		ID:           uuid.New().String(),
-		UserID:       userID,
-		OwnerType:    ownerType,
-		OwnerID:      ownerID,
-		Type:         fileType,
-		Filename:     filename,
-		OriginalName: originalName,
-		MimeType:     contentType,
-		Size:         size,
-		StoragePath:  path.Join(prefix, fileType+"s", filename),
-		Public:       isPublic,
-		CreatedAt:    time.Now(),
-	}
-}
-
 func processAvatar(file multipart.File) ([]byte, error) {
 	img, err := imaging.Decode(file, imaging.AutoOrientation(true))
 	if err != nil {
-		return nil, fmt.Errorf("decode avatar image: %w", err)
+		return nil, fmt.Errorf("%w: decode avatar image: %w", ErrInvalidAvatarImage, err)
 	}
 
 	bounds := img.Bounds()
@@ -156,12 +143,7 @@ func processAvatar(file multipart.File) ([]byte, error) {
 }
 
 func putOptions(file *model.File) storage.PutObjectOptions {
-	opts := storage.PutObjectOptions{ContentType: file.MimeType}
-	if file.Public {
-		opts.CacheControl = publicFileCacheControl
-	}
-
-	return opts
+	return storage.PutObjectOptions{ContentType: file.MimeType}
 }
 
 // Avatar retrieves the avatar for an owner (user, etc.)
@@ -172,23 +154,6 @@ func (s *FileService) Avatar(ctx context.Context, userID, ownerType, ownerID str
 	}
 
 	return file, nil
-}
-
-// URL returns the app-owned URL for the current user's avatar.
-func (s *FileService) URL(_ context.Context, file *model.File) (string, error) {
-	if file == nil {
-		return "", nil
-	}
-
-	if !file.Public {
-		return "", nil
-	}
-
-	if file.Type != model.FileTypeAvatar {
-		return "", nil
-	}
-
-	return "/api/v1/account/avatar", nil
 }
 
 func (s *FileService) Open(ctx context.Context, file *model.File) (*storage.Object, error) {
@@ -245,16 +210,6 @@ func (s *FileService) AllUserFiles(ctx context.Context, userID string) ([]*model
 	}
 
 	return files, nil
-}
-
-// DeleteAllUserFilesFromStorage deletes all user files owned by a user
-func (s *FileService) DeleteAllUserFilesFromStorage(ctx context.Context, userID string) error {
-	files, err := s.fileRepo.AllUserFiles(ctx, userID)
-	if err != nil {
-		return fmt.Errorf("failed to get user files: %w", err)
-	}
-
-	return s.DeleteFilesFromStorage(ctx, files)
 }
 
 func (s *FileService) DeleteFilesFromStorage(ctx context.Context, files []*model.File) error {

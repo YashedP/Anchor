@@ -105,7 +105,6 @@ type accountUserService interface {
 type accountFileService interface {
 	ReplaceAvatar(ctx context.Context, userID string, file multipart.File, header *multipart.FileHeader) (*model.File, error)
 	Avatar(ctx context.Context, userID, ownerType, ownerID string) (*model.File, error)
-	URL(ctx context.Context, file *model.File) (string, error)
 	Open(ctx context.Context, file *model.File) (*storage.Object, error)
 	DeleteUserAvatar(ctx context.Context, userID string) error
 }
@@ -167,14 +166,6 @@ func (h *AccountHandler) APIChangeEmail(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	avatar, err := h.fileService.Avatar(r.Context(), userID, "user", user.ID)
-	if err == nil {
-		user.AvatarURL, err = h.fileService.URL(r.Context(), avatar)
-		if err != nil {
-			return fmt.Errorf("generate account avatar URL: %w", err)
-		}
-	}
-
 	api.WriteJSON(r.Context(), w, http.StatusOK, user.PrepareForResponse())
 
 	return nil
@@ -221,14 +212,6 @@ func (h *AccountHandler) APIChangePassword(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	avatar, err := h.fileService.Avatar(r.Context(), userID, "user", user.ID)
-	if err == nil {
-		user.AvatarURL, err = h.fileService.URL(r.Context(), avatar)
-		if err != nil {
-			return fmt.Errorf("generate account avatar URL: %w", err)
-		}
-	}
-
 	api.WriteJSON(r.Context(), w, http.StatusOK, user.PrepareForResponse())
 
 	return nil
@@ -272,14 +255,6 @@ func (h *AccountHandler) APISetPassword(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	avatar, err := h.fileService.Avatar(r.Context(), userID, "user", user.ID)
-	if err == nil {
-		user.AvatarURL, err = h.fileService.URL(r.Context(), avatar)
-		if err != nil {
-			return fmt.Errorf("generate account avatar URL: %w", err)
-		}
-	}
-
 	api.WriteJSON(r.Context(), w, http.StatusOK, user.PrepareForResponse())
 
 	return nil
@@ -318,11 +293,12 @@ func (h *AccountHandler) APIRemovePassword(w http.ResponseWriter, r *http.Reques
 // APIAvatar streams the authenticated user's profile avatar.
 //
 //	@Summary		Get avatar
-//	@Description	Streams the authenticated user's profile avatar. Object storage remains private.
+//	@Description	Streams the authenticated user's profile avatar. Supports conditional requests and returns 304 when the cached avatar is current.
 //	@Tags			account
 //	@Produce		octet-stream
 //	@Security		SessionCookie
 //	@Success		200	{file}		file
+//	@Success		304	"Not Modified"
 //	@Failure		401	{object}	api.Problem
 //	@Failure		404	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
@@ -356,11 +332,7 @@ func (h *AccountHandler) APIAvatar(w http.ResponseWriter, r *http.Request) error
 	}
 
 	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Cache-Control", "private, max-age=300")
-
-	if object.ContentLength >= 0 {
-		w.Header().Set("Content-Length", strconv.FormatInt(object.ContentLength, 10))
-	}
+	w.Header().Set("Cache-Control", "private, no-cache")
 
 	if object.ETag != "" {
 		w.Header().Set("ETag", object.ETag)
@@ -370,6 +342,16 @@ func (h *AccountHandler) APIAvatar(w http.ResponseWriter, r *http.Request) error
 		w.Header().Set("Last-Modified", object.LastModified.UTC().Format(http.TimeFormat))
 	}
 
+	if avatarNotModified(r, object) {
+		w.WriteHeader(http.StatusNotModified)
+
+		return nil
+	}
+
+	if object.ContentLength >= 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(object.ContentLength, 10))
+	}
+
 	if _, err := io.Copy(w, object.Body); err != nil {
 		return fmt.Errorf("stream account avatar: %w", err)
 	}
@@ -377,16 +359,62 @@ func (h *AccountHandler) APIAvatar(w http.ResponseWriter, r *http.Request) error
 	return nil
 }
 
+func avatarNotModified(r *http.Request, object *storage.Object) bool {
+	if ifNoneMatch := r.Header.Get("If-None-Match"); ifNoneMatch != "" {
+		return etagMatches(ifNoneMatch, object.ETag)
+	}
+
+	if object.LastModified.IsZero() {
+		return false
+	}
+
+	ifModifiedSince := r.Header.Get("If-Modified-Since")
+	if ifModifiedSince == "" {
+		return false
+	}
+
+	since, err := http.ParseTime(ifModifiedSince)
+	if err != nil {
+		return false
+	}
+
+	return !object.LastModified.UTC().After(since)
+}
+
+func etagMatches(headerValue, current string) bool {
+	if current == "" {
+		return false
+	}
+
+	current = normalizeETag(current)
+	for _, candidate := range strings.Split(headerValue, ",") {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "*" || normalizeETag(candidate) == current {
+			return true
+		}
+	}
+
+	return false
+}
+
+func normalizeETag(value string) string {
+	value = strings.TrimSpace(value)
+	if strings.HasPrefix(value, "W/") || strings.HasPrefix(value, "w/") {
+		value = strings.TrimSpace(value[2:])
+	}
+
+	return value
+}
+
 // APIUploadAvatar uploads a profile avatar.
 //
 //	@Summary		Upload avatar
-//	@Description	Uploads a public profile avatar using multipart form field avatar.
+//	@Description	Uploads a profile avatar using multipart form field avatar.
 //	@Tags			account
 //	@Accept			multipart/form-data
-//	@Produce		json
 //	@Param			avatar	formData	file	true	"Avatar image"
 //	@Security		SessionCookie && CSRFToken
-//	@Success		200	{object}	model.User
+//	@Success		204
 //	@Failure		400	{object}	api.Problem
 //	@Failure		401	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
@@ -419,24 +447,17 @@ func (h *AccountHandler) APIUploadAvatar(w http.ResponseWriter, r *http.Request)
 		return err
 	}
 
-	uploadedFile, err := h.fileService.ReplaceAvatar(r.Context(), userID, file, header)
-	if err != nil {
+	if _, err := h.fileService.ReplaceAvatar(r.Context(), userID, file, header); err != nil {
+		if errors.Is(err, service.ErrInvalidAvatarImage) {
+			return api.Validation(map[string]string{"avatar": "invalid image file"}) //nolint:wrapcheck
+		}
+
 		slog.ErrorContext(r.Context(), "api avatar upload failed", "error", err, "user_id", userID)
 
 		return fmt.Errorf("upload avatar: %w", err)
 	}
 
-	user, err := h.userService.ByID(r.Context(), userID)
-	if err != nil {
-		return fmt.Errorf("load current account user: %w", err)
-	}
-
-	user.AvatarURL, err = h.fileService.URL(r.Context(), uploadedFile)
-	if err != nil {
-		return fmt.Errorf("generate uploaded avatar URL: %w", err)
-	}
-
-	api.WriteJSON(r.Context(), w, http.StatusOK, user.PrepareForResponse())
+	api.WriteNoContent(w)
 
 	return nil
 }
