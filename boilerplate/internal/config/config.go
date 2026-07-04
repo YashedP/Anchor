@@ -154,7 +154,7 @@ func Load() (*Config, error) {
 
 		// Database
 		DBDriver:     envString("DB_DRIVER", "sqlite"),
-		DBConnection: envString("DB_CONNECTION", "./data/acme.db?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)"),
+		DBConnection: envString("DB_CONNECTION", "./data/acme.db?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"),
 
 		// Security
 		SessionExpiry:           envDuration("SESSION_EXPIRY", defaultSessionExpiry),

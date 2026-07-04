@@ -186,6 +186,8 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     amount INTEGER,
     currency TEXT,
     interval TEXT,
+    latest_provider_event_at TIMESTAMP NULL,
+    latest_provider_event_rank INTEGER NOT NULL DEFAULT 0,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -193,6 +195,24 @@ CREATE TABLE IF NOT EXISTS subscriptions (
 
 CREATE INDEX IF NOT EXISTS idx_subscriptions_user_id ON subscriptions(user_id);
 CREATE INDEX IF NOT EXISTS idx_subscriptions_status ON subscriptions(status);
+
+-- ============================================================================
+-- PROVIDER EVENTS TABLE
+-- Payment provider webhook idempotency and audit trail
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS provider_events (
+    provider TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    provider_created_at TIMESTAMP NOT NULL,
+    processed_at TIMESTAMP NOT NULL,
+    subscription_id TEXT NULL,
+    PRIMARY KEY (provider, event_id),
+    FOREIGN KEY (subscription_id) REFERENCES subscriptions(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_provider_events_subscription
+ON provider_events(subscription_id);
 
 -- ============================================================================
 -- GOALS TABLE
@@ -245,6 +265,9 @@ DROP INDEX IF EXISTS idx_goals_user_status;
 DROP INDEX IF EXISTS idx_goals_status;
 DROP INDEX IF EXISTS idx_goals_user_id;
 DROP TABLE IF EXISTS goals;
+
+DROP INDEX IF EXISTS idx_provider_events_subscription;
+DROP TABLE IF EXISTS provider_events;
 
 DROP INDEX IF EXISTS idx_subscriptions_status;
 DROP INDEX IF EXISTS idx_subscriptions_user_id;

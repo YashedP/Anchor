@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -20,6 +21,8 @@ const (
 	connMaxLifetime = 5 * time.Minute
 )
 
+const sqliteBusyTimeoutPragma = "_pragma=busy_timeout(5000)"
+
 func Init(ctx context.Context, driver, connection string) (*sqlx.DB, error) {
 	// SQLite: create data directory if needed
 	if driver == "sqlite" {
@@ -30,6 +33,8 @@ func Init(ctx context.Context, driver, connection string) (*sqlx.DB, error) {
 			return nil, fmt.Errorf("failed to create data directory: %w", err)
 		}
 	}
+
+	connection = normalizeConnection(driver, connection)
 
 	db, err := sqlx.Connect(driver, connection)
 	if err != nil {
@@ -49,4 +54,29 @@ func Init(ctx context.Context, driver, connection string) (*sqlx.DB, error) {
 	}
 
 	return db, nil
+}
+
+func normalizeConnection(driver, connection string) string {
+	if driver != "sqlite" || sqliteDSNHasBusyTimeout(connection) {
+		return connection
+	}
+
+	separator := "?"
+	if strings.Contains(connection, "?") {
+		separator = "&"
+	}
+	if strings.HasSuffix(connection, "?") || strings.HasSuffix(connection, "&") {
+		separator = ""
+	}
+
+	return connection + separator + sqliteBusyTimeoutPragma
+}
+
+func sqliteDSNHasBusyTimeout(connection string) bool {
+	queryStart := strings.Index(connection, "?")
+	if queryStart == -1 {
+		return false
+	}
+
+	return strings.Contains(strings.ToLower(connection[queryStart+1:]), "busy_timeout")
 }

@@ -16,7 +16,7 @@ APP_URL=http://localhost:8090
 FRONTEND_URL=http://localhost:3000
 PORT=8090
 DB_DRIVER=sqlite
-DB_CONNECTION=./data/lawof100.db?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)
+DB_CONNECTION=./data/lawof100.db?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)
 ```
 
 `APP_URL` must be the public backend URL used in emails and OAuth callback URLs.
