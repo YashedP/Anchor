@@ -37,12 +37,15 @@ host style.
 
 ## Avatar API
 
-- `POST /api/v1/account/avatar` uploads multipart field `avatar`.
+- `POST /api/v1/account/avatar` replaces the current profile avatar using
+  multipart field `avatar` and returns `204 No Content`.
 - Uploads are capped at 5 MB, validated as images, normalized to JPEG, and stored
   in object storage.
-- Returned user resources include the app-owned avatar URL
-  `/api/v1/account/avatar`.
+- Clients should refetch `GET /api/v1/account/avatar` after upload when they
+  need the new image bytes.
 - `GET /api/v1/account/avatar` streams the authenticated user's current avatar.
+  Clients may use conditional requests to avoid downloading unchanged avatars;
+  unchanged avatars return `304 Not Modified` with no body.
 - `DELETE /api/v1/account/avatar` removes the current avatar record and object.
 
 SeaweedFS and other object stores are not exposed directly to browsers in the

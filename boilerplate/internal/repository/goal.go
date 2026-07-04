@@ -112,11 +112,10 @@ func (r *goalRepository) ByID(ctx context.Context, userID, goalID string) (*mode
 	query := `SELECT ` + goalColumns + ` FROM goals WHERE id = $1 AND user_id = $2`
 
 	err := r.db.GetContext(ctx, goal, query, goalID, userID)
-	if errors.Is(err, sql.ErrNoRows) {
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrGoalNotFound
-	}
-
-	if err != nil {
+	case err != nil:
 		return nil, fmt.Errorf("get goal by id: %w", err)
 	}
 
@@ -226,13 +225,15 @@ func (r *goalRepository) CompleteEntry(
 	defer func() { _ = tx.Rollback() }()
 
 	current := &model.Goal{}
-	if err := tx.GetContext(ctx, current,
+	err = tx.GetContext(ctx, current,
 		`SELECT `+goalColumns+` FROM goals WHERE id = $1 AND user_id = $2`,
 		goalID,
 		userID,
-	); errors.Is(err, sql.ErrNoRows) {
+	)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrGoalNotFound
-	} else if err != nil {
+	case err != nil:
 		return nil, fmt.Errorf("get goal before completion: %w", err)
 	}
 
@@ -270,11 +271,10 @@ func (r *goalRepository) CompleteEntry(
 		model.GoalStatusActive,
 		step-1,
 	)
-	if errors.Is(err, sql.ErrNoRows) {
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrGoalTransitionConflict
-	}
-
-	if err != nil {
+	case err != nil:
 		return nil, fmt.Errorf("advance goal: %w", err)
 	}
 
@@ -311,13 +311,15 @@ func (r *goalRepository) UncompleteEntry(
 	defer func() { _ = tx.Rollback() }()
 
 	current := &model.Goal{}
-	if err := tx.GetContext(ctx, current,
+	err = tx.GetContext(ctx, current,
 		`SELECT `+goalColumns+` FROM goals WHERE id = $1 AND user_id = $2`,
 		goalID,
 		userID,
-	); errors.Is(err, sql.ErrNoRows) {
+	)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrGoalNotFound
-	} else if err != nil {
+	case err != nil:
 		return nil, fmt.Errorf("get goal before uncompletion: %w", err)
 	}
 
@@ -343,11 +345,10 @@ func (r *goalRepository) UncompleteEntry(
 		userID,
 		step,
 	)
-	if errors.Is(err, sql.ErrNoRows) {
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrGoalTransitionConflict
-	}
-
-	if err != nil {
+	case err != nil:
 		return nil, fmt.Errorf("rewind goal: %w", err)
 	}
 

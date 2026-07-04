@@ -14,6 +14,7 @@ import (
 
 	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
+	"github.com/YashedP/go-boilerplate/internal/httpcookie"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/service"
@@ -87,13 +88,14 @@ type AccountHandler struct {
 	authService accountAuthService
 	userService accountUserService
 	fileService accountFileService
+	authCookies *httpcookie.AuthCookies
 }
 
 type accountAuthService interface {
 	RequestEmailChange(ctx context.Context, user *model.User, newEmail string) (*model.User, error)
 	SetPassword(ctx context.Context, userID, newPassword string) (*model.User, error)
-	RemovePassword(ctx context.Context, userID string) (*model.User, error)
-	RevokeSessionFromRequest(w http.ResponseWriter, r *http.Request)
+	RemovePassword(ctx context.Context, userID, sessionID string) (*model.User, error)
+	RevokeSession(ctx context.Context, rawSessionToken string) error
 }
 
 type accountUserService interface {
@@ -109,11 +111,17 @@ type accountFileService interface {
 	DeleteUserAvatar(ctx context.Context, userID string) error
 }
 
-func NewAccountHandler(authService accountAuthService, userService accountUserService, fileService accountFileService) *AccountHandler {
+func NewAccountHandler(
+	authService accountAuthService,
+	userService accountUserService,
+	fileService accountFileService,
+	authCookies *httpcookie.AuthCookies,
+) *AccountHandler {
 	return &AccountHandler{
 		authService: authService,
 		userService: userService,
 		fileService: fileService,
+		authCookies: authCookies,
 	}
 }
 
@@ -228,6 +236,7 @@ func (h *AccountHandler) APIChangePassword(w http.ResponseWriter, r *http.Reques
 //	@Success		200	{object}	model.User
 //	@Failure		400	{object}	api.Problem
 //	@Failure		401	{object}	api.Problem
+//	@Failure		403	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/account/password/set [post]
@@ -269,17 +278,24 @@ func (h *AccountHandler) APISetPassword(w http.ResponseWriter, r *http.Request) 
 //	@Security		SessionCookie && CSRFToken
 //	@Success		204
 //	@Failure		401	{object}	api.Problem
+//	@Failure		403	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/account/password [delete]
 func (h *AccountHandler) APIRemovePassword(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
 
-	if _, err := h.authService.RemovePassword(r.Context(), userID); err != nil {
+	if _, err := h.authService.RemovePassword(r.Context(), userID, sessionID); err != nil {
 		slog.WarnContext(r.Context(), "api remove password failed", "error", err, "user_id", userID)
 
-		if errors.Is(err, service.ErrAlreadyPasswordless) {
+		switch {
+		case errors.Is(err, service.ErrAlreadyPasswordless):
 			return api.Validation(map[string]string{"password": "account is already passwordless"}) //nolint:wrapcheck
+		case errors.Is(err, service.ErrLastSignInMethod):
+			return api.Error(http.StatusUnprocessableEntity, "last_sign_in_method", "Last sign-in method", "Add another sign-in method before removing this one.") //nolint:wrapcheck
+		case errors.Is(err, service.ErrRecentAuthRequired):
+			return api.Error(http.StatusForbidden, "recent_auth_required", "Recent authentication required", "Sign in again before changing sign-in methods.") //nolint:wrapcheck
 		}
 
 		return fmt.Errorf("remove password: %w", err)
@@ -567,7 +583,12 @@ func (h *AccountHandler) APIDeleteAccount(w http.ResponseWriter, r *http.Request
 		return fmt.Errorf("delete account: %w", err)
 	}
 
-	h.authService.RevokeSessionFromRequest(w, r)
+	sessionToken, _ := h.authCookies.SessionToken(r)
+	if err := h.authService.RevokeSession(r.Context(), sessionToken); err != nil {
+		slog.WarnContext(r.Context(), "failed to revoke deleted account session", "error", err, "user_id", userID)
+	}
+
+	h.authCookies.ClearSession(w)
 	api.WriteNoContent(w)
 
 	return nil

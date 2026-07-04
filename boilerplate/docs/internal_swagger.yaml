@@ -115,6 +115,11 @@ components:
         status:
           type: string
       type: object
+    handler.apiMagicLinkSignInMethod:
+      properties:
+        available:
+          type: boolean
+      type: object
     handler.apiNameRequest:
       properties:
         name:
@@ -130,6 +135,17 @@ components:
           type: string
       required:
       - email
+      type: object
+    handler.apiOAuthIdentity:
+      properties:
+        connected_at:
+          type: string
+        last_used_at:
+          type: string
+        provider:
+          type: string
+        provider_email:
+          type: string
       type: object
     handler.apiOnboardingRequest:
       properties:
@@ -149,6 +165,11 @@ components:
       required:
       - email
       - password
+      type: object
+    handler.apiPasswordSignInMethod:
+      properties:
+        enabled:
+          type: boolean
       type: object
     handler.apiResetPasswordRequest:
       properties:
@@ -173,6 +194,18 @@ components:
       required:
       - confirm_password
       - new_password
+      type: object
+    handler.apiSignInMethodsResponse:
+      properties:
+        magic_link:
+          $ref: '#/components/schemas/handler.apiMagicLinkSignInMethod'
+        oauth_identities:
+          items:
+            $ref: '#/components/schemas/handler.apiOAuthIdentity'
+          type: array
+          uniqueItems: false
+        password:
+          $ref: '#/components/schemas/handler.apiPasswordSignInMethod'
       type: object
     handler.billingSubscriptionResponse:
       properties:
@@ -224,6 +257,11 @@ components:
         limit:
           type: integer
         next_cursor:
+          type: string
+      type: object
+    handler.oauthConnectStartResponse:
+      properties:
+        authorization_url:
           type: string
       type: object
     handler.sessionEntitlements:
@@ -667,6 +705,104 @@ paths:
       summary: Request email change
       tags:
       - account
+  /api/v1/account/oauth/{provider}:
+    delete:
+      description: Removes the selected OAuth sign-in method from the authenticated
+        account.
+      parameters:
+      - description: OAuth provider
+        in: path
+        name: provider
+        required: true
+        schema:
+          enum:
+          - google
+          - github
+          type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      summary: Disconnect OAuth identity
+      tags:
+      - account
+  /api/v1/account/oauth/{provider}/connect:
+    post:
+      description: Creates a provider authorization URL for connecting an OAuth identity
+        to the current account.
+      parameters:
+      - description: OAuth provider
+        in: path
+        name: provider
+        required: true
+        schema:
+          enum:
+          - google
+          - github
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/handler.oauthConnectStartResponse'
+          description: OK
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      summary: Start OAuth connect
+      tags:
+      - account
   /api/v1/account/password:
     delete:
       description: Removes password authentication from the authenticated user's account.
@@ -679,6 +815,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/api.Problem'
           description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
         "422":
           content:
             application/json:
@@ -776,6 +918,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/api.Problem'
           description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
         "422":
           content:
             application/json:
@@ -792,6 +940,34 @@ paths:
       - CSRFToken: []
         SessionCookie: []
       summary: Set password
+      tags:
+      - account
+  /api/v1/account/sign-in-methods:
+    get:
+      description: Returns password, magic-link, and connected OAuth sign-in methods
+        for the authenticated account.
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/handler.apiSignInMethodsResponse'
+          description: OK
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - SessionCookie: []
+      summary: Get sign-in methods
       tags:
       - account
   /api/v1/auth/forgot-password:
@@ -2135,17 +2311,19 @@ paths:
       - internal
   /auth/github:
     get:
-      description: Stores an OAuth state cookie and redirects the browser to GitHub.
+      description: Starts a browser sign-in flow, stores an OAuth state cookie, and
+        redirects the browser to GitHub. Use POST /api/v1/account/oauth/{provider}/connect
+        to connect GitHub to an existing signed-in account.
       responses:
         "307":
-          description: Redirect to GitHub OAuth
+          description: Redirect to GitHub OAuth sign-in
         "429":
           content:
             text/plain:
               schema:
                 $ref: '#/components/schemas/api.Problem'
           description: Too Many Requests
-      summary: Start GitHub OAuth
+      summary: Start GitHub OAuth sign-in
       tags:
       - auth
       - internal
@@ -2181,17 +2359,19 @@ paths:
       - internal
   /auth/google:
     get:
-      description: Stores an OAuth state cookie and redirects the browser to Google.
+      description: Starts a browser sign-in flow, stores an OAuth state cookie, and
+        redirects the browser to Google. Use POST /api/v1/account/oauth/{provider}/connect
+        to connect Google to an existing signed-in account.
       responses:
         "307":
-          description: Redirect to Google OAuth
+          description: Redirect to Google OAuth sign-in
         "429":
           content:
             text/plain:
               schema:
                 $ref: '#/components/schemas/api.Problem'
           description: Too Many Requests
-      summary: Start Google OAuth
+      summary: Start Google OAuth sign-in
       tags:
       - auth
       - internal

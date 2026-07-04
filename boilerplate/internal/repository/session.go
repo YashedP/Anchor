@@ -20,8 +20,9 @@ const sessionColumns = "id, user_id, token_hash, user_agent, ip_address, expires
 // consumeriface:ignore
 type SessionRepository interface {
 	Create(ctx context.Context, session *model.Session) error
+	ByID(ctx context.Context, id string) (*model.Session, error)
 	ByTokenHash(ctx context.Context, tokenHash string) (*model.Session, error)
-	UpdateLastSeen(ctx context.Context, id string, lastSeenAt time.Time) error
+	UpdateLastSeenIfStale(ctx context.Context, id string, lastSeenAt, staleBefore time.Time) (bool, error)
 	Revoke(ctx context.Context, id string, revokedAt time.Time) error
 	RevokeByTokenHash(ctx context.Context, tokenHash string, revokedAt time.Time) error
 }
@@ -63,31 +64,50 @@ func (r *sessionRepository) Create(ctx context.Context, session *model.Session) 
 	return nil
 }
 
+func (r *sessionRepository) ByID(ctx context.Context, id string) (*model.Session, error) {
+	session := &model.Session{}
+	query := `SELECT ` + sessionColumns + ` FROM sessions WHERE id = $1`
+
+	err := r.db.GetContext(ctx, session, query, id)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, ErrSessionNotFound
+	case err != nil:
+		return nil, fmt.Errorf("get session by id: %w", err)
+	}
+
+	return session, nil
+}
+
 func (r *sessionRepository) ByTokenHash(ctx context.Context, tokenHash string) (*model.Session, error) {
 	session := &model.Session{}
 	query := `SELECT ` + sessionColumns + ` FROM sessions WHERE token_hash = $1`
 
 	err := r.db.GetContext(ctx, session, query, tokenHash)
-	if errors.Is(err, sql.ErrNoRows) {
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrSessionNotFound
-	}
-
-	if err != nil {
+	case err != nil:
 		return nil, fmt.Errorf("get session by token hash: %w", err)
 	}
 
 	return session, nil
 }
 
-func (r *sessionRepository) UpdateLastSeen(ctx context.Context, id string, lastSeenAt time.Time) error {
-	query := `UPDATE sessions SET last_seen_at = $1 WHERE id = $2`
+func (r *sessionRepository) UpdateLastSeenIfStale(ctx context.Context, id string, lastSeenAt, staleBefore time.Time) (bool, error) {
+	query := `UPDATE sessions SET last_seen_at = $1 WHERE id = $2 AND last_seen_at < $3`
 
-	result, err := r.db.ExecContext(ctx, query, lastSeenAt, id)
+	result, err := r.db.ExecContext(ctx, query, lastSeenAt, id, staleBefore)
 	if err != nil {
-		return fmt.Errorf("update session last seen: %w", err)
+		return false, fmt.Errorf("update session last seen: %w", err)
 	}
 
-	return requireAffectedRows(result, ErrSessionNotFound)
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("check updated session last seen rows: %w", err)
+	}
+
+	return rows > 0, nil
 }
 
 func (r *sessionRepository) Revoke(ctx context.Context, id string, revokedAt time.Time) error {

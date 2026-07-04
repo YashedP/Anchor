@@ -80,8 +80,8 @@ func (s *StripeProvider) CreateCheckoutURL(ctx context.Context, userID, planID, 
 		return "", fmt.Errorf("%w: %s (%s)", ErrStripePriceNotConfigured, planID, interval)
 	}
 
-	successURL := fmt.Sprintf("%s%s?session_id={CHECKOUT_SESSION_ID}", s.cfg.AppURL, s.cfg.FrontendBillingPath)
-	cancelURL := fmt.Sprintf("%s%s", s.cfg.AppURL, s.cfg.FrontendBillingPath)
+	successURL := fmt.Sprintf("%s?session_id={CHECKOUT_SESSION_ID}", s.cfg.FrontendURLFor(s.cfg.FrontendBillingPath))
+	cancelURL := s.cfg.FrontendURLFor(s.cfg.FrontendBillingPath)
 
 	params := &stripe.CheckoutSessionParams{
 		Mode:       stripe.String(string(stripe.CheckoutSessionModeSubscription)),
@@ -132,7 +132,7 @@ func (s *StripeProvider) CustomerPortalURL(ctx context.Context, userID string) (
 		return "", ErrCustomerPortalUnavailable
 	}
 
-	returnURL := fmt.Sprintf("%s%s", s.cfg.AppURL, s.cfg.FrontendBillingPath)
+	returnURL := s.cfg.FrontendURLFor(s.cfg.FrontendBillingPath)
 
 	params := &stripe.BillingPortalSessionParams{
 		Customer:  stripe.String(*sub.ProviderCustomerID),

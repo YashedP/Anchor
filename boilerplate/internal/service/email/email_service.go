@@ -19,5 +19,9 @@ type EmailService interface {
 
 	SendEmailChangeNotification(ctx context.Context, oldEmail, newEmail, userName string) error
 
+	SendOAuthIdentityConnectedEmail(ctx context.Context, email, provider, providerEmail, userName string) error
+
+	SendOAuthIdentityDisconnectedEmail(ctx context.Context, email, provider, providerEmail, userName string) error
+
 	SendAccountDeletedEmail(ctx context.Context, email, name string) error
 }

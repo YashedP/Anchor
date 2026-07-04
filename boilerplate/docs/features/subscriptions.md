@@ -27,8 +27,8 @@ POST /webhooks/payment/{provider}
 ```
 
 Webhook handling verifies the selected provider's signature before applying
-subscription changes. Only registered payment webhook routes are excluded from
-CSRF protection.
+asubscription changes. Payment webhook routes live under the reserved
+`/webhooks/*` server-to-server namespace, which bypasses CSRF by convention.
 
 ## Plans
 

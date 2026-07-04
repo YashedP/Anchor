@@ -167,6 +167,14 @@
                 },
                 "type": "object"
             },
+            "handler.apiMagicLinkSignInMethod": {
+                "properties": {
+                    "available": {
+                        "type": "boolean"
+                    }
+                },
+                "type": "object"
+            },
             "handler.apiNameRequest": {
                 "properties": {
                     "name": {
@@ -189,6 +197,23 @@
                 "required": [
                     "email"
                 ],
+                "type": "object"
+            },
+            "handler.apiOAuthIdentity": {
+                "properties": {
+                    "connected_at": {
+                        "type": "string"
+                    },
+                    "last_used_at": {
+                        "type": "string"
+                    },
+                    "provider": {
+                        "type": "string"
+                    },
+                    "provider_email": {
+                        "type": "string"
+                    }
+                },
                 "type": "object"
             },
             "handler.apiOnboardingRequest": {
@@ -217,6 +242,14 @@
                     "email",
                     "password"
                 ],
+                "type": "object"
+            },
+            "handler.apiPasswordSignInMethod": {
+                "properties": {
+                    "enabled": {
+                        "type": "boolean"
+                    }
+                },
                 "type": "object"
             },
             "handler.apiResetPasswordRequest": {
@@ -251,6 +284,24 @@
                     "confirm_password",
                     "new_password"
                 ],
+                "type": "object"
+            },
+            "handler.apiSignInMethodsResponse": {
+                "properties": {
+                    "magic_link": {
+                        "$ref": "#/components/schemas/handler.apiMagicLinkSignInMethod"
+                    },
+                    "oauth_identities": {
+                        "items": {
+                            "$ref": "#/components/schemas/handler.apiOAuthIdentity"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "password": {
+                        "$ref": "#/components/schemas/handler.apiPasswordSignInMethod"
+                    }
+                },
                 "type": "object"
             },
             "handler.billingSubscriptionResponse": {
@@ -327,6 +378,14 @@
                         "type": "integer"
                     },
                     "next_cursor": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "handler.oauthConnectStartResponse": {
+                "properties": {
+                    "authorization_url": {
                         "type": "string"
                     }
                 },
@@ -1023,6 +1082,163 @@
                 ]
             }
         },
+        "/api/v1/account/oauth/{provider}": {
+            "delete": {
+                "description": "Removes the selected OAuth sign-in method from the authenticated account.",
+                "parameters": [
+                    {
+                        "description": "OAuth provider",
+                        "in": "path",
+                        "name": "provider",
+                        "required": true,
+                        "schema": {
+                            "enum": [
+                                "google",
+                                "github"
+                            ],
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "500": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    }
+                },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
+                "summary": "Disconnect OAuth identity",
+                "tags": [
+                    "account"
+                ]
+            }
+        },
+        "/api/v1/account/oauth/{provider}/connect": {
+            "post": {
+                "description": "Creates a provider authorization URL for connecting an OAuth identity to the current account.",
+                "parameters": [
+                    {
+                        "description": "OAuth provider",
+                        "in": "path",
+                        "name": "provider",
+                        "required": true,
+                        "schema": {
+                            "enum": [
+                                "google",
+                                "github"
+                            ],
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/handler.oauthConnectStartResponse"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "500": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    }
+                },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
+                "summary": "Start OAuth connect",
+                "tags": [
+                    "account"
+                ]
+            }
+        },
         "/api/v1/account/password": {
             "delete": {
                 "description": "Removes password authentication from the authenticated user's account.",
@@ -1039,6 +1255,16 @@
                             }
                         },
                         "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
                     },
                     "422": {
                         "content": {
@@ -1198,6 +1424,16 @@
                         },
                         "description": "Unauthorized"
                     },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
                     "422": {
                         "content": {
                             "application/json": {
@@ -1226,6 +1462,52 @@
                     }
                 ],
                 "summary": "Set password",
+                "tags": [
+                    "account"
+                ]
+            }
+        },
+        "/api/v1/account/sign-in-methods": {
+            "get": {
+                "description": "Returns password, magic-link, and connected OAuth sign-in methods for the authenticated account.",
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/handler.apiSignInMethodsResponse"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "500": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    }
+                },
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "summary": "Get sign-in methods",
                 "tags": [
                     "account"
                 ]

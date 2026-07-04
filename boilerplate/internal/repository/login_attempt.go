@@ -83,11 +83,10 @@ func (r *loginAttemptRepository) ByIDAndSecretHash(ctx context.Context, id, secr
 	query := `SELECT ` + loginAttemptColumns + ` FROM login_attempts WHERE id = $1 AND secret_hash = $2`
 
 	err := r.db.GetContext(ctx, &attempt, query, id, secretHash)
-	if errors.Is(err, sql.ErrNoRows) {
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrLoginAttemptNotFound
-	}
-
-	if err != nil {
+	case err != nil:
 		return nil, fmt.Errorf("get login attempt by id and secret: %w", err)
 	}
 
@@ -107,11 +106,10 @@ func (r *loginAttemptRepository) ApproveByMagicTokenHash(ctx context.Context, ma
 	`
 
 	err := r.db.GetContext(ctx, &attempt, query, model.LoginAttemptStatusApproved, approvedAt, magicTokenHash, model.LoginAttemptStatusPending)
-	if errors.Is(err, sql.ErrNoRows) {
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrLoginAttemptNotFound
-	}
-
-	if err != nil {
+	case err != nil:
 		return nil, fmt.Errorf("approve login attempt by magic token: %w", err)
 	}
 
@@ -132,11 +130,10 @@ func (r *loginAttemptRepository) Complete(ctx context.Context, id, secretHash st
 	`
 
 	err := r.db.GetContext(ctx, &attempt, query, model.LoginAttemptStatusCompleted, completedAt, id, secretHash, model.LoginAttemptStatusApproved)
-	if errors.Is(err, sql.ErrNoRows) {
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrLoginAttemptNotFound
-	}
-
-	if err != nil {
+	case err != nil:
 		return nil, fmt.Errorf("complete login attempt: %w", err)
 	}
 

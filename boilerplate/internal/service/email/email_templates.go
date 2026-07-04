@@ -4,10 +4,10 @@ import "fmt"
 
 func forgotPasswordEmailTemplate(signInURL, appName string) (string, string) {
 	subject := "Reset your password for " + appName
-	body := fmt.Sprintf(`You requested to reset your password. For security, we'll remove your password and sign you in with this link:
+	body := fmt.Sprintf(`You requested to reset your password. Open this link to continue to the password reset form:
 %s
 
-After signing in, you can set a new password in Settings.
+After you submit a new password, we'll replace your current password, revoke old sessions, and create a new session for this browser.
 
 This link expires in 10 minutes and can only be used once.
 
@@ -97,6 +97,38 @@ We're sorry to see you go. If you change your mind, you're welcome to create a n
 
 Best,
 The %s Team`, name, appName, appName)
+
+	return subject, body
+}
+
+func oauthIdentityConnectedEmailTemplate(name, provider, providerEmail, appName string) (string, string) {
+	subject := fmt.Sprintf("%s connected to your %s account", provider, appName)
+	body := fmt.Sprintf(`Hi %s,
+
+%s sign-in was connected to your %s account as: %s
+
+If this was you, no action is needed.
+
+If you didn't make this change, please secure your account immediately.
+
+Best,
+The %s Team`, name, provider, appName, providerEmail, appName)
+
+	return subject, body
+}
+
+func oauthIdentityDisconnectedEmailTemplate(name, provider, providerEmail, appName string) (string, string) {
+	subject := fmt.Sprintf("%s disconnected from your %s account", provider, appName)
+	body := fmt.Sprintf(`Hi %s,
+
+%s sign-in was disconnected from your %s account. The provider email was: %s
+
+If this was you, no action is needed.
+
+If you didn't make this change, please secure your account immediately.
+
+Best,
+The %s Team`, name, provider, appName, providerEmail, appName)
 
 	return subject, body
 }

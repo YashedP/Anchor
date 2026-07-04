@@ -103,7 +103,7 @@ func (s *ResendEmailService) SubscribeNewsletter(ctx context.Context, email stri
 
 func (s *ResendEmailService) SendWelcomeEmail(ctx context.Context, email, name string) error {
 	cfg := ctxkeys.Get(ctx, ctxkeys.Config)
-	dashboardURL := s.appURL + cfg.FrontendAppPath
+	dashboardURL := cfg.FrontendURLFor(cfg.FrontendAppPath)
 	subject, body := welcomeEmailTemplate(name, dashboardURL, s.appName)
 
 	params := &resend.SendEmailRequest{
@@ -165,6 +165,50 @@ func (s *ResendEmailService) SendEmailChangeNotification(ctx context.Context, ol
 
 	if err != nil {
 		return fmt.Errorf("send email change notification: %w", err)
+	}
+
+	return nil
+}
+
+func (s *ResendEmailService) SendOAuthIdentityConnectedEmail(ctx context.Context, email, provider, providerEmail, userName string) error {
+	subject, body := oauthIdentityConnectedEmailTemplate(userName, provider, providerEmail, s.appName)
+
+	params := &resend.SendEmailRequest{
+		From:    s.fromEmail,
+		To:      []string{email},
+		Subject: subject,
+		Text:    body,
+	}
+
+	_, err := s.client.Emails.SendWithContext(ctx, params)
+	if err == nil {
+		slog.InfoContext(ctx, "email sent", "type", "oauth_identity_connected", "to", email, "provider", provider)
+	}
+
+	if err != nil {
+		return fmt.Errorf("send oauth identity connected email: %w", err)
+	}
+
+	return nil
+}
+
+func (s *ResendEmailService) SendOAuthIdentityDisconnectedEmail(ctx context.Context, email, provider, providerEmail, userName string) error {
+	subject, body := oauthIdentityDisconnectedEmailTemplate(userName, provider, providerEmail, s.appName)
+
+	params := &resend.SendEmailRequest{
+		From:    s.fromEmail,
+		To:      []string{email},
+		Subject: subject,
+		Text:    body,
+	}
+
+	_, err := s.client.Emails.SendWithContext(ctx, params)
+	if err == nil {
+		slog.InfoContext(ctx, "email sent", "type", "oauth_identity_disconnected", "to", email, "provider", provider)
+	}
+
+	if err != nil {
+		return fmt.Errorf("send oauth identity disconnected email: %w", err)
 	}
 
 	return nil

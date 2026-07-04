@@ -16,25 +16,32 @@ handoff for the tab that requested the link:
 2. The backend finds or creates the user.
 3. The backend creates a one-time token row tied to that user.
 4. The backend creates a `login_attempts` row tied to that token.
-5. The backend sets an HttpOnly `login_attempt_secret` cookie on the requesting
-   browser and returns `login_attempt_id`.
+5. The backend sets an HttpOnly login-attempt cookie on the requesting browser
+   and returns `login_attempt_id`. Its default name is `login_attempt_secret`;
+   deployments can prefix it with `COOKIE_PREFIX`.
 6. The email link points to `/auth/magic-link/{token}`.
 7. The first client that opens the link consumes the token.
 8. The backend creates a server-side session for the token's user on that
    client.
 9. The backend marks the matching login attempt `approved`.
 10. The original browser can complete the approved attempt and receive its own
-    `session_id` cookie.
+    session cookie. Its default name is `session_id`; deployments can prefix it
+    with `COOKIE_PREFIX`.
 
 Sessions are not global to an email address. Each client only becomes
-authenticated after receiving its own `Set-Cookie: session_id=...` response.
+authenticated after receiving its own session `Set-Cookie` response.
 A desktop browser, phone browser, and Bruno client do not share cookies.
+
+OAuth sign-in is tied to explicit connected provider identities. Google uses the
+provider subject from userinfo; GitHub uses the stable GitHub user ID. Provider
+email is display metadata and can differ from the account email after an email
+change.
 
 ## Cross-Device Behavior
 
 If a user starts signup on desktop but opens the email link on their phone, the
 phone becomes authenticated immediately. The original desktop tab can also
-continue if it still has the matching `login_attempt_secret` cookie and
+continue if it still has the matching login-attempt cookie and
 successfully completes the approved login attempt.
 
 The login attempt ID alone is not enough to authenticate the desktop. The
@@ -90,6 +97,31 @@ Use the response for app boot:
 The frontend should route from this server state, not from locally stored auth
 tokens.
 
+## Sign-In Methods
+
+Account settings should call:
+
+```http
+GET /api/v1/account/sign-in-methods
+```
+
+Use the response to show password enabled/disabled, magic-link availability for
+the current verified account email, and connected OAuth identities. Connected
+OAuth rows include `provider`, `provider_email`, `connected_at`, and optional
+`last_used_at`.
+
+To connect Google or GitHub:
+
+1. Fetch a fresh session/CSRF token.
+2. Call `POST /api/v1/account/oauth/{provider}/connect` with `X-CSRF-Token`.
+3. Navigate the browser to the returned `authorization_url`.
+4. The backend callback redirects to settings with `oauth_connected={provider}`
+   or `oauth_error={code}`.
+
+Connect, disconnect, and password removal require a session created within the
+last 15 minutes. If the backend returns `recent_auth_required`, send the user
+through sign-in again before retrying the settings action.
+
 ## Magic-Link Handoff Flow
 
 The desktop/browser that starts login should:
@@ -123,8 +155,9 @@ skip CSRF.
 
 1. Submit the email to `POST /api/v1/auth/forgot-password`.
 2. Open `/auth/forgot-password/{token}` from the email.
-3. The backend consumes the purpose-bound token, sets an HttpOnly
-   `password_reset_grant` cookie, and redirects to `/auth/reset-password`.
+3. The backend consumes the purpose-bound token, sets an HttpOnly password-reset
+   grant cookie, and redirects to `/auth/reset-password`. Its default name is
+   `password_reset_grant`; deployments can prefix it with `COOKIE_PREFIX`.
 4. Fetch `GET /api/v1/session` for the CSRF token.
 5. Submit `POST /api/v1/auth/reset-password` with `new_password`,
    `confirm_password`, and `X-CSRF-Token`.

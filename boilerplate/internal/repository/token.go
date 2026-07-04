@@ -23,7 +23,7 @@ var (
 // consumeriface:ignore
 type TokenRepository interface {
 	Create(ctx context.Context, token *model.Token) error
-	ConsumeToken(ctx context.Context, token, expectedType string) (*model.Token, error)
+	ConsumeToken(ctx context.Context, tokenHash, expectedType string) (*model.Token, error)
 	DeleteByUserAndType(ctx context.Context, userID, tokenType string) error
 }
 
@@ -47,7 +47,7 @@ func (r *tokenRepository) Create(ctx context.Context, token *model.Token) error 
 	}
 
 	query := `
-		INSERT INTO tokens (id, user_id, type, token, expires_at, created_at)
+		INSERT INTO tokens (id, user_id, type, token_hash, expires_at, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6)
 	`
 
@@ -55,7 +55,7 @@ func (r *tokenRepository) Create(ctx context.Context, token *model.Token) error 
 		token.ID,
 		token.UserID,
 		token.Type,
-		token.Token,
+		token.TokenHash,
 		token.ExpiresAt,
 		token.CreatedAt,
 	)
@@ -69,7 +69,7 @@ func (r *tokenRepository) Create(ctx context.Context, token *model.Token) error 
 // ConsumeToken atomically marks token as used and returns it
 // This prevents race conditions where two requests could use the same token
 // Only the first request will succeed, the second will get ErrTokenNotFound
-func (r *tokenRepository) ConsumeToken(ctx context.Context, token, expectedType string) (*model.Token, error) {
+func (r *tokenRepository) ConsumeToken(ctx context.Context, tokenHash, expectedType string) (*model.Token, error) {
 	var t model.Token
 
 	now := time.Now()
@@ -79,19 +79,18 @@ func (r *tokenRepository) ConsumeToken(ctx context.Context, token, expectedType 
 	query := `
 		UPDATE tokens
 		SET used_at = $1
-		WHERE token = $2
+		WHERE token_hash = $2
 		AND type = $3
 		AND used_at IS NULL
 		AND expires_at > $4
 		RETURNING *
 	`
 
-	err := r.db.GetContext(ctx, &t, query, now, token, expectedType, now)
-	if errors.Is(err, sql.ErrNoRows) {
+	err := r.db.GetContext(ctx, &t, query, now, tokenHash, expectedType, now)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrTokenNotFound
-	}
-
-	if err != nil {
+	case err != nil:
 		return nil, fmt.Errorf("consume token: %w", err)
 	}
 

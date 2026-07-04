@@ -35,10 +35,11 @@ func (s *ProfileService) Create(ctx context.Context, profile *model.Profile) err
 	return nil
 }
 
-func (s *ProfileService) UpdateName(ctx context.Context, userID, name string) error {
-	if err := s.profileRepo.UpdateName(ctx, userID, name); err != nil {
-		return fmt.Errorf("update profile name: %w", err)
+func (s *ProfileService) UpdateName(ctx context.Context, userID, name string) (*model.Profile, error) {
+	profile, err := s.profileRepo.UpdateName(ctx, userID, name)
+	if err != nil {
+		return nil, fmt.Errorf("update profile name: %w", err)
 	}
 
-	return nil
+	return profile, nil
 }

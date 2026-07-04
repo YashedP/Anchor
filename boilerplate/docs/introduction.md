@@ -12,7 +12,7 @@ Boilerplate is a backend-only Go SaaS boilerplate. It provides the backend servi
 
 - Versioned JSON APIs under `/api/v1/*`
 - Problem Details error responses
-- Server-side opaque sessions with `session_id` HttpOnly cookies
+- Server-side opaque sessions with configurable HttpOnly cookie names
 - CSRF bootstrapping through `/api/v1/session`
 - Magic link, password, Google OAuth, and GitHub OAuth auth flows
 - Account, profile, billing, goals, content, and newsletter APIs

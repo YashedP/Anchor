@@ -13,23 +13,35 @@ import (
 )
 
 var (
-	ErrPasswordResetGrantNotFound = errors.New("password reset grant not found")
-	ErrPasswordStateChanged       = errors.New("password changed concurrently")
+	ErrAuthGrantNotFound    = errors.New("auth grant not found")
+	ErrPasswordStateChanged = errors.New("password changed concurrently")
 )
 
 // AuthRepository owns transactions spanning authentication-related tables.
 // consumeriface:ignore
 type AuthRepository interface {
 	ProvisionAccount(ctx context.Context, user *model.User, profile *model.Profile, subscription *model.Subscription) error
-	ConsumeTokenAndCreateResetGrant(ctx context.Context, token, expectedType string, grant *model.PasswordResetGrant, now time.Time) error
+	ProvisionOAuthAccount(ctx context.Context, user *model.User, profile *model.Profile, subscription *model.Subscription, identity *model.AuthIdentity) error
+	ConsumeTokenAndCreateAuthGrant(ctx context.Context, tokenHash, expectedType string, grant *model.AuthGrant, now time.Time) error
 	UpdatePasswordAndRevokeOtherSessions(ctx context.Context, userID, currentSessionID, expectedPasswordHash, newPasswordHash string, now time.Time) error
-	CompletePasswordReset(ctx context.Context, grantHash, passwordHash string, session *model.Session, now time.Time) (*model.User, error)
+	CompletePasswordReset(ctx context.Context, grantHash, passwordHash string, session *model.Session, now time.Time) (string, error)
 }
 
-func (r *authRepository) ConsumeTokenAndCreateResetGrant(
+type authRepository struct {
+	db *sqlx.DB
+}
+
+var _ AuthRepository = (*authRepository)(nil)
+
+//nolint:funcorder // Constructor follows the aggregate method declaration to keep the interface flow readable.
+func NewAuthRepository(db *sqlx.DB) *authRepository {
+	return &authRepository{db: db}
+}
+
+func (r *authRepository) ConsumeTokenAndCreateAuthGrant(
 	ctx context.Context,
-	token, expectedType string,
-	grant *model.PasswordResetGrant,
+	tokenHash, expectedType string,
+	grant *model.AuthGrant,
 	now time.Time,
 ) error {
 	tx, err := r.db.BeginTxx(ctx, nil)
@@ -42,32 +54,31 @@ func (r *authRepository) ConsumeTokenAndCreateResetGrant(
 	err = tx.QueryRowxContext(ctx, `
 		UPDATE tokens
 		SET used_at = $1
-		WHERE token = $2
+		WHERE token_hash = $2
 		  AND type = $3
 		  AND used_at IS NULL
 		  AND expires_at > $1
 		RETURNING user_id
-	`, now, token, expectedType).Scan(&grant.UserID)
-	if errors.Is(err, sql.ErrNoRows) {
+	`, now, tokenHash, expectedType).Scan(&grant.UserID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return ErrTokenNotFound
-	}
-
-	if err != nil {
+	case err != nil:
 		return fmt.Errorf("consume reset verification token: %w", err)
 	}
 
 	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM password_reset_grants WHERE user_id = $1 AND used_at IS NULL
-	`, grant.UserID); err != nil {
-		return fmt.Errorf("delete previous reset grants: %w", err)
+		DELETE FROM auth_grants WHERE user_id = $1 AND type = $2 AND used_at IS NULL
+	`, grant.UserID, grant.Type); err != nil {
+		return fmt.Errorf("delete previous auth grants: %w", err)
 	}
 
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO password_reset_grants (
-			id, user_id, token_hash, expires_at, used_at, created_at
-		) VALUES ($1, $2, $3, $4, $5, $6)
-	`, grant.ID, grant.UserID, grant.TokenHash, grant.ExpiresAt, grant.UsedAt, grant.CreatedAt); err != nil {
-		return fmt.Errorf("create password reset grant: %w", err)
+		INSERT INTO auth_grants (
+			id, user_id, type, token_hash, expires_at, used_at, created_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7)
+	`, grant.ID, grant.UserID, grant.Type, grant.TokenHash, grant.ExpiresAt, grant.UsedAt, grant.CreatedAt); err != nil {
+		return fmt.Errorf("create auth grant: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -75,17 +86,6 @@ func (r *authRepository) ConsumeTokenAndCreateResetGrant(
 	}
 
 	return nil
-}
-
-type authRepository struct {
-	db *sqlx.DB
-}
-
-var _ AuthRepository = (*authRepository)(nil)
-
-//nolint:funcorder // Constructor follows the aggregate method declaration to keep the interface flow readable.
-func NewAuthRepository(db *sqlx.DB) *authRepository {
-	return &authRepository{db: db}
 }
 
 func (r *authRepository) ProvisionAccount(
@@ -125,6 +125,53 @@ func (r *authRepository) ProvisionAccount(
 
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit account provisioning transaction: %w", err)
+	}
+
+	return nil
+}
+
+func (r *authRepository) ProvisionOAuthAccount(
+	ctx context.Context,
+	user *model.User,
+	profile *model.Profile,
+	subscription *model.Subscription,
+	identity *model.AuthIdentity,
+) error {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin oauth account provisioning transaction: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO users (id, email, password_hash, email_verified_at, created_at)
+		VALUES ($1, $2, $3, $4, $5)
+	`, user.ID, user.Email, user.PasswordHash, user.EmailVerifiedAt, user.CreatedAt); err != nil {
+		if classified := classifyUserWriteError(err); errors.Is(classified, ErrDuplicateEmail) {
+			return classified
+		}
+
+		return fmt.Errorf("create provisioned oauth user: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO profiles (id, user_id, name, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5)
+	`, profile.ID, profile.UserID, profile.Name, profile.CreatedAt, profile.UpdatedAt); err != nil {
+		return fmt.Errorf("create provisioned oauth profile: %w", err)
+	}
+
+	if err := insertSubscription(ctx, tx, subscription); err != nil {
+		return fmt.Errorf("create provisioned oauth subscription: %w", err)
+	}
+
+	if err := insertAuthIdentity(ctx, tx, identity); err != nil {
+		return fmt.Errorf("create provisioned oauth identity: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit oauth account provisioning transaction: %w", err)
 	}
 
 	return nil
@@ -175,10 +222,10 @@ func (r *authRepository) CompletePasswordReset(
 	grantHash, passwordHash string,
 	session *model.Session,
 	now time.Time,
-) (*model.User, error) {
+) (string, error) {
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
-		return nil, fmt.Errorf("begin password reset transaction: %w", err)
+		return "", fmt.Errorf("begin password reset transaction: %w", err)
 	}
 
 	defer func() { _ = tx.Rollback() }()
@@ -186,49 +233,43 @@ func (r *authRepository) CompletePasswordReset(
 	var userID string
 
 	err = tx.QueryRowxContext(ctx, `
-		UPDATE password_reset_grants
+		UPDATE auth_grants
 		SET used_at = $1
-		WHERE token_hash = $2 AND used_at IS NULL AND expires_at > $1
+		WHERE token_hash = $2 AND type = $3 AND used_at IS NULL AND expires_at > $1
 		RETURNING user_id
-	`, now, grantHash).Scan(&userID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrPasswordResetGrantNotFound
-	}
-
-	if err != nil {
-		return nil, fmt.Errorf("consume password reset grant: %w", err)
+	`, now, grantHash, model.AuthGrantTypePasswordReset).Scan(&userID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return "", ErrAuthGrantNotFound
+	case err != nil:
+		return "", fmt.Errorf("consume auth grant: %w", err)
 	}
 
 	result, err := tx.ExecContext(ctx, `UPDATE users SET password_hash = $1 WHERE id = $2`, passwordHash, userID)
 	if err != nil {
-		return nil, fmt.Errorf("replace recovered password: %w", err)
+		return "", fmt.Errorf("replace recovered password: %w", err)
 	}
 
 	if err := requireAffectedRows(result, ErrUserNotFound); err != nil {
-		return nil, err
+		return "", err
 	}
 
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE sessions SET revoked_at = $1 WHERE user_id = $2 AND revoked_at IS NULL
 	`, now, userID); err != nil {
-		return nil, fmt.Errorf("revoke recovered user sessions: %w", err)
+		return "", fmt.Errorf("revoke recovered user sessions: %w", err)
 	}
 
 	session.UserID = userID
 	if err := insertSession(ctx, tx, session); err != nil {
-		return nil, err
-	}
-
-	user := &model.User{}
-	if err := tx.GetContext(ctx, user, `SELECT `+userColumns+` FROM users WHERE id = $1`, userID); err != nil {
-		return nil, fmt.Errorf("load recovered user: %w", err)
+		return "", err
 	}
 
 	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit password reset transaction: %w", err)
+		return "", fmt.Errorf("commit password reset transaction: %w", err)
 	}
 
-	return user, nil
+	return userID, nil
 }
 
 type sqlExecutor interface {

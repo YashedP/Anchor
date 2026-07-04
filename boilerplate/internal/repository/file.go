@@ -40,11 +40,10 @@ func (r *fileRepository) ByID(ctx context.Context, userID, id string) (*model.Fi
 	query := `SELECT ` + fileColumns + ` FROM files WHERE id = $1 AND user_id = $2`
 
 	err := r.db.GetContext(ctx, file, query, id, userID)
-	if errors.Is(err, sql.ErrNoRows) {
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrFileNotFound
-	}
-
-	if err != nil {
+	case err != nil:
 		return nil, fmt.Errorf("get file by id: %w", err)
 	}
 
@@ -56,11 +55,10 @@ func (r *fileRepository) FileByType(ctx context.Context, userID, ownerType, owne
 	query := `SELECT ` + fileColumns + ` FROM files WHERE user_id = $1 AND owner_type = $2 AND owner_id = $3 AND type = $4 ORDER BY created_at DESC LIMIT 1`
 
 	err := r.db.GetContext(ctx, file, query, userID, ownerType, ownerID, fileType)
-	if errors.Is(err, sql.ErrNoRows) {
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrFileNotFound
-	}
-
-	if err != nil {
+	case err != nil:
 		return nil, fmt.Errorf("get file by type: %w", err)
 	}
 

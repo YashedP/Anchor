@@ -9,6 +9,7 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/clientip"
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/db"
+	"github.com/YashedP/go-boilerplate/internal/httpcookie"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/service"
@@ -21,6 +22,7 @@ type App struct {
 	Cfg                 *config.Config
 	DB                  *sqlx.DB
 	ClientIPResolver    *clientip.Resolver
+	AuthCookies         *httpcookie.AuthCookies
 	AuthService         *service.AuthService
 	UserService         *service.UserService
 	ProfileService      *service.ProfileService
@@ -65,6 +67,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	// Repositories
 	userRepository := repository.NewUserRepository(database)
 	authRepository := repository.NewAuthRepository(database)
+	authIdentityRepository := repository.NewAuthIdentityRepository(database)
 	profileRepository := repository.NewProfileRepository(database)
 	tokenRepository := repository.NewTokenRepository(database)
 	sessionRepository := repository.NewSessionRepository(database)
@@ -121,16 +124,16 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	}
 
 	goalService := service.NewGoalService(goalRepository, goalEntryRepository, subscriptionService)
+	authCookies := httpcookie.NewAuthCookies(cfg)
 	authService := service.NewAuthService(
 		authRepository,
 		userRepository,
+		authIdentityRepository,
 		profileRepository,
 		tokenRepository,
 		sessionRepository,
 		loginAttemptRepository,
 		emailService,
-		clientIPResolver,
-		cfg.IsProduction(),
 		cfg.SessionExpiry,
 		cfg.EmailTokenExpiry,
 	)
@@ -145,6 +148,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		Cfg:                 cfg,
 		DB:                  database,
 		ClientIPResolver:    clientIPResolver,
+		AuthCookies:         authCookies,
 		AuthService:         authService,
 		UserService:         userService,
 		ProfileService:      profileService,

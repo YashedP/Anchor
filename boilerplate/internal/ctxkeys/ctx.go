@@ -15,6 +15,7 @@ const (
 	SessionID          Key[string]         = "session_id"
 	UserID             Key[string]         = "user_id"
 	RequiresOnboarding Key[bool]           = "requires_onboarding"
+	RecentAuthVerified Key[bool]           = "recent_auth_verified"
 	URLPath            Key[string]         = "url_path"
 	Config             Key[*config.Config] = "config"
 	CSRFToken          Key[string]         = "csrf_token"

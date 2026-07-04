@@ -194,7 +194,7 @@ Run this plan after Plan 1 interfaces and authentication flows settle.
 
 ### Verified OAuth Emails
 
-- Require Google user information to include `verified_email: true` before
+- Require Google user information to include `email_verified: true` before
   authenticating or provisioning a local account.
 - For GitHub, request the authenticated user's email list and select only an
   address where both `primary` and `verified` are true.
@@ -320,7 +320,7 @@ Run this plan after Plan 1 interfaces and authentication flows settle.
 ### Tests
 
 - Add tests for:
-  - Google rejecting user information where `verified_email` is false.
+  - Google rejecting user information where `email_verified` is false.
   - GitHub selecting only a primary, verified email.
   - OAuth failing without creating or linking an account when no verified email
     is available.
@@ -465,16 +465,13 @@ return `413`; internal persistence failures return `5xx` for retry.
   billing_unavailable` Problem Details response.
 - Apply the mapping consistently to checkout and customer-portal operations.
 
-### Private File URL Failures
+### Storage Access Failures
 
-- Never convert a failed private-file presign operation into a public or direct
-  object URL.
-- Change file URL APIs as needed so private URL generation can return an error
-  to the caller.
-- Propagate private presign failures with operation context.
-- Keep explicitly exposable files on their intended domain-specific route behavior.
-- Do not let a caller receive a URL that appears usable while silently
-  weakening the requested access model.
+- Keep object storage private behind application-owned routes by default.
+- Propagate object storage failures with operation context instead of returning
+  misleading fallback URLs.
+- Keep file access on product-specific route behavior rather than generic public
+  file URLs.
 
 ### S3 Credentials And Workload Identity
 
@@ -554,7 +551,7 @@ credential chain.
   - Stale provider events not overwriting newer subscription state.
   - Failed event transactions remaining retryable.
   - Disabled-provider sentinels being mapped by `BillingHandler`.
-  - Private presign failures never yielding public/direct URLs.
+  - Object storage failures never yielding misleading fallback URLs.
   - Static S3 credentials requiring both values or neither value.
   - AWS SDK workload identity remaining available when static keys are absent.
   - Newsletter provider calls receiving context cancellation.
@@ -600,7 +597,8 @@ provider behavior, and response contracts are stable.
 - Add variables required by the finalized Plan 1 password-reset flow.
 - Keep all session, token, reset-grant, login-attempt, and similarly sensitive
   runtime variables in `vars:secret` for local, Docker, and production
-  environments.
+  environments. Reset grants are persisted as typed `auth_grants`, and
+  persisted opaque bearer secrets are stored as hashes.
 - Keep ordinary fixture selectors such as documentation slugs and goal steps as
   non-secret variables.
 - Rotate any committed credential that was real or reused outside disposable
@@ -853,7 +851,7 @@ Run this plan after all implementation plans are complete.
   - Payment lookup infrastructure failures remaining retryable.
   - Avatar replacement preserving the existing avatar when upload or database
     replacement fails.
-  - Private-file presign failures never yielding a public or direct URL.
+  - Object storage failures never yielding misleading fallback URLs.
 - Use SQLite-backed integration tests for transaction, rollback, ownership, and
   concurrency behavior where repository semantics are involved.
 - Use deterministic fake providers and storage implementations for external

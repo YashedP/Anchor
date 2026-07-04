@@ -17,7 +17,7 @@ type ProfileHandler struct {
 
 type profileService interface {
 	ByUserID(ctx context.Context, userID string) (*model.Profile, error)
-	UpdateName(ctx context.Context, userID, name string) error
+	UpdateName(ctx context.Context, userID, name string) (*model.Profile, error)
 }
 
 func NewProfileHandler(profileService profileService) *ProfileHandler {
@@ -65,13 +65,9 @@ func (h *ProfileHandler) APIUpdateName(w http.ResponseWriter, r *http.Request) e
 
 	profile.Name = body.Name
 
-	if err := h.profileService.UpdateName(r.Context(), userID, profile.Name); err != nil {
-		return fmt.Errorf("update profile name: %w", err)
-	}
-
-	profile, err = h.profileService.ByUserID(r.Context(), userID)
+	profile, err = h.profileService.UpdateName(r.Context(), userID, profile.Name)
 	if err != nil {
-		return fmt.Errorf("load updated api profile: %w", err)
+		return fmt.Errorf("update profile name: %w", err)
 	}
 
 	api.WriteJSON(r.Context(), w, http.StatusOK, profile)

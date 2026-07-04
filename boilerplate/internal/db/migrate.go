@@ -64,7 +64,10 @@ func RunMigrations(db *sql.DB, driver string) error {
 	return nil
 }
 
-// TODO: Curious where this was used in the og codebase, because codex wanted to remove it
+// MigrateDown is intentionally kept for future manual rollback tooling.
+// The application should continue to run migrations upward on startup through RunMigrations.
+// Use this only from an explicit admin/CLI workflow when rolling back one Goose migration is the desired operator action.
+// Do not delete this helper just because it has no runtime callers.
 func MigrateDown(db *sql.DB, driver string) error {
 	err := setupGoose(driver)
 	if err != nil {

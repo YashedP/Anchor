@@ -18,7 +18,7 @@ import (
 type ProfileRepository interface {
 	ByUserID(ctx context.Context, userID string) (*model.Profile, error)
 	Create(ctx context.Context, profile *model.Profile) error
-	UpdateName(ctx context.Context, userID, name string) error
+	UpdateName(ctx context.Context, userID, name string) (*model.Profile, error)
 }
 
 const profileColumns = "id, user_id, name, created_at, updated_at"
@@ -38,11 +38,10 @@ func (r *profileRepository) ByUserID(ctx context.Context, userID string) (*model
 
 	err := r.db.GetContext(ctx, &profile, `SELECT `+profileColumns+` FROM profiles WHERE user_id = $1`, userID)
 
-	if errors.Is(err, sql.ErrNoRows) {
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrProfileNotFound
-	}
-
-	if err != nil {
+	case err != nil:
 		return nil, fmt.Errorf("get profile by user id: %w", err)
 	}
 
@@ -73,24 +72,21 @@ func (r *profileRepository) Create(ctx context.Context, profile *model.Profile) 
 	return nil
 }
 
-func (r *profileRepository) UpdateName(ctx context.Context, userID, name string) error {
-	result, err := r.db.ExecContext(ctx, `
+func (r *profileRepository) UpdateName(ctx context.Context, userID, name string) (*model.Profile, error) {
+	profile := &model.Profile{}
+
+	err := r.db.GetContext(ctx, profile, `
 		UPDATE profiles
 		SET name = $1, updated_at = $2
 		WHERE user_id = $3
+		RETURNING `+profileColumns+`
 	`, name, time.Now(), userID)
-	if err != nil {
-		return fmt.Errorf("update profile name: %w", err)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, ErrProfileNotFound
+	case err != nil:
+		return nil, fmt.Errorf("update profile name: %w", err)
 	}
 
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("check updated profile rows: %w", err)
-	}
-
-	if rows == 0 {
-		return ErrProfileNotFound
-	}
-
-	return nil
+	return profile, nil
 }

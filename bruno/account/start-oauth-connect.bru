@@ -1,0 +1,28 @@
+meta {
+  name: Start OAuth Connect
+  type: http
+  seq: 7
+}
+
+post {
+  url: {{base_url}}/api/v1/account/oauth/{{provider}}/connect
+  body: none
+  auth: none
+}
+
+headers {
+  X-CSRF-Token: {{csrf_token}}
+}
+
+assert {
+  res.status: eq 200
+  res.body.authorization_url: isString
+}
+
+docs {
+  # Start OAuth Connect
+
+  Starts an authenticated OAuth connection flow for `google` or `github`.
+  Requires recent authentication. The response URL should be opened in the
+  browser to complete provider consent.
+}

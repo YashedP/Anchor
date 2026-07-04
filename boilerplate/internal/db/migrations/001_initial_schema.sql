@@ -19,6 +19,30 @@ CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
 CREATE INDEX IF NOT EXISTS idx_users_passwordless ON users(id) WHERE password_hash IS NULL;
 
 -- ============================================================================
+-- AUTH IDENTITIES TABLE
+-- Explicit connected OAuth identities for account sign-in methods
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS auth_identities (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    provider_subject TEXT NOT NULL,
+    provider_email TEXT NOT NULL,
+    provider_email_verified BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_used_at TIMESTAMP NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_identities_provider_subject
+ON auth_identities(provider, provider_subject);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_identities_user_provider
+ON auth_identities(user_id, provider);
+CREATE INDEX IF NOT EXISTS idx_auth_identities_user_id
+ON auth_identities(user_id);
+
+-- ============================================================================
 -- TOKENS TABLE
 -- Verification tokens, password reset tokens, magic links
 -- ============================================================================
@@ -26,16 +50,86 @@ CREATE TABLE IF NOT EXISTS tokens (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
     type TEXT NOT NULL,
-    token TEXT UNIQUE NOT NULL,
+    token_hash TEXT UNIQUE NOT NULL,
     expires_at TIMESTAMP NOT NULL,
     used_at TIMESTAMP,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
-CREATE INDEX IF NOT EXISTS idx_tokens_token ON tokens(token);
+CREATE INDEX IF NOT EXISTS idx_tokens_token_hash ON tokens(token_hash);
 CREATE INDEX IF NOT EXISTS idx_tokens_expires_at ON tokens(expires_at);
 CREATE INDEX IF NOT EXISTS idx_tokens_user_id ON tokens(user_id);
+
+-- ============================================================================
+-- SESSIONS TABLE
+-- Server-side browser sessions with hashed opaque tokens
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    token_hash TEXT UNIQUE NOT NULL,
+    user_agent TEXT NOT NULL DEFAULT '',
+    ip_address TEXT NOT NULL DEFAULT '',
+    expires_at TIMESTAMP NOT NULL,
+    revoked_at TIMESTAMP NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_seen_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_token_hash ON sessions(token_hash);
+CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
+
+-- ============================================================================
+-- LOGIN ATTEMPTS TABLE
+-- Browser-bound login attempts for cross-device magic-link handoff
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS login_attempts (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    email TEXT NOT NULL,
+    secret_hash TEXT UNIQUE NOT NULL,
+    magic_token_hash TEXT UNIQUE NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    expires_at TIMESTAMP NOT NULL,
+    approved_at TIMESTAMP NULL,
+    completed_at TIMESTAMP NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    CHECK (status IN ('pending', 'approved', 'completed', 'expired'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_login_attempts_user_id ON login_attempts(user_id);
+CREATE INDEX IF NOT EXISTS idx_login_attempts_secret_hash ON login_attempts(secret_hash);
+CREATE INDEX IF NOT EXISTS idx_login_attempts_magic_token_hash ON login_attempts(magic_token_hash);
+CREATE INDEX IF NOT EXISTS idx_login_attempts_status_expires_at ON login_attempts(status, expires_at);
+
+-- ============================================================================
+-- AUTH GRANTS TABLE
+-- Short-lived, one-time permissions created after a proof step
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS auth_grants (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    type TEXT NOT NULL,
+    token_hash TEXT UNIQUE NOT NULL,
+    expires_at TIMESTAMP NOT NULL,
+    used_at TIMESTAMP NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_auth_grants_user_id
+ON auth_grants(user_id);
+CREATE INDEX IF NOT EXISTS idx_auth_grants_user_type
+ON auth_grants(user_id, type);
+CREATE INDEX IF NOT EXISTS idx_auth_grants_expires_at
+ON auth_grants(expires_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_grants_active_user_type
+ON auth_grants(user_id, type)
+WHERE used_at IS NULL;
 
 -- ============================================================================
 -- PROFILES TABLE
@@ -164,11 +258,32 @@ DROP TABLE IF EXISTS files;
 DROP INDEX IF EXISTS idx_profiles_user_id;
 DROP TABLE IF EXISTS profiles;
 
+DROP INDEX IF EXISTS idx_auth_grants_active_user_type;
+DROP INDEX IF EXISTS idx_auth_grants_expires_at;
+DROP INDEX IF EXISTS idx_auth_grants_user_type;
+DROP INDEX IF EXISTS idx_auth_grants_user_id;
+DROP TABLE IF EXISTS auth_grants;
+
+DROP INDEX IF EXISTS idx_login_attempts_status_expires_at;
+DROP INDEX IF EXISTS idx_login_attempts_magic_token_hash;
+DROP INDEX IF EXISTS idx_login_attempts_secret_hash;
+DROP INDEX IF EXISTS idx_login_attempts_user_id;
+DROP TABLE IF EXISTS login_attempts;
+
+DROP INDEX IF EXISTS idx_sessions_expires_at;
+DROP INDEX IF EXISTS idx_sessions_token_hash;
+DROP INDEX IF EXISTS idx_sessions_user_id;
+DROP TABLE IF EXISTS sessions;
+
 DROP INDEX IF EXISTS idx_tokens_user_id;
 DROP INDEX IF EXISTS idx_tokens_expires_at;
-DROP INDEX IF EXISTS idx_tokens_token;
+DROP INDEX IF EXISTS idx_tokens_token_hash;
 DROP TABLE IF EXISTS tokens;
 
 DROP INDEX IF EXISTS idx_users_passwordless;
 DROP INDEX IF EXISTS idx_users_email;
+DROP INDEX IF EXISTS idx_auth_identities_user_id;
+DROP INDEX IF EXISTS idx_auth_identities_user_provider;
+DROP INDEX IF EXISTS idx_auth_identities_provider_subject;
+DROP TABLE IF EXISTS auth_identities;
 DROP TABLE IF EXISTS users;

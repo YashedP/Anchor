@@ -1,9 +1,11 @@
 package config
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -13,6 +15,10 @@ import (
 
 var (
 	ErrInvalidAppEnvironment = errors.New("APP_ENV must be exactly development or production")
+	ErrInvalidOAuthStateKey  = errors.New("OAUTH_STATE_ENCRYPTION_KEY must be base64-encoded 32 bytes")
+	ErrInvalidCORSOrigin     = errors.New("CORS_ALLOWED_ORIGINS must contain exact http or https origins")
+	ErrInvalidCookieDomain   = errors.New("COOKIE_DOMAIN must be a domain, not a URL or path")
+	ErrInvalidCookiePrefix   = errors.New("COOKIE_PREFIX must contain only lowercase letters, numbers, underscores, or hyphens")
 	ErrS3CredentialPair      = errors.New("S3_ACCESS_KEY and S3_SECRET_KEY must be provided together")
 	ErrProductionConfig      = errors.New("required configuration is missing")
 )
@@ -20,6 +26,7 @@ var (
 const (
 	defaultSessionExpiry    = 7 * 24 * time.Hour
 	defaultEmailTokenExpiry = 10 * time.Minute
+	oauthStateKeyBytes      = 32
 )
 
 const (
@@ -38,6 +45,7 @@ type Config struct {
 	AppName      string
 	AppEnv       string
 	AppURL       string
+	FrontendURL  string
 	Port         string
 	AppTagline   string
 	SupportEmail string
@@ -58,10 +66,14 @@ type Config struct {
 	DBConnection string
 
 	// Security
-	SessionExpiry     time.Duration
-	EmailTokenExpiry  time.Duration
-	TrustedProxyCIDRs string
-	ClientIPStrategy  string
+	SessionExpiry           time.Duration
+	EmailTokenExpiry        time.Duration
+	OAuthStateEncryptionKey []byte
+	CORSAllowedOrigins      []string
+	CookieDomain            string
+	CookiePrefix            string
+	TrustedProxyCIDRs       string
+	ClientIPStrategy        string
 
 	// OAuth
 	GoogleClientID     string
@@ -114,13 +126,18 @@ func Load() (*Config, error) {
 
 	appEnv := envStringRequired(&missing, "APP_ENV")
 	isProduction := appEnv == "production"
+	appURL := envURLRequired(&missing, "APP_URL")
+	frontendURL := envURLStringRequiredIfProduction(&missing, isProduction, "FRONTEND_URL", appURL)
+	corsAllowedOrigins := envStringListRequiredIfProduction(&missing, isProduction, "CORS_ALLOWED_ORIGINS")
 	s3Endpoint := envURLStringRequiredIfProduction(&missing, isProduction, "S3_ENDPOINT", "")
+	oauthStateKey, oauthStateKeyErr := envBase64KeyRequired(&missing, "OAUTH_STATE_ENCRYPTION_KEY", oauthStateKeyBytes)
 
 	cfg := &Config{
 		// Application
 		AppName:      envString("APP_NAME", "Acme"),
-		AppEnv:       appEnv,                              // Required: 'development' or 'production'
-		AppURL:       envURLRequired(&missing, "APP_URL"), // Required: base URL for email links and OAuth redirects
+		AppEnv:       appEnv, // Required: 'development' or 'production'
+		AppURL:       appURL,
+		FrontendURL:  frontendURL,
 		Port:         envString("PORT", "8090"),
 		AppTagline:   envString("APP_TAGLINE", "Build better products faster"),
 		SupportEmail: envString("SUPPORT_EMAIL", "hello@example.com"),
@@ -140,10 +157,14 @@ func Load() (*Config, error) {
 		DBConnection: envString("DB_CONNECTION", "./data/acme.db?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)"),
 
 		// Security
-		SessionExpiry:     envDuration("SESSION_EXPIRY", defaultSessionExpiry),
-		EmailTokenExpiry:  envDuration("EMAIL_TOKEN_EXPIRY", defaultEmailTokenExpiry),
-		TrustedProxyCIDRs: envString("TRUSTED_PROXY_CIDRS", ""),
-		ClientIPStrategy:  envString("CLIENT_IP_HEADER_STRATEGY", "generic"),
+		SessionExpiry:           envDuration("SESSION_EXPIRY", defaultSessionExpiry),
+		EmailTokenExpiry:        envDuration("EMAIL_TOKEN_EXPIRY", defaultEmailTokenExpiry),
+		OAuthStateEncryptionKey: oauthStateKey,
+		CORSAllowedOrigins:      corsAllowedOrigins,
+		CookieDomain:            envStringTrimmed("COOKIE_DOMAIN", ""),
+		CookiePrefix:            envStringTrimmed("COOKIE_PREFIX", ""),
+		TrustedProxyCIDRs:       envString("TRUSTED_PROXY_CIDRS", ""),
+		ClientIPStrategy:        envString("CLIENT_IP_HEADER_STRATEGY", "generic"),
 
 		// OAuth
 		GoogleClientID:     envString("GOOGLE_CLIENT_ID", ""),
@@ -187,6 +208,10 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 
+	if oauthStateKeyErr != nil {
+		return nil, oauthStateKeyErr
+	}
+
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -217,6 +242,10 @@ func envString(key, def string) string {
 	return value
 }
 
+func envStringTrimmed(key, def string) string {
+	return strings.TrimSpace(envString(key, def))
+}
+
 func envStringRequired(missing *missingConfig, key string) string {
 	value := strings.TrimSpace(os.Getenv(key))
 	if value == "" {
@@ -240,6 +269,74 @@ func envStringRequiredIfProduction(missing *missingConfig, isProduction bool, ke
 	}
 
 	return envString(key, def)
+}
+
+func envBase64KeyRequired(missing *missingConfig, key string, expectedBytes int) ([]byte, error) {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		missing.add(key)
+
+		return nil, nil
+	}
+
+	decoded, err := base64.StdEncoding.DecodeString(value)
+	if err != nil || len(decoded) != expectedBytes {
+		return nil, ErrInvalidOAuthStateKey
+	}
+
+	return decoded, nil
+}
+
+func envStringListRequiredIfProduction(missing *missingConfig, isProduction bool, key string) []string {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		if isProduction {
+			missing.add(key)
+		}
+
+		return nil
+	}
+
+	parts := strings.Split(value, ",")
+	values := make([]string, 0, len(parts))
+	seen := map[string]struct{}{}
+	for _, part := range parts {
+		item := strings.TrimSpace(part)
+		if _, ok := seen[item]; ok {
+			continue
+		}
+
+		seen[item] = struct{}{}
+		values = append(values, item)
+	}
+
+	return values
+}
+
+func normalizeOrigin(value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" || strings.Contains(value, "*") {
+		return "", ErrInvalidCORSOrigin
+	}
+
+	parsed, err := url.Parse(value)
+	if err != nil {
+		return "", ErrInvalidCORSOrigin
+	}
+
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return "", ErrInvalidCORSOrigin
+	}
+
+	if parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", ErrInvalidCORSOrigin
+	}
+
+	if parsed.Path != "" && parsed.Path != "/" {
+		return "", ErrInvalidCORSOrigin
+	}
+
+	return parsed.Scheme + "://" + parsed.Host, nil
 }
 
 func envURLStringRequiredIfProduction(missing *missingConfig, isProduction bool, key, def string) string {
@@ -308,11 +405,63 @@ func (c *Config) Validate() error {
 		return ErrS3CredentialPair
 	}
 
+	normalizedOrigins := make([]string, 0, len(c.CORSAllowedOrigins))
+	seenOrigins := map[string]struct{}{}
+	for _, origin := range c.CORSAllowedOrigins {
+		normalized, err := normalizeOrigin(origin)
+		if err != nil {
+			return err
+		}
+
+		if _, ok := seenOrigins[normalized]; ok {
+			continue
+		}
+
+		seenOrigins[normalized] = struct{}{}
+		normalizedOrigins = append(normalizedOrigins, normalized)
+	}
+	c.CORSAllowedOrigins = normalizedOrigins
+
+	if c.CookieDomain != "" && (strings.Contains(c.CookieDomain, "://") || strings.ContainsAny(c.CookieDomain, "/ \t\r\n")) {
+		return ErrInvalidCookieDomain
+	}
+
+	for _, char := range c.CookiePrefix {
+		if (char >= 'a' && char <= 'z') ||
+			(char >= '0' && char <= '9') ||
+			char == '_' ||
+			char == '-' {
+			continue
+		}
+
+		return ErrInvalidCookiePrefix
+	}
+
+	if c.IsProduction() && c.CookieDomain != "" && c.CookiePrefix == "" {
+		return fmt.Errorf("%w: COOKIE_PREFIX is required when COOKIE_DOMAIN is set in production", ErrProductionConfig)
+	}
+
 	return nil
 }
 
 func (c *Config) IsProduction() bool {
 	return c.AppEnv == "production"
+}
+
+func (c *Config) FrontendURLFor(path string) string {
+	if path == "" {
+		return c.FrontendURL
+	}
+
+	if path == "/" {
+		return c.FrontendURL + "/"
+	}
+
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+
+	return c.FrontendURL + path
 }
 
 // Sanitized returns a copy of the config with only public/safe fields.
@@ -323,6 +472,7 @@ func (c *Config) Sanitized() *Config {
 		AppName:      c.AppName,
 		AppEnv:       c.AppEnv,
 		AppURL:       c.AppURL,
+		FrontendURL:  c.FrontendURL,
 		Port:         c.Port,
 		AppTagline:   c.AppTagline,
 		SupportEmail: c.SupportEmail,
@@ -336,6 +486,9 @@ func (c *Config) Sanitized() *Config {
 		FrontendAuthErrorPath:  c.FrontendAuthErrorPath,
 		FrontendResetPath:      c.FrontendResetPath,
 		FrontendHomePath:       c.FrontendHomePath,
+		CORSAllowedOrigins:     append([]string(nil), c.CORSAllowedOrigins...),
+		CookieDomain:           c.CookieDomain,
+		CookiePrefix:           c.CookiePrefix,
 
 		EmailFrom: c.EmailFrom,
 

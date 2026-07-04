@@ -78,11 +78,10 @@ func (r *subscriptionRepository) ByID(ctx context.Context, userID, subscriptionI
 	query := `SELECT ` + subscriptionColumns + ` FROM subscriptions WHERE id = $1 AND user_id = $2`
 
 	err := r.db.GetContext(ctx, sub, query, subscriptionID, userID)
-	if errors.Is(err, sql.ErrNoRows) {
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrSubscriptionNotFound
-	}
-
-	if err != nil {
+	case err != nil:
 		return nil, fmt.Errorf("get subscription by id: %w", err)
 	}
 
@@ -94,11 +93,10 @@ func (r *subscriptionRepository) ByUserID(ctx context.Context, userID string) (*
 	query := `SELECT ` + subscriptionColumns + ` FROM subscriptions WHERE user_id = $1`
 
 	err := r.db.GetContext(ctx, sub, query, userID)
-	if errors.Is(err, sql.ErrNoRows) {
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrSubscriptionNotFound
-	}
-
-	if err != nil {
+	case err != nil:
 		return nil, fmt.Errorf("get subscription by user id: %w", err)
 	}
 
@@ -110,11 +108,10 @@ func (r *subscriptionRepository) ByProviderSubscriptionID(ctx context.Context, p
 	query := `SELECT ` + subscriptionColumns + ` FROM subscriptions WHERE provider = $1 AND provider_subscription_id = $2`
 
 	err := r.db.GetContext(ctx, sub, query, provider, providerSubID)
-	if errors.Is(err, sql.ErrNoRows) {
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrSubscriptionNotFound
-	}
-
-	if err != nil {
+	case err != nil:
 		return nil, fmt.Errorf("get subscription by provider subscription id: %w", err)
 	}
 
@@ -126,11 +123,10 @@ func (r *subscriptionRepository) ByProviderCustomerID(ctx context.Context, provi
 	query := `SELECT ` + subscriptionColumns + ` FROM subscriptions WHERE provider = $1 AND provider_customer_id = $2`
 
 	err := r.db.GetContext(ctx, sub, query, provider, providerCustomerID)
-	if errors.Is(err, sql.ErrNoRows) {
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrSubscriptionNotFound
-	}
-
-	if err != nil {
+	case err != nil:
 		return nil, fmt.Errorf("get subscription by provider customer id: %w", err)
 	}
 
@@ -379,11 +375,10 @@ func requireSubscription(ctx context.Context, tx *sqlx.Tx, subscriptionID string
 	var exists int
 
 	err := tx.GetContext(ctx, &exists, `SELECT 1 FROM subscriptions WHERE id = $1`, subscriptionID)
-	if errors.Is(err, sql.ErrNoRows) {
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return ErrSubscriptionNotFound
-	}
-
-	if err != nil {
+	case err != nil:
 		return fmt.Errorf("check provider event subscription: %w", err)
 	}
 

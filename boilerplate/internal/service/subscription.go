@@ -24,27 +24,6 @@ func (s *SubscriptionService) IsNotFound(err error) bool {
 	return errors.Is(err, repository.ErrSubscriptionNotFound)
 }
 
-// TODO: Do we truly remove this? Codex wanted to
-func (s *SubscriptionService) CreateFreeSubscription(ctx context.Context, userID string) error {
-	now := time.Now()
-	subscription := &model.Subscription{
-		ID:        uuid.New().String(),
-		UserID:    userID,
-		PlanID:    model.SubscriptionPlanFree,
-		Status:    model.SubscriptionStatusActive,
-		Provider:  model.ProviderNone,
-		CreatedAt: now,
-		UpdatedAt: now,
-	}
-
-	err := s.repo.Create(ctx, subscription)
-	if err != nil {
-		return fmt.Errorf("failed to create free subscription: %w", err)
-	}
-
-	return nil
-}
-
 func (s *SubscriptionService) Subscription(ctx context.Context, userID string) (*model.Subscription, error) {
 	sub, err := s.repo.ByUserID(ctx, userID)
 	if err != nil {
@@ -153,3 +132,16 @@ func (s *SubscriptionService) ApplyProviderEvent(
 
 	return applied, nil
 }
+
+func newFreeSubscription(userID string, now time.Time) *model.Subscription {
+	return &model.Subscription{
+		ID:        uuid.New().String(),
+		UserID:    userID,
+		PlanID:    model.SubscriptionPlanFree,
+		Status:    model.SubscriptionStatusActive,
+		Provider:  model.ProviderNone,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+}
+

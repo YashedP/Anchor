@@ -16,8 +16,8 @@ func SetupRoutes(app *app.App) http.Handler {
 	docs := handler.NewDocsHandler(app.DocsService)
 	legal := handler.NewLegalHandler(app.LegalService)
 	newsletter := handler.NewNewsletterHandler(app.EmailService)
-	auth := handler.NewAuthHandler(app.AuthService, app.UserService, app.ProfileService, app.SubscriptionService, app.Cfg)
-	account := handler.NewAccountHandler(app.AuthService, app.UserService, app.FileService)
+	auth := handler.NewAuthHandler(app.AuthService, app.UserService, app.ProfileService, app.SubscriptionService, app.Cfg, app.ClientIPResolver, app.AuthCookies)
+	account := handler.NewAccountHandler(app.AuthService, app.UserService, app.FileService, app.AuthCookies)
 	profile := handler.NewProfileHandler(app.ProfileService)
 	goal := handler.NewGoalHandler(app.GoalService)
 	billing := handler.NewBillingHandler(app.SubscriptionService, app.UserService, app.ProfileService, app.PaymentService)
@@ -52,8 +52,11 @@ func SetupRoutes(app *app.App) http.Handler {
 	mux.HandleFunc("PATCH /api/v1/profile/name", api.Handle(middleware.RequireAPIAuth(profile.APIUpdateName)))
 	mux.HandleFunc("PATCH /api/v1/account/email", api.Handle(middleware.RequireAPIAuth(account.APIChangeEmail)))
 	mux.HandleFunc("POST /api/v1/account/password", api.Handle(middleware.RequireAPIAuth(account.APIChangePassword)))
-	mux.HandleFunc("POST /api/v1/account/password/set", api.Handle(middleware.RequireAPIAuth(account.APISetPassword)))
-	mux.HandleFunc("DELETE /api/v1/account/password", api.Handle(middleware.RequireAPIAuth(account.APIRemovePassword)))
+	mux.HandleFunc("POST /api/v1/account/password/set", api.Handle(middleware.RequireAPIRecentAuth(app.AuthService, account.APISetPassword)))
+	mux.HandleFunc("DELETE /api/v1/account/password", api.Handle(middleware.RequireAPIRecentAuth(app.AuthService, account.APIRemovePassword)))
+	mux.HandleFunc("GET /api/v1/account/sign-in-methods", api.Handle(middleware.RequireAPIAuth(auth.APISignInMethods)))
+	mux.HandleFunc("POST /api/v1/account/oauth/{provider}/connect", api.Handle(middleware.RequireAPIRecentAuth(app.AuthService, auth.APIStartOAuthConnect)))
+	mux.HandleFunc("DELETE /api/v1/account/oauth/{provider}", api.Handle(middleware.RequireAPIRecentAuth(app.AuthService, auth.APIDisconnectOAuth)))
 	mux.HandleFunc("GET /api/v1/account/avatar", api.Handle(middleware.RequireAPIAuth(account.APIAvatar)))
 	mux.HandleFunc("POST /api/v1/account/avatar", api.Handle(middleware.RequireAPIAuth(account.APIUploadAvatar)))
 	mux.HandleFunc("DELETE /api/v1/account/avatar", api.Handle(middleware.RequireAPIAuth(account.APIDeleteAvatar)))
@@ -105,13 +108,14 @@ func SetupRoutes(app *app.App) http.Handler {
 	// Global middleware - executed in order (top to bottom)
 	handler := middleware.Chain(
 		mux,
+		middleware.CORS(app.Cfg),
 		middleware.RequestContext,
 		middleware.Config(app.Cfg), // Config must precede middleware that reads app configuration.
 		middleware.NonceMiddleware,
 		middleware.SecurityHeaders, // Security headers for all responses (XSS, clickjacking, etc.)
 		middleware.RequestLogging(app.ClientIPResolver),
-		middleware.CSRFProtection(app.ClientIPResolver), // CSRF protection for all state-changing requests
-		middleware.AuthMiddleware(app.AuthService, app.ProfileService),
+		middleware.CSRFProtection(app.ClientIPResolver, app.AuthCookies), // CSRF protection for all state-changing requests
+		middleware.AuthMiddleware(app.AuthService, app.ProfileService, app.AuthCookies),
 		middleware.WithURLPath,
 	)
 
