@@ -124,16 +124,21 @@ dedicated recent-auth routes:
 
 - `POST /api/v1/auth/recent/password`
 - `POST /api/v1/auth/recent/magic-link`
+- `GET /api/v1/auth/login-attempts/{login_attempt_id}`
+- `POST /api/v1/auth/login-attempts/{login_attempt_id}/complete`
 - `POST /api/v1/auth/recent/oauth/{provider}`
 
 Recent auth refreshes the current browser session only. It does not create,
 rotate, switch, provision, or link accounts.
 
 OAuth recent-auth redirects back to settings with `recent_auth=oauth` on
-success or `recent_auth_error=<code>` on failure. Magic-link recent-auth uses
-`/auth/recent/magic-link/{token}` and redirects back to settings with
-`recent_auth=magic_link` on success or `recent_auth_error=invalid_magic_link`
-on failure.
+success or `recent_auth_error=<code>` on failure. Magic-link recent-auth uses a
+browser-bound login attempt: start with `POST /api/v1/auth/recent/magic-link`,
+poll the recent-auth login-attempt status endpoint, open
+`/auth/recent/magic-link/{token}` from the email to approve the attempt, then
+complete the recent-auth login attempt from the original browser. The callback
+redirects to settings with `recent_auth=magic_link` on success or
+`recent_auth_error=invalid_magic_link` on failure.
 
 ## Magic-Link Handoff Flow
 
@@ -151,6 +156,24 @@ The desktop/browser that starts login should:
 The polling endpoint is read-only. It returns the attempt status but does not
 create a session. The `complete` endpoint performs the session write and clears
 the login attempt cookie.
+
+## Recent-Auth Magic-Link Handoff Flow
+
+The browser that starts recent-auth confirmation should:
+
+1. Call `GET /api/v1/session` and keep the returned `csrf_token`.
+2. Call `POST /api/v1/auth/recent/magic-link` with the CSRF header.
+3. Store the returned `login_attempt_id` in memory for the waiting screen.
+4. Poll `GET /api/v1/auth/login-attempts/{login_attempt_id}` every 1-2 seconds.
+5. After the email link opens `/auth/recent/magic-link/{token}` and the status
+   becomes `approved`, call
+   `POST /api/v1/auth/login-attempts/{login_attempt_id}/complete` with
+   the CSRF header.
+6. Refresh `GET /api/v1/session` or rely on the next session response to read
+   the updated `recent_auth`.
+
+This flow refreshes only `recent_auth_verified_at` for the current browser
+session. It does not create, rotate, or switch sessions.
 
 ## CSRF
 

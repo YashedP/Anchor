@@ -54,6 +54,7 @@ func newAuthServiceFixture(t *testing.T) *authServiceFixture {
 		loginAttemptRepo: newFakeLoginAttemptRepo(),
 		email:            &fakeEmailService{},
 	}
+	fixture.loginAttemptRepo.sessionRepo = fixture.sessionRepo
 	fixture.service = service.NewAuthService(
 		fixture.authRepo,
 		fixture.userRepo,
@@ -699,6 +700,7 @@ func (r *fakeAuthIdentityRepo) DeleteByUserProvider(_ context.Context, userID, p
 
 type fakeLoginAttemptRepo struct {
 	attempts         map[string]*model.LoginAttempt
+	sessionRepo      *fakeSessionRepo
 	createErr        error
 	byIDErr          error
 	approveErr       error
@@ -731,13 +733,13 @@ func (r *fakeLoginAttemptRepo) Create(_ context.Context, attempt *model.LoginAtt
 	return nil
 }
 
-func (r *fakeLoginAttemptRepo) ByIDAndSecretHash(_ context.Context, id, secretHash, purpose string) (*model.LoginAttempt, error) {
+func (r *fakeLoginAttemptRepo) ByIDAndSecretHash(_ context.Context, id, secretHash string) (*model.LoginAttempt, error) {
 	if r.byIDErr != nil {
 		return nil, r.byIDErr
 	}
 
 	attempt, ok := r.attempts[id]
-	if !ok || attempt.SecretHash != secretHash || attempt.Purpose != purpose {
+	if !ok || attempt.SecretHash != secretHash {
 		return nil, repository.ErrLoginAttemptNotFound
 	}
 
@@ -831,6 +833,21 @@ func (r *fakeLoginAttemptRepo) CompleteForSession(_ context.Context, id, secretH
 	attempt.CompletedAt = &completedAt
 
 	return cloneLoginAttempt(attempt), nil
+}
+
+func (r *fakeLoginAttemptRepo) CompleteForSessionAndRefreshRecentAuth(ctx context.Context, id, secretHash, purpose, userID, sessionID string, completedAt timestamp.Time) (*model.LoginAttempt, error) {
+	completed, err := r.CompleteForSession(ctx, id, secretHash, purpose, userID, sessionID, completedAt)
+	if err != nil {
+		return nil, err
+	}
+
+	if r.sessionRepo != nil {
+		if err := r.sessionRepo.UpdateRecentAuthVerifiedAt(ctx, sessionID, userID, completedAt); err != nil {
+			return nil, repository.ErrLoginAttemptNotFound
+		}
+	}
+
+	return completed, nil
 }
 
 func (r *fakeLoginAttemptRepo) ExpirePendingForUser(_ context.Context, userID, purpose string) error {

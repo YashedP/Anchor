@@ -244,42 +244,41 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		assertJSONPath(t, response, "expires_at", contractNow().Add(time.Hour).Format(time.RFC3339))
 	})
 
-	t.Run("recent auth login attempt status uses authenticated session and cookie", func(t *testing.T) {
+	t.Run("login attempt status supports recent auth attempt cookie", func(t *testing.T) {
 		t.Parallel()
 
 		authService := newContractAuthService()
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-		request := newAPIRequest(contractCtx(), http.MethodGet, "/api/v1/auth/recent/login-attempts/00000000-0000-4000-8000-000000000001", "", "")
+		request := newAPIRequest(contractCtx(), http.MethodGet, "/api/v1/auth/login-attempts/00000000-0000-4000-8000-000000000001", "", "")
 		request.SetPathValue("id", "00000000-0000-4000-8000-000000000001")
 		request.AddCookie(&http.Cookie{Name: "login_attempt_secret", Value: "recent-login-attempt-fixture"})
-		response := serveAPI(request, authHandler.APIRecentAuthLoginAttempt)
+		response := serveAPI(request, authHandler.APILoginAttempt)
 
 		assertStatus(t, response, http.StatusOK)
-		if authService.recentAuthAttemptUserID != contractUserID ||
-			authService.recentAuthAttemptSessionID != contractSessionID ||
-			authService.recentAuthAttemptID != "00000000-0000-4000-8000-000000000001" ||
-			authService.recentAuthAttemptSecret != "recent-login-attempt-fixture" {
-			t.Fatalf("RecentAuthLoginAttemptStatus input = userID %q sessionID %q id %q secret %q", authService.recentAuthAttemptUserID, authService.recentAuthAttemptSessionID, authService.recentAuthAttemptID, authService.recentAuthAttemptSecret)
+		if authService.loginAttemptID != "00000000-0000-4000-8000-000000000001" ||
+			authService.loginAttemptSecret != "recent-login-attempt-fixture" {
+			t.Fatalf("LoginAttemptStatus input = id %q secret %q", authService.loginAttemptID, authService.loginAttemptSecret)
 		}
 		assertJSONPath(t, response, "status", "approved")
 	})
 
-	t.Run("recent auth login attempt complete refreshes current session and clears cookie", func(t *testing.T) {
+	t.Run("login attempt complete returns no content for recent auth attempt", func(t *testing.T) {
 		t.Parallel()
 
 		authService := newContractAuthService()
+		authService.completeLoginAttemptPurpose = model.LoginAttemptPurposeRecentAuth
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/auth/recent/login-attempts/00000000-0000-4000-8000-000000000001/complete", "", "")
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/auth/login-attempts/00000000-0000-4000-8000-000000000001/complete", "", "")
 		request.SetPathValue("id", "00000000-0000-4000-8000-000000000001")
 		request.AddCookie(&http.Cookie{Name: "login_attempt_secret", Value: "recent-login-attempt-fixture"})
-		response := serveAPI(request, authHandler.APICompleteRecentAuthLoginAttempt)
+		response := serveAPI(request, authHandler.APICompleteLoginAttempt)
 
 		assertStatus(t, response, http.StatusNoContent)
-		if authService.completeRecentAuthAttemptUserID != contractUserID ||
-			authService.completeRecentAuthAttemptSessionID != contractSessionID ||
-			authService.completeRecentAuthAttemptID != "00000000-0000-4000-8000-000000000001" ||
-			authService.completeRecentAuthAttemptSecret != "recent-login-attempt-fixture" {
-			t.Fatalf("CompleteRecentAuthLoginAttempt input = userID %q sessionID %q id %q secret %q", authService.completeRecentAuthAttemptUserID, authService.completeRecentAuthAttemptSessionID, authService.completeRecentAuthAttemptID, authService.completeRecentAuthAttemptSecret)
+		if authService.completeLoginAttemptID != "00000000-0000-4000-8000-000000000001" ||
+			authService.completeLoginAttemptSecret != "recent-login-attempt-fixture" ||
+			authService.completeLoginAttemptUserID != contractUserID ||
+			authService.completeLoginAttemptSessionID != contractSessionID {
+			t.Fatalf("CompleteLoginAttempt input = id %q secret %q userID %q sessionID %q", authService.completeLoginAttemptID, authService.completeLoginAttemptSecret, authService.completeLoginAttemptUserID, authService.completeLoginAttemptSessionID)
 		}
 		if got := countSetCookies(response, "login_attempt_secret"); got != 1 {
 			t.Fatalf("login attempt clear cookie count = %d, want 1", got)
@@ -845,9 +844,9 @@ func newContractAuthHandler(authService *contractAuthService, userReader *contra
 	APISignInMethods(w http.ResponseWriter, r *http.Request) error
 	APIConfirmRecentAuthPassword(w http.ResponseWriter, r *http.Request) error
 	APISendRecentAuthMagicLink(w http.ResponseWriter, r *http.Request) error
-	APIRecentAuthLoginAttempt(w http.ResponseWriter, r *http.Request) error
-	APICompleteRecentAuthLoginAttempt(w http.ResponseWriter, r *http.Request) error
 	APIStartRecentAuthOAuth(w http.ResponseWriter, r *http.Request) error
+	APILoginAttempt(w http.ResponseWriter, r *http.Request) error
+	APICompleteLoginAttempt(w http.ResponseWriter, r *http.Request) error
 	APIDisconnectOAuth(w http.ResponseWriter, r *http.Request) error
 	APIStartOAuthConnect(w http.ResponseWriter, r *http.Request) error
 } {
@@ -1011,36 +1010,35 @@ func contractEntry(step int, note string) *model.GoalEntry {
 }
 
 type contractAuthService struct {
-	loginEmail                         string
-	loginPassword                      string
-	loginErr                           error
-	magicLinkEmail                     string
-	recentAuthPassword                 string
-	recentAuthUserID                   string
-	recentAuthSessionIDInput           string
-	recentAuthMagicLinkUserID          string
-	recentAuthMagicLinkSessionID       string
-	recentAuthAttemptUserID            string
-	recentAuthAttemptSessionID         string
-	recentAuthAttemptID                string
-	recentAuthAttemptSecret            string
-	completeRecentAuthAttemptUserID    string
-	completeRecentAuthAttemptSessionID string
-	completeRecentAuthAttemptID        string
-	completeRecentAuthAttemptSecret    string
-	recentAuthOAuthUserID              string
-	recentAuthOAuthProvider            string
-	sendForgotPasswordErr              error
-	forgotPasswordEmail                string
-	resetPasswordCalls                 int
-	resetPasswordGrant                 string
-	resetPasswordNewPassword           string
-	resetPasswordErr                   error
-	createSessionUserID                string
-	createSessionInfo                  service.SessionRequestInfo
-	recentAuthSessionID                string
-	recentAuthState                    *model.RecentAuthState
-	revokedSessionToken                string
+	loginEmail                    string
+	loginPassword                 string
+	loginErr                      error
+	magicLinkEmail                string
+	recentAuthPassword            string
+	recentAuthUserID              string
+	recentAuthSessionIDInput      string
+	recentAuthMagicLinkUserID     string
+	recentAuthMagicLinkSessionID  string
+	recentAuthOAuthUserID         string
+	recentAuthOAuthProvider       string
+	loginAttemptID                string
+	loginAttemptSecret            string
+	completeLoginAttemptID        string
+	completeLoginAttemptSecret    string
+	completeLoginAttemptUserID    string
+	completeLoginAttemptSessionID string
+	completeLoginAttemptPurpose   string
+	sendForgotPasswordErr         error
+	forgotPasswordEmail           string
+	resetPasswordCalls            int
+	resetPasswordGrant            string
+	resetPasswordNewPassword      string
+	resetPasswordErr              error
+	createSessionUserID           string
+	createSessionInfo             service.SessionRequestInfo
+	recentAuthSessionID           string
+	recentAuthState               *model.RecentAuthState
+	revokedSessionToken           string
 
 	completeOnboardingUserID string
 	completeOnboardingName   string
@@ -1152,30 +1150,25 @@ func (s *contractAuthService) SignInMethods(_ context.Context, userID string) (*
 	}, nil
 }
 
-func (s *contractAuthService) LoginAttemptStatus(context.Context, string, string) (string, error) {
-	return "pending", nil
-}
-
-func (s *contractAuthService) CompleteLoginAttempt(context.Context, string, string) (string, error) {
-	return contractUserID, nil
-}
-
-func (s *contractAuthService) RecentAuthLoginAttemptStatus(_ context.Context, userID, sessionID, id, secret string) (string, error) {
-	s.recentAuthAttemptUserID = userID
-	s.recentAuthAttemptSessionID = sessionID
-	s.recentAuthAttemptID = id
-	s.recentAuthAttemptSecret = secret
+func (s *contractAuthService) LoginAttemptStatus(_ context.Context, id, secret string) (string, error) {
+	s.loginAttemptID = id
+	s.loginAttemptSecret = secret
 
 	return "approved", nil
 }
 
-func (s *contractAuthService) CompleteRecentAuthLoginAttempt(_ context.Context, userID, sessionID, id, secret string) error {
-	s.completeRecentAuthAttemptUserID = userID
-	s.completeRecentAuthAttemptSessionID = sessionID
-	s.completeRecentAuthAttemptID = id
-	s.completeRecentAuthAttemptSecret = secret
+func (s *contractAuthService) CompleteLoginAttempt(_ context.Context, id, secret, userID, sessionID string) (*service.LoginAttemptCompletion, error) {
+	s.completeLoginAttemptID = id
+	s.completeLoginAttemptSecret = secret
+	s.completeLoginAttemptUserID = userID
+	s.completeLoginAttemptSessionID = sessionID
 
-	return nil
+	purpose := s.completeLoginAttemptPurpose
+	if purpose == "" {
+		purpose = model.LoginAttemptPurposeSignIn
+	}
+
+	return &service.LoginAttemptCompletion{Purpose: purpose, UserID: contractUserID}, nil
 }
 
 func (s *contractAuthService) CreateSession(_ context.Context, userID string, info service.SessionRequestInfo) (*service.SessionStart, error) {

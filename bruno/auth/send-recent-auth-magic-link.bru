@@ -17,12 +17,16 @@ headers {
 assert {
   res.status: eq 202
   res.body.status: eq sent
+  res.body.login_attempt_id: isString
+  res.body.expires_at: isString
 }
 
 docs {
   # Send Recent Auth Magic Link
 
-  Sends a session-bound recent-auth magic link to the current account email. In
-  local development, the backend logs the URL. Copy the token from
-  `/auth/recent/magic-link/{token}` into `recent_auth_magic_link_token`.
+  Sends a session-bound recent-auth magic link to the current account email and
+  creates a browser-bound recent-auth login attempt. In local development, the
+  backend logs the URL. Copy the token from `/auth/recent/magic-link/{token}`
+  into `recent_auth_magic_link_token`, and set `login_attempt_id`
+  from the response body when polling.
 }

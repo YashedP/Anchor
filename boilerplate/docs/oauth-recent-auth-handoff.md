@@ -13,7 +13,7 @@ Those routes are correct for public sign-in/signup, but they are not correct for
 
 ## Current Problem
 
-Sensitive settings surfaces use recent-auth gates. Password and magic-link recent auth can complete inside the current session, but OAuth currently has no dedicated recent-auth start route.
+Sensitive settings surfaces use recent-auth gates. Password recent auth can refresh the current session directly; magic-link recent auth uses a browser-bound polling attempt before refreshing the current session. OAuth currently has no dedicated recent-auth start route.
 
 The frontend briefly attempted to use the normal provider start route from the recent-auth dialog. That is structurally wrong because:
 

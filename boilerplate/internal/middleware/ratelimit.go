@@ -118,8 +118,18 @@ func (rl *RateLimiter) cleanup() {
 // RateLimitAuth creates middleware for auth endpoints
 // Limits: 5 requests inside any rolling 15-minute window
 func RateLimitAuth(resolver clientIPResolver) func(http.HandlerFunc) http.HandlerFunc {
-	limiter := NewRateLimiter(authRateLimitRequests, authRateLimitWindow)
+	return newAuthRateLimiter(resolver, NewRateLimiter(authRateLimitRequests, authRateLimitWindow))
+}
 
+func RateLimitRecentAuthPassword(resolver clientIPResolver) func(http.HandlerFunc) http.HandlerFunc {
+	return newAuthRateLimiter(resolver, NewRateLimiter(authRateLimitRequests, authRateLimitWindow))
+}
+
+func RateLimitRecentAuthMagicLink(resolver clientIPResolver) func(http.HandlerFunc) http.HandlerFunc {
+	return newAuthRateLimiter(resolver, NewRateLimiter(authRateLimitRequests, authRateLimitWindow))
+}
+
+func newAuthRateLimiter(resolver clientIPResolver, limiter *RateLimiter) func(http.HandlerFunc) http.HandlerFunc {
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			ip := resolver.Resolve(r)

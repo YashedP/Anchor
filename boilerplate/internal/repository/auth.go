@@ -355,8 +355,8 @@ func insertSession(ctx context.Context, executor sqlExecutor, session *model.Ses
 	query := `
 		INSERT INTO sessions (
 			id, user_id, token_hash, user_agent, ip_address,
-			expires_at, revoked_at, created_at, last_seen_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			expires_at, revoked_at, created_at, last_seen_at, recent_auth_verified_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 	`
 
 	if _, err := executor.ExecContext(ctx, query,
@@ -369,6 +369,7 @@ func insertSession(ctx context.Context, executor sqlExecutor, session *model.Ses
 		session.RevokedAt,
 		session.CreatedAt,
 		session.LastSeenAt,
+		session.RecentAuthVerifiedAt,
 	); err != nil {
 		return fmt.Errorf("insert session: %w", err)
 	}

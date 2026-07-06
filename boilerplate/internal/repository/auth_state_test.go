@@ -241,7 +241,7 @@ func TestLoginAttemptRepositoryStateTransitions(t *testing.T) {
 		t.Fatalf("Create() defaults = %#v", attempt)
 	}
 
-	if _, err := repo.ByIDAndSecretHash(context.Background(), attempt.ID, "wrong-secret", model.LoginAttemptPurposeSignIn); !errors.Is(err, repository.ErrLoginAttemptNotFound) {
+	if _, err := repo.ByIDAndSecretHash(context.Background(), attempt.ID, "wrong-secret"); !errors.Is(err, repository.ErrLoginAttemptNotFound) {
 		t.Fatalf("ByIDAndSecretHash() wrong secret error = %v, want ErrLoginAttemptNotFound", err)
 	}
 
@@ -316,8 +316,8 @@ func TestLoginAttemptRepositoryRecentAuthSessionScope(t *testing.T) {
 		t.Fatalf("Create() recent auth attempt = %#v, want purpose/session", attempt)
 	}
 
-	if _, err := repo.ByIDAndSecretHash(context.Background(), attempt.ID, attempt.SecretHash, model.LoginAttemptPurposeSignIn); !errors.Is(err, repository.ErrLoginAttemptNotFound) {
-		t.Fatalf("ByIDAndSecretHash() sign-in purpose error = %v, want ErrLoginAttemptNotFound", err)
+	if got, err := repo.ByIDAndSecretHash(context.Background(), attempt.ID, attempt.SecretHash); err != nil || got.Purpose != model.LoginAttemptPurposeRecentAuth {
+		t.Fatalf("ByIDAndSecretHash() recent auth attempt = %#v, %v; want recent-auth attempt", got, err)
 	}
 	if _, err := repo.ByIDAndSecretHashForSession(context.Background(), attempt.ID, attempt.SecretHash, model.LoginAttemptPurposeRecentAuth, "user-1", "session-2"); !errors.Is(err, repository.ErrLoginAttemptNotFound) {
 		t.Fatalf("ByIDAndSecretHashForSession() wrong session error = %v, want ErrLoginAttemptNotFound", err)

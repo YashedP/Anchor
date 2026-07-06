@@ -18,7 +18,8 @@ assert {
 docs {
   # Get Login Attempt
 
-  Polls the browser-bound magic-link login attempt. This requires the
-  `login_attempt_secret` cookie set by `auth/send-magic-link`, so run it from
-  the same Bruno cookie jar.
+  Polls the browser-bound magic-link login attempt for sign-in or recent-auth.
+  This requires the `login_attempt_secret` cookie set by `auth/send-magic-link`
+  or `auth/send-recent-auth-magic-link`, so run it from the same Bruno cookie
+  jar.
 }

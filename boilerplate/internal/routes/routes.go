@@ -37,6 +37,8 @@ func SetupRoutes(app *app.App) http.Handler {
 
 	// Auth - Authentication flow (rate limited)
 	rateLimiter := middleware.RateLimitAuth(app.ClientIPResolver)
+	recentAuthPasswordLimiter := middleware.RateLimitRecentAuthPassword(app.ClientIPResolver)
+	recentAuthMagicLinkLimiter := middleware.RateLimitRecentAuthMagicLink(app.ClientIPResolver)
 
 	// SEO
 	router.HandleFunc("GET /robots.txt", seo.Robots)
@@ -51,12 +53,15 @@ func SetupRoutes(app *app.App) http.Handler {
 	router.HandleAPI("GET /api/v1/auth/login-attempts/{id}", auth.APILoginAttempt)
 	router.HandleAPI("POST /api/v1/auth/login-attempts/{id}/complete", auth.APICompleteLoginAttempt)
 	router.HandleFunc("POST /api/v1/auth/password", rateLimiter(api.Handle(auth.APIPasswordAuth)))
+	router.HandleFunc("POST /api/v1/auth/recent/password", recentAuthPasswordLimiter(api.Handle(middleware.RequireAPISessionAuth(auth.APIConfirmRecentAuthPassword))))
+	router.HandleFunc("POST /api/v1/auth/recent/magic-link", recentAuthMagicLinkLimiter(api.Handle(middleware.RequireAPISessionAuth(auth.APISendRecentAuthMagicLink))))
+	router.HandleAPI("POST /api/v1/auth/recent/oauth/{provider}", auth.APIStartRecentAuthOAuth, middleware.RequireAPISessionAuth)
 	router.HandleAPI("POST /api/v1/auth/logout", auth.APILogout, middleware.RequireAPIAuth)
 	router.HandleAPI("POST /api/v1/auth/onboarding", auth.APICompleteOnboarding, middleware.RequireAPIAuth)
 	router.HandleFunc("POST /api/v1/auth/forgot-password", rateLimiter(api.Handle(auth.APIForgotPassword)))
 	router.HandleFunc("POST /api/v1/auth/reset-password", rateLimiter(api.Handle(auth.APIResetPassword)))
 	router.HandleAPI("PATCH /api/v1/profile/name", profile.APIUpdateName, middleware.RequireAPIAuth)
-	router.HandleAPI("PATCH /api/v1/account/email", account.APIChangeEmail, middleware.RequireAPIAuth)
+	router.HandleAPI("PATCH /api/v1/account/email", account.APIChangeEmail, requireRecentAuth)
 	router.HandleAPI("POST /api/v1/account/password", account.APIChangePassword, middleware.RequireAPIAuth)
 	router.HandleAPI("POST /api/v1/account/password/set", account.APISetPassword, requireRecentAuth)
 	router.HandleAPI("DELETE /api/v1/account/password", account.APIRemovePassword, requireRecentAuth)
@@ -66,7 +71,7 @@ func SetupRoutes(app *app.App) http.Handler {
 	router.HandleAPI("GET /api/v1/account/avatar", account.APIAvatar, middleware.RequireAPIAuth)
 	router.HandleAPI("POST /api/v1/account/avatar", account.APIUploadAvatar, middleware.RequireAPIAuth)
 	router.HandleAPI("DELETE /api/v1/account/avatar", account.APIDeleteAvatar, middleware.RequireAPIAuth)
-	router.HandleAPI("DELETE /api/v1/account", account.APIDeleteAccount, middleware.RequireAPIAuth)
+	router.HandleAPI("DELETE /api/v1/account", account.APIDeleteAccount, requireRecentAuth)
 	router.HandleAPI("GET /api/v1/account/api-keys", apiKey.APIKeys, requireRecentAuth)
 	router.HandleAPI("POST /api/v1/account/api-keys", apiKey.APICreate, requireRecentAuth)
 	router.HandleAPI("PATCH /api/v1/account/api-keys/{id}", apiKey.APIUpdate, requireRecentAuth)
@@ -99,6 +104,7 @@ func SetupRoutes(app *app.App) http.Handler {
 
 	// Token Verifications
 	router.HandleFunc("GET /auth/magic-link/{token}", auth.VerifyMagicLink)
+	router.HandleFunc("GET /auth/recent/magic-link/{token}", auth.VerifyRecentAuthMagicLink)
 	router.HandleFunc("GET /auth/forgot-password/{token}", auth.VerifyForgotPassword)
 	router.HandleFunc("GET /auth/verify-email-change/{token}", auth.VerifyEmailChange)
 

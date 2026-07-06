@@ -1009,6 +1009,16 @@
                         },
                         "description": "Unauthorized"
                     },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
                     "409": {
                         "content": {
                             "application/json": {
@@ -1643,6 +1653,16 @@
                         },
                         "description": "Unauthorized"
                     },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
                     "422": {
                         "content": {
                             "application/json": {
@@ -2250,7 +2270,7 @@
         },
         "/api/v1/auth/login-attempts/{id}/complete": {
             "post": {
-                "description": "Creates a server-side session for the original browser after its magic link has been approved on any device. Requires the HttpOnly login attempt cookie and a valid CSRF token.",
+                "description": "Completes a browser-bound login attempt. Sign-in attempts create a session response; recent-auth attempts refresh recent-auth state and return no content.",
                 "parameters": [
                     {
                         "description": "Login attempt ID",
@@ -2272,6 +2292,9 @@
                             }
                         },
                         "description": "OK"
+                    },
+                    "204": {
+                        "description": "No Content"
                     },
                     "401": {
                         "content": {
@@ -2615,13 +2638,13 @@
         },
         "/api/v1/auth/recent/magic-link": {
             "post": {
-                "description": "Sends a magic link to the current account email to refresh the current browser session's recent-auth window.",
+                "description": "Sends a magic link to the current account email and creates a browser-bound login attempt for polling recent-auth completion.",
                 "responses": {
                     "202": {
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "$ref": "#/components/schemas/api.StatusResponse"
+                                    "$ref": "#/components/schemas/handler.apiMagicLinkResponse"
                                 }
                             }
                         },
