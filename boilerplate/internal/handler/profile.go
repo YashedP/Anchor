@@ -9,6 +9,7 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/service"
 )
 
 type ProfileHandler struct {
@@ -19,6 +20,8 @@ type profileService interface {
 	ByUserID(ctx context.Context, userID string) (*model.Profile, error)
 	UpdateName(ctx context.Context, userID, name string) (*model.Profile, error)
 }
+
+var _ profileService = (*service.ProfileService)(nil)
 
 func NewProfileHandler(profileService profileService) *ProfileHandler {
 	return &ProfileHandler{

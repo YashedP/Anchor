@@ -5,12 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 
 	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
 var ErrLoginAttemptNotFound = errors.New("login attempt not found")
@@ -22,8 +22,8 @@ const loginAttemptColumns = "id, user_id, email, secret_hash, magic_token_hash, 
 type LoginAttemptRepository interface {
 	Create(ctx context.Context, attempt *model.LoginAttempt) error
 	ByIDAndSecretHash(ctx context.Context, id, secretHash string) (*model.LoginAttempt, error)
-	ApproveByMagicTokenHash(ctx context.Context, magicTokenHash string, approvedAt time.Time) (*model.LoginAttempt, error)
-	Complete(ctx context.Context, id, secretHash string, completedAt time.Time) (*model.LoginAttempt, error)
+	ApproveByMagicTokenHash(ctx context.Context, magicTokenHash string, approvedAt timestamp.Time) (*model.LoginAttempt, error)
+	Complete(ctx context.Context, id, secretHash string, completedAt timestamp.Time) (*model.LoginAttempt, error)
 	ExpirePendingForUser(ctx context.Context, userID string) error
 }
 
@@ -47,7 +47,7 @@ func (r *loginAttemptRepository) Create(ctx context.Context, attempt *model.Logi
 	}
 
 	if attempt.CreatedAt.IsZero() {
-		attempt.CreatedAt = time.Now()
+		attempt.CreatedAt = timestamp.Now()
 	}
 
 	query := `
@@ -93,7 +93,7 @@ func (r *loginAttemptRepository) ByIDAndSecretHash(ctx context.Context, id, secr
 	return &attempt, nil
 }
 
-func (r *loginAttemptRepository) ApproveByMagicTokenHash(ctx context.Context, magicTokenHash string, approvedAt time.Time) (*model.LoginAttempt, error) {
+func (r *loginAttemptRepository) ApproveByMagicTokenHash(ctx context.Context, magicTokenHash string, approvedAt timestamp.Time) (*model.LoginAttempt, error) {
 	var attempt model.LoginAttempt
 
 	query := `
@@ -116,7 +116,7 @@ func (r *loginAttemptRepository) ApproveByMagicTokenHash(ctx context.Context, ma
 	return &attempt, nil
 }
 
-func (r *loginAttemptRepository) Complete(ctx context.Context, id, secretHash string, completedAt time.Time) (*model.LoginAttempt, error) {
+func (r *loginAttemptRepository) Complete(ctx context.Context, id, secretHash string, completedAt timestamp.Time) (*model.LoginAttempt, error) {
 	var attempt model.LoginAttempt
 
 	query := `

@@ -5,11 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/jmoiron/sqlx"
 
 	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
 var ErrSubscriptionNotFound = errors.New("subscription not found")
@@ -216,7 +216,7 @@ func (r *subscriptionRepository) ReconcileProviderIdentifiers(
 		WHERE id = $6
 		  AND (latest_provider_event_at IS NULL OR latest_provider_event_at <= $1)
 	`, event.CreatedAt, event.Provider, nullableString(providerCustomerID),
-		nullableString(providerSubscriptionID), time.Now(), subscriptionID)
+		nullableString(providerSubscriptionID), timestamp.Now(), subscriptionID)
 	if err != nil {
 		return false, fmt.Errorf("reconcile provider identifiers: %w", err)
 	}
@@ -322,7 +322,7 @@ func (r *subscriptionRepository) ApplyProviderEvent(
 		values.customerSet, values.customerID, values.subscriptionSet, values.subscriptionID,
 		values.periodEndSet, values.periodEnd, values.amountSet, values.amount,
 		values.currencySet, values.currency, values.intervalSet, values.interval,
-		event.CreatedAt, rank, time.Now(), subscriptionID)
+		event.CreatedAt, rank, timestamp.Now(), subscriptionID)
 	if err != nil {
 		return false, fmt.Errorf("apply provider subscription event: %w", err)
 	}
@@ -358,7 +358,7 @@ func insertProviderEvent(
 			provider, event_id, event_type, provider_created_at, processed_at, subscription_id
 		) VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (provider, event_id) DO NOTHING
-	`, event.Provider, event.ID, event.Type, event.CreatedAt, time.Now(), nullableString(subscriptionID))
+	`, event.Provider, event.ID, event.Type, event.CreatedAt, timestamp.Now(), nullableString(subscriptionID))
 	if err != nil {
 		return false, fmt.Errorf("record provider event: %w", err)
 	}

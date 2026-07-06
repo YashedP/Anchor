@@ -6,11 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/jmoiron/sqlx"
 
 	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
 var (
@@ -29,7 +29,7 @@ type AuthIdentityRepository interface {
 	ByUserProvider(ctx context.Context, userID, provider string) (*model.AuthIdentity, error)
 	ListByUser(ctx context.Context, userID string) ([]*model.AuthIdentity, error)
 	CountByUser(ctx context.Context, userID string) (int, error)
-	MarkUsed(ctx context.Context, id, providerEmail string, providerEmailVerified bool, now time.Time) error
+	MarkUsed(ctx context.Context, id, providerEmail string, providerEmailVerified bool, now timestamp.Time) error
 	DeleteByUserProvider(ctx context.Context, userID, provider string) error
 }
 
@@ -137,7 +137,7 @@ func (r *authIdentityRepository) MarkUsed(
 	ctx context.Context,
 	id, providerEmail string,
 	providerEmailVerified bool,
-	now time.Time,
+	now timestamp.Time,
 ) error {
 	result, err := r.db.ExecContext(ctx, `
 		UPDATE auth_identities

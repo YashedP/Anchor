@@ -6,11 +6,15 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/YashedP/go-boilerplate/internal/clientip"
 )
 
 type clientIPResolver interface {
 	Resolve(request *http.Request) string
 }
+
+var _ clientIPResolver = (*clientip.Resolver)(nil)
 
 // responseWriter wraps http.ResponseWriter to capture status code
 type responseWriter struct {
@@ -19,6 +23,8 @@ type responseWriter struct {
 	statusCode int
 	written    bool
 }
+
+var _ http.ResponseWriter = (*responseWriter)(nil)
 
 func (rw *responseWriter) WriteHeader(code int) {
 	if !rw.written {

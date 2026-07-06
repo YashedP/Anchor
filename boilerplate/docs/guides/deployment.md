@@ -15,7 +15,7 @@ Use a same-site proxy:
 - `/api/*` -> backend
 - `/auth/*` -> backend
 - `/webhooks/*` -> backend
-- `/docs/*` -> backend Swagger UI
+- `/docs/api/*` -> backend public API-key Swagger UI
 - frontend UI paths -> external frontend app
 
 ## Environment

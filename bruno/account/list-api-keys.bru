@@ -1,0 +1,23 @@
+meta {
+  name: List API Keys
+  type: http
+  seq: 20
+}
+
+get {
+  url: {{base_url}}/api/v1/account/api-keys
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+  res.body.items: isArray
+}
+
+docs {
+  # List API Keys
+
+  Lists API-key metadata for the signed-in account. Requires a recent browser
+  session.
+}

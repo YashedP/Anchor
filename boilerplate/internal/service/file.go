@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"mime/multipart"
 	"path"
-	"time"
 
 	"github.com/disintegration/imaging"
 	"github.com/google/uuid"
@@ -21,6 +20,7 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/storage"
+	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
 const (
@@ -79,7 +79,7 @@ func newFileModel(spec fileModelSpec) *model.File {
 		MimeType:     spec.MimeType,
 		Size:         spec.Size,
 		StoragePath:  storagePath,
-		CreatedAt:    time.Now(),
+		CreatedAt:    timestamp.Now(),
 	}
 }
 

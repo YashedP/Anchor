@@ -5,12 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 
 	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
 const (
@@ -161,7 +161,7 @@ func (r *goalRepository) CountUserGoals(ctx context.Context, userID string) (int
 }
 
 func (r *goalRepository) Update(ctx context.Context, goal *model.Goal) (*model.Goal, error) {
-	goal.UpdatedAt = time.Now()
+	goal.UpdatedAt = timestamp.Now()
 
 	query := `UPDATE goals
 	          SET title = $1, description = $2, status = $3, current_step = $4, updated_at = $5
@@ -225,6 +225,7 @@ func (r *goalRepository) CompleteEntry(
 	defer func() { _ = tx.Rollback() }()
 
 	current := &model.Goal{}
+
 	err = tx.GetContext(ctx, current,
 		`SELECT `+goalColumns+` FROM goals WHERE id = $1 AND user_id = $2`,
 		goalID,
@@ -245,7 +246,7 @@ func (r *goalRepository) CompleteEntry(
 		return nil, ErrGoalTransitionConflict
 	}
 
-	now := time.Now()
+	now := timestamp.Now()
 
 	status := model.GoalStatusActive
 	if step == totalSteps {
@@ -311,6 +312,7 @@ func (r *goalRepository) UncompleteEntry(
 	defer func() { _ = tx.Rollback() }()
 
 	current := &model.Goal{}
+
 	err = tx.GetContext(ctx, current,
 		`SELECT `+goalColumns+` FROM goals WHERE id = $1 AND user_id = $2`,
 		goalID,
@@ -327,7 +329,7 @@ func (r *goalRepository) UncompleteEntry(
 		return nil, ErrGoalTransitionConflict
 	}
 
-	now := time.Now()
+	now := timestamp.Now()
 	goal := &model.Goal{}
 	query := `
 		UPDATE goals

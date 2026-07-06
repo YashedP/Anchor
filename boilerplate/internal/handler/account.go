@@ -111,6 +111,12 @@ type accountFileService interface {
 	DeleteUserAvatar(ctx context.Context, userID string) error
 }
 
+var (
+	_ accountAuthService = (*service.AuthService)(nil)
+	_ accountUserService = (*service.UserService)(nil)
+	_ accountFileService = (*service.FileService)(nil)
+)
+
 func NewAccountHandler(
 	authService accountAuthService,
 	userService accountUserService,
@@ -130,11 +136,10 @@ func NewAccountHandler(
 //	@Summary		Request email change
 //	@Description	Stores a pending email address and sends a verification message. The account email changes only after token verification.
 //	@Tags			account
-//	@Accept			application/json
 //	@Produce		json
 //	@Param			request	body	apiChangeEmailRequest	true	"Email change request"
 //	@Security		SessionCookie && CSRFToken
-//	@Success		200	{object}	model.User
+//	@Success		200	{object}	model.UserResponse
 //	@Failure		400	{object}	api.Problem
 //	@Failure		401	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
@@ -174,7 +179,7 @@ func (h *AccountHandler) APIChangeEmail(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	api.WriteJSON(r.Context(), w, http.StatusOK, user.PrepareForResponse())
+	api.WriteJSON(r.Context(), w, http.StatusOK, model.NewUserResponse(user))
 
 	return nil
 }
@@ -187,7 +192,7 @@ func (h *AccountHandler) APIChangeEmail(w http.ResponseWriter, r *http.Request) 
 //	@Produce		json
 //	@Param			request	body	apiChangePasswordRequest	true	"Password change request"
 //	@Security		SessionCookie && CSRFToken
-//	@Success		200	{object}	model.User
+//	@Success		200	{object}	model.UserResponse
 //	@Failure		400	{object}	api.Problem
 //	@Failure		401	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
@@ -220,7 +225,7 @@ func (h *AccountHandler) APIChangePassword(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	api.WriteJSON(r.Context(), w, http.StatusOK, user.PrepareForResponse())
+	api.WriteJSON(r.Context(), w, http.StatusOK, model.NewUserResponse(user))
 
 	return nil
 }
@@ -233,7 +238,7 @@ func (h *AccountHandler) APIChangePassword(w http.ResponseWriter, r *http.Reques
 //	@Produce		json
 //	@Param			request	body	apiSetPasswordRequest	true	"Password set request"
 //	@Security		SessionCookie && CSRFToken
-//	@Success		200	{object}	model.User
+//	@Success		200	{object}	model.UserResponse
 //	@Failure		400	{object}	api.Problem
 //	@Failure		401	{object}	api.Problem
 //	@Failure		403	{object}	api.Problem
@@ -264,7 +269,7 @@ func (h *AccountHandler) APISetPassword(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	api.WriteJSON(r.Context(), w, http.StatusOK, user.PrepareForResponse())
+	api.WriteJSON(r.Context(), w, http.StatusOK, model.NewUserResponse(user))
 
 	return nil
 }
@@ -313,7 +318,7 @@ func (h *AccountHandler) APIRemovePassword(w http.ResponseWriter, r *http.Reques
 //	@Tags			account
 //	@Produce		octet-stream
 //	@Security		SessionCookie
-//	@Success		200	{file}		file
+//	@Success		200	{file}	file
 //	@Success		304	"Not Modified"
 //	@Failure		401	{object}	api.Problem
 //	@Failure		404	{object}	api.Problem

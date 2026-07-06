@@ -37,6 +37,6 @@ then run `auth/reset-password` in the same Bruno cookie jar.
 Requests that depend on a created goal use `goal_id`. After running
 `goals/create-goal`, copy the returned `id` into the environment.
 
-Swagger is served from one docs surface: `/docs/` for the UI and
-`/docs/doc.json` for the OpenAPI JSON. Production serves the public spec; local
-and other non-production environments serve the internal spec.
+Swagger API docs are served from `/docs/api/` and `/docs/api/doc.json`.
+Non-production environments also expose browser/session development docs at
+`/docs/session/` and `/docs/session/doc.json`.

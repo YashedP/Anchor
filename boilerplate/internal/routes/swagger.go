@@ -7,45 +7,52 @@ import (
 )
 
 const (
-	publicSwaggerSpecPath   = "docs/swagger.json"
-	internalSwaggerSpecPath = "docs/internal_swagger.json"
+	apiSwaggerSpecPath     = "docs/api_swagger.json"
+	sessionSwaggerSpecPath = "docs/session_swagger.json"
 
 	swaggerUIVersion = "5.32.6"
 	swaggerUICSSSRI  = "sha384-9Q2fpS+xeS4ffJy6CagnwoUl+4ldAYhOs9pgZuEKxypVModhmZFzeMlvVsAjf7uT"
 	swaggerUIJSSRI   = "sha384-EYdOaiRwn44zNjrw+Tfs06qYz9BGQVo2f4/pLY5i7VorbjnZNhdplAbTBk8FXHUJ"
 )
 
-const swaggerInitializer = `window.onload = () => {
-  window.ui = SwaggerUIBundle({
-    url: "/docs/doc.json",
-    dom_id: "#swagger-ui",
-    deepLinking: true
-  });
-};
-`
-
-func registerSwaggerRoutes(mux *http.ServeMux, isProduction bool) {
-	registerSwaggerRoutesWithPaths(mux, isProduction, publicSwaggerSpecPath, internalSwaggerSpecPath)
+func registerSwaggerRoutes(router *Router, isProduction bool) {
+	registerSwaggerRoutesWithPaths(router, isProduction, apiSwaggerSpecPath, sessionSwaggerSpecPath)
 }
 
-func registerSwaggerRoutesWithPaths(mux *http.ServeMux, isProduction bool, publicSpecPath, internalSpecPath string) {
-	specPath := internalSpecPath
-	if isProduction {
-		specPath = publicSpecPath
-	}
-
-	mux.HandleFunc("GET /docs", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/docs/", http.StatusMovedPermanently)
+func registerSwaggerRoutesWithPaths(router *Router, isProduction bool, apiSpecPath, sessionSpecPath string) {
+	router.HandleFunc("GET /docs", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/docs/api/", http.StatusMovedPermanently)
 	})
-	mux.HandleFunc("GET /docs/doc.json", func(w http.ResponseWriter, r *http.Request) {
+	router.HandleFunc("GET /docs/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/docs/" {
+			http.NotFound(w, r)
+
+			return
+		}
+
+		http.Redirect(w, r, "/docs/api/", http.StatusMovedPermanently)
+	})
+	registerSwaggerSurface(router, "/docs/api/", apiSpecPath)
+
+	if !isProduction {
+		registerSwaggerSurface(router, "/docs/session/", sessionSpecPath)
+	}
+}
+
+func registerSwaggerSurface(router *Router, basePath, specPath string) {
+	router.HandleFunc("GET "+basePath+"doc.json", func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFile(w, r, specPath)
 	})
-	mux.HandleFunc("GET /docs/swagger-initializer.js", serveSwaggerInitializer)
-	mux.HandleFunc("GET /docs/", serveSwaggerUI)
+	router.HandleFunc("GET "+basePath+"swagger-initializer.js", func(w http.ResponseWriter, _ *http.Request) {
+		serveSwaggerInitializer(w, basePath)
+	})
+	router.HandleFunc("GET "+basePath, func(w http.ResponseWriter, r *http.Request) {
+		serveSwaggerUI(w, r, basePath)
+	})
 }
 
-func serveSwaggerUI(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/docs/" {
+func serveSwaggerUI(w http.ResponseWriter, r *http.Request, basePath string) {
+	if r.URL.Path != basePath {
 		http.NotFound(w, r)
 
 		return
@@ -64,18 +71,26 @@ func serveSwaggerUI(w http.ResponseWriter, r *http.Request) {
 <body>
   <div id="swagger-ui"></div>
   <script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@%s/swagger-ui-bundle.js" integrity="%s" crossorigin="anonymous"></script>
-  <script src="/docs/swagger-initializer.js"></script>
+  <script src="%sswagger-initializer.js"></script>
 </body>
-</html>`, swaggerUIVersion, swaggerUICSSSRI, swaggerUIVersion, swaggerUIJSSRI)
+</html>`, swaggerUIVersion, swaggerUICSSSRI, swaggerUIVersion, swaggerUIJSSRI, basePath)
 	if err != nil {
 		http.Error(w, "failed to render API documentation", http.StatusInternalServerError)
 	}
 }
 
-func serveSwaggerInitializer(w http.ResponseWriter, _ *http.Request) {
+func serveSwaggerInitializer(w http.ResponseWriter, basePath string) {
 	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 
-	if _, err := io.WriteString(w, swaggerInitializer); err != nil {
+	initializer := fmt.Sprintf(`window.onload = () => {
+  window.ui = SwaggerUIBundle({
+    url: "%sdoc.json",
+    dom_id: "#swagger-ui",
+    deepLinking: true
+  });
+};
+`, basePath)
+	if _, err := io.WriteString(w, initializer); err != nil {
 		http.Error(w, "failed to render API documentation", http.StatusInternalServerError)
 	}
 }

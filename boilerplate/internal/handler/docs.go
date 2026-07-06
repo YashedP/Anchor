@@ -23,6 +23,8 @@ type docsService interface {
 	PrevNextPages(currentPage *model.DocPage) (prev, next *model.DocPage)
 }
 
+var _ docsService = (*service.DocsService)(nil)
+
 type docsResponse struct {
 	Tree     *model.DocPage `json:"tree"`
 	Page     *model.DocPage `json:"page"`

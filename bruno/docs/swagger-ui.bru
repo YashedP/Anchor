@@ -1,11 +1,11 @@
 meta {
-  name: Swagger UI
+  name: API Swagger UI
   type: http
   seq: 1
 }
 
 get {
-  url: {{base_url}}/docs/
+  url: {{base_url}}/docs/api/
   body: none
   auth: none
 }
@@ -19,8 +19,7 @@ assert {
 }
 
 docs {
-  # Swagger UI
+  # API Swagger UI
 
-  Opens the Swagger UI. The backend serves one `/docs` surface: production
-  returns the public spec and non-production returns the internal spec.
+  Opens the public API-key Swagger UI.
 }

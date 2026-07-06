@@ -41,11 +41,10 @@ build: ## Build the server binary
 
 docs: ## Regenerate Swagger docs
 	$(SWAG) --version | grep 'v2\.'
-	$(SWAG) init -v3.1 -d cmd/server,internal/handler,internal/api,internal/model -g main.go -o docs --tags '!internal' --outputTypes json,yaml
-	$(SWAG) init -v3.1 -d cmd/server,internal/handler,internal/api,internal/model -g main.go -o docs --instanceName internal --outputTypes json,yaml
-	$(GO) run ./cmd/openapicontract normalize docs/swagger.json docs/swagger.yaml internal/handler
-	$(GO) run ./cmd/openapicontract normalize docs/internal_swagger.json docs/internal_swagger.yaml internal/handler
-	$(GO) run ./cmd/openapicontract verify docs/swagger.json docs/swagger.yaml docs/internal_swagger.json docs/internal_swagger.yaml internal/handler internal/routes/routes.go ../bruno
+	$(SWAG) init -v3.1 -d cmd/server,internal/handler,internal/api,internal/model -g main.go -o docs --instanceName session --outputTypes json,yaml
+	$(GO) run ./cmd/openapicontract normalize docs/session_swagger.json docs/session_swagger.yaml internal/handler
+	$(GO) run ./cmd/openapicontract api-docs docs/session_swagger.json docs/session_swagger.yaml docs/api_swagger.json docs/api_swagger.yaml
+	$(GO) run ./cmd/openapicontract verify docs/session_swagger.json docs/session_swagger.yaml docs/api_swagger.json docs/api_swagger.yaml internal/handler internal/routes/routes.go ../bruno
 
 lint: lint-interfaces ## Run linters
 	$(GOLANGCI_LINT) run ./...
@@ -61,9 +60,9 @@ verify: ## Run the local release verification gate
 	$(GO) build -o $(APP_BIN) ./cmd/server
 	$(MAKE) docs
 	@before_file="$$(mktemp)"; after_file="$$(mktemp)"; \
-	shasum docs/swagger.json docs/swagger.yaml docs/internal_swagger.json docs/internal_swagger.yaml > "$$before_file"; \
+	shasum docs/session_swagger.json docs/session_swagger.yaml docs/api_swagger.json docs/api_swagger.yaml > "$$before_file"; \
 	$(MAKE) docs; \
-	shasum docs/swagger.json docs/swagger.yaml docs/internal_swagger.json docs/internal_swagger.yaml > "$$after_file"; \
+	shasum docs/session_swagger.json docs/session_swagger.yaml docs/api_swagger.json docs/api_swagger.yaml > "$$after_file"; \
 	if ! cmp -s "$$before_file" "$$after_file"; then \
 		echo "make docs is not stable"; \
 		diff "$$before_file" "$$after_file" || true; \

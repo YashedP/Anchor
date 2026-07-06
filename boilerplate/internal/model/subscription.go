@@ -4,31 +4,33 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
 type Subscription struct {
-	ID                      string     `db:"id"                         json:"id"`
-	UserID                  string     `db:"user_id"                    json:"user_id"`
-	PlanID                  string     `db:"plan_id"                    json:"plan_id"`
-	Status                  string     `db:"status"                     json:"status"`
-	Provider                string     `db:"provider"                   json:"provider"`
-	ProviderCustomerID      *string    `db:"provider_customer_id"       json:"provider_customer_id,omitempty"`
-	ProviderSubscriptionID  *string    `db:"provider_subscription_id"   json:"provider_subscription_id,omitempty"`
-	CurrentPeriodEnd        *time.Time `db:"current_period_end"         json:"current_period_end,omitempty"`
-	Amount                  *int       `db:"amount"                     json:"amount,omitempty"`
-	Currency                string     `db:"currency"                   json:"currency,omitempty"`
-	Interval                *string    `db:"interval"                   json:"interval,omitempty"`
-	LatestProviderEventAt   *time.Time `db:"latest_provider_event_at"   json:"-"`
-	LatestProviderEventRank int        `db:"latest_provider_event_rank" json:"-"`
-	CreatedAt               time.Time  `db:"created_at"                 json:"created_at"`
-	UpdatedAt               time.Time  `db:"updated_at"                 json:"updated_at"`
+	ID                      string          `db:"id"                         json:"id"`
+	UserID                  string          `db:"user_id"                    json:"user_id"`
+	PlanID                  string          `db:"plan_id"                    json:"plan_id"`
+	Status                  string          `db:"status"                     json:"status"`
+	Provider                string          `db:"provider"                   json:"provider"`
+	ProviderCustomerID      *string         `db:"provider_customer_id"       json:"provider_customer_id,omitempty"`
+	ProviderSubscriptionID  *string         `db:"provider_subscription_id"   json:"provider_subscription_id,omitempty"`
+	CurrentPeriodEnd        *timestamp.Time `db:"current_period_end"         json:"current_period_end,omitempty"`
+	Amount                  *int            `db:"amount"                     json:"amount,omitempty"`
+	Currency                string          `db:"currency"                   json:"currency,omitempty"`
+	Interval                *string         `db:"interval"                   json:"interval,omitempty"`
+	LatestProviderEventAt   *timestamp.Time `db:"latest_provider_event_at"   json:"-"`
+	LatestProviderEventRank int             `db:"latest_provider_event_rank" json:"-"`
+	CreatedAt               timestamp.Time  `db:"created_at"                 json:"created_at"`
+	UpdatedAt               timestamp.Time  `db:"updated_at"                 json:"updated_at"`
 }
 
 type ProviderEvent struct {
 	Provider  string
 	ID        string
 	Type      string
-	CreatedAt time.Time
+	CreatedAt timestamp.Time
 }
 
 type ProviderSubscriptionUpdate struct {
@@ -36,11 +38,16 @@ type ProviderSubscriptionUpdate struct {
 	Status                 *string
 	ProviderCustomerID     *string
 	ProviderSubscriptionID *string
-	CurrentPeriodEnd       *time.Time
+	CurrentPeriodEnd       *timestamp.Time
 	Amount                 *int
 	Currency               *string
 	Interval               *string
 	ClearProviderData      bool
+}
+
+type BillingSubscriptionResponse struct {
+	Subscription *Subscription       `json:"subscription"`
+	Entitlements SessionEntitlements `json:"entitlements"`
 }
 
 const (
@@ -82,6 +89,15 @@ func (s *Subscription) IsActive() bool {
 
 func (s *Subscription) IsPaid() bool {
 	return s.PlanID != SubscriptionPlanFree && s.IsActive()
+}
+
+func (s *Subscription) BlocksAccountDeletionAt(now time.Time) bool {
+	if s.PlanID == SubscriptionPlanFree {
+		return false
+	}
+
+	return s.Status == SubscriptionStatusActive ||
+		(s.CurrentPeriodEnd != nil && s.CurrentPeriodEnd.After(now))
 }
 
 func (s *Subscription) FormatPrice() string {

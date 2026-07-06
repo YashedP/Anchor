@@ -30,6 +30,8 @@ type billingPaymentService interface {
 	HandleWebhook(ctx context.Context, providerName string, payload []byte, headers http.Header) error
 }
 
+var _ billingPaymentService = (*payment.Registry)(nil)
+
 func NewBillingHandler(subscriptionService subscriptionReader, userService userReader, profileService profileReader, paymentService billingPaymentService) *BillingHandler {
 	return &BillingHandler{
 		subscriptionService: subscriptionService,
@@ -37,11 +39,6 @@ func NewBillingHandler(subscriptionService subscriptionReader, userService userR
 		profileService:      profileService,
 		paymentService:      paymentService,
 	}
-}
-
-type billingSubscriptionResponse struct {
-	Subscription *model.Subscription `json:"subscription"`
-	Entitlements sessionEntitlements `json:"entitlements"`
 }
 
 type apiCreateCheckoutRequest struct {
@@ -65,7 +62,8 @@ type WebhookResponse struct {
 //	@Tags			billing
 //	@Produce		json
 //	@Security		SessionCookie
-//	@Success		200	{object}	billingSubscriptionResponse
+//	@Security		BearerAPIKey
+//	@Success		200	{object}	model.BillingSubscriptionResponse
 //	@Failure		401	{object}	api.Problem
 //	@Failure		403	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
@@ -78,7 +76,7 @@ func (h *BillingHandler) APISubscription(w http.ResponseWriter, r *http.Request)
 		return fmt.Errorf("load billing subscription: %w", err)
 	}
 
-	api.WriteJSON(r.Context(), w, http.StatusOK, billingSubscriptionResponse{
+	api.WriteJSON(r.Context(), w, http.StatusOK, model.BillingSubscriptionResponse{
 		Subscription: subscription,
 		Entitlements: newSessionEntitlements(subscription),
 	})
@@ -215,7 +213,7 @@ func (h *BillingHandler) APICustomerPortal(w http.ResponseWriter, r *http.Reques
 //
 //	@Summary		Handle payment webhook
 //	@Description	Receives provider-signed webhook events, verifies the provider signature, and applies subscription updates. This route does not use browser session or CSRF authentication.
-//	@Tags			billing,internal
+//	@Tags			webhooks
 //	@Accept			json
 //	@Produce		json
 //	@Param			provider	path		string	true	"Payment provider name"

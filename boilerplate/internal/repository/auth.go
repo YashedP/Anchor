@@ -5,11 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/jmoiron/sqlx"
 
 	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
 var (
@@ -22,9 +22,10 @@ var (
 type AuthRepository interface {
 	ProvisionAccount(ctx context.Context, user *model.User, profile *model.Profile, subscription *model.Subscription) error
 	ProvisionOAuthAccount(ctx context.Context, user *model.User, profile *model.Profile, subscription *model.Subscription, identity *model.AuthIdentity) error
-	ConsumeTokenAndCreateAuthGrant(ctx context.Context, tokenHash, expectedType string, grant *model.AuthGrant, now time.Time) error
-	UpdatePasswordAndRevokeOtherSessions(ctx context.Context, userID, currentSessionID, expectedPasswordHash, newPasswordHash string, now time.Time) error
-	CompletePasswordReset(ctx context.Context, grantHash, passwordHash string, session *model.Session, now time.Time) (string, error)
+	ConsumeTokenAndCreateAuthGrant(ctx context.Context, tokenHash, expectedType string, grant *model.AuthGrant, now timestamp.Time) error
+	CompleteOnboarding(ctx context.Context, userID, name string, now timestamp.Time) (*model.User, *model.Profile, error)
+	UpdatePasswordAndRevokeOtherSessions(ctx context.Context, userID, currentSessionID, expectedPasswordHash, newPasswordHash string, now timestamp.Time) error
+	CompletePasswordReset(ctx context.Context, grantHash, passwordHash string, session *model.Session, now timestamp.Time) (string, error)
 }
 
 type authRepository struct {
@@ -42,7 +43,7 @@ func (r *authRepository) ConsumeTokenAndCreateAuthGrant(
 	ctx context.Context,
 	tokenHash, expectedType string,
 	grant *model.AuthGrant,
-	now time.Time,
+	now timestamp.Time,
 ) error {
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
@@ -102,9 +103,9 @@ func (r *authRepository) ProvisionAccount(
 	defer func() { _ = tx.Rollback() }()
 
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO users (id, email, password_hash, email_verified_at, created_at)
-		VALUES ($1, $2, $3, $4, $5)
-	`, user.ID, user.Email, user.PasswordHash, user.EmailVerifiedAt, user.CreatedAt); err != nil {
+		INSERT INTO users (id, email, password_hash, email_verified_at, onboarded_at, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6)
+	`, user.ID, user.Email, user.PasswordHash, user.EmailVerifiedAt, user.OnboardedAt, user.CreatedAt); err != nil {
 		if classified := classifyUserWriteError(err); errors.Is(classified, ErrDuplicateEmail) {
 			return classified
 		}
@@ -145,9 +146,9 @@ func (r *authRepository) ProvisionOAuthAccount(
 	defer func() { _ = tx.Rollback() }()
 
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO users (id, email, password_hash, email_verified_at, created_at)
-		VALUES ($1, $2, $3, $4, $5)
-	`, user.ID, user.Email, user.PasswordHash, user.EmailVerifiedAt, user.CreatedAt); err != nil {
+		INSERT INTO users (id, email, password_hash, email_verified_at, onboarded_at, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6)
+	`, user.ID, user.Email, user.PasswordHash, user.EmailVerifiedAt, user.OnboardedAt, user.CreatedAt); err != nil {
 		if classified := classifyUserWriteError(err); errors.Is(classified, ErrDuplicateEmail) {
 			return classified
 		}
@@ -177,10 +178,53 @@ func (r *authRepository) ProvisionOAuthAccount(
 	return nil
 }
 
+func (r *authRepository) CompleteOnboarding(ctx context.Context, userID, name string, now timestamp.Time) (*model.User, *model.Profile, error) {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return nil, nil, fmt.Errorf("begin onboarding transaction: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	user := &model.User{}
+	err = tx.GetContext(ctx, user, `
+		UPDATE users
+		SET onboarded_at = $1
+		WHERE id = $2
+		RETURNING `+userColumns+`
+	`, now, userID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, nil, ErrUserNotFound
+	case err != nil:
+		return nil, nil, fmt.Errorf("complete onboarding user: %w", err)
+	}
+
+	profile := &model.Profile{}
+	err = tx.GetContext(ctx, profile, `
+		UPDATE profiles
+		SET name = $1, updated_at = $2
+		WHERE user_id = $3
+		RETURNING `+profileColumns+`
+	`, name, now, userID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, nil, ErrProfileNotFound
+	case err != nil:
+		return nil, nil, fmt.Errorf("complete onboarding profile: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, nil, fmt.Errorf("commit onboarding transaction: %w", err)
+	}
+
+	return user, profile, nil
+}
+
 func (r *authRepository) UpdatePasswordAndRevokeOtherSessions(
 	ctx context.Context,
 	userID, currentSessionID, expectedPasswordHash, newPasswordHash string,
-	now time.Time,
+	now timestamp.Time,
 ) error {
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
@@ -221,7 +265,7 @@ func (r *authRepository) CompletePasswordReset(
 	ctx context.Context,
 	grantHash, passwordHash string,
 	session *model.Session,
-	now time.Time,
+	now timestamp.Time,
 ) (string, error) {
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {

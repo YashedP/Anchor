@@ -1,0 +1,544 @@
+//nolint:wsl_v5 // Service tests group setup, action, and assertions tightly for readability.
+package service_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"testing"
+	"time"
+
+	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/repository"
+	"github.com/YashedP/go-boilerplate/internal/service"
+	"github.com/YashedP/go-boilerplate/internal/storage"
+	"github.com/YashedP/go-boilerplate/internal/timestamp"
+)
+
+func TestUserServiceUpdatePassword(t *testing.T) {
+	t.Parallel()
+
+	t.Run("rejects passwordless and wrong current password", func(t *testing.T) {
+		t.Parallel()
+
+		authRepo := newFakeAuthRepo()
+		userRepo := newFakeUserRepo()
+		userRepo.users[serviceTestUserID] = testUser(t, serviceTestUserID, "user@example.com", "", true)
+		svc := service.NewUserService(authRepo, userRepo, newFakeProfileRepo(), &fakeUserFileService{}, &fakeEmailService{}, &fakeSubscriptionReader{})
+
+		if _, err := svc.UpdatePassword(context.Background(), serviceTestUserID, serviceTestSessionID, "old", "new"); !errors.Is(err, service.ErrPasswordlessPasswordUpdate) {
+			t.Fatalf("UpdatePassword() passwordless error = %v, want ErrPasswordlessPasswordUpdate", err)
+		}
+
+		userRepo.users[serviceTestUserID] = testUser(t, serviceTestUserID, "user@example.com", "old-password", true)
+		if _, err := svc.UpdatePassword(context.Background(), serviceTestUserID, serviceTestSessionID, "wrong", "new"); !errors.Is(err, service.ErrInvalidCurrentPassword) {
+			t.Fatalf("UpdatePassword() wrong password error = %v, want ErrInvalidCurrentPassword", err)
+		}
+	})
+
+	t.Run("maps concurrent password state change and passes current session", func(t *testing.T) {
+		t.Parallel()
+
+		authRepo := newFakeAuthRepo()
+		authRepo.updatePasswordErr = repository.ErrPasswordStateChanged
+		userRepo := newFakeUserRepo()
+		userRepo.users[serviceTestUserID] = testUser(t, serviceTestUserID, "user@example.com", "old-password", true)
+		svc := service.NewUserService(authRepo, userRepo, newFakeProfileRepo(), &fakeUserFileService{}, &fakeEmailService{}, &fakeSubscriptionReader{})
+
+		if _, err := svc.UpdatePassword(context.Background(), serviceTestUserID, serviceTestSessionID, "old-password", "new-password"); !errors.Is(err, service.ErrInvalidCurrentPassword) {
+			t.Fatalf("UpdatePassword() concurrent change error = %v, want ErrInvalidCurrentPassword", err)
+		}
+
+		authRepo.updatePasswordErr = nil
+		updated, err := svc.UpdatePassword(context.Background(), serviceTestUserID, serviceTestSessionID, "old-password", "new-password")
+		if err != nil {
+			t.Fatalf("UpdatePassword() error = %v", err)
+		}
+
+		if authRepo.updatePasswordUserID != serviceTestUserID ||
+			authRepo.updatePasswordSessionID != serviceTestSessionID ||
+			authRepo.updatePasswordExpectedHash == "" ||
+			authRepo.updatePasswordNewHash == "" ||
+			authRepo.updatePasswordExpectedHash == authRepo.updatePasswordNewHash {
+			t.Fatalf("UpdatePasswordAndRevokeOtherSessions() = user:%q session:%q old:%q new:%q",
+				authRepo.updatePasswordUserID,
+				authRepo.updatePasswordSessionID,
+				authRepo.updatePasswordExpectedHash,
+				authRepo.updatePasswordNewHash,
+			)
+		}
+
+		if !updated.HasPasswordConfigured() {
+			t.Fatal("UpdatePassword() returned user without password hash")
+		}
+	})
+}
+
+func TestUserServiceDeleteAccount(t *testing.T) {
+	t.Parallel()
+
+	t.Run("blocks active paid and future paid periods", func(t *testing.T) {
+		t.Parallel()
+
+		future := timestamp.Ptr(time.Now().Add(time.Hour))
+		for _, tt := range []struct {
+			name string
+			sub  *model.Subscription
+		}{
+			{
+				name: "active paid",
+				sub:  &model.Subscription{PlanID: model.SubscriptionPlanPro, Status: model.SubscriptionStatusActive},
+			},
+			{
+				name: "cancelled future paid period",
+				sub:  &model.Subscription{PlanID: model.SubscriptionPlanPro, Status: model.SubscriptionStatusCancelled, CurrentPeriodEnd: future},
+			},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
+
+				userRepo := newFakeUserRepo()
+				svc := service.NewUserService(newFakeAuthRepo(), userRepo, newFakeProfileRepo(), &fakeUserFileService{}, &fakeEmailService{}, &fakeSubscriptionReader{sub: tt.sub})
+
+				if err := svc.DeleteAccount(context.Background(), serviceTestUserID); !errors.Is(err, service.ErrActiveSubscription) {
+					t.Fatalf("DeleteAccount() error = %v, want ErrActiveSubscription", err)
+				}
+
+				if userRepo.deletedID != "" {
+					t.Fatalf("DeleteAccount() deleted user %q despite active paid subscription", userRepo.deletedID)
+				}
+			})
+		}
+	})
+
+	t.Run("deletes database state before best-effort storage and email", func(t *testing.T) {
+		t.Parallel()
+
+		userRepo := newFakeUserRepo()
+		userRepo.users[serviceTestUserID] = testUser(t, serviceTestUserID, "user@example.com", "password", true)
+		profileRepo := newFakeProfileRepo()
+		profileRepo.profiles[serviceTestUserID] = &model.Profile{UserID: serviceTestUserID, Name: serviceTestDisplayName}
+		fileService := &fakeUserFileService{
+			files: []*model.File{
+				{ID: "file-1", UserID: serviceTestUserID, StoragePath: "users/user-1/avatar.jpg"},
+			},
+			deleteErr: errStorageDown,
+		}
+		emailService := &fakeEmailService{err: errEmailDown}
+		svc := service.NewUserService(
+			newFakeAuthRepo(),
+			userRepo,
+			profileRepo,
+			fileService,
+			emailService,
+			&fakeSubscriptionReader{sub: &model.Subscription{PlanID: model.SubscriptionPlanFree, Status: model.SubscriptionStatusActive}},
+		)
+
+		if err := svc.DeleteAccount(context.Background(), serviceTestUserID); err != nil {
+			t.Fatalf("DeleteAccount() returned best-effort side-effect error = %v", err)
+		}
+
+		if userRepo.deletedID != serviceTestUserID {
+			t.Fatalf("DeleteAccount() deleted user = %q, want %q", userRepo.deletedID, serviceTestUserID)
+		}
+
+		if len(fileService.deletedFiles) != 1 || fileService.deletedFiles[0].ID != "file-1" {
+			t.Fatalf("DeleteFilesFromStorage() files = %#v, want preloaded user file", fileService.deletedFiles)
+		}
+
+		if len(emailService.accountDeleted) != 1 || emailService.accountDeleted[0].name != serviceTestDisplayName {
+			t.Fatalf("SendAccountDeletedEmail() calls = %#v, want profile display name", emailService.accountDeleted)
+		}
+	})
+
+	t.Run("profile not found falls back to generic display name", func(t *testing.T) {
+		t.Parallel()
+
+		userRepo := newFakeUserRepo()
+		userRepo.users[serviceTestUserID] = testUser(t, serviceTestUserID, "user@example.com", "password", true)
+		emailService := &fakeEmailService{}
+		svc := service.NewUserService(
+			newFakeAuthRepo(),
+			userRepo,
+			newFakeProfileRepo(),
+			&fakeUserFileService{},
+			emailService,
+			&fakeSubscriptionReader{sub: &model.Subscription{PlanID: model.SubscriptionPlanFree, Status: model.SubscriptionStatusActive}},
+		)
+
+		if err := svc.DeleteAccount(context.Background(), serviceTestUserID); err != nil {
+			t.Fatalf("DeleteAccount() error = %v", err)
+		}
+
+		if len(emailService.accountDeleted) != 1 || emailService.accountDeleted[0].name != "User" {
+			t.Fatalf("SendAccountDeletedEmail() calls = %#v, want generic User name", emailService.accountDeleted)
+		}
+	})
+}
+
+func TestGoalServiceCreateEnforcesPlanLimits(t *testing.T) {
+	t.Parallel()
+
+	t.Run("free plan limit reached", func(t *testing.T) {
+		t.Parallel()
+
+		repo := newFakeGoalRepo()
+		repo.count = 3
+		svc := service.NewGoalService(repo, &fakeGoalEntryRepo{}, &fakeSubscriptionReader{sub: &model.Subscription{PlanID: model.SubscriptionPlanFree, Status: model.SubscriptionStatusActive}})
+
+		if _, err := svc.Create(context.Background(), serviceTestUserID, "Goal", "Description"); !errors.Is(err, service.ErrGoalLimitReached) {
+			t.Fatalf("Create() error = %v, want ErrGoalLimitReached", err)
+		}
+
+		if repo.lastCreated != nil {
+			t.Fatalf("Create() created goal %#v despite limit", repo.lastCreated)
+		}
+	})
+
+	t.Run("active enterprise does not count goals", func(t *testing.T) {
+		t.Parallel()
+
+		repo := newFakeGoalRepo()
+		svc := service.NewGoalService(repo, &fakeGoalEntryRepo{}, &fakeSubscriptionReader{sub: &model.Subscription{PlanID: model.SubscriptionPlanEnterprise, Status: model.SubscriptionStatusActive}})
+
+		goal, err := svc.Create(context.Background(), serviceTestUserID, "Goal", "Description")
+		if err != nil {
+			t.Fatalf("Create() error = %v", err)
+		}
+
+		if repo.lastUserID != "" {
+			t.Fatalf("CountUserGoals() user ID = %q, want not called for unlimited plan", repo.lastUserID)
+		}
+
+		if goal.UserID != serviceTestUserID ||
+			goal.Status != model.GoalStatusActive ||
+			goal.CurrentStep != 0 ||
+			repo.lastEntryCount != 100 {
+			t.Fatalf("Create() goal = %#v entryCount=%d, want active user goal with 100 entries", goal, repo.lastEntryCount)
+		}
+	})
+}
+
+func TestGoalServiceScopeAndTransitions(t *testing.T) {
+	t.Parallel()
+
+	repo := newFakeGoalRepo()
+	entryRepo := &fakeGoalEntryRepo{}
+	svc := service.NewGoalService(repo, entryRepo, &fakeSubscriptionReader{sub: &model.Subscription{PlanID: model.SubscriptionPlanFree, Status: model.SubscriptionStatusActive}})
+
+	repo.goals[serviceTestGoalID] = &model.Goal{ID: serviceTestGoalID, UserID: serviceTestUserID, Title: "One"}
+	if _, err := svc.ByID(context.Background(), serviceTestUserID, serviceTestGoalID); err != nil {
+		t.Fatalf("ByID() error = %v", err)
+	}
+
+	if repo.lastUserID != serviceTestUserID || repo.lastGoalID != serviceTestGoalID {
+		t.Fatalf("ByID() repo scope = %q/%q, want authenticated user and goal ID", repo.lastUserID, repo.lastGoalID)
+	}
+
+	if _, err := svc.Goals(context.Background(), serviceTestUserID, "recent", 10, 20); err != nil {
+		t.Fatalf("Goals() error = %v", err)
+	}
+
+	if repo.lastSort != "recent" || repo.lastLimit != 10 || repo.lastOffset != 20 {
+		t.Fatalf("Goals() query = %q/%d/%d, want passthrough", repo.lastSort, repo.lastLimit, repo.lastOffset)
+	}
+
+	incoming := &model.Goal{ID: serviceTestGoalID, UserID: "attacker", Title: "Updated"}
+	updated, err := svc.Update(context.Background(), serviceTestUserID, incoming)
+	if err != nil {
+		t.Fatalf("Update() error = %v", err)
+	}
+
+	if updated.UserID != serviceTestUserID || repo.lastUpdated.UserID != serviceTestUserID {
+		t.Fatalf("Update() user ID = %q repo=%q, want authenticated user", updated.UserID, repo.lastUpdated.UserID)
+	}
+
+	repo.completeErr = repository.ErrGoalTransitionConflict
+	if _, err := svc.CompleteEntry(context.Background(), serviceTestUserID, serviceTestGoalID, 2); !errors.Is(err, service.ErrInvalidStep) {
+		t.Fatalf("CompleteEntry() conflict error = %v, want ErrInvalidStep", err)
+	}
+
+	repo.completeErr = repository.ErrGoalAlreadyCompleted
+	if _, err := svc.CompleteEntry(context.Background(), serviceTestUserID, serviceTestGoalID, 2); !errors.Is(err, service.ErrGoalAlreadyCompleted) {
+		t.Fatalf("CompleteEntry() completed error = %v, want ErrGoalAlreadyCompleted", err)
+	}
+
+	repo.completeErr = nil
+	if _, err := svc.CompleteEntry(context.Background(), serviceTestUserID, serviceTestGoalID, 2); err != nil {
+		t.Fatalf("CompleteEntry() error = %v", err)
+	}
+
+	if repo.lastCompletedTotal != 100 || repo.lastCompletedStep != 2 {
+		t.Fatalf("CompleteEntry() step/total = %d/%d, want 2/100", repo.lastCompletedStep, repo.lastCompletedTotal)
+	}
+
+	if err := svc.UpdateEntry(context.Background(), serviceTestUserID, serviceTestGoalID, &model.GoalEntry{Step: 2, Completed: false}); !errors.Is(err, service.ErrEntryIncomplete) {
+		t.Fatalf("UpdateEntry() incomplete error = %v, want ErrEntryIncomplete", err)
+	}
+
+	completedAt := timestamp.Now()
+	if err := svc.UpdateEntry(context.Background(), serviceTestUserID, serviceTestGoalID, &model.GoalEntry{Step: 2, Completed: true, Note: "done", CompletedAt: &completedAt}); err != nil {
+		t.Fatalf("UpdateEntry() error = %v", err)
+	}
+
+	if entryRepo.lastUserID != serviceTestUserID || entryRepo.lastGoalID != serviceTestGoalID || entryRepo.lastStep != 2 || entryRepo.lastNote != "done" || entryRepo.lastCompleted != &completedAt {
+		t.Fatalf("UpdateEntry() repo call = %#v, want authenticated scope and completed entry data", entryRepo)
+	}
+
+	repo.uncompleteErr = repository.ErrGoalTransitionConflict
+	if err := svc.UncompleteEntry(context.Background(), serviceTestUserID, serviceTestGoalID, 2); !errors.Is(err, service.ErrUncompleteLatestOnly) {
+		t.Fatalf("UncompleteEntry() error = %v, want ErrUncompleteLatestOnly", err)
+	}
+
+	repo.uncompleteErr = nil
+	if err := svc.Delete(context.Background(), serviceTestUserID, serviceTestGoalID); err != nil {
+		t.Fatalf("Delete() error = %v", err)
+	}
+
+	if repo.lastDeletedUserID != serviceTestUserID || repo.lastDeletedGoalID != serviceTestGoalID {
+		t.Fatalf("Delete() repo scope = %q/%q, want authenticated user and goal ID", repo.lastDeletedUserID, repo.lastDeletedGoalID)
+	}
+}
+
+func TestSubscriptionServiceBusinessRules(t *testing.T) {
+	t.Parallel()
+
+	repo := &fakeSubscriptionRepo{
+		byUserSub:             &model.Subscription{ID: "sub-1", UserID: serviceTestUserID},
+		byIDSub:               &model.Subscription{ID: "sub-1", UserID: serviceTestUserID},
+		byProviderSub:         &model.Subscription{ID: "sub-1", UserID: serviceTestUserID},
+		byProviderCustomerSub: &model.Subscription{ID: "sub-1", UserID: serviceTestUserID},
+		recordApplied:         true,
+		reconcileApplied:      true,
+		applyApplied:          true,
+	}
+	svc := service.NewSubscriptionService(repo)
+
+	if !svc.IsNotFound(repository.ErrSubscriptionNotFound) {
+		t.Fatal("IsNotFound() = false, want true for repository.ErrSubscriptionNotFound")
+	}
+
+	if _, err := svc.Subscription(context.Background(), serviceTestUserID); err != nil {
+		t.Fatalf("Subscription() error = %v", err)
+	}
+
+	if _, err := svc.ByID(context.Background(), serviceTestUserID, "sub-1"); err != nil {
+		t.Fatalf("ByID() error = %v", err)
+	}
+
+	if repo.lastByIDUserID != serviceTestUserID || repo.lastByIDSubscriptionID != "sub-1" {
+		t.Fatalf("ByID() repo scope = %q/%q, want authenticated user and subscription ID", repo.lastByIDUserID, repo.lastByIDSubscriptionID)
+	}
+
+	providerSubID := "stripe-sub"
+	customerID := "stripe-customer"
+	periodEnd := timestamp.Ptr(time.Now().Add(24 * time.Hour))
+	amount := 2900
+	interval := model.SubscriptionIntervalMonthly
+	sub := &model.Subscription{
+		ID:                     "sub-1",
+		UserID:                 serviceTestUserID,
+		PlanID:                 model.SubscriptionPlanPro,
+		Status:                 model.SubscriptionStatusActive,
+		Provider:               model.ProviderStripe,
+		ProviderCustomerID:     &customerID,
+		ProviderSubscriptionID: &providerSubID,
+		CurrentPeriodEnd:       periodEnd,
+		Amount:                 &amount,
+		Currency:               "usd",
+		Interval:               &interval,
+		UpdatedAt:              timestamp.From(time.Now().Add(-time.Hour)),
+	}
+	previousUpdatedAt := sub.UpdatedAt
+
+	if err := svc.UpdateSubscription(context.Background(), sub); err != nil {
+		t.Fatalf("UpdateSubscription() error = %v", err)
+	}
+
+	if !repo.updated.UpdatedAt.After(previousUpdatedAt.Time) {
+		t.Fatalf("UpdateSubscription() UpdatedAt = %v, want after %v", repo.updated.UpdatedAt, previousUpdatedAt)
+	}
+
+	if err := svc.DowngradeToFree(context.Background(), sub); err != nil {
+		t.Fatalf("DowngradeToFree() error = %v", err)
+	}
+
+	if repo.updated.PlanID != model.SubscriptionPlanFree ||
+		repo.updated.Status != model.SubscriptionStatusActive ||
+		repo.updated.Provider != model.ProviderNone ||
+		repo.updated.ProviderCustomerID != nil ||
+		repo.updated.ProviderSubscriptionID != nil ||
+		repo.updated.CurrentPeriodEnd != nil ||
+		repo.updated.Amount != nil ||
+		repo.updated.Currency != "" ||
+		repo.updated.Interval != nil {
+		t.Fatalf("DowngradeToFree() updated subscription = %#v, want cleared provider and billing fields", repo.updated)
+	}
+
+	event := model.ProviderEvent{Provider: model.ProviderStripe, ID: "evt_1", CreatedAt: timestamp.Now()}
+	recorded, err := svc.RecordProviderEvent(context.Background(), event, "sub-1")
+	if err != nil || !recorded {
+		t.Fatalf("RecordProviderEvent() = %v/%v, want true/nil", recorded, err)
+	}
+
+	reconciled, err := svc.ReconcileProviderIdentifiers(context.Background(), event, "sub-1", customerID, providerSubID)
+	if err != nil || !reconciled {
+		t.Fatalf("ReconcileProviderIdentifiers() = %v/%v, want true/nil", reconciled, err)
+	}
+
+	applied, err := svc.ApplyProviderEvent(context.Background(), event, "sub-1", 10, model.ProviderSubscriptionUpdate{PlanID: &sub.PlanID})
+	if err != nil || !applied || repo.lastApplyRank != 10 {
+		t.Fatalf("ApplyProviderEvent() = %v/%v rank=%d, want true/nil rank 10", applied, err, repo.lastApplyRank)
+	}
+}
+
+func TestProfileServicePassThrough(t *testing.T) {
+	t.Parallel()
+
+	repo := newFakeProfileRepo()
+	repo.profiles[serviceTestUserID] = &model.Profile{UserID: serviceTestUserID, Name: serviceTestDisplayName}
+	svc := service.NewProfileService(repo)
+
+	profile, err := svc.ByUserID(context.Background(), serviceTestUserID)
+	if err != nil {
+		t.Fatalf("ByUserID() error = %v", err)
+	}
+
+	if profile.Name != serviceTestDisplayName {
+		t.Fatalf("ByUserID() profile = %#v, want %s", profile, serviceTestDisplayName)
+	}
+
+	updated, err := svc.UpdateName(context.Background(), serviceTestUserID, "Grace")
+	if err != nil {
+		t.Fatalf("UpdateName() error = %v", err)
+	}
+
+	if updated.Name != "Grace" || repo.lastUpdate.userID != serviceTestUserID {
+		t.Fatalf("UpdateName() = %#v call=%#v, want authenticated user update", updated, repo.lastUpdate)
+	}
+
+	repo.updateErr = repository.ErrProfileNotFound
+	if _, err := svc.UpdateName(context.Background(), serviceTestUserID, "Missing"); !errors.Is(err, repository.ErrProfileNotFound) {
+		t.Fatalf("UpdateName() error = %v, want wrapped ErrProfileNotFound", err)
+	}
+}
+
+func TestFileServiceBusinessRules(t *testing.T) {
+	t.Parallel()
+
+	t.Run("replace avatar stores processed user-scoped avatar", func(t *testing.T) {
+		t.Parallel()
+
+		repo := newFakeFileRepo()
+		store := &fakeStorage{}
+		svc := service.NewFileService(repo, store)
+		file, header := validPNGMultipartFile(t)
+
+		avatar, err := svc.ReplaceAvatar(context.Background(), serviceTestUserID, file, header)
+		if err != nil {
+			t.Fatalf("ReplaceAvatar() error = %v", err)
+		}
+
+		if avatar.UserID != serviceTestUserID ||
+			avatar.OwnerType != "user" ||
+			avatar.OwnerID != serviceTestUserID ||
+			avatar.Type != model.FileTypeAvatar ||
+			avatar.Filename != "avatar.jpg" ||
+			avatar.OriginalName != "avatar.png" ||
+			avatar.MimeType != serviceTestAvatarContentType ||
+			avatar.StoragePath != "users/"+serviceTestUserID+"/avatar.jpg" {
+			t.Fatalf("ReplaceAvatar() avatar = %#v, want user-scoped jpeg avatar", avatar)
+		}
+
+		if store.putKey != avatar.StoragePath || store.putOptions.ContentType != serviceTestAvatarContentType || len(store.putBody) == 0 {
+			t.Fatalf("PutObject() key/options/body = %q/%#v/%d, want processed jpeg upload", store.putKey, store.putOptions, len(store.putBody))
+		}
+
+		if repo.replaced == nil || repo.replaced.ID != avatar.ID {
+			t.Fatalf("ReplaceAvatar() repo replacement = %#v, want avatar record", repo.replaced)
+		}
+	})
+
+	t.Run("delete removes storage best-effort then database record", func(t *testing.T) {
+		t.Parallel()
+
+		repo := newFakeFileRepo()
+		repo.files["file-1"] = &model.File{ID: "file-1", UserID: serviceTestUserID, StoragePath: "users/user-1/avatar.jpg"}
+		store := &fakeStorage{deleteErr: errAlreadyGone}
+		svc := service.NewFileService(repo, store)
+
+		if err := svc.Delete(context.Background(), serviceTestUserID, "file-1"); err != nil {
+			t.Fatalf("Delete() returned storage best-effort error = %v", err)
+		}
+
+		if repo.deletedUserID != serviceTestUserID || repo.deletedFileID != "file-1" || len(store.deletedKeys) != 1 {
+			t.Fatalf("Delete() repo/storage = %q/%q/%#v, want scoped DB delete after storage attempt", repo.deletedUserID, repo.deletedFileID, store.deletedKeys)
+		}
+	})
+
+	t.Run("delete user avatar missing is idempotent", func(t *testing.T) {
+		t.Parallel()
+
+		svc := service.NewFileService(newFakeFileRepo(), &fakeStorage{})
+		if err := svc.DeleteUserAvatar(context.Background(), serviceTestUserID); err != nil {
+			t.Fatalf("DeleteUserAvatar() missing avatar error = %v, want nil", err)
+		}
+	})
+
+	t.Run("delete files from storage continues across errors", func(t *testing.T) {
+		t.Parallel()
+
+		store := &fakeStorage{deleteErr: errDeleteFailed}
+		svc := service.NewFileService(newFakeFileRepo(), store)
+		err := svc.DeleteFilesFromStorage(context.Background(), []*model.File{
+			{StoragePath: "one"},
+			{StoragePath: "two"},
+		})
+		if err != nil {
+			t.Fatalf("DeleteFilesFromStorage() error = %v, want nil best-effort", err)
+		}
+
+		if len(store.deletedKeys) != 2 {
+			t.Fatalf("DeleteFilesFromStorage() deleted keys = %#v, want both attempted", store.deletedKeys)
+		}
+	})
+
+	t.Run("open delegates to storage object", func(t *testing.T) {
+		t.Parallel()
+
+		store := &fakeStorage{object: &storage.Object{Body: io.NopCloser(bytes.NewReader([]byte("avatar"))), ContentType: serviceTestAvatarContentType}}
+		svc := service.NewFileService(newFakeFileRepo(), store)
+		object, err := svc.Open(context.Background(), &model.File{StoragePath: "users/user-1/avatar.jpg"})
+		if err != nil {
+			t.Fatalf("Open() error = %v", err)
+		}
+
+		if object.ContentType != serviceTestAvatarContentType {
+			t.Fatalf("Open() object = %#v, want storage object", object)
+		}
+	})
+}
+
+type fakeUserFileService struct {
+	files        []*model.File
+	listErr      error
+	deleteErr    error
+	listUserID   string
+	deletedFiles []*model.File
+}
+
+func (s *fakeUserFileService) AllUserFiles(_ context.Context, userID string) ([]*model.File, error) {
+	s.listUserID = userID
+	if s.listErr != nil {
+		return nil, s.listErr
+	}
+
+	return s.files, nil
+}
+
+func (s *fakeUserFileService) DeleteFilesFromStorage(_ context.Context, files []*model.File) error {
+	s.deletedFiles = append(s.deletedFiles, files...)
+
+	return s.deleteErr
+}

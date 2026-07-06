@@ -9,11 +9,12 @@ import (
 
 const (
 	corsAllowMethods = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
-	corsAllowHeaders = "Content-Type, X-CSRF-Token, Accept"
+	corsAllowHeaders = "Content-Type, X-CSRF-Token, Authorization, Accept"
 )
 
 func CORS(cfg *config.Config) func(http.Handler) http.Handler {
 	allowedOrigins := map[string]struct{}{}
+
 	if cfg != nil {
 		for _, origin := range cfg.CORSAllowedOrigins {
 			allowedOrigins[origin] = struct{}{}
@@ -37,7 +38,7 @@ func CORS(cfg *config.Config) func(http.Handler) http.Handler {
 
 			// Origin-specific CORS headers must not be reused by shared caches for a different requesting origin.
 			addVary(w.Header(), "Origin")
-			
+
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
 
@@ -56,8 +57,9 @@ func CORS(cfg *config.Config) func(http.Handler) http.Handler {
 
 func addVary(header http.Header, value string) {
 	existing := header.Values("Vary")
+
 	for _, item := range existing {
-		for _, part := range strings.Split(item, ",") {
+		for part := range strings.SplitSeq(item, ",") {
 			if strings.EqualFold(strings.TrimSpace(part), value) {
 				return
 			}

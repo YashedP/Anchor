@@ -19,6 +19,8 @@ type legalService interface {
 	Page(slug string) (*model.LegalPage, error)
 }
 
+var _ legalService = (*service.LegalService)(nil)
+
 func NewLegalHandler(legalService legalService) *LegalHandler {
 	handler := &LegalHandler{
 		legalService: legalService,

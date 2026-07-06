@@ -16,6 +16,8 @@ import (
 
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/service"
+	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
 type StripeProvider struct {
@@ -35,6 +37,8 @@ type subscriptionService interface {
 	ReconcileProviderIdentifiers(ctx context.Context, event model.ProviderEvent, subscriptionID, providerCustomerID, providerSubscriptionID string) (bool, error)
 	ApplyProviderEvent(ctx context.Context, event model.ProviderEvent, subscriptionID string, rank int, update model.ProviderSubscriptionUpdate) (bool, error)
 }
+
+var _ subscriptionService = (*service.SubscriptionService)(nil)
 
 var (
 	ErrStripePriceNotConfigured       = errors.New("stripe price not configured")
@@ -285,7 +289,7 @@ func (s *StripeProvider) handleSubscriptionCreated(ctx context.Context, event st
 	amount := int(subscription.Items.Data[0].Price.UnitAmount)
 	currency := subscription.Items.Data[0].Price.Currency
 	interval := s.mapStripeInterval(subscription.Items.Data[0].Price.Recurring.Interval)
-	periodEnd := time.Unix(subscription.CurrentPeriodEnd, 0)
+	periodEnd := timestamp.From(time.Unix(subscription.CurrentPeriodEnd, 0))
 
 	update := model.ProviderSubscriptionUpdate{
 		Status:                 &status,
@@ -388,7 +392,7 @@ func (s *StripeProvider) handleSubscriptionUpdated(ctx context.Context, event st
 	update.Status = &status
 	update.ProviderCustomerID = &subscription.CustomerID
 	update.ProviderSubscriptionID = &subscription.ID
-	periodEnd := time.Unix(subscription.CurrentPeriodEnd, 0)
+	periodEnd := timestamp.From(time.Unix(subscription.CurrentPeriodEnd, 0))
 	update.CurrentPeriodEnd = &periodEnd
 
 	applied, err := s.subscriptionService.ApplyProviderEvent(
@@ -593,7 +597,7 @@ func stripeProviderEvent(event stripe.Event) model.ProviderEvent {
 		Provider:  model.ProviderStripe,
 		ID:        event.ID,
 		Type:      string(event.Type),
-		CreatedAt: time.Unix(event.Created, 0),
+		CreatedAt: timestamp.From(time.Unix(event.Created, 0)),
 	}
 }
 

@@ -519,8 +519,8 @@ credential chain.
 
 ### Docker And Runtime Assets
 
-- Copy the generated public and internal Swagger JSON specifications required
-  by runtime docs routes into the production image.
+- Copy the generated API and session Swagger JSON specifications required by
+  runtime docs routes into the production image.
 - Keep content assets in the production image.
 - Update local Docker execution to persist `data/` through a host mount or named
   volume.
@@ -687,8 +687,7 @@ provider behavior, and response contracts are stable.
   provider is configured.
 - Treat that response as a development or disabled-provider implementation
   state rather than part of the published billing API contract.
-- Do not add the development-only `503` to public or internal Swagger
-  operations.
+- Do not add the development-only `503` to generated Swagger operations.
 - Keep Bruno checkout and portal assertions focused on configured-provider
   happy paths.
 - Remove Bruno wording that tells users to expect the stale
@@ -725,23 +724,24 @@ provider behavior, and response contracts are stable.
   session creation.
 - Update provider and webhook documentation to match multiple simultaneously
   active payment providers and exact webhook routes.
-- Keep the one Swagger UI/docs surface behavior documented:
-  - `/docs/` serves the UI.
-  - `/docs/doc.json` serves the environment-selected specification.
-  - Production serves the public specification.
-  - Non-production environments serve the internal specification.
+- Keep the Swagger UI/docs surfaces documented:
+  - `/docs` redirects to `/docs/api/`.
+  - `/docs/api/` serves public API-key docs.
+  - Non-production environments also serve browser/session development docs at
+    `/docs/session/`.
 
 ### Route, Swagger And Bruno Coverage
 
-- Add a deterministic audit that compares registered HTTP routes with public
-  and internal OpenAPI operations.
+- Add a deterministic audit that compares registered HTTP routes with session
+  OpenAPI operations and verifies API docs are derived from bearer-capable
+  operations.
 - Compare curated API routes with Bruno requests and detect stale Bruno routes.
 - Require every unexplained method/path mismatch to fail verification.
 - Maintain a small explicit exception list for intentional differences,
   including:
   - Browser redirects and provider callbacks that are intentionally absent from
     the curated Bruno collection.
-  - Public versus internal Swagger filtering.
+  - API-only Swagger filtering by `BearerAPIKey`.
   - Swagger UI and specification-serving routes handled outside generated API
     annotations.
   - The multi-segment docs wildcard represented as a single `{path}` OpenAPI
@@ -813,9 +813,9 @@ Run this plan after all implementation plans are complete.
   - Problem Details responses use the intended HTTP status, stable code, and
     media type.
   - Rate-limit responses include `Retry-After`.
-- Verify public Swagger excludes internal-only browser and provider callback
+- Verify API Swagger includes only bearer-capable operations.
+- Verify session Swagger includes the intended browser/session development
   operations.
-- Verify internal Swagger includes the intended internal operations.
 - Verify OpenAPI security requirements match route authentication and CSRF
   behavior.
 - Verify merge-patch and multipart request-body schemas match the final runtime

@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/jmoiron/sqlx"
 
 	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
 var (
@@ -22,7 +22,7 @@ const goalEntrySelectColumns = "ge.id, ge.goal_id, ge.step, ge.completed, ge.not
 // consumeriface:ignore
 type GoalEntryRepository interface {
 	Entries(ctx context.Context, userID, goalID string) ([]*model.GoalEntry, error)
-	UpdateEntry(ctx context.Context, userID, goalID string, step int, note string, completedAt *time.Time) error
+	UpdateEntry(ctx context.Context, userID, goalID string, step int, note string, completedAt *timestamp.Time) error
 }
 
 type goalEntryRepository struct {
@@ -52,7 +52,7 @@ func (r *goalEntryRepository) Entries(ctx context.Context, userID, goalID string
 	return entries, nil
 }
 
-func (r *goalEntryRepository) UpdateEntry(ctx context.Context, userID, goalID string, step int, note string, completedAt *time.Time) error {
+func (r *goalEntryRepository) UpdateEntry(ctx context.Context, userID, goalID string, step int, note string, completedAt *timestamp.Time) error {
 	query := `UPDATE goal_entries
 	          SET note = $1, completed_at = $2
 	          WHERE goal_id = $3

@@ -36,7 +36,8 @@ make verify
 ```
 
 `make docs` regenerates Swagger files in `docs/`, normalizes known Swag OpenAPI
-3 gaps, validates both specifications, and audits route and Bruno coverage.
+3 gaps, derives the public API-key specification from the full session
+specification, and audits route and Bruno coverage.
 
 `make verify` is the local release gate. It runs whitespace checks, normal and
 race-enabled tests, a coverage profile, build, stable Swagger generation, and a

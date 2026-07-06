@@ -18,6 +18,8 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/repository"
+	"github.com/YashedP/go-boilerplate/internal/service/email"
+	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
 var (
@@ -55,12 +57,12 @@ const (
 type MagicLinkStart struct {
 	LoginAttemptID     string
 	LoginAttemptSecret string
-	ExpiresAt          time.Time
+	ExpiresAt          timestamp.Time
 }
 
 type PasswordResetStart struct {
 	GrantSecret string
-	ExpiresAt   time.Time
+	ExpiresAt   timestamp.Time
 }
 
 type SessionRequestInfo struct {
@@ -90,21 +92,6 @@ type OAuthIdentityInput struct {
 	ProviderEmailVerified bool
 }
 
-type SignInMethods struct {
-	Password        PasswordSignInMethod  `json:"password"`
-	MagicLink       MagicLinkSignInMethod `json:"magic_link"`
-	OAuthIdentities []*model.AuthIdentity `json:"oauth_identities"`
-}
-
-type PasswordSignInMethod struct {
-	Enabled bool `json:"enabled"`
-}
-
-type MagicLinkSignInMethod struct {
-	Available bool   `json:"available"`
-	Email     string `json:"email"`
-}
-
 type AuthService struct {
 	authRepository         repository.AuthRepository
 	userRepository         repository.UserRepository
@@ -127,6 +114,8 @@ type authEmailService interface {
 	SendOAuthIdentityConnectedEmail(ctx context.Context, email, provider, providerEmail, userName string) error
 	SendOAuthIdentityDisconnectedEmail(ctx context.Context, email, provider, providerEmail, userName string) error
 }
+
+var _ authEmailService = email.EmailService(nil)
 
 func NewAuthService(
 	authRepository repository.AuthRepository,
@@ -230,7 +219,7 @@ func (s *AuthService) newSession(userID string, info SessionRequestInfo) (*Sessi
 		return nil, err
 	}
 
-	now := time.Now()
+	now := timestamp.Now()
 
 	session := &model.Session{
 		ID:         uuid.New().String(),
@@ -257,13 +246,13 @@ func (s *AuthService) VerifySession(ctx context.Context, token string) (*model.S
 		return nil, fmt.Errorf("get session by token hash: %w", err)
 	}
 
-	now := time.Now()
-	if !session.IsActive(now) {
+	now := timestamp.Now()
+	if !session.IsActive(now.Time) {
 		return nil, repository.ErrSessionNotFound
 	}
 
 	staleBefore := now.Add(-sessionLastSeenUpdateInterval)
-	if session.LastSeenAt.Before(staleBefore) {
+	if session.LastSeenAt.Before(staleBefore.Time) {
 		updated, err := s.sessionRepository.UpdateLastSeenIfStale(ctx, session.ID, now, staleBefore)
 		if err != nil {
 			slog.WarnContext(ctx, "failed to update session last seen", "error", err, "session_id", session.ID)
@@ -280,7 +269,7 @@ func (s *AuthService) RevokeSession(ctx context.Context, rawSessionToken string)
 		return nil
 	}
 
-	if err := s.sessionRepository.RevokeByTokenHash(ctx, hashOpaqueToken(rawSessionToken), time.Now()); err != nil {
+	if err := s.sessionRepository.RevokeByTokenHash(ctx, hashOpaqueToken(rawSessionToken), timestamp.Now()); err != nil {
 		if errors.Is(err, repository.ErrSessionNotFound) {
 			return nil
 		}
@@ -349,7 +338,7 @@ func (s *AuthService) RequestEmailChange(ctx context.Context, user *model.User, 
 		UserID:    user.ID,
 		Type:      model.TokenTypeEmailChange,
 		TokenHash: hashOpaqueToken(verificationToken),
-		ExpiresAt: time.Now().Add(s.emailTokenExpiry),
+		ExpiresAt: timestamp.Now().Add(s.emailTokenExpiry),
 	}
 
 	err = s.tokenRepository.Create(ctx, token)
@@ -478,7 +467,7 @@ func (s *AuthService) SendMagicLink(ctx context.Context, email string) (*MagicLi
 		}
 
 		// User doesn't exist - create new passwordless account
-		now := time.Now()
+		now := timestamp.Now()
 		userID := uuid.New().String()
 
 		user = &model.User{
@@ -488,11 +477,12 @@ func (s *AuthService) SendMagicLink(ctx context.Context, email string) (*MagicLi
 			// password_hash is NULL for passwordless accounts
 		}
 
-		// Create empty profile (name will be set during onboarding)
+		// Profile data is separate from onboarding state. users.onboarded_at stays
+		// nil until CompleteOnboarding succeeds.
 		profile := &model.Profile{
 			ID:        uuid.New().String(),
 			UserID:    userID,
-			Name:      "", // Will be filled in onboarding
+			Name:      "",
 			CreatedAt: now,
 			UpdatedAt: now,
 		}
@@ -516,7 +506,7 @@ func (s *AuthService) SendMagicLink(ctx context.Context, email string) (*MagicLi
 		return nil, fmt.Errorf("failed to generate token: %w", err)
 	}
 
-	expiresAt := time.Now().Add(s.emailTokenExpiry)
+	expiresAt := timestamp.Now().Add(s.emailTokenExpiry)
 	token := &model.Token{
 		UserID:    user.ID,
 		Type:      model.TokenTypeMagicLink,
@@ -594,7 +584,7 @@ func (s *AuthService) SendForgotPasswordLink(ctx context.Context, email string) 
 		UserID:    user.ID,
 		Type:      model.TokenTypeForgotPassword,
 		TokenHash: hashOpaqueToken(resetToken),
-		ExpiresAt: time.Now().Add(s.emailTokenExpiry),
+		ExpiresAt: timestamp.Now().Add(s.emailTokenExpiry),
 	}
 
 	err = s.tokenRepository.Create(ctx, token)
@@ -631,7 +621,7 @@ func (s *AuthService) VerifyMagicLink(ctx context.Context, token string) (*model
 
 	// Auto-verify email if not already verified (important for passwordless registration)
 	if user.EmailVerifiedAt == nil {
-		now := time.Now()
+		now := timestamp.Now()
 		user.EmailVerifiedAt = &now
 
 		err = s.userRepository.Update(ctx, user)
@@ -641,7 +631,7 @@ func (s *AuthService) VerifyMagicLink(ctx context.Context, token string) (*model
 		// Note: Welcome email is sent after onboarding (when we have the user's name)
 	}
 
-	if _, err := s.loginAttemptRepository.ApproveByMagicTokenHash(ctx, hashMagicToken(token), time.Now()); err != nil && !errors.Is(err, repository.ErrLoginAttemptNotFound) {
+	if _, err := s.loginAttemptRepository.ApproveByMagicTokenHash(ctx, hashMagicToken(token), timestamp.Now()); err != nil && !errors.Is(err, repository.ErrLoginAttemptNotFound) {
 		slog.WarnContext(ctx, "failed to approve login attempt", "error", err, "user_id", user.ID)
 	}
 
@@ -672,7 +662,7 @@ func (s *AuthService) CompleteLoginAttempt(ctx context.Context, id, secret strin
 		return "", ErrLoginAttemptMissing
 	}
 
-	attempt, err := s.loginAttemptRepository.Complete(ctx, id, hashLoginSecret(secret), time.Now())
+	attempt, err := s.loginAttemptRepository.Complete(ctx, id, hashLoginSecret(secret), timestamp.Now())
 	if err != nil {
 		if errors.Is(err, repository.ErrLoginAttemptNotFound) {
 			return "", ErrLoginAttemptMissing
@@ -684,28 +674,11 @@ func (s *AuthService) CompleteLoginAttempt(ctx context.Context, id, secret strin
 	return attempt.UserID, nil
 }
 
-// NeedsOnboarding checks if user needs to complete onboarding (name not set)
-func (s *AuthService) NeedsOnboarding(ctx context.Context, userID string) (bool, error) {
-	profile, err := s.profileRepository.ByUserID(ctx, userID)
-	if err != nil {
-		return false, fmt.Errorf("failed to get profile: %w", err)
-	}
-
-	// If name is empty, user needs onboarding
-	return profile.Name == "", nil
-}
-
-// CompleteOnboarding sets the user's name during onboarding
+// CompleteOnboarding sets onboarding account state and the user's display name atomically.
 func (s *AuthService) CompleteOnboarding(ctx context.Context, userID, name string) (*OnboardingCompletion, error) {
-	profile, err := s.profileRepository.UpdateName(ctx, userID, name)
+	user, profile, err := s.authRepository.CompleteOnboarding(ctx, userID, name, timestamp.Now())
 	if err != nil {
-		return nil, fmt.Errorf("failed to update profile: %w", err)
-	}
-
-	// Send welcome email now that we have the name
-	user, err := s.userRepository.ByID(ctx, userID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get onboarding user: %w", err)
+		return nil, fmt.Errorf("complete onboarding: %w", err)
 	}
 
 	err = s.emailService.SendWelcomeEmail(ctx, user.Email, name)
@@ -723,7 +696,7 @@ func (s *AuthService) AuthenticateOAuth(ctx context.Context, input OAuthIdentity
 		return nil, err
 	}
 
-	now := time.Now()
+	now := timestamp.Now()
 
 	identity, err := s.authIdentityRepository.ByProviderSubject(ctx, input.Provider, input.ProviderSubject)
 	switch {
@@ -832,7 +805,7 @@ func (s *AuthService) ConnectOAuthIdentity(ctx context.Context, userID, sessionI
 		return fmt.Errorf("lookup user oauth provider: %w", err)
 	}
 
-	now := time.Now()
+	now := timestamp.Now()
 	identity := &model.AuthIdentity{
 		ID:                    uuid.New().String(),
 		UserID:                userID,
@@ -898,7 +871,7 @@ func (s *AuthService) DisconnectOAuthIdentity(ctx context.Context, userID, sessi
 	return nil
 }
 
-func (s *AuthService) SignInMethods(ctx context.Context, userID string) (*SignInMethods, error) {
+func (s *AuthService) SignInMethods(ctx context.Context, userID string) (*model.SignInMethods, error) {
 	user, err := s.userRepository.ByID(ctx, userID)
 	if err != nil {
 		return nil, fmt.Errorf("load sign-in methods user: %w", err)
@@ -909,9 +882,9 @@ func (s *AuthService) SignInMethods(ctx context.Context, userID string) (*SignIn
 		return nil, fmt.Errorf("load sign-in method oauth identities: %w", err)
 	}
 
-	return &SignInMethods{
-		Password: PasswordSignInMethod{Enabled: user.HasPasswordConfigured()},
-		MagicLink: MagicLinkSignInMethod{
+	return &model.SignInMethods{
+		Password: model.PasswordSignInMethod{Enabled: user.HasPasswordConfigured()},
+		MagicLink: model.MagicLinkSignInMethod{
 			Available: user.EmailVerifiedAt != nil,
 			Email:     user.Email,
 		},
@@ -942,6 +915,28 @@ func (s *AuthService) RequireRecentAuth(ctx context.Context, sessionID string) e
 	}
 
 	return nil
+}
+
+func (s *AuthService) RecentAuthState(ctx context.Context, sessionID string) (*model.RecentAuthState, error) {
+	if sessionID == "" {
+		return &model.RecentAuthState{}, nil
+	}
+
+	session, err := s.sessionRepository.ByID(ctx, sessionID)
+	if err != nil {
+		if errors.Is(err, repository.ErrSessionNotFound) {
+			return &model.RecentAuthState{}, nil
+		}
+
+		return nil, fmt.Errorf("load recent auth session: %w", err)
+	}
+
+	expiresAt := session.CreatedAt.Add(recentAuthWindow)
+
+	return &model.RecentAuthState{
+		Verified:  !time.Now().After(expiresAt.Time),
+		ExpiresAt: &expiresAt,
+	}, nil
 }
 
 // Defense in-depth within the service layer
@@ -1038,6 +1033,7 @@ func (s *AuthService) notificationUser(ctx context.Context, userID string) (*mod
 	}
 
 	displayName := "User"
+
 	profile, err := s.profileRepository.ByUserID(ctx, userID)
 	if err != nil {
 		slog.WarnContext(ctx, "failed to load profile for auth notification", "error", err, "user_id", userID)
@@ -1054,13 +1050,13 @@ func (s *AuthService) VerifyForgotPassword(ctx context.Context, token string) (*
 		return nil, fmt.Errorf("generate password reset grant: %w", err)
 	}
 
-	expiresAt := time.Now().Add(passwordResetGrantExpiry)
+	expiresAt := timestamp.Now().Add(passwordResetGrantExpiry)
 	grant := &model.AuthGrant{
 		ID:        uuid.New().String(),
 		Type:      model.AuthGrantTypePasswordReset,
 		TokenHash: hashOpaqueToken(secret),
 		ExpiresAt: expiresAt,
-		CreatedAt: time.Now(),
+		CreatedAt: timestamp.Now(),
 	}
 
 	if err := s.authRepository.ConsumeTokenAndCreateAuthGrant(
@@ -1100,7 +1096,7 @@ func (s *AuthService) ResetPassword(
 		hashOpaqueToken(grantSecret),
 		passwordHash,
 		sessionStart.Session,
-		time.Now(),
+		timestamp.Now(),
 	)
 	if err != nil {
 		if errors.Is(err, repository.ErrAuthGrantNotFound) {

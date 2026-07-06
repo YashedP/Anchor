@@ -41,6 +41,12 @@ func CSRFProtection(resolver clientIPResolver, authCookies *httpcookie.AuthCooki
 				return
 			}
 
+			if ctxkeys.Get(r.Context(), ctxkeys.AuthKind) == "api_key" {
+				next.ServeHTTP(w, r)
+
+				return
+			}
+
 			// Validate CSRF token for state-changing methods (POST, PUT, PATCH, DELETE)
 			token := getOrGenerateCSRFToken(w, r, authCookies)
 			ctx := ctxkeys.Set(r.Context(), ctxkeys.CSRFToken, token)

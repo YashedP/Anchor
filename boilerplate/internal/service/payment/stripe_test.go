@@ -1,0 +1,813 @@
+//nolint:testpackage,paralleltest,wsl_v5,gosec
+package payment
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"testing"
+	"time"
+
+	"github.com/stripe/stripe-go/v85"
+	stripewebhook "github.com/stripe/stripe-go/v85/webhook"
+
+	"github.com/YashedP/go-boilerplate/internal/config"
+	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/timestamp"
+)
+
+const (
+	stripeTestUserID         = "user-1"
+	stripeTestSubscriptionID = "subscription-1"
+	stripeTestCustomerID     = "cus_test_123"
+	stripeTestProviderSubID  = "sub_test_123"
+	stripeTestWebhookSecret  = "whsec_test_secret"
+	stripeTestCreatedAt      = int64(1_700_000_000)
+)
+
+var (
+	errStripeSubscriptionNotFound = errors.New("stripe subscription not found")
+	errStripeRepositoryFailure    = errors.New("stripe repository failure")
+)
+
+type stripeSubscriptionFake struct {
+	subscription    *model.Subscription
+	subscriptionErr error
+
+	byID               map[string]*model.Subscription
+	byProviderSub      map[string]*model.Subscription
+	byProviderCustomer map[string]*model.Subscription
+	byIDErr            error
+	byProviderSubErr   error
+	byProviderCustErr  error
+
+	recordedProviderEvent bool
+	recordErr             error
+	reconcileApplied      bool
+	reconcileErr          error
+	applyApplied          bool
+	applyErr              error
+
+	subscriptionCalls int
+	recordCalls       int
+	reconcileCalls    int
+	applyCalls        int
+
+	lastRecordEvent           model.ProviderEvent
+	lastRecordSubscriptionID  string
+	lastReconcileEvent        model.ProviderEvent
+	lastReconcileSubID        string
+	lastReconcileCustomerID   string
+	lastReconcileProviderSub  string
+	lastApplyEvent            model.ProviderEvent
+	lastApplySubscriptionID   string
+	lastApplyRank             int
+	lastApplySubscriptionData model.ProviderSubscriptionUpdate
+}
+
+func newStripeSubscriptionFake() *stripeSubscriptionFake {
+	subscription := &model.Subscription{
+		ID:                     stripeTestSubscriptionID,
+		UserID:                 stripeTestUserID,
+		PlanID:                 model.SubscriptionPlanFree,
+		Status:                 model.SubscriptionStatusActive,
+		Provider:               model.ProviderNone,
+		ProviderCustomerID:     stringPtr(stripeTestCustomerID),
+		ProviderSubscriptionID: stringPtr(stripeTestProviderSubID),
+	}
+
+	return &stripeSubscriptionFake{
+		subscription:          subscription,
+		byID:                  map[string]*model.Subscription{stripeTestUserID + "/" + stripeTestSubscriptionID: subscription},
+		byProviderSub:         map[string]*model.Subscription{stripeTestProviderSubID: subscription},
+		byProviderCustomer:    map[string]*model.Subscription{stripeTestCustomerID: subscription},
+		recordedProviderEvent: true,
+		reconcileApplied:      true,
+		applyApplied:          true,
+	}
+}
+
+func (s *stripeSubscriptionFake) Subscription(_ context.Context, userID string) (*model.Subscription, error) {
+	s.subscriptionCalls++
+	if s.subscriptionErr != nil {
+		return nil, s.subscriptionErr
+	}
+	if s.subscription == nil || s.subscription.UserID != userID {
+		return nil, errStripeSubscriptionNotFound
+	}
+
+	return s.subscription, nil
+}
+
+func (s *stripeSubscriptionFake) ByID(_ context.Context, userID, subscriptionID string) (*model.Subscription, error) {
+	if s.byIDErr != nil {
+		return nil, s.byIDErr
+	}
+	if sub, ok := s.byID[userID+"/"+subscriptionID]; ok {
+		return sub, nil
+	}
+
+	return nil, errStripeSubscriptionNotFound
+}
+
+func (s *stripeSubscriptionFake) ByProviderSubscriptionID(_ context.Context, provider, providerSubID string) (*model.Subscription, error) {
+	if s.byProviderSubErr != nil {
+		return nil, s.byProviderSubErr
+	}
+	if provider != model.ProviderStripe {
+		return nil, errStripeSubscriptionNotFound
+	}
+	if sub, ok := s.byProviderSub[providerSubID]; ok {
+		return sub, nil
+	}
+
+	return nil, errStripeSubscriptionNotFound
+}
+
+func (s *stripeSubscriptionFake) ByProviderCustomerID(_ context.Context, provider, providerCustomerID string) (*model.Subscription, error) {
+	if s.byProviderCustErr != nil {
+		return nil, s.byProviderCustErr
+	}
+	if provider != model.ProviderStripe {
+		return nil, errStripeSubscriptionNotFound
+	}
+	if sub, ok := s.byProviderCustomer[providerCustomerID]; ok {
+		return sub, nil
+	}
+
+	return nil, errStripeSubscriptionNotFound
+}
+
+func (s *stripeSubscriptionFake) IsNotFound(err error) bool {
+	return errors.Is(err, errStripeSubscriptionNotFound)
+}
+
+func (s *stripeSubscriptionFake) RecordProviderEvent(_ context.Context, event model.ProviderEvent, subscriptionID string) (bool, error) {
+	s.recordCalls++
+	s.lastRecordEvent = event
+	s.lastRecordSubscriptionID = subscriptionID
+
+	return s.recordedProviderEvent, s.recordErr
+}
+
+func (s *stripeSubscriptionFake) ReconcileProviderIdentifiers(
+	_ context.Context,
+	event model.ProviderEvent,
+	subscriptionID,
+	providerCustomerID,
+	providerSubscriptionID string,
+) (bool, error) {
+	s.reconcileCalls++
+	s.lastReconcileEvent = event
+	s.lastReconcileSubID = subscriptionID
+	s.lastReconcileCustomerID = providerCustomerID
+	s.lastReconcileProviderSub = providerSubscriptionID
+
+	return s.reconcileApplied, s.reconcileErr
+}
+
+func (s *stripeSubscriptionFake) ApplyProviderEvent(
+	_ context.Context,
+	event model.ProviderEvent,
+	subscriptionID string,
+	rank int,
+	update model.ProviderSubscriptionUpdate,
+) (bool, error) {
+	s.applyCalls++
+	s.lastApplyEvent = event
+	s.lastApplySubscriptionID = subscriptionID
+	s.lastApplyRank = rank
+	s.lastApplySubscriptionData = update
+
+	return s.applyApplied, s.applyErr
+}
+
+func TestStripeCreateCheckoutURLUsesConfiguredPricesAndMetadata(t *testing.T) {
+	tests := []struct {
+		name      string
+		planID    string
+		interval  string
+		wantPrice string
+	}{
+		{name: "pro monthly", planID: model.SubscriptionPlanPro, interval: model.SubscriptionIntervalMonthly, wantPrice: "price_pro_monthly"},
+		{name: "pro yearly", planID: model.SubscriptionPlanPro, interval: model.SubscriptionIntervalYearly, wantPrice: "price_pro_yearly"},
+		{name: "enterprise monthly", planID: model.SubscriptionPlanEnterprise, interval: model.SubscriptionIntervalMonthly, wantPrice: "price_enterprise_monthly"},
+		{name: "enterprise yearly", planID: model.SubscriptionPlanEnterprise, interval: model.SubscriptionIntervalYearly, wantPrice: "price_enterprise_yearly"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var requestForm url.Values
+			withStripeAPIBackend(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/checkout/sessions" {
+					t.Fatalf("stripe path = %q, want /v1/checkout/sessions", r.URL.Path)
+				}
+
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Fatalf("read stripe request body: %v", err)
+				}
+
+				requestForm, err = url.ParseQuery(string(body))
+				if err != nil {
+					t.Fatalf("parse stripe form: %v", err)
+				}
+
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"id":"cs_test","object":"checkout.session","url":"https://checkout.stripe.test/session"}`))
+			})
+
+			provider := newStripeProviderForTest(newStripeSubscriptionFake())
+			checkoutURL, err := provider.CreateCheckoutURL(
+				context.Background(),
+				stripeTestUserID,
+				tt.planID,
+				tt.interval,
+				"ada@example.com",
+				"Ada Lovelace",
+			)
+			if err != nil {
+				t.Fatalf("CreateCheckoutURL() error = %v", err)
+			}
+			if checkoutURL != "https://checkout.stripe.test/session" {
+				t.Fatalf("CreateCheckoutURL() = %q, want checkout URL", checkoutURL)
+			}
+
+			assertFormValue(t, requestForm, "mode", "subscription")
+			assertFormValue(t, requestForm, "success_url", "https://frontend.example.com/app/billing?session_id={CHECKOUT_SESSION_ID}")
+			assertFormValue(t, requestForm, "cancel_url", "https://frontend.example.com/app/billing")
+			assertFormValue(t, requestForm, "line_items[0][price]", tt.wantPrice)
+			assertFormValue(t, requestForm, "line_items[0][quantity]", "1")
+			assertFormValue(t, requestForm, "customer_email", "ada@example.com")
+			assertFormValue(t, requestForm, "metadata[user_id]", stripeTestUserID)
+			assertFormValue(t, requestForm, "metadata[subscription_id]", stripeTestSubscriptionID)
+			assertFormValue(t, requestForm, "metadata[plan_id]", tt.planID)
+			assertFormValue(t, requestForm, "subscription_data[metadata][user_id]", stripeTestUserID)
+			assertFormValue(t, requestForm, "subscription_data[metadata][subscription_id]", stripeTestSubscriptionID)
+			assertFormValue(t, requestForm, "subscription_data[metadata][plan_id]", tt.planID)
+		})
+	}
+}
+
+func TestStripeCreateCheckoutURLFailuresDoNotCallStripeWhenLocalDataIsInvalid(t *testing.T) {
+	t.Run("missing local subscription", func(t *testing.T) {
+		var called bool
+		withStripeAPIBackend(t, func(http.ResponseWriter, *http.Request) {
+			called = true
+		})
+
+		service := newStripeSubscriptionFake()
+		service.subscriptionErr = errStripeRepositoryFailure
+		provider := newStripeProviderForTest(service)
+
+		_, err := provider.CreateCheckoutURL(context.Background(), stripeTestUserID, model.SubscriptionPlanPro, model.SubscriptionIntervalMonthly, "", "")
+		if !errors.Is(err, errStripeRepositoryFailure) {
+			t.Fatalf("CreateCheckoutURL() error = %v, want repository failure", err)
+		}
+		if called {
+			t.Fatal("CreateCheckoutURL() called Stripe backend after local subscription failure")
+		}
+	})
+
+	t.Run("missing configured price", func(t *testing.T) {
+		var called bool
+		withStripeAPIBackend(t, func(http.ResponseWriter, *http.Request) {
+			called = true
+		})
+
+		provider := newStripeProviderForTest(newStripeSubscriptionFake())
+
+		_, err := provider.CreateCheckoutURL(context.Background(), stripeTestUserID, model.SubscriptionPlanFree, model.SubscriptionIntervalMonthly, "", "")
+		if !errors.Is(err, ErrStripePriceNotConfigured) {
+			t.Fatalf("CreateCheckoutURL() error = %v, want ErrStripePriceNotConfigured", err)
+		}
+		if called {
+			t.Fatal("CreateCheckoutURL() called Stripe backend after missing price")
+		}
+	})
+}
+
+func TestStripeCreateCheckoutURLWrapsBackendErrors(t *testing.T) {
+	withStripeAPIBackend(t, func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"error":{"message":"stripe down"}}`, http.StatusInternalServerError)
+	})
+
+	provider := newStripeProviderForTest(newStripeSubscriptionFake())
+	_, err := provider.CreateCheckoutURL(context.Background(), stripeTestUserID, model.SubscriptionPlanPro, model.SubscriptionIntervalMonthly, "", "")
+	if err == nil || errors.Is(err, ErrStripePriceNotConfigured) {
+		t.Fatalf("CreateCheckoutURL() error = %v, want wrapped Stripe backend error", err)
+	}
+}
+
+func TestStripeCustomerPortalURL(t *testing.T) {
+	t.Run("happy path", func(t *testing.T) {
+		var requestForm url.Values
+		withStripeAPIBackend(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/billing_portal/sessions" {
+				t.Fatalf("stripe path = %q, want /v1/billing_portal/sessions", r.URL.Path)
+			}
+
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Fatalf("read stripe request body: %v", err)
+			}
+
+			requestForm, err = url.ParseQuery(string(body))
+			if err != nil {
+				t.Fatalf("parse stripe form: %v", err)
+			}
+
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"bps_test","object":"billing_portal.session","url":"https://portal.stripe.test/session"}`))
+		})
+
+		provider := newStripeProviderForTest(newStripeSubscriptionFake())
+		portalURL, err := provider.CustomerPortalURL(context.Background(), stripeTestUserID)
+		if err != nil {
+			t.Fatalf("CustomerPortalURL() error = %v", err)
+		}
+		if portalURL != "https://portal.stripe.test/session" {
+			t.Fatalf("CustomerPortalURL() = %q, want portal URL", portalURL)
+		}
+
+		assertFormValue(t, requestForm, "customer", stripeTestCustomerID)
+		assertFormValue(t, requestForm, "return_url", "https://frontend.example.com/app/billing")
+	})
+
+	t.Run("missing customer", func(t *testing.T) {
+		var called bool
+		withStripeAPIBackend(t, func(http.ResponseWriter, *http.Request) {
+			called = true
+		})
+
+		service := newStripeSubscriptionFake()
+		service.subscription.ProviderCustomerID = nil
+		provider := newStripeProviderForTest(service)
+
+		_, err := provider.CustomerPortalURL(context.Background(), stripeTestUserID)
+		if !errors.Is(err, ErrCustomerPortalUnavailable) {
+			t.Fatalf("CustomerPortalURL() error = %v, want ErrCustomerPortalUnavailable", err)
+		}
+		if called {
+			t.Fatal("CustomerPortalURL() called Stripe backend without a customer id")
+		}
+	})
+}
+
+func TestStripeHandleWebhookSignatureAndMalformedPayload(t *testing.T) {
+	provider := newStripeProviderForTest(newStripeSubscriptionFake())
+
+	if err := provider.HandleWebhook(context.Background(), []byte(`{"id":"evt_bad"}`), http.Header{}); !errors.Is(err, ErrInvalidWebhook) {
+		t.Fatalf("HandleWebhook() missing signature error = %v, want ErrInvalidWebhook", err)
+	}
+
+	payload, headers := signedStripeEvent(t, "evt_bad_object", "checkout.session.completed", "not-an-object")
+	if err := provider.HandleWebhook(context.Background(), payload, headers); !errors.Is(err, ErrInvalidWebhook) {
+		t.Fatalf("HandleWebhook() malformed object error = %v, want ErrInvalidWebhook", err)
+	}
+}
+
+func TestStripeHandleCheckoutSessionCompleted(t *testing.T) {
+	t.Run("reconciles identifiers", func(t *testing.T) {
+		service := newStripeSubscriptionFake()
+		provider := newStripeProviderForTest(service)
+
+		payload, headers := signedStripeEvent(t, "evt_checkout", "checkout.session.completed", map[string]any{
+			"id":           "cs_test",
+			"customer":     stripeTestCustomerID,
+			"subscription": stripeTestProviderSubID,
+			"metadata": map[string]string{
+				"user_id":         stripeTestUserID,
+				"subscription_id": stripeTestSubscriptionID,
+			},
+		})
+
+		if err := provider.HandleWebhook(context.Background(), payload, headers); err != nil {
+			t.Fatalf("HandleWebhook() error = %v", err)
+		}
+		if service.reconcileCalls != 1 || service.lastReconcileSubID != stripeTestSubscriptionID ||
+			service.lastReconcileCustomerID != stripeTestCustomerID || service.lastReconcileProviderSub != stripeTestProviderSubID {
+			t.Fatalf("reconcile call = %d/%q/%q/%q", service.reconcileCalls, service.lastReconcileSubID, service.lastReconcileCustomerID, service.lastReconcileProviderSub)
+		}
+		assertProviderEvent(t, service.lastReconcileEvent, "evt_checkout", "checkout.session.completed")
+	})
+
+	t.Run("requires metadata", func(t *testing.T) {
+		provider := newStripeProviderForTest(newStripeSubscriptionFake())
+		payload, headers := signedStripeEvent(t, "evt_checkout_missing_metadata", "checkout.session.completed", map[string]any{
+			"id":       "cs_test",
+			"customer": stripeTestCustomerID,
+		})
+
+		if err := provider.HandleWebhook(context.Background(), payload, headers); !errors.Is(err, ErrInvalidWebhook) {
+			t.Fatalf("HandleWebhook() error = %v, want ErrInvalidWebhook", err)
+		}
+	})
+
+	t.Run("rejects mismatched metadata", func(t *testing.T) {
+		service := newStripeSubscriptionFake()
+		service.byID = map[string]*model.Subscription{}
+		provider := newStripeProviderForTest(service)
+		payload, headers := signedStripeEvent(t, "evt_checkout_mismatch", "checkout.session.completed", map[string]any{
+			"id":           "cs_test",
+			"customer":     stripeTestCustomerID,
+			"subscription": stripeTestProviderSubID,
+			"metadata": map[string]string{
+				"user_id":         stripeTestUserID,
+				"subscription_id": stripeTestSubscriptionID,
+			},
+		})
+
+		if err := provider.HandleWebhook(context.Background(), payload, headers); !errors.Is(err, ErrInvalidWebhook) {
+			t.Fatalf("HandleWebhook() error = %v, want ErrInvalidWebhook", err)
+		}
+		if service.reconcileCalls != 0 {
+			t.Fatalf("reconcile calls = %d, want 0", service.reconcileCalls)
+		}
+	})
+}
+
+func TestStripeHandleSubscriptionCreated(t *testing.T) {
+	t.Run("applies mapped provider update", func(t *testing.T) {
+		service := newStripeSubscriptionFake()
+		provider := newStripeProviderForTest(service)
+		payload, headers := signedStripeEvent(t, "evt_created", "customer.subscription.created", stripeSubscriptionObject(
+			stripeTestProviderSubID,
+			stripeTestCustomerID,
+			"trialing",
+			"price_pro_monthly",
+			"month",
+			2900,
+			map[string]string{"user_id": stripeTestUserID, "subscription_id": stripeTestSubscriptionID},
+		))
+
+		if err := provider.HandleWebhook(context.Background(), payload, headers); err != nil {
+			t.Fatalf("HandleWebhook() error = %v", err)
+		}
+		if service.lastApplyRank != stripeEventRankSubscriptionCreated || service.lastApplySubscriptionID != stripeTestSubscriptionID {
+			t.Fatalf("ApplyProviderEvent() rank/subscription = %d/%q", service.lastApplyRank, service.lastApplySubscriptionID)
+		}
+
+		update := service.lastApplySubscriptionData
+		assertStringPtr(t, update.PlanID, model.SubscriptionPlanPro)
+		assertStringPtr(t, update.Status, model.SubscriptionStatusActive)
+		assertStringPtr(t, update.ProviderCustomerID, stripeTestCustomerID)
+		assertStringPtr(t, update.ProviderSubscriptionID, stripeTestProviderSubID)
+		assertStringPtr(t, update.Currency, "usd")
+		assertStringPtr(t, update.Interval, model.SubscriptionIntervalMonthly)
+		assertIntPtr(t, update.Amount, 2900)
+		assertTimePtr(t, update.CurrentPeriodEnd, time.Unix(stripeTestCreatedAt+3600, 0))
+	})
+
+	t.Run("missing items is invalid webhook", func(t *testing.T) {
+		provider := newStripeProviderForTest(newStripeSubscriptionFake())
+		payload, headers := signedStripeEvent(t, "evt_created_no_items", "customer.subscription.created", map[string]any{
+			"id":                 stripeTestProviderSubID,
+			"customer":           stripeTestCustomerID,
+			"status":             "active",
+			"current_period_end": stripeTestCreatedAt + 3600,
+			"items":              map[string]any{"data": []any{}},
+			"metadata": map[string]string{
+				"user_id":         stripeTestUserID,
+				"subscription_id": stripeTestSubscriptionID,
+			},
+		})
+
+		err := provider.HandleWebhook(context.Background(), payload, headers)
+		if !errors.Is(err, ErrInvalidWebhook) || !errors.Is(err, ErrStripeSubscriptionItemsMissing) {
+			t.Fatalf("HandleWebhook() error = %v, want ErrInvalidWebhook and ErrStripeSubscriptionItemsMissing", err)
+		}
+	})
+
+	t.Run("unresolved subscription is ignored", func(t *testing.T) {
+		service := newStripeSubscriptionFake()
+		service.byID = map[string]*model.Subscription{}
+		service.byProviderSub = map[string]*model.Subscription{}
+		service.byProviderCustomer = map[string]*model.Subscription{}
+		provider := newStripeProviderForTest(service)
+		payload, headers := signedStripeEvent(t, "evt_created_unresolved", "customer.subscription.created", stripeSubscriptionObject(
+			"sub_unknown",
+			"cus_unknown",
+			"active",
+			"price_pro_monthly",
+			"month",
+			2900,
+			nil,
+		))
+
+		if err := provider.HandleWebhook(context.Background(), payload, headers); err != nil {
+			t.Fatalf("HandleWebhook() unresolved error = %v, want nil", err)
+		}
+		if service.applyCalls != 0 {
+			t.Fatalf("ApplyProviderEvent() calls = %d, want 0", service.applyCalls)
+		}
+	})
+}
+
+func TestStripeHandleSubscriptionUpdatedAndDeleted(t *testing.T) {
+	t.Run("updated maps cancel at period end", func(t *testing.T) {
+		service := newStripeSubscriptionFake()
+		service.byProviderSub = map[string]*model.Subscription{}
+		provider := newStripeProviderForTest(service)
+		object := stripeSubscriptionObject(
+			"sub_unknown",
+			stripeTestCustomerID,
+			"active",
+			"price_enterprise_yearly",
+			"year",
+			19900,
+			map[string]string{"user_id": stripeTestUserID, "subscription_id": stripeTestSubscriptionID},
+		)
+		object["cancel_at_period_end"] = true
+		payload, headers := signedStripeEvent(t, "evt_updated", "customer.subscription.updated", object)
+
+		if err := provider.HandleWebhook(context.Background(), payload, headers); err != nil {
+			t.Fatalf("HandleWebhook() error = %v", err)
+		}
+		if service.lastApplyRank != stripeEventRankSubscriptionUpdated {
+			t.Fatalf("ApplyProviderEvent() rank = %d, want %d", service.lastApplyRank, stripeEventRankSubscriptionUpdated)
+		}
+		update := service.lastApplySubscriptionData
+		assertStringPtr(t, update.PlanID, model.SubscriptionPlanEnterprise)
+		assertStringPtr(t, update.Status, model.SubscriptionStatusCancelled)
+		assertStringPtr(t, update.Interval, model.SubscriptionIntervalYearly)
+		assertIntPtr(t, update.Amount, 19900)
+	})
+
+	t.Run("deleted clears provider data", func(t *testing.T) {
+		service := newStripeSubscriptionFake()
+		service.byProviderSub = map[string]*model.Subscription{}
+		service.byProviderCustomer = map[string]*model.Subscription{}
+		provider := newStripeProviderForTest(service)
+		payload, headers := signedStripeEvent(t, "evt_deleted", "customer.subscription.deleted", map[string]any{
+			"id":       "sub_unknown",
+			"customer": "cus_unknown",
+			"metadata": map[string]string{
+				"user_id":         stripeTestUserID,
+				"subscription_id": stripeTestSubscriptionID,
+			},
+		})
+
+		if err := provider.HandleWebhook(context.Background(), payload, headers); err != nil {
+			t.Fatalf("HandleWebhook() error = %v", err)
+		}
+		if service.lastApplyRank != stripeEventRankSubscriptionDeleted || !service.lastApplySubscriptionData.ClearProviderData {
+			t.Fatalf("delete update rank/clear = %d/%v", service.lastApplyRank, service.lastApplySubscriptionData.ClearProviderData)
+		}
+	})
+}
+
+func TestStripeHandleInvoiceEvents(t *testing.T) {
+	t.Run("success activates subscription", func(t *testing.T) {
+		service := newStripeSubscriptionFake()
+		provider := newStripeProviderForTest(service)
+		payload, headers := signedStripeEvent(t, "evt_invoice_success", "invoice.payment_succeeded", map[string]any{
+			"subscription": stripeTestProviderSubID,
+		})
+
+		if err := provider.HandleWebhook(context.Background(), payload, headers); err != nil {
+			t.Fatalf("HandleWebhook() error = %v", err)
+		}
+		if service.lastApplyRank != stripeEventRankInvoiceSucceeded {
+			t.Fatalf("ApplyProviderEvent() rank = %d, want %d", service.lastApplyRank, stripeEventRankInvoiceSucceeded)
+		}
+		assertStringPtr(t, service.lastApplySubscriptionData.Status, model.SubscriptionStatusActive)
+	})
+
+	t.Run("failure records only provider event", func(t *testing.T) {
+		service := newStripeSubscriptionFake()
+		service.recordedProviderEvent = false
+		provider := newStripeProviderForTest(service)
+		payload, headers := signedStripeEvent(t, "evt_invoice_failed", "invoice.payment_failed", map[string]any{
+			"subscription": stripeTestProviderSubID,
+		})
+
+		if err := provider.HandleWebhook(context.Background(), payload, headers); err != nil {
+			t.Fatalf("HandleWebhook() error = %v", err)
+		}
+		if service.recordCalls != 1 || service.applyCalls != 0 || service.lastRecordSubscriptionID != stripeTestSubscriptionID {
+			t.Fatalf("invoice failure record/apply calls = %d/%d sub=%q", service.recordCalls, service.applyCalls, service.lastRecordSubscriptionID)
+		}
+		assertProviderEvent(t, service.lastRecordEvent, "evt_invoice_failed", "invoice.payment_failed")
+	})
+
+	t.Run("empty and unknown subscription are no-ops", func(t *testing.T) {
+		service := newStripeSubscriptionFake()
+		provider := newStripeProviderForTest(service)
+		payload, headers := signedStripeEvent(t, "evt_invoice_empty", "invoice.payment_succeeded", map[string]any{})
+
+		if err := provider.HandleWebhook(context.Background(), payload, headers); err != nil {
+			t.Fatalf("HandleWebhook() empty subscription error = %v", err)
+		}
+
+		service.byProviderSub = map[string]*model.Subscription{}
+		payload, headers = signedStripeEvent(t, "evt_invoice_unknown", "invoice.payment_succeeded", map[string]any{
+			"subscription": "sub_unknown",
+		})
+
+		if err := provider.HandleWebhook(context.Background(), payload, headers); err != nil {
+			t.Fatalf("HandleWebhook() unknown subscription error = %v", err)
+		}
+		if service.applyCalls != 0 {
+			t.Fatalf("ApplyProviderEvent() calls = %d, want 0", service.applyCalls)
+		}
+	})
+}
+
+func TestStripeHandleUnknownWebhookEventIsNoop(t *testing.T) {
+	service := newStripeSubscriptionFake()
+	provider := newStripeProviderForTest(service)
+	payload, headers := signedStripeEvent(t, "evt_unknown", "customer.created", map[string]any{"id": "cus_test"})
+
+	if err := provider.HandleWebhook(context.Background(), payload, headers); err != nil {
+		t.Fatalf("HandleWebhook() unknown event error = %v", err)
+	}
+	if service.applyCalls != 0 || service.recordCalls != 0 || service.reconcileCalls != 0 {
+		t.Fatalf("unknown event changed state: apply=%d record=%d reconcile=%d", service.applyCalls, service.recordCalls, service.reconcileCalls)
+	}
+}
+
+func TestStripeResolveSubscriptionPrecedence(t *testing.T) {
+	service := newStripeSubscriptionFake()
+	providerSub := &model.Subscription{ID: "provider-sub", UserID: stripeTestUserID}
+	customerSub := &model.Subscription{ID: "customer-sub", UserID: stripeTestUserID}
+	metadataSub := &model.Subscription{ID: "metadata-sub", UserID: stripeTestUserID}
+	service.byProviderSub = map[string]*model.Subscription{"sub_precedence": providerSub}
+	service.byProviderCustomer = map[string]*model.Subscription{"cus_precedence": customerSub}
+	service.byID = map[string]*model.Subscription{stripeTestUserID + "/metadata-sub": metadataSub}
+	provider := newStripeProviderForTest(service)
+
+	sub, err := provider.resolveSubscription(context.Background(), "sub_precedence", "cus_precedence", map[string]string{
+		"user_id":         stripeTestUserID,
+		"subscription_id": "metadata-sub",
+	})
+	if err != nil {
+		t.Fatalf("resolveSubscription() provider sub error = %v", err)
+	}
+	if sub.ID != "provider-sub" {
+		t.Fatalf("resolveSubscription() = %q, want provider-sub", sub.ID)
+	}
+
+	service.byProviderSub = map[string]*model.Subscription{}
+	sub, err = provider.resolveSubscription(context.Background(), "sub_missing", "cus_precedence", map[string]string{
+		"user_id":         stripeTestUserID,
+		"subscription_id": "metadata-sub",
+	})
+	if err != nil {
+		t.Fatalf("resolveSubscription() customer error = %v", err)
+	}
+	if sub.ID != "customer-sub" {
+		t.Fatalf("resolveSubscription() = %q, want customer-sub", sub.ID)
+	}
+
+	service.byProviderCustomer = map[string]*model.Subscription{}
+	sub, err = provider.resolveSubscription(context.Background(), "sub_missing", "cus_missing", map[string]string{
+		"user_id":         stripeTestUserID,
+		"subscription_id": "metadata-sub",
+	})
+	if err != nil {
+		t.Fatalf("resolveSubscription() metadata error = %v", err)
+	}
+	if sub.ID != "metadata-sub" {
+		t.Fatalf("resolveSubscription() = %q, want metadata-sub", sub.ID)
+	}
+}
+
+func newStripeProviderForTest(service *stripeSubscriptionFake) *StripeProvider {
+	return &StripeProvider{
+		cfg: &config.Config{
+			AppEnv:                         "development",
+			FrontendURL:                    "https://frontend.example.com",
+			FrontendBillingPath:            "/app/billing",
+			StripeSecretKey:                "sk_test_123",
+			StripeWebhookSecret:            stripeTestWebhookSecret,
+			StripePriceIDProMonthly:        "price_pro_monthly",
+			StripePriceIDProYearly:         "price_pro_yearly",
+			StripePriceIDEnterpriseMonthly: "price_enterprise_monthly",
+			StripePriceIDEnterpriseYearly:  "price_enterprise_yearly",
+		},
+		subscriptionService: service,
+	}
+}
+
+func withStripeAPIBackend(t *testing.T, handler http.HandlerFunc) {
+	t.Helper()
+
+	originalBackend := stripe.GetBackend(stripe.APIBackend)
+	originalKey := stripe.Key
+	server := httptest.NewServer(handler)
+
+	stripe.Key = "sk_test_123"
+	stripe.SetBackend(stripe.APIBackend, stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{
+		URL:               stripe.String(server.URL),
+		MaxNetworkRetries: stripe.Int64(0),
+	}))
+
+	t.Cleanup(func() {
+		stripe.SetBackend(stripe.APIBackend, originalBackend)
+		stripe.Key = originalKey
+		server.Close()
+	})
+}
+
+func signedStripeEvent(t *testing.T, eventID, eventType string, object any) ([]byte, http.Header) {
+	t.Helper()
+
+	payload, err := json.Marshal(map[string]any{
+		"id":      eventID,
+		"object":  "event",
+		"created": stripeTestCreatedAt,
+		"type":    eventType,
+		"data":    map[string]any{"object": object},
+	})
+	if err != nil {
+		t.Fatalf("marshal stripe event: %v", err)
+	}
+
+	signedPayload := stripewebhook.GenerateTestSignedPayload(&stripewebhook.UnsignedPayload{
+		Payload:   payload,
+		Secret:    stripeTestWebhookSecret,
+		Timestamp: time.Now(),
+	})
+
+	return payload, http.Header{"Stripe-Signature": []string{signedPayload.Header}}
+}
+
+func stripeSubscriptionObject(
+	id,
+	customerID,
+	status,
+	priceID,
+	interval string,
+	amount int64,
+	metadata map[string]string,
+) map[string]any {
+	return map[string]any{
+		"id":                 id,
+		"customer":           customerID,
+		"status":             status,
+		"current_period_end": stripeTestCreatedAt + 3600,
+		"items": map[string]any{
+			"data": []any{
+				map[string]any{
+					"price": map[string]any{
+						"id":          priceID,
+						"unit_amount": amount,
+						"currency":    "usd",
+						"recurring":   map[string]any{"interval": interval},
+					},
+				},
+			},
+		},
+		"metadata": metadata,
+	}
+}
+
+func assertFormValue(t *testing.T, form url.Values, key, want string) {
+	t.Helper()
+
+	if got := form.Get(key); got != want {
+		t.Fatalf("form %s = %q, want %q; form=%s", key, got, want, form.Encode())
+	}
+}
+
+func assertStringPtr(t *testing.T, got *string, want string) {
+	t.Helper()
+
+	if got == nil || *got != want {
+		t.Fatalf("string pointer = %v, want %q", got, want)
+	}
+}
+
+func assertIntPtr(t *testing.T, got *int, want int) {
+	t.Helper()
+
+	if got == nil || *got != want {
+		t.Fatalf("int pointer = %v, want %d", got, want)
+	}
+}
+
+func assertTimePtr(t *testing.T, got *timestamp.Time, want time.Time) {
+	t.Helper()
+
+	if got == nil || !got.Equal(want) {
+		t.Fatalf("time pointer = %v, want %s", got, want)
+	}
+}
+
+func assertProviderEvent(t *testing.T, got model.ProviderEvent, id, eventType string) {
+	t.Helper()
+
+	if got.Provider != model.ProviderStripe || got.ID != id || got.Type != eventType ||
+		!got.CreatedAt.Equal(time.Unix(stripeTestCreatedAt, 0)) {
+		t.Fatalf("provider event = %#v, want id=%q type=%q created=%s", got, id, eventType, time.Unix(stripeTestCreatedAt, 0))
+	}
+}
+
+func stringPtr(value string) *string {
+	return &value
+}

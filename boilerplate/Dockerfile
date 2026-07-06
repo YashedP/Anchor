@@ -25,7 +25,7 @@ ENV APP_ENV=production
 # Copy the binary and runtime assets.
 COPY --from=build /app/main .
 COPY --from=build /app/content ./content
-COPY --from=build /app/docs/swagger.json /app/docs/internal_swagger.json ./docs/
+COPY --from=build /app/docs/api_swagger.json /app/docs/session_swagger.json ./docs/
 
 # Expose the port
 EXPOSE 8090

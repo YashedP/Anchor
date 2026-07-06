@@ -224,9 +224,10 @@ func (s *S3Storage) ensureBucket(ctx context.Context) error {
 			return nil
 		}
 
-		lastErr = err
+		lastErr = createErr
 
 		slog.Debug("waiting for S3 storage", "attempt", attempt, "bucket", s.bucket)
+
 		select {
 		case <-time.After(s.ensureBucketBackoff):
 		case <-ctx.Done():

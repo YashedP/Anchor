@@ -11,6 +11,7 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
 var (
@@ -43,7 +44,7 @@ func (r *tokenRepository) Create(ctx context.Context, token *model.Token) error 
 	}
 
 	if token.CreatedAt.IsZero() {
-		token.CreatedAt = time.Now()
+		token.CreatedAt = timestamp.Now()
 	}
 
 	query := `
@@ -72,7 +73,7 @@ func (r *tokenRepository) Create(ctx context.Context, token *model.Token) error 
 func (r *tokenRepository) ConsumeToken(ctx context.Context, tokenHash, expectedType string) (*model.Token, error) {
 	var t model.Token
 
-	now := time.Now()
+	now := timestamp.Now()
 
 	// Atomic UPDATE with RETURNING - only one request can succeed
 	// This is a single database operation, preventing race conditions
@@ -124,7 +125,7 @@ func (r *tokenRepository) DeleteByUserAndType(ctx context.Context, userID, token
 //   - You need to comply with data retention policies
 //   - Your database storage is constrained
 func (r *tokenRepository) CleanupExpired(ctx context.Context, olderThan time.Duration) (int64, error) {
-	cutoff := time.Now().Add(-olderThan)
+	cutoff := timestamp.Now().Add(-olderThan)
 	query := `
 		DELETE FROM tokens
 		WHERE (used_at IS NOT NULL AND used_at < $1)

@@ -1,0 +1,231 @@
+package routes_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/YashedP/go-boilerplate/internal/api"
+	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
+	"github.com/YashedP/go-boilerplate/internal/middleware"
+	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/routes"
+)
+
+func TestRouterTracksKnownAndAPIKeyCapableRoutes(t *testing.T) {
+	t.Parallel()
+
+	router := routes.NewRouter()
+	router.Handle("GET /api/v1/session", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	router.HandleFunc("POST /api/v1/auth/password", func(http.ResponseWriter, *http.Request) {})
+	router.HandleAPI("GET /api/v1/account", func(http.ResponseWriter, *http.Request) error {
+		return nil
+	})
+	router.HandleAPIKey("GET /api/v1/goals/{id}", model.APIActionGoalsRead, func(http.ResponseWriter, *http.Request) error {
+		return nil
+	})
+
+	tests := []struct {
+		name          string
+		method        string
+		path          string
+		wantExists    bool
+		wantAllowsAPI bool
+	}{
+		{name: "known handle", method: http.MethodGet, path: "/api/v1/session", wantExists: true},
+		{name: "known handle func", method: http.MethodPost, path: "/api/v1/auth/password", wantExists: true},
+		{name: "known api", method: http.MethodGet, path: "/api/v1/account", wantExists: true},
+		{name: "api key route", method: http.MethodGet, path: "/api/v1/goals/goal-1", wantExists: true, wantAllowsAPI: true},
+		{name: "wrong method", method: http.MethodPost, path: "/api/v1/session"},
+		{name: "lookalike path", method: http.MethodGet, path: "/api/v1/goals/goal-1/extra"},
+		{name: "unknown", method: http.MethodGet, path: "/api/v1/missing"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := router.Exists(tt.method, tt.path); got != tt.wantExists {
+				t.Fatalf("Exists(%q, %q) = %v, want %v", tt.method, tt.path, got, tt.wantExists)
+			}
+
+			if got := router.AllowsAPIKey(tt.method, tt.path); got != tt.wantAllowsAPI {
+				t.Fatalf("AllowsAPIKey(%q, %q) = %v, want %v", tt.method, tt.path, got, tt.wantAllowsAPI)
+			}
+		})
+	}
+}
+
+func TestRouterHandleAPIAppliesWrappers(t *testing.T) {
+	t.Parallel()
+
+	router := routes.NewRouter()
+	handlerCalled := false
+	wrapperCalled := false
+	wrapper := func(next api.HandlerFunc) api.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) error {
+			wrapperCalled = true
+
+			return next(w, r)
+		}
+	}
+	router.HandleAPI("GET /api/v1/session", func(w http.ResponseWriter, _ *http.Request) error {
+		handlerCalled = true
+		w.WriteHeader(http.StatusNoContent)
+
+		return nil
+	}, wrapper)
+
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/session", nil)
+
+	router.Handler().ServeHTTP(response, request)
+
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusNoContent)
+	}
+	if !wrapperCalled || !handlerCalled {
+		t.Fatalf("wrapper called = %t handler called = %t, want both true", wrapperCalled, handlerCalled)
+	}
+	if router.AllowsAPIKey(http.MethodGet, "/api/v1/session") {
+		t.Fatal("HandleAPI route is API-key-capable")
+	}
+}
+
+func TestRouterFallbackDoesNotMakeUnknownPathsKnown(t *testing.T) {
+	t.Parallel()
+
+	router := routes.NewRouter()
+	router.HandleFallback("/{path...}", http.NotFound)
+
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/missing", nil)
+
+	router.Handler().ServeHTTP(response, request)
+
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("fallback status = %d, want %d", response.Code, http.StatusNotFound)
+	}
+
+	if router.Exists(http.MethodGet, "/api/v1/missing") {
+		t.Fatal("fallback route made unknown path known")
+	}
+
+	if router.AllowsAPIKey(http.MethodGet, "/api/v1/missing") {
+		t.Fatal("fallback route made unknown path API-key-capable")
+	}
+}
+
+func TestRouterHandleAPIKeyRequiresAccessBeforeRouteWrappers(t *testing.T) {
+	t.Parallel()
+
+	router := routes.NewRouter()
+	handlerCalled := false
+	rejectingWrapper := func(api.HandlerFunc) api.HandlerFunc {
+		return func(http.ResponseWriter, *http.Request) error {
+			return api.Forbidden("wrapped", "wrapper should not run before API access")
+		}
+	}
+	router.HandleAPIKey(
+		"GET /api/v1/goals",
+		model.APIActionGoalsWrite,
+		func(w http.ResponseWriter, _ *http.Request) error {
+			handlerCalled = true
+			w.WriteHeader(http.StatusNoContent)
+
+			return nil
+		},
+		rejectingWrapper,
+	)
+
+	ctx := ctxkeys.Set(context.Background(), ctxkeys.AuthKind, model.AuthKindAPIKey)
+	ctx = ctxkeys.Set(ctx, ctxkeys.UserID, "user-1")
+	ctx = ctxkeys.Set(ctx, ctxkeys.APIKeyActions, model.APIKeyActions{model.APIActionGoalsRead})
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/goals", nil)
+	response := httptest.NewRecorder()
+
+	router.Handler().ServeHTTP(response, request)
+
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusForbidden)
+	}
+
+	if !strings.Contains(response.Body.String(), `"code":"insufficient_scope"`) {
+		t.Fatalf("body = %s, want insufficient_scope problem", response.Body.String())
+	}
+
+	if handlerCalled {
+		t.Fatal("handler called for insufficient API-key action")
+	}
+}
+
+func TestRouterHandleAPIKeyAllowsAuthorizedAPIKeyThroughAuthWrapper(t *testing.T) {
+	t.Parallel()
+
+	router := routes.NewRouter()
+	handlerCalled := false
+	router.HandleAPIKey(
+		"GET /api/v1/goals",
+		model.APIActionGoalsWrite,
+		func(w http.ResponseWriter, _ *http.Request) error {
+			handlerCalled = true
+			w.WriteHeader(http.StatusNoContent)
+
+			return nil
+		},
+		middleware.RequireAPIAuth,
+	)
+
+	ctx := ctxkeys.Set(context.Background(), ctxkeys.AuthKind, model.AuthKindAPIKey)
+	ctx = ctxkeys.Set(ctx, ctxkeys.UserID, "user-1")
+	ctx = ctxkeys.Set(ctx, ctxkeys.APIKeyActions, model.APIKeyActions{model.APIActionGoalsWrite})
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/goals", nil)
+	response := httptest.NewRecorder()
+
+	router.Handler().ServeHTTP(response, request)
+
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusNoContent)
+	}
+
+	if !handlerCalled {
+		t.Fatal("handler was not called")
+	}
+}
+
+func TestRouterHandleAPIKeyRequiresBrowserAuthWithoutOnboardingGate(t *testing.T) {
+	t.Parallel()
+
+	router := routes.NewRouter()
+	handlerCalled := false
+	router.HandleAPIKey(
+		"GET /api/v1/goals",
+		model.APIActionGoalsWrite,
+		func(w http.ResponseWriter, _ *http.Request) error {
+			handlerCalled = true
+			w.WriteHeader(http.StatusNoContent)
+
+			return nil
+		},
+		middleware.RequireAPIAuth,
+	)
+
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/goals", nil)
+	response := httptest.NewRecorder()
+
+	router.Handler().ServeHTTP(response, request)
+
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusUnauthorized)
+	}
+
+	if !strings.Contains(response.Body.String(), `"code":"unauthorized"`) {
+		t.Fatalf("body = %s, want unauthorized problem", response.Body.String())
+	}
+
+	if handlerCalled {
+		t.Fatal("handler called for missing browser auth")
+	}
+}

@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/repository"
+	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
 var (
@@ -76,7 +76,7 @@ func (s *GoalService) Create(ctx context.Context, userID, title, description str
 		}
 	}
 
-	now := time.Now()
+	now := timestamp.Now()
 	goal := &model.Goal{
 		ID:          uuid.New().String(),
 		UserID:      userID,

@@ -1,6 +1,6 @@
 -- +goose Up
 -- Initial database schema for Boilerplate
--- Compatible with both PostgreSQL and SQLite
+-- PostgreSQL schema
 
 -- ============================================================================
 -- USERS TABLE
@@ -11,8 +11,9 @@ CREATE TABLE IF NOT EXISTS users (
     email TEXT UNIQUE NOT NULL,
     password_hash TEXT NULL,  -- Explicitly nullable for passwordless authentication
     pending_email TEXT NULL,
-    email_verified_at TIMESTAMP NULL,
-    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    email_verified_at TIMESTAMPTZ(0) NULL,
+    onboarded_at TIMESTAMPTZ(0) NULL,
+    created_at TIMESTAMPTZ(0) NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
@@ -29,9 +30,9 @@ CREATE TABLE IF NOT EXISTS auth_identities (
     provider_subject TEXT NOT NULL,
     provider_email TEXT NOT NULL,
     provider_email_verified BOOLEAN NOT NULL DEFAULT FALSE,
-    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    last_used_at TIMESTAMP NULL,
+    created_at TIMESTAMPTZ(0) NOT NULL,
+    updated_at TIMESTAMPTZ(0) NOT NULL,
+    last_used_at TIMESTAMPTZ(0) NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
@@ -51,9 +52,9 @@ CREATE TABLE IF NOT EXISTS tokens (
     user_id TEXT NOT NULL,
     type TEXT NOT NULL,
     token_hash TEXT UNIQUE NOT NULL,
-    expires_at TIMESTAMP NOT NULL,
-    used_at TIMESTAMP,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    expires_at TIMESTAMPTZ(0) NOT NULL,
+    used_at TIMESTAMPTZ(0),
+    created_at TIMESTAMPTZ(0) NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
@@ -71,10 +72,10 @@ CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT UNIQUE NOT NULL,
     user_agent TEXT NOT NULL DEFAULT '',
     ip_address TEXT NOT NULL DEFAULT '',
-    expires_at TIMESTAMP NOT NULL,
-    revoked_at TIMESTAMP NULL,
-    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    last_seen_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at TIMESTAMPTZ(0) NOT NULL,
+    revoked_at TIMESTAMPTZ(0) NULL,
+    created_at TIMESTAMPTZ(0) NOT NULL,
+    last_seen_at TIMESTAMPTZ(0) NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
@@ -93,10 +94,10 @@ CREATE TABLE IF NOT EXISTS login_attempts (
     secret_hash TEXT UNIQUE NOT NULL,
     magic_token_hash TEXT UNIQUE NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending',
-    expires_at TIMESTAMP NOT NULL,
-    approved_at TIMESTAMP NULL,
-    completed_at TIMESTAMP NULL,
-    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at TIMESTAMPTZ(0) NOT NULL,
+    approved_at TIMESTAMPTZ(0) NULL,
+    completed_at TIMESTAMPTZ(0) NULL,
+    created_at TIMESTAMPTZ(0) NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
     CHECK (status IN ('pending', 'approved', 'completed', 'expired'))
 );
@@ -115,9 +116,9 @@ CREATE TABLE IF NOT EXISTS auth_grants (
     user_id TEXT NOT NULL,
     type TEXT NOT NULL,
     token_hash TEXT UNIQUE NOT NULL,
-    expires_at TIMESTAMP NOT NULL,
-    used_at TIMESTAMP NULL,
-    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at TIMESTAMPTZ(0) NOT NULL,
+    used_at TIMESTAMPTZ(0) NULL,
+    created_at TIMESTAMPTZ(0) NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
@@ -139,8 +140,8 @@ CREATE TABLE IF NOT EXISTS profiles (
     id TEXT PRIMARY KEY,
     user_id TEXT UNIQUE NOT NULL,
     name TEXT NOT NULL,
-    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at TIMESTAMPTZ(0) NOT NULL,
+    updated_at TIMESTAMPTZ(0) NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
@@ -163,7 +164,7 @@ CREATE TABLE IF NOT EXISTS files (
     mime_type TEXT,
     size INTEGER,
     storage_path TEXT NOT NULL,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    created_at TIMESTAMPTZ(0) NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
@@ -182,14 +183,14 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     status TEXT NOT NULL DEFAULT 'active',
     provider_customer_id TEXT,
     provider_subscription_id TEXT,
-    current_period_end TIMESTAMP,
+    current_period_end TIMESTAMPTZ(0),
     amount INTEGER,
     currency TEXT,
     interval TEXT,
-    latest_provider_event_at TIMESTAMP NULL,
+    latest_provider_event_at TIMESTAMPTZ(0) NULL,
     latest_provider_event_rank INTEGER NOT NULL DEFAULT 0,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    created_at TIMESTAMPTZ(0) NOT NULL,
+    updated_at TIMESTAMPTZ(0) NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
@@ -204,8 +205,8 @@ CREATE TABLE IF NOT EXISTS provider_events (
     provider TEXT NOT NULL,
     event_id TEXT NOT NULL,
     event_type TEXT NOT NULL,
-    provider_created_at TIMESTAMP NOT NULL,
-    processed_at TIMESTAMP NOT NULL,
+    provider_created_at TIMESTAMPTZ(0) NOT NULL,
+    processed_at TIMESTAMPTZ(0) NOT NULL,
     subscription_id TEXT NULL,
     PRIMARY KEY (provider, event_id),
     FOREIGN KEY (subscription_id) REFERENCES subscriptions(id) ON DELETE SET NULL
@@ -225,8 +226,8 @@ CREATE TABLE IF NOT EXISTS goals (
     description TEXT,
     status TEXT NOT NULL DEFAULT 'active',
     current_step INTEGER NOT NULL DEFAULT 0,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    created_at TIMESTAMPTZ(0) NOT NULL,
+    updated_at TIMESTAMPTZ(0) NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
@@ -244,8 +245,8 @@ CREATE TABLE IF NOT EXISTS goal_entries (
     step INTEGER NOT NULL,
     completed BOOLEAN NOT NULL DEFAULT FALSE,
     note TEXT,
-    completed_at TIMESTAMP,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    completed_at TIMESTAMPTZ(0),
+    created_at TIMESTAMPTZ(0) NOT NULL,
     FOREIGN KEY (goal_id) REFERENCES goals(id) ON DELETE CASCADE,
     UNIQUE(goal_id, step)
 );

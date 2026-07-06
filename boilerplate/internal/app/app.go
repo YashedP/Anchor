@@ -10,7 +10,9 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/db"
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
+	"github.com/YashedP/go-boilerplate/internal/middleware"
 	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/ratelimit"
 	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/service"
 	"github.com/YashedP/go-boilerplate/internal/service/email"
@@ -31,6 +33,8 @@ type App struct {
 	SubscriptionService *service.SubscriptionService
 	PaymentService      *payment.Registry
 	GoalService         *service.GoalService
+	APIKeyService       *service.APIKeyService
+	APIKeyRateLimiters  middleware.APIKeyRateLimiters
 	BlogService         *service.BlogService
 	DocsService         *service.DocsService
 	LegalService        *service.LegalService
@@ -76,6 +80,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	subscriptionRepository := repository.NewSubscriptionRepository(database)
 	goalRepository := repository.NewGoalRepository(database)
 	goalEntryRepository := repository.NewGoalEntryRepository(database)
+	apiKeyRepository := repository.NewAPIKeyRepository(database)
 
 	// Storage
 	fileStorage, err := storage.NewS3Storage(ctx, cfg)
@@ -124,6 +129,13 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	}
 
 	goalService := service.NewGoalService(goalRepository, goalEntryRepository, subscriptionService)
+	apiKeyService := service.NewAPIKeyService(apiKeyRepository, cfg.APIKeyHashPepper, cfg.APIKeyUsageMetadataUpdateInterval)
+	apiKeyRateLimiters := middleware.APIKeyRateLimiters{
+		PerKey:    ratelimit.NewMemoryLimiter(cfg.APIKeyPerKeyRateLimitRequests, cfg.APIKeyRateLimitWindow),
+		PerUser:   ratelimit.NewMemoryLimiter(cfg.APIKeyPerUserRateLimitRequests, cfg.APIKeyRateLimitWindow),
+		FailedIP:  ratelimit.NewMemoryLimiter(cfg.APIKeyFailedIPRateLimitRequests, cfg.APIKeyFailedRateLimitWindow),
+		FailedKey: ratelimit.NewMemoryLimiter(cfg.APIKeyFailedKeyRateLimitRequests, cfg.APIKeyFailedRateLimitWindow),
+	}
 	authCookies := httpcookie.NewAuthCookies(cfg)
 	authService := service.NewAuthService(
 		authRepository,
@@ -157,6 +169,8 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		SubscriptionService: subscriptionService,
 		PaymentService:      paymentRegistry,
 		GoalService:         goalService,
+		APIKeyService:       apiKeyService,
+		APIKeyRateLimiters:  apiKeyRateLimiters,
 		BlogService:         blogService,
 		DocsService:         docsService,
 		LegalService:        legalService,

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/YashedP/go-boilerplate/internal/api"
+	"github.com/YashedP/go-boilerplate/internal/service/email"
 )
 
 type newsletterHandler struct {
@@ -16,6 +17,8 @@ type newsletterHandler struct {
 type newsletterService interface {
 	SubscribeNewsletter(ctx context.Context, email string) error
 }
+
+var _ newsletterService = email.EmailService(nil)
 
 func NewNewsletterHandler(emailService newsletterService) *newsletterHandler {
 	return &newsletterHandler{

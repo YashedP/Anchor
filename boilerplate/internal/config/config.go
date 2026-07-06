@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 var (
 	ErrInvalidAppEnvironment = errors.New("APP_ENV must be exactly development or production")
 	ErrInvalidOAuthStateKey  = errors.New("OAUTH_STATE_ENCRYPTION_KEY must be base64-encoded 32 bytes")
+	ErrInvalidAPIKeyPepper   = errors.New("API_KEY_HASH_PEPPER must be base64-encoded 32 bytes")
 	ErrInvalidCORSOrigin     = errors.New("CORS_ALLOWED_ORIGINS must contain exact http or https origins")
 	ErrInvalidCookieDomain   = errors.New("COOKIE_DOMAIN must be a domain, not a URL or path")
 	ErrInvalidCookiePrefix   = errors.New("COOKIE_PREFIX must contain only lowercase letters, numbers, underscores, or hyphens")
@@ -27,6 +29,17 @@ const (
 	defaultSessionExpiry    = 7 * 24 * time.Hour
 	defaultEmailTokenExpiry = 10 * time.Minute
 	oauthStateKeyBytes      = 32
+	apiKeyPepperBytes       = 32
+)
+
+const (
+	defaultAPIKeyPerKeyRateLimitRequests     = 300
+	defaultAPIKeyPerUserRateLimitRequests    = 1000
+	defaultAPIKeyFailedIPRateLimitRequests   = 20
+	defaultAPIKeyFailedKeyRateLimitRequests  = 10
+	defaultAPIKeyRateLimitWindow             = time.Minute
+	defaultAPIKeyFailedRateLimitWindow       = 5 * time.Minute
+	defaultAPIKeyUsageMetadataUpdateInterval = time.Hour
 )
 
 const (
@@ -66,14 +79,23 @@ type Config struct {
 	DBConnection string
 
 	// Security
-	SessionExpiry           time.Duration
-	EmailTokenExpiry        time.Duration
-	OAuthStateEncryptionKey []byte
-	CORSAllowedOrigins      []string
-	CookieDomain            string
-	CookiePrefix            string
-	TrustedProxyCIDRs       string
-	ClientIPStrategy        string
+	SessionExpiry                     time.Duration
+	EmailTokenExpiry                  time.Duration
+	OAuthStateEncryptionKey           []byte
+	APIKeyPrefix                      string
+	APIKeyHashPepper                  []byte
+	APIKeyPerKeyRateLimitRequests     int
+	APIKeyPerUserRateLimitRequests    int
+	APIKeyFailedIPRateLimitRequests   int
+	APIKeyFailedKeyRateLimitRequests  int
+	APIKeyRateLimitWindow             time.Duration
+	APIKeyFailedRateLimitWindow       time.Duration
+	APIKeyUsageMetadataUpdateInterval time.Duration
+	CORSAllowedOrigins                []string
+	CookieDomain                      string
+	CookiePrefix                      string
+	TrustedProxyCIDRs                 string
+	ClientIPStrategy                  string
 
 	// OAuth
 	GoogleClientID     string
@@ -130,7 +152,8 @@ func Load() (*Config, error) {
 	frontendURL := envURLStringRequiredIfProduction(&missing, isProduction, "FRONTEND_URL", appURL)
 	corsAllowedOrigins := envStringListRequiredIfProduction(&missing, isProduction, "CORS_ALLOWED_ORIGINS")
 	s3Endpoint := envURLStringRequiredIfProduction(&missing, isProduction, "S3_ENDPOINT", "")
-	oauthStateKey, oauthStateKeyErr := envBase64KeyRequired(&missing, "OAUTH_STATE_ENCRYPTION_KEY", oauthStateKeyBytes)
+	oauthStateKey, oauthStateKeyErr := envBase64KeyRequired(&missing, "OAUTH_STATE_ENCRYPTION_KEY", oauthStateKeyBytes, ErrInvalidOAuthStateKey)
+	apiKeyHashPepper, apiKeyPepperErr := envBase64KeyRequired(&missing, "API_KEY_HASH_PEPPER", apiKeyPepperBytes, ErrInvalidAPIKeyPepper)
 
 	cfg := &Config{
 		// Application
@@ -157,14 +180,23 @@ func Load() (*Config, error) {
 		DBConnection: envString("DB_CONNECTION", "./data/acme.db?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"),
 
 		// Security
-		SessionExpiry:           envDuration("SESSION_EXPIRY", defaultSessionExpiry),
-		EmailTokenExpiry:        envDuration("EMAIL_TOKEN_EXPIRY", defaultEmailTokenExpiry),
-		OAuthStateEncryptionKey: oauthStateKey,
-		CORSAllowedOrigins:      corsAllowedOrigins,
-		CookieDomain:            envStringTrimmed("COOKIE_DOMAIN", ""),
-		CookiePrefix:            envStringTrimmed("COOKIE_PREFIX", ""),
-		TrustedProxyCIDRs:       envString("TRUSTED_PROXY_CIDRS", ""),
-		ClientIPStrategy:        envString("CLIENT_IP_HEADER_STRATEGY", "generic"),
+		SessionExpiry:                     envDuration("SESSION_EXPIRY", defaultSessionExpiry),
+		EmailTokenExpiry:                  envDuration("EMAIL_TOKEN_EXPIRY", defaultEmailTokenExpiry),
+		OAuthStateEncryptionKey:           oauthStateKey,
+		APIKeyPrefix:                      envStringRequired(&missing, "API_KEY_PREFIX"),
+		APIKeyHashPepper:                  apiKeyHashPepper,
+		APIKeyPerKeyRateLimitRequests:     envInt("API_KEY_PER_KEY_RATE_LIMIT_REQUESTS", defaultAPIKeyPerKeyRateLimitRequests),
+		APIKeyPerUserRateLimitRequests:    envInt("API_KEY_PER_USER_RATE_LIMIT_REQUESTS", defaultAPIKeyPerUserRateLimitRequests),
+		APIKeyFailedIPRateLimitRequests:   envInt("API_KEY_FAILED_IP_RATE_LIMIT_REQUESTS", defaultAPIKeyFailedIPRateLimitRequests),
+		APIKeyFailedKeyRateLimitRequests:  envInt("API_KEY_FAILED_KEY_RATE_LIMIT_REQUESTS", defaultAPIKeyFailedKeyRateLimitRequests),
+		APIKeyRateLimitWindow:             envDuration("API_KEY_RATE_LIMIT_WINDOW", defaultAPIKeyRateLimitWindow),
+		APIKeyFailedRateLimitWindow:       envDuration("API_KEY_FAILED_RATE_LIMIT_WINDOW", defaultAPIKeyFailedRateLimitWindow),
+		APIKeyUsageMetadataUpdateInterval: envDuration("API_KEY_USAGE_METADATA_UPDATE_INTERVAL", defaultAPIKeyUsageMetadataUpdateInterval),
+		CORSAllowedOrigins:                corsAllowedOrigins,
+		CookieDomain:                      envStringTrimmed("COOKIE_DOMAIN", ""),
+		CookiePrefix:                      envStringTrimmed("COOKIE_PREFIX", ""),
+		TrustedProxyCIDRs:                 envString("TRUSTED_PROXY_CIDRS", ""),
+		ClientIPStrategy:                  envString("CLIENT_IP_HEADER_STRATEGY", "generic"),
 
 		// OAuth
 		GoogleClientID:     envString("GOOGLE_CLIENT_ID", ""),
@@ -210,6 +242,10 @@ func Load() (*Config, error) {
 
 	if oauthStateKeyErr != nil {
 		return nil, oauthStateKeyErr
+	}
+
+	if apiKeyPepperErr != nil {
+		return nil, apiKeyPepperErr
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -271,7 +307,7 @@ func envStringRequiredIfProduction(missing *missingConfig, isProduction bool, ke
 	return envString(key, def)
 }
 
-func envBase64KeyRequired(missing *missingConfig, key string, expectedBytes int) ([]byte, error) {
+func envBase64KeyRequired(missing *missingConfig, key string, expectedBytes int, invalidErr error) ([]byte, error) {
 	value := strings.TrimSpace(os.Getenv(key))
 	if value == "" {
 		missing.add(key)
@@ -281,10 +317,26 @@ func envBase64KeyRequired(missing *missingConfig, key string, expectedBytes int)
 
 	decoded, err := base64.StdEncoding.DecodeString(value)
 	if err != nil || len(decoded) != expectedBytes {
-		return nil, ErrInvalidOAuthStateKey
+		return nil, invalidErr
 	}
 
 	return decoded, nil
+}
+
+func envInt(key string, def int) int {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return def
+	}
+
+	parsed, err := strconv.Atoi(v)
+	if err != nil || parsed <= 0 {
+		slog.Warn("config invalid integer, using default", "key", key, "default", def)
+
+		return def
+	}
+
+	return parsed
 }
 
 func envStringListRequiredIfProduction(missing *missingConfig, isProduction bool, key string) []string {
@@ -300,6 +352,7 @@ func envStringListRequiredIfProduction(missing *missingConfig, isProduction bool
 	parts := strings.Split(value, ",")
 	values := make([]string, 0, len(parts))
 	seen := map[string]struct{}{}
+
 	for _, part := range parts {
 		item := strings.TrimSpace(part)
 		if _, ok := seen[item]; ok {
@@ -407,6 +460,7 @@ func (c *Config) Validate() error {
 
 	normalizedOrigins := make([]string, 0, len(c.CORSAllowedOrigins))
 	seenOrigins := map[string]struct{}{}
+
 	for _, origin := range c.CORSAllowedOrigins {
 		normalized, err := normalizeOrigin(origin)
 		if err != nil {
@@ -420,6 +474,7 @@ func (c *Config) Validate() error {
 		seenOrigins[normalized] = struct{}{}
 		normalizedOrigins = append(normalizedOrigins, normalized)
 	}
+
 	c.CORSAllowedOrigins = normalizedOrigins
 
 	if c.CookieDomain != "" && (strings.Contains(c.CookieDomain, "://") || strings.ContainsAny(c.CookieDomain, "/ \t\r\n")) {

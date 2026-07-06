@@ -19,22 +19,28 @@ type authSessionService interface {
 	VerifySession(ctx context.Context, token string) (*model.Session, error)
 }
 
-type authProfileService interface {
-	ByUserID(ctx context.Context, userID string) (*model.Profile, error)
-}
-
 type recentAuthService interface {
 	RequireRecentAuth(ctx context.Context, sessionID string) error
 }
 
+var (
+	_ authSessionService = (*service.AuthService)(nil)
+	_ recentAuthService  = (*service.AuthService)(nil)
+)
+
 // AuthMiddleware checks for an opaque session cookie and adds the auth snapshot to context if valid.
 func AuthMiddleware(
 	authService authSessionService,
-	profileService authProfileService,
 	authCookies *httpcookie.AuthCookies,
 ) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if ctxkeys.Get(r.Context(), ctxkeys.AuthKind) == model.AuthKindAPIKey {
+				next.ServeHTTP(w, r)
+
+				return
+			}
+
 			sessionToken, ok := authCookies.SessionToken(r)
 			if !ok {
 				// No cookie, continue without auth
@@ -57,23 +63,9 @@ func AuthMiddleware(
 				return
 			}
 
-			profile, err := profileService.ByUserID(r.Context(), session.UserID)
-			if err != nil {
-				if errors.Is(err, repository.ErrProfileNotFound) {
-					authCookies.ClearSession(w)
-					next.ServeHTTP(w, r)
-
-					return
-				}
-
-				writeAuthInfrastructureError(w, r, err)
-
-				return
-			}
-
 			ctx := ctxkeys.Set(r.Context(), ctxkeys.SessionID, session.ID)
 			ctx = ctxkeys.Set(ctx, ctxkeys.UserID, session.UserID)
-			ctx = ctxkeys.Set(ctx, ctxkeys.RequiresOnboarding, profile.Name == "")
+			ctx = ctxkeys.Set(ctx, ctxkeys.AuthKind, model.AuthKindSession)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
@@ -117,9 +109,26 @@ func RequireAPIAuth(next api.HandlerFunc) api.HandlerFunc {
 	}
 }
 
+func RequireAPIAccess(requiredAction model.APIAction, next api.HandlerFunc) api.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		if ctxkeys.Get(r.Context(), ctxkeys.AuthKind) != model.AuthKindAPIKey {
+			return next(w, r)
+		}
+
+		actions := ctxkeys.Get(r.Context(), ctxkeys.APIKeyActions)
+		if !model.APIActionAllows(actions, requiredAction) {
+			w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope"`)
+
+			return api.Forbidden("insufficient_scope", "The API key does not have access to this resource.")
+		}
+
+		return next(w, r)
+	}
+}
+
 // RequireAPIRecentAuth enforces a fresh session for sensitive account mutations.
 func RequireAPIRecentAuth(authService recentAuthService, next api.HandlerFunc) api.HandlerFunc {
-	return RequireAPIAuth(func(w http.ResponseWriter, r *http.Request) error {
+	return RequireAPISessionAuth(func(w http.ResponseWriter, r *http.Request) error {
 		sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
 		if err := authService.RequireRecentAuth(r.Context(), sessionID); err != nil {
 			if errors.Is(err, service.ErrRecentAuthRequired) {
@@ -140,18 +149,18 @@ func RequireAPIRecentAuth(authService recentAuthService, next api.HandlerFunc) a
 	})
 }
 
-// RequireAPIOnboarding enforces onboarding for protected API resources.
-func RequireAPIOnboarding(next api.HandlerFunc) api.HandlerFunc {
-	return RequireAPIAuth(func(w http.ResponseWriter, r *http.Request) error {
-		requiresOnboarding := ctxkeys.Get(r.Context(), ctxkeys.RequiresOnboarding)
-		if requiresOnboarding {
-			return api.Forbidden("onboarding_required", "Complete onboarding before accessing this resource.")
+func IsAPIRequest(r *http.Request) bool {
+	return strings.HasPrefix(r.URL.Path, "/api/")
+}
+
+// RequireAPISessionAuth ensures the caller is authenticated through a browser session, not an API key.
+func RequireAPISessionAuth(next api.HandlerFunc) api.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		if ctxkeys.Get(r.Context(), ctxkeys.AuthKind) != model.AuthKindSession ||
+			ctxkeys.Get(r.Context(), ctxkeys.SessionID) == "" {
+			return api.Unauthorized()
 		}
 
 		return next(w, r)
-	})
-}
-
-func IsAPIRequest(r *http.Request) bool {
-	return strings.HasPrefix(r.URL.Path, "/api/")
+	}
 }

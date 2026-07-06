@@ -4,17 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/repository"
+	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
 type SubscriptionService struct {
 	repo repository.SubscriptionRepository
 }
+
+var _ subscriptionReader = (*SubscriptionService)(nil)
 
 func NewSubscriptionService(repo repository.SubscriptionRepository) *SubscriptionService {
 	return &SubscriptionService{repo: repo}
@@ -61,7 +63,7 @@ func (s *SubscriptionService) ByProviderCustomerID(ctx context.Context, provider
 }
 
 func (s *SubscriptionService) UpdateSubscription(ctx context.Context, sub *model.Subscription) error {
-	sub.UpdatedAt = time.Now()
+	sub.UpdatedAt = timestamp.Now()
 
 	err := s.repo.Update(ctx, sub)
 	if err != nil {
@@ -133,7 +135,7 @@ func (s *SubscriptionService) ApplyProviderEvent(
 	return applied, nil
 }
 
-func newFreeSubscription(userID string, now time.Time) *model.Subscription {
+func newFreeSubscription(userID string, now timestamp.Time) *model.Subscription {
 	return &model.Subscription{
 		ID:        uuid.New().String(),
 		UserID:    userID,
@@ -144,4 +146,3 @@ func newFreeSubscription(userID string, now time.Time) *model.Subscription {
 		UpdatedAt: now,
 	}
 }
-

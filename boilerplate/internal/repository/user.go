@@ -18,7 +18,7 @@ var (
 	ErrProfileNotFound = errors.New("profile not found")
 )
 
-const userColumns = "id, email, password_hash, pending_email, email_verified_at, created_at"
+const userColumns = "id, email, password_hash, pending_email, email_verified_at, onboarded_at, created_at"
 
 // UserRepository defines persistence operations for users.
 // consumeriface:ignore
@@ -41,9 +41,9 @@ func NewUserRepository(db *sqlx.DB) *userRepository {
 }
 
 func (r *userRepository) Create(ctx context.Context, user *model.User) error {
-	query := `INSERT INTO users (id, email, password_hash, email_verified_at, created_at) VALUES ($1, $2, $3, $4, $5)`
+	query := `INSERT INTO users (id, email, password_hash, email_verified_at, onboarded_at, created_at) VALUES ($1, $2, $3, $4, $5, $6)`
 
-	_, err := r.db.ExecContext(ctx, query, user.ID, user.Email, user.PasswordHash, user.EmailVerifiedAt, user.CreatedAt)
+	_, err := r.db.ExecContext(ctx, query, user.ID, user.Email, user.PasswordHash, user.EmailVerifiedAt, user.OnboardedAt, user.CreatedAt)
 	if err != nil {
 		if classified := classifyUserWriteError(err); errors.Is(classified, ErrDuplicateEmail) {
 			return classified
@@ -86,9 +86,9 @@ func (r *userRepository) ByEmail(ctx context.Context, email string) (*model.User
 }
 
 func (r *userRepository) Update(ctx context.Context, user *model.User) error {
-	query := `UPDATE users SET email = $1, password_hash = $2, pending_email = $3, email_verified_at = $4 WHERE id = $5`
+	query := `UPDATE users SET email = $1, password_hash = $2, pending_email = $3, email_verified_at = $4, onboarded_at = $5 WHERE id = $6`
 
-	result, err := r.db.ExecContext(ctx, query, user.Email, user.PasswordHash, user.PendingEmail, user.EmailVerifiedAt, user.ID)
+	result, err := r.db.ExecContext(ctx, query, user.Email, user.PasswordHash, user.PendingEmail, user.EmailVerifiedAt, user.OnboardedAt, user.ID)
 	if err != nil {
 		if classified := classifyUserWriteError(err); errors.Is(classified, ErrDuplicateEmail) {
 			return classified

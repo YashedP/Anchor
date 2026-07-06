@@ -1,0 +1,35 @@
+meta {
+  name: Update API Key
+  type: http
+  seq: 22
+}
+
+patch {
+  url: {{base_url}}/api/v1/account/api-keys/{{api_key_id}}
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/merge-patch+json
+  X-CSRF-Token: {{csrf_token}}
+}
+
+body:json {
+  {
+    "name": "Updated Bruno test key",
+    "expires_at": null,
+    "not_before": null,
+    "ip_allowlist": []
+  }
+}
+
+assert {
+  res.status: eq 200
+}
+
+docs {
+  # Update API Key
+
+  Updates mutable API-key metadata. Requires a recent browser session.
+}

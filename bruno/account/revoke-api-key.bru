@@ -1,0 +1,25 @@
+meta {
+  name: Revoke API Key
+  type: http
+  seq: 23
+}
+
+delete {
+  url: {{base_url}}/api/v1/account/api-keys/{{api_key_id}}
+  body: none
+  auth: none
+}
+
+headers {
+  X-CSRF-Token: {{csrf_token}}
+}
+
+assert {
+  res.status: eq 204
+}
+
+docs {
+  # Revoke API Key
+
+  Soft-revokes the selected API key. Requires a recent browser session.
+}

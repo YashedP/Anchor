@@ -1,0 +1,430 @@
+//nolint:wsl_v5 // API-key service tests group setup and assertions tightly for readability.
+package service_test
+
+import (
+	"context"
+	"errors"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/repository"
+	"github.com/YashedP/go-boilerplate/internal/service"
+	"github.com/YashedP/go-boilerplate/internal/timestamp"
+)
+
+func TestAPIKeyServiceCreateAuthenticateAndRevoke(t *testing.T) {
+	t.Parallel()
+
+	repo := newMemoryAPIKeyRepo()
+	svc := service.NewAPIKeyService(repo, []byte("01234567890123456789012345678901"), time.Hour)
+
+	result, err := svc.Create(context.Background(), service.APIKeyCreateInput{
+		UserID:          "user-1",
+		CreatedByUserID: "user-1",
+		Name:            "Worker",
+		Actions:         []string{string(model.APIActionGoalsWrite)},
+		IPAllowlist:     []string{"127.0.0.1/32"},
+	})
+	if err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+
+	if result.Secret == "" {
+		t.Fatal("Create() returned empty secret")
+	}
+
+	keyPattern := regexp.MustCompile(`^gbp_ak[0-9a-f]{18}_[A-Z2-7]{52}_[0-9a-f]{8}$`)
+	if !keyPattern.MatchString(result.Secret) {
+		t.Fatalf("Create() secret = %q, want gbp_<key_id>_<base32_secret>_<checksum>", result.Secret)
+	}
+
+	parts := strings.Split(result.Secret, "_")
+	if len(parts) != 4 || strings.Contains(parts[2], "_") || len(parts[2]) != 52 {
+		t.Fatalf("Create() secret parts = %#v, want delimiter-safe base32 secret", parts)
+	}
+
+	if result.APIKey.KeyPrefix != strings.Join(parts[:2], "_") {
+		t.Fatalf("Create() key prefix = %q, want %q", result.APIKey.KeyPrefix, strings.Join(parts[:2], "_"))
+	}
+
+	if result.APIKey.KeyHash == "" || result.APIKey.KeyHash == result.Secret {
+		t.Fatalf("Create() stored unsafe hash %q", result.APIKey.KeyHash)
+	}
+
+	verified, err := svc.Authenticate(context.Background(), service.APIKeyAuthenticationInput{
+		RawKey:    result.Secret,
+		IPAddress: "127.0.0.1",
+		UserAgent: "test",
+	})
+	if err != nil {
+		t.Fatalf("Authenticate() error = %v", err)
+	}
+
+	if verified.ID != result.APIKey.ID {
+		t.Fatalf("Authenticate() ID = %q, want %q", verified.ID, result.APIKey.ID)
+	}
+
+	if repo.keys[result.APIKey.ID].LastUsedAt == nil {
+		t.Fatal("Authenticate() did not update usage metadata")
+	}
+
+	if err := svc.Revoke(context.Background(), "user-1", result.APIKey.ID, "test"); err != nil {
+		t.Fatalf("Revoke() error = %v", err)
+	}
+
+	if _, err := svc.Authenticate(context.Background(), service.APIKeyAuthenticationInput{RawKey: result.Secret, IPAddress: "127.0.0.1"}); !errors.Is(err, service.ErrAPIKeyRevoked) {
+		t.Fatalf("Authenticate() after revoke error = %v, want service.ErrAPIKeyRevoked", err)
+	}
+}
+
+func TestAPIKeyServiceRejectsMalformedAndInvalidInputs(t *testing.T) {
+	t.Parallel()
+
+	svc := service.NewAPIKeyService(newMemoryAPIKeyRepo(), []byte("01234567890123456789012345678901"), time.Hour)
+
+	if _, err := svc.Authenticate(context.Background(), service.APIKeyAuthenticationInput{RawKey: "not-a-key"}); !errors.Is(err, service.ErrAPIKeyMalformed) {
+		t.Fatalf("Authenticate() malformed error = %v, want service.ErrAPIKeyMalformed", err)
+	}
+
+	if _, err := service.ParseAPIKey("gbp_test_ak000000000000000000_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA_deadbeef"); !errors.Is(err, service.ErrAPIKeyMalformed) {
+		t.Fatalf("ParseAPIKey() old env format error = %v, want service.ErrAPIKeyMalformed", err)
+	}
+
+	if _, err := service.ParseAPIKey("gbp_ak000000000000000000_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA_deadbeef"); !errors.Is(err, service.ErrAPIKeyMalformed) {
+		t.Fatalf("ParseAPIKey() invalid checksum error = %v, want service.ErrAPIKeyMalformed", err)
+	}
+
+	if _, err := svc.Create(context.Background(), service.APIKeyCreateInput{
+		UserID:          "user-1",
+		CreatedByUserID: "user-1",
+		Name:            "Worker",
+		Actions:         []string{"unknown:write"},
+	}); !errors.Is(err, service.ErrAPIKeyActionsInvalid) {
+		t.Fatalf("Create() invalid actions error = %v, want service.ErrAPIKeyActionsInvalid", err)
+	}
+
+	if _, err := svc.Create(context.Background(), service.APIKeyCreateInput{
+		UserID:          "user-1",
+		CreatedByUserID: "user-1",
+		Name:            "Worker",
+		Actions:         []string{string(model.APIActionGoalsRead)},
+		IPAllowlist:     []string{"127.0.0.1"},
+	}); !errors.Is(err, service.ErrAPIKeyIPAllowlistInvalid) {
+		t.Fatalf("Create() invalid cidr error = %v, want service.ErrAPIKeyIPAllowlistInvalid", err)
+	}
+}
+
+func TestAPIKeyServiceRejectsWrongPepper(t *testing.T) {
+	t.Parallel()
+
+	repo := newMemoryAPIKeyRepo()
+	creator := service.NewAPIKeyService(repo, []byte("01234567890123456789012345678901"), time.Hour)
+	verifier := service.NewAPIKeyService(repo, []byte("abcdefghijklmnopqrstuvwxyz123456"), time.Hour)
+
+	result, err := creator.Create(context.Background(), service.APIKeyCreateInput{
+		UserID:          "user-1",
+		CreatedByUserID: "user-1",
+		Name:            "Worker",
+		Actions:         []string{string(model.APIActionGoalsRead)},
+	})
+	if err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+
+	if _, err := verifier.Authenticate(context.Background(), service.APIKeyAuthenticationInput{RawKey: result.Secret}); !errors.Is(err, service.ErrAPIKeyInvalid) {
+		t.Fatalf("Authenticate() wrong pepper error = %v, want service.ErrAPIKeyInvalid", err)
+	}
+}
+
+func TestAPIKeyServiceRejectsExpiredAndNotYetValidKeys(t *testing.T) {
+	t.Parallel()
+
+	repo := newMemoryAPIKeyRepo()
+	svc := service.NewAPIKeyService(repo, []byte("01234567890123456789012345678901"), time.Hour)
+	past := timestamp.Ptr(time.Now().Add(-time.Hour))
+	future := timestamp.Ptr(time.Now().Add(time.Hour))
+
+	expired, err := svc.Create(context.Background(), service.APIKeyCreateInput{
+		UserID:          "user-1",
+		CreatedByUserID: "user-1",
+		Name:            "Expired",
+		Actions:         []string{string(model.APIActionGoalsRead)},
+		ExpiresAt:       past,
+	})
+	if err != nil {
+		t.Fatalf("Create() expired setup error = %v", err)
+	}
+
+	if _, err := svc.Authenticate(context.Background(), service.APIKeyAuthenticationInput{RawKey: expired.Secret}); !errors.Is(err, service.ErrAPIKeyExpired) {
+		t.Fatalf("Authenticate() expired error = %v, want service.ErrAPIKeyExpired", err)
+	}
+
+	notYet, err := svc.Create(context.Background(), service.APIKeyCreateInput{
+		UserID:          "user-1",
+		CreatedByUserID: "user-1",
+		Name:            "Future",
+		Actions:         []string{string(model.APIActionGoalsRead)},
+		NotBefore:       future,
+	})
+	if err != nil {
+		t.Fatalf("Create() not-before setup error = %v", err)
+	}
+
+	if _, err := svc.Authenticate(context.Background(), service.APIKeyAuthenticationInput{RawKey: notYet.Secret}); !errors.Is(err, service.ErrAPIKeyNotYetValid) {
+		t.Fatalf("Authenticate() not-before error = %v, want service.ErrAPIKeyNotYetValid", err)
+	}
+}
+
+func TestAPIKeyServiceRejectsSuspendedAndDisallowedIPKeys(t *testing.T) {
+	t.Parallel()
+
+	repo := newMemoryAPIKeyRepo()
+	svc := service.NewAPIKeyService(repo, []byte("01234567890123456789012345678901"), time.Hour)
+
+	suspended, err := svc.Create(context.Background(), service.APIKeyCreateInput{
+		UserID:          "user-1",
+		CreatedByUserID: "user-1",
+		Name:            "Suspended",
+		Actions:         []string{string(model.APIActionGoalsRead)},
+	})
+	if err != nil {
+		t.Fatalf("Create() suspended setup error = %v", err)
+	}
+
+	repo.keys[suspended.APIKey.ID].Status = model.APIKeyStatusSuspended
+
+	if _, err := svc.Authenticate(context.Background(), service.APIKeyAuthenticationInput{RawKey: suspended.Secret}); !errors.Is(err, service.ErrAPIKeySuspended) {
+		t.Fatalf("Authenticate() suspended error = %v, want service.ErrAPIKeySuspended", err)
+	}
+
+	ipRestricted, err := svc.Create(context.Background(), service.APIKeyCreateInput{
+		UserID:          "user-1",
+		CreatedByUserID: "user-1",
+		Name:            "IP restricted",
+		Actions:         []string{string(model.APIActionGoalsRead)},
+		IPAllowlist:     []string{"127.0.0.1/32"},
+	})
+	if err != nil {
+		t.Fatalf("Create() ip allowlist setup error = %v", err)
+	}
+
+	_, err = svc.Authenticate(context.Background(), service.APIKeyAuthenticationInput{
+		RawKey:    ipRestricted.Secret,
+		IPAddress: "203.0.113.10",
+	})
+	if !errors.Is(err, service.ErrAPIKeyIPNotAllowed) {
+		t.Fatalf("Authenticate() ip allowlist error = %v, want service.ErrAPIKeyIPNotAllowed", err)
+	}
+}
+
+func TestAPIKeyServiceUpdatePreservesActions(t *testing.T) {
+	t.Parallel()
+
+	repo := newMemoryAPIKeyRepo()
+	svc := service.NewAPIKeyService(repo, []byte("01234567890123456789012345678901"), time.Hour)
+	result, err := svc.Create(context.Background(), service.APIKeyCreateInput{
+		UserID:          "user-1",
+		CreatedByUserID: "user-1",
+		Name:            "Worker",
+		Actions:         []string{string(model.APIActionGoalsWrite)},
+		IPAllowlist:     []string{"127.0.0.1/32"},
+	})
+	if err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+
+	notBefore := timestamp.Ptr(time.Now().Add(time.Hour))
+	expiresAt := timestamp.Ptr(time.Now().Add(24 * time.Hour))
+	updated, err := svc.Update(context.Background(), service.APIKeyUpdateInput{
+		ID:          result.APIKey.ID,
+		UserID:      "user-1",
+		Name:        "Renamed worker",
+		NotBefore:   notBefore,
+		ExpiresAt:   expiresAt,
+		IPAllowlist: []string{"203.0.113.0/24"},
+	})
+	if err != nil {
+		t.Fatalf("Update() error = %v", err)
+	}
+
+	if !model.APIActionAllows(updated.Actions, model.APIActionGoalsWrite) {
+		t.Fatalf("Update() actions = %#v, want preserved goals:write", updated.Actions)
+	}
+
+	if updated.Name != "Renamed worker" || updated.IPAllowlist != "203.0.113.0/24" || updated.NotBefore == nil || updated.ExpiresAt == nil {
+		t.Fatalf("Update() updated key = %#v, want mutable metadata changed", updated)
+	}
+}
+
+func TestAPIKeyServiceUsageMetadataRespectsStaleInterval(t *testing.T) {
+	t.Parallel()
+
+	repo := newMemoryAPIKeyRepo()
+	svc := service.NewAPIKeyService(repo, []byte("01234567890123456789012345678901"), time.Hour)
+	result, err := svc.Create(context.Background(), service.APIKeyCreateInput{
+		UserID:          "user-1",
+		CreatedByUserID: "user-1",
+		Name:            "Worker",
+		Actions:         []string{string(model.APIActionGoalsRead)},
+	})
+	if err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+
+	if _, err := svc.Authenticate(context.Background(), service.APIKeyAuthenticationInput{RawKey: result.Secret, IPAddress: "127.0.0.1", UserAgent: "first"}); err != nil {
+		t.Fatalf("Authenticate() first error = %v", err)
+	}
+
+	if repo.usageUpdates != 1 {
+		t.Fatalf("usage update count after first verify = %d, want 1", repo.usageUpdates)
+	}
+
+	firstUsedAt := *repo.keys[result.APIKey.ID].LastUsedAt
+	if _, err := svc.Authenticate(context.Background(), service.APIKeyAuthenticationInput{RawKey: result.Secret, IPAddress: "127.0.0.2", UserAgent: "second"}); err != nil {
+		t.Fatalf("Authenticate() second error = %v", err)
+	}
+
+	if repo.usageUpdates != 1 {
+		t.Fatalf("usage update count after immediate verify = %d, want still 1", repo.usageUpdates)
+	}
+
+	if !repo.keys[result.APIKey.ID].LastUsedAt.Equal(firstUsedAt.Time) || repo.keys[result.APIKey.ID].LastUsedIP != "127.0.0.1" {
+		t.Fatalf("usage metadata changed before stale interval: %#v", repo.keys[result.APIKey.ID])
+	}
+
+	old := timestamp.Ptr(time.Now().Add(-2 * time.Hour))
+	repo.keys[result.APIKey.ID].LastUsedAt = old
+	if _, err := svc.Authenticate(context.Background(), service.APIKeyAuthenticationInput{RawKey: result.Secret, IPAddress: "127.0.0.3", UserAgent: "third"}); err != nil {
+		t.Fatalf("Authenticate() stale error = %v", err)
+	}
+
+	if repo.usageUpdates != 2 || repo.keys[result.APIKey.ID].LastUsedIP != "127.0.0.3" {
+		t.Fatalf("usage metadata after stale verify count/ip = %d/%q, want 2/127.0.0.3", repo.usageUpdates, repo.keys[result.APIKey.ID].LastUsedIP)
+	}
+}
+
+func TestAPIKeyIDFromRaw(t *testing.T) {
+	t.Parallel()
+
+	repo := newMemoryAPIKeyRepo()
+	svc := service.NewAPIKeyService(repo, []byte("01234567890123456789012345678901"), time.Hour)
+	result, err := svc.Create(context.Background(), service.APIKeyCreateInput{
+		UserID:          "user-1",
+		CreatedByUserID: "user-1",
+		Name:            "Worker",
+		Actions:         []string{string(model.APIActionGoalsRead)},
+	})
+	if err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+
+	parts := strings.Split(result.Secret, "_")
+	if got := service.APIKeyIDFromRaw(result.Secret); got != parts[1] {
+		t.Fatalf("APIKeyIDFromRaw(valid) = %q, want %q", got, parts[1])
+	}
+
+	if got := service.APIKeyIDFromRaw("not-a-key"); got != "" {
+		t.Fatalf("APIKeyIDFromRaw(malformed) = %q, want empty string", got)
+	}
+}
+
+type memoryAPIKeyRepo struct {
+	keys         map[string]*model.APIKey
+	usageUpdates int
+}
+
+func newMemoryAPIKeyRepo() *memoryAPIKeyRepo {
+	return &memoryAPIKeyRepo{keys: map[string]*model.APIKey{}}
+}
+
+func (r *memoryAPIKeyRepo) Create(_ context.Context, key *model.APIKey) error {
+	keyCopy := *key
+	r.keys[key.ID] = &keyCopy
+
+	return nil
+}
+
+func (r *memoryAPIKeyRepo) ByID(_ context.Context, userID, id string) (*model.APIKey, error) {
+	key, ok := r.keys[id]
+	if !ok || key.UserID != userID {
+		return nil, repository.ErrAPIKeyNotFound
+	}
+
+	keyCopy := *key
+
+	return &keyCopy, nil
+}
+
+func (r *memoryAPIKeyRepo) ByKeyID(_ context.Context, keyID string) (*model.APIKey, error) {
+	for _, key := range r.keys {
+		if key.KeyID == keyID {
+			keyCopy := *key
+
+			return &keyCopy, nil
+		}
+	}
+
+	return nil, repository.ErrAPIKeyNotFound
+}
+
+func (r *memoryAPIKeyRepo) ListByUserID(_ context.Context, userID string) ([]*model.APIKey, error) {
+	var keys []*model.APIKey
+	for _, key := range r.keys {
+		if key.UserID == userID {
+			keyCopy := *key
+			keys = append(keys, &keyCopy)
+		}
+	}
+
+	return keys, nil
+}
+
+func (r *memoryAPIKeyRepo) Update(_ context.Context, key *model.APIKey) (*model.APIKey, error) {
+	existing, ok := r.keys[key.ID]
+	if !ok || existing.UserID != key.UserID {
+		return nil, repository.ErrAPIKeyNotFound
+	}
+
+	existing.Name = key.Name
+	existing.NotBefore = key.NotBefore
+	existing.ExpiresAt = key.ExpiresAt
+	existing.IPAllowlist = key.IPAllowlist
+
+	keyCopy := *existing
+
+	return &keyCopy, nil
+}
+
+func (r *memoryAPIKeyRepo) Revoke(_ context.Context, userID, id, reason string, revokedAt timestamp.Time) error {
+	key, ok := r.keys[id]
+	if !ok || key.UserID != userID {
+		return repository.ErrAPIKeyNotFound
+	}
+
+	key.Status = model.APIKeyStatusRevoked
+	key.RevokedReason = reason
+	key.RevokedAt = &revokedAt
+
+	return nil
+}
+
+func (r *memoryAPIKeyRepo) UpdateUsageIfStale(_ context.Context, id, ip, userAgent string, usedAt, staleBefore timestamp.Time) (bool, error) {
+	key, ok := r.keys[id]
+	if !ok {
+		return false, repository.ErrAPIKeyNotFound
+	}
+
+	if key.LastUsedAt != nil && !key.LastUsedAt.Before(staleBefore.Time) {
+		return false, nil
+	}
+
+	key.LastUsedAt = &usedAt
+	key.LastUsedIP = ip
+	key.LastUsedUserAgent = userAgent
+	r.usageUpdates++
+
+	return true, nil
+}

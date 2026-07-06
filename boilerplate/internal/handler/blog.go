@@ -21,6 +21,8 @@ type blogService interface {
 	PostsByTag(tag, sortBy string) ([]*model.BlogPost, error)
 }
 
+var _ blogService = (*service.BlogService)(nil)
+
 func NewBlogHandler(blogService blogService) *BlogHandler {
 	return &BlogHandler{
 		blogService: blogService,

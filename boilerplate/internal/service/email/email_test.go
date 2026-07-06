@@ -1,0 +1,139 @@
+//nolint:testpackage,paralleltest
+package email
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/YashedP/go-boilerplate/internal/config"
+	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
+)
+
+func TestEmailTemplatesRenderRequiredValues(t *testing.T) {
+	tests := []struct {
+		name     string
+		render   func() (string, string)
+		contains []string
+	}{
+		{
+			name: "forgot password",
+			render: func() (string, string) {
+				return forgotPasswordEmailTemplate("https://app.example.com/auth/forgot-password/token-1", "Acme")
+			},
+			contains: []string{"Reset your password for Acme", "https://app.example.com/auth/forgot-password/token-1", "The Acme Team"},
+		},
+		{
+			name: "magic link",
+			render: func() (string, string) {
+				return magicLinkEmailTemplate("https://app.example.com/auth/magic-link/token-1", "Acme")
+			},
+			contains: []string{"Sign in to Acme", "https://app.example.com/auth/magic-link/token-1", "The Acme Team"},
+		},
+		{
+			name: "welcome",
+			render: func() (string, string) {
+				return welcomeEmailTemplate("Ada", "https://app.example.com/app/dashboard", "Acme")
+			},
+			contains: []string{"Welcome to Acme!", "Hi Ada", "https://app.example.com/app/dashboard", "The Acme Team"},
+		},
+		{
+			name: "email change verification",
+			render: func() (string, string) {
+				return emailChangeVerificationTemplate("Ada", "https://app.example.com/auth/verify-email-change/token-1", "Acme")
+			},
+			contains: []string{"Verify your new email for Acme", "Hi Ada", "https://app.example.com/auth/verify-email-change/token-1", "The Acme Team"},
+		},
+		{
+			name: "email change notification",
+			render: func() (string, string) {
+				return emailChangeNotificationTemplate("Ada", "new@example.com", "Acme")
+			},
+			contains: []string{"Email change requested for Acme", "Hi Ada", "new@example.com", "The Acme Team"},
+		},
+		{
+			name: "oauth connected",
+			render: func() (string, string) {
+				return oauthIdentityConnectedEmailTemplate("Ada", "GitHub", "ada@github.example", "Acme")
+			},
+			contains: []string{"GitHub connected to your Acme account", "Hi Ada", "GitHub", "ada@github.example", "The Acme Team"},
+		},
+		{
+			name: "oauth disconnected",
+			render: func() (string, string) {
+				return oauthIdentityDisconnectedEmailTemplate("Ada", "Google", "ada@gmail.example", "Acme")
+			},
+			contains: []string{"Google disconnected from your Acme account", "Hi Ada", "Google", "ada@gmail.example", "The Acme Team"},
+		},
+		{
+			name: "account deleted",
+			render: func() (string, string) {
+				return accountDeletedEmailTemplate("Ada", "Acme")
+			},
+			contains: []string{"Your Acme account has been deleted", "Hi Ada", "permanently deleted from Acme", "The Acme Team"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			subject, body := tt.render()
+			if subject == "" || body == "" {
+				t.Fatalf("template returned empty subject/body: %q/%q", subject, body)
+			}
+
+			combined := subject + "\n" + body
+			for _, want := range tt.contains {
+				if !strings.Contains(combined, want) {
+					t.Fatalf("template output missing %q:\n%s", want, combined)
+				}
+			}
+		})
+	}
+}
+
+func TestDevEmailServiceMethodsAreLocalNoOps(t *testing.T) {
+	service := NewDevEmailService("noreply@example.com", "", "https://app.example.com", "Acme")
+	ctx := ctxkeys.Set(context.Background(), ctxkeys.Config, &config.Config{
+		FrontendURL:     "https://app.example.com",
+		FrontendAppPath: "/app/dashboard",
+	})
+
+	tests := []struct {
+		name string
+		call func() error
+	}{
+		{name: "forgot password", call: func() error { return service.SendForgotPasswordEmail(ctx, "ada@example.com", "token-1") }},
+		{name: "magic link", call: func() error { return service.SendMagicLinkEmail(ctx, "ada@example.com", "token-1") }},
+		{name: "newsletter", call: func() error { return service.SubscribeNewsletter(ctx, "ada@example.com") }},
+		{name: "welcome", call: func() error { return service.SendWelcomeEmail(ctx, "ada@example.com", "Ada") }},
+		{name: "email change verification", call: func() error { return service.SendEmailChangeVerification(ctx, "new@example.com", "token-1", "Ada") }},
+		{name: "email change notification", call: func() error {
+			return service.SendEmailChangeNotification(ctx, "old@example.com", "new@example.com", "Ada")
+		}},
+		{name: "oauth connected", call: func() error {
+			return service.SendOAuthIdentityConnectedEmail(ctx, "ada@example.com", "GitHub", "ada@github.example", "Ada")
+		}},
+		{name: "oauth disconnected", call: func() error {
+			return service.SendOAuthIdentityDisconnectedEmail(ctx, "ada@example.com", "Google", "ada@gmail.example", "Ada")
+		}},
+		{name: "account deleted", call: func() error { return service.SendAccountDeletedEmail(ctx, "ada@example.com", "Ada") }},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := tt.call(); err != nil {
+				t.Fatalf("%s error = %v, want nil", tt.name, err)
+			}
+		})
+	}
+}
+
+func TestResendSubscribeNewsletterRequiresAudience(t *testing.T) {
+	service := NewEmailService("unused-api-key", "noreply@example.com", "", "https://app.example.com", "Acme")
+
+	err := service.SubscribeNewsletter(context.Background(), "ada@example.com")
+	if !errors.Is(err, ErrNewsletterAudienceNotConfigured) {
+		t.Fatalf("SubscribeNewsletter() error = %v, want ErrNewsletterAudienceNotConfigured", err)
+	}
+}

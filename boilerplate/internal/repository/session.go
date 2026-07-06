@@ -5,11 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/jmoiron/sqlx"
 
 	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
 var ErrSessionNotFound = errors.New("session not found")
@@ -22,9 +22,9 @@ type SessionRepository interface {
 	Create(ctx context.Context, session *model.Session) error
 	ByID(ctx context.Context, id string) (*model.Session, error)
 	ByTokenHash(ctx context.Context, tokenHash string) (*model.Session, error)
-	UpdateLastSeenIfStale(ctx context.Context, id string, lastSeenAt, staleBefore time.Time) (bool, error)
-	Revoke(ctx context.Context, id string, revokedAt time.Time) error
-	RevokeByTokenHash(ctx context.Context, tokenHash string, revokedAt time.Time) error
+	UpdateLastSeenIfStale(ctx context.Context, id string, lastSeenAt, staleBefore timestamp.Time) (bool, error)
+	Revoke(ctx context.Context, id string, revokedAt timestamp.Time) error
+	RevokeByTokenHash(ctx context.Context, tokenHash string, revokedAt timestamp.Time) error
 }
 
 type sessionRepository struct {
@@ -94,7 +94,7 @@ func (r *sessionRepository) ByTokenHash(ctx context.Context, tokenHash string) (
 	return session, nil
 }
 
-func (r *sessionRepository) UpdateLastSeenIfStale(ctx context.Context, id string, lastSeenAt, staleBefore time.Time) (bool, error) {
+func (r *sessionRepository) UpdateLastSeenIfStale(ctx context.Context, id string, lastSeenAt, staleBefore timestamp.Time) (bool, error) {
 	query := `UPDATE sessions SET last_seen_at = $1 WHERE id = $2 AND last_seen_at < $3`
 
 	result, err := r.db.ExecContext(ctx, query, lastSeenAt, id, staleBefore)
@@ -110,7 +110,7 @@ func (r *sessionRepository) UpdateLastSeenIfStale(ctx context.Context, id string
 	return rows > 0, nil
 }
 
-func (r *sessionRepository) Revoke(ctx context.Context, id string, revokedAt time.Time) error {
+func (r *sessionRepository) Revoke(ctx context.Context, id string, revokedAt timestamp.Time) error {
 	query := `UPDATE sessions SET revoked_at = $1 WHERE id = $2`
 
 	result, err := r.db.ExecContext(ctx, query, revokedAt, id)
@@ -121,7 +121,7 @@ func (r *sessionRepository) Revoke(ctx context.Context, id string, revokedAt tim
 	return requireAffectedRows(result, ErrSessionNotFound)
 }
 
-func (r *sessionRepository) RevokeByTokenHash(ctx context.Context, tokenHash string, revokedAt time.Time) error {
+func (r *sessionRepository) RevokeByTokenHash(ctx context.Context, tokenHash string, revokedAt timestamp.Time) error {
 	query := `UPDATE sessions SET revoked_at = $1 WHERE token_hash = $2`
 
 	result, err := r.db.ExecContext(ctx, query, revokedAt, tokenHash)

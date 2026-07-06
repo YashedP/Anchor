@@ -22,11 +22,13 @@ import (
 	"golang.org/x/oauth2/google"
 
 	"github.com/YashedP/go-boilerplate/internal/api"
+	"github.com/YashedP/go-boilerplate/internal/clientip"
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/service"
+	"github.com/YashedP/go-boilerplate/internal/timestamp"
 	"github.com/YashedP/go-boilerplate/internal/validation"
 )
 
@@ -67,13 +69,13 @@ type authAuthService interface {
 	AuthenticateOAuth(ctx context.Context, input service.OAuthIdentityInput) (*model.User, error)
 	ConnectOAuthIdentity(ctx context.Context, userID, sessionID string, input service.OAuthIdentityInput) error
 	DisconnectOAuthIdentity(ctx context.Context, userID, sessionID, provider string) error
-	SignInMethods(ctx context.Context, userID string) (*service.SignInMethods, error)
+	SignInMethods(ctx context.Context, userID string) (*model.SignInMethods, error)
 	LoginAttemptStatus(ctx context.Context, id, secret string) (string, error)
 	CompleteLoginAttempt(ctx context.Context, id, secret string) (string, error)
 	CreateSession(ctx context.Context, userID string, info service.SessionRequestInfo) (*service.SessionStart, error)
+	RecentAuthState(ctx context.Context, sessionID string) (*model.RecentAuthState, error)
 	RevokeSession(ctx context.Context, rawSessionToken string) error
 	Login(ctx context.Context, email, password string) (*model.User, error)
-	NeedsOnboarding(ctx context.Context, userID string) (bool, error)
 	CompleteOnboarding(ctx context.Context, userID, name string) (*service.OnboardingCompletion, error)
 }
 
@@ -92,6 +94,14 @@ type profileReader interface {
 type subscriptionReader interface {
 	Subscription(ctx context.Context, userID string) (*model.Subscription, error)
 }
+
+var (
+	_ authAuthService      = (*service.AuthService)(nil)
+	_ authClientIPResolver = (*clientip.Resolver)(nil)
+	_ userReader           = (*service.UserService)(nil)
+	_ profileReader        = (*service.ProfileService)(nil)
+	_ subscriptionReader   = (*service.SubscriptionService)(nil)
+)
 
 func NewAuthHandler(
 	authService authAuthService,
@@ -128,9 +138,9 @@ func NewAuthHandler(
 }
 
 type apiMagicLinkResponse struct {
-	Status         string    `json:"status"`
-	LoginAttemptID string    `json:"login_attempt_id"`
-	ExpiresAt      time.Time `json:"expires_at"`
+	Status         string         `json:"status"`
+	LoginAttemptID string         `json:"login_attempt_id"`
+	ExpiresAt      timestamp.Time `json:"expires_at"`
 }
 
 type apiLoginAttemptPathRequest struct {
@@ -172,35 +182,14 @@ type oauthConnectStartResponse struct {
 	AuthorizationURL string `json:"authorization_url"`
 }
 
-type apiSignInMethodsResponse struct {
-	Password        apiPasswordSignInMethod  `json:"password"`
-	MagicLink       apiMagicLinkSignInMethod `json:"magic_link"`
-	OAuthIdentities []apiOAuthIdentity       `json:"oauth_identities"`
-}
-
-type apiPasswordSignInMethod struct {
-	Enabled bool `json:"enabled"`
-}
-
-type apiMagicLinkSignInMethod struct {
-	Available bool `json:"available"`
-}
-
-type apiOAuthIdentity struct {
-	Provider      string     `json:"provider"`
-	ProviderEmail string     `json:"provider_email"`
-	ConnectedAt   time.Time  `json:"connected_at"`
-	LastUsedAt    *time.Time `json:"last_used_at,omitempty"`
-}
-
 type oauthStateEnvelope struct {
-	State     string    `json:"state"`
-	Provider  string    `json:"provider"`
-	Mode      string    `json:"mode"`
-	CSRFToken string    `json:"csrf_token,omitempty"`
-	UserID    string    `json:"user_id,omitempty"`
-	SessionID string    `json:"session_id,omitempty"`
-	ExpiresAt time.Time `json:"expires_at"`
+	State     string         `json:"state"`
+	Provider  string         `json:"provider"`
+	Mode      string         `json:"mode"`
+	CSRFToken string         `json:"csrf_token,omitempty"`
+	UserID    string         `json:"user_id,omitempty"`
+	SessionID string         `json:"session_id,omitempty"`
+	ExpiresAt timestamp.Time `json:"expires_at"`
 }
 
 type oauthCallbackStateValidation struct {
@@ -246,7 +235,7 @@ func (v oauthCallbackStateValidation) Validate() error {
 //
 //	@Summary		Verify forgot password token
 //	@Description	Consumes a forgot-password token, creates a short-lived reset grant, and redirects to the frontend reset form.
-//	@Tags			auth,internal
+//	@Tags			auth
 //	@Produce		plain
 //	@Param			token	path	string	true	"Forgot password token"
 //	@Success		303		"Redirect to frontend"
@@ -264,7 +253,7 @@ func (h *authHandler) VerifyForgotPassword(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	h.authCookies.SetPasswordReset(w, start.GrantSecret, start.ExpiresAt)
+	h.authCookies.SetPasswordReset(w, start.GrantSecret, start.ExpiresAt.Time)
 	http.Redirect(w, r, cfg.FrontendURLFor(cfg.FrontendResetPath), http.StatusSeeOther)
 }
 
@@ -272,7 +261,7 @@ func (h *authHandler) VerifyForgotPassword(w http.ResponseWriter, r *http.Reques
 //
 //	@Summary		Verify email change token
 //	@Description	Consumes an email-change token, starts a session, and redirects to the configured frontend settings path.
-//	@Tags			auth,internal
+//	@Tags			auth
 //	@Produce		plain
 //	@Param			token	path	string	true	"Email change token"
 //	@Success		303		"Redirect to frontend"
@@ -304,7 +293,7 @@ func (h *authHandler) VerifyEmailChange(w http.ResponseWriter, r *http.Request) 
 //
 //	@Summary		Verify magic link token
 //	@Description	Consumes a magic-link token, starts a session, and redirects to the configured frontend app or onboarding path.
-//	@Tags			auth,internal
+//	@Tags			auth
 //	@Produce		plain
 //	@Param			token	path	string	true	"Magic link token"
 //	@Success		303		"Redirect to frontend"
@@ -328,12 +317,7 @@ func (h *authHandler) VerifyMagicLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	needsOnboarding, err := h.authService.NeedsOnboarding(r.Context(), user.ID)
-	if err != nil {
-		slog.WarnContext(r.Context(), "failed to check onboarding status", "error", err, "user_id", user.ID)
-	}
-
-	if needsOnboarding {
+	if user.RequiresOnboarding() {
 		slog.InfoContext(r.Context(), "new user needs onboarding", "user_id", user.ID, "email", user.Email)
 		http.Redirect(w, r, cfg.FrontendURLFor(cfg.FrontendOnboardingPath), http.StatusSeeOther)
 
@@ -348,7 +332,7 @@ func (h *authHandler) VerifyMagicLink(w http.ResponseWriter, r *http.Request) {
 //
 //	@Summary		Start Google OAuth sign-in
 //	@Description	Starts a browser sign-in flow, stores an OAuth state cookie, and redirects the browser to Google. Use POST /api/v1/account/oauth/{provider}/connect to connect Google to an existing signed-in account.
-//	@Tags			auth,internal
+//	@Tags			auth
 //	@Produce		plain
 //	@Success		307	"Redirect to Google OAuth sign-in"
 //	@Failure		429	{object}	api.Problem
@@ -370,7 +354,7 @@ func (h *authHandler) GoogleAuth(w http.ResponseWriter, r *http.Request) {
 //
 //	@Summary		Handle Google OAuth callback
 //	@Description	Validates OAuth state, exchanges the provider code, starts a session, and redirects to the configured frontend path.
-//	@Tags			auth,internal
+//	@Tags			auth
 //	@Produce		plain
 //	@Param			state	query	string	true	"OAuth state"
 //	@Param			code	query	string	true	"OAuth code"
@@ -420,7 +404,7 @@ func parseGoogleIdentity(reader io.Reader) (service.OAuthIdentityInput, error) {
 //
 //	@Summary		Start GitHub OAuth sign-in
 //	@Description	Starts a browser sign-in flow, stores an OAuth state cookie, and redirects the browser to GitHub. Use POST /api/v1/account/oauth/{provider}/connect to connect GitHub to an existing signed-in account.
-//	@Tags			auth,internal
+//	@Tags			auth
 //	@Produce		plain
 //	@Success		307	"Redirect to GitHub OAuth sign-in"
 //	@Failure		429	{object}	api.Problem
@@ -442,7 +426,7 @@ func (h *authHandler) GitHubAuth(w http.ResponseWriter, r *http.Request) {
 //
 //	@Summary		Handle GitHub OAuth callback
 //	@Description	Validates OAuth state, exchanges the provider code, starts a session, and redirects to the configured frontend path.
-//	@Tags			auth,internal
+//	@Tags			auth
 //	@Produce		plain
 //	@Param			state	query	string	true	"OAuth state"
 //	@Param			code	query	string	true	"OAuth code"
@@ -481,7 +465,7 @@ func (h *authHandler) startOAuth(w http.ResponseWriter, r *http.Request, provide
 		CSRFToken: ctxkeys.Get(r.Context(), ctxkeys.CSRFToken),
 		UserID:    userID,
 		SessionID: sessionID,
-		ExpiresAt: time.Now().Add(oauthStateCookieMaxAge * time.Second),
+		ExpiresAt: timestamp.Now().Add(oauthStateCookieMaxAge * time.Second),
 	}
 
 	cookieValue, err := h.encodeOAuthState(envelope)
@@ -693,12 +677,7 @@ func (h *authHandler) completeOAuthSignIn(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	needsOnboarding, err := h.authService.NeedsOnboarding(r.Context(), user.ID)
-	if err != nil {
-		slog.WarnContext(r.Context(), "failed to check onboarding status", "error", err, "user_id", user.ID)
-	}
-
-	if needsOnboarding {
+	if user.RequiresOnboarding() {
 		http.Redirect(w, r, cfg.FrontendURLFor(cfg.FrontendOnboardingPath), http.StatusSeeOther)
 
 		return
@@ -880,7 +859,7 @@ func fetchGitHubPrimaryEmail(ctx context.Context, client *http.Client) (string, 
 //	@Tags			account
 //	@Produce		json
 //	@Security		SessionCookie
-//	@Success		200	{object}	apiSignInMethodsResponse
+//	@Success		200	{object}	model.SignInMethods
 //	@Failure		401	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/account/sign-in-methods [get]
@@ -892,27 +871,9 @@ func (h *authHandler) APISignInMethods(w http.ResponseWriter, r *http.Request) e
 		return fmt.Errorf("load sign-in methods: %w", err)
 	}
 
-	api.WriteJSON(r.Context(), w, http.StatusOK, apiSignInMethodsResponse{
-		Password:        apiPasswordSignInMethod{Enabled: methods.Password.Enabled},
-		MagicLink:       apiMagicLinkSignInMethod{Available: methods.MagicLink.Available},
-		OAuthIdentities: apiOAuthIdentities(methods.OAuthIdentities),
-	})
+	api.WriteJSON(r.Context(), w, http.StatusOK, methods)
 
 	return nil
-}
-
-func apiOAuthIdentities(identities []*model.AuthIdentity) []apiOAuthIdentity {
-	out := make([]apiOAuthIdentity, 0, len(identities))
-	for _, identity := range identities {
-		out = append(out, apiOAuthIdentity{
-			Provider:      identity.Provider,
-			ProviderEmail: identity.ProviderEmail,
-			ConnectedAt:   identity.CreatedAt,
-			LastUsedAt:    identity.LastUsedAt,
-		})
-	}
-
-	return out
 }
 
 // APIStartOAuthConnect starts an authenticated OAuth connection flow.
@@ -1013,7 +974,7 @@ func (h *authHandler) APISendMagicLink(w http.ResponseWriter, r *http.Request) e
 		return fmt.Errorf("send magic link: %w", err)
 	}
 
-	h.authCookies.SetLoginAttempt(w, start.LoginAttemptSecret, start.ExpiresAt)
+	h.authCookies.SetLoginAttempt(w, start.LoginAttemptSecret, start.ExpiresAt.Time)
 	api.WriteJSON(r.Context(), w, http.StatusAccepted, apiMagicLinkResponse{
 		Status:         "accepted",
 		LoginAttemptID: start.LoginAttemptID,
@@ -1070,7 +1031,7 @@ func (h *authHandler) APILoginAttempt(w http.ResponseWriter, r *http.Request) er
 //	@Produce		json
 //	@Param			id	path	string	true	"Login attempt ID"
 //	@Security		CSRFToken
-//	@Success		200	{object}	sessionResponse
+//	@Success		200	{object}	model.SessionResponse
 //	@Failure		401	{object}	api.Problem
 //	@Failure		403	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
@@ -1105,10 +1066,10 @@ func (h *authHandler) APICompleteLoginAttempt(w http.ResponseWriter, r *http.Req
 		return fmt.Errorf("create login attempt session: %w", err)
 	}
 
-	h.authCookies.SetSession(w, sessionStart.Token, sessionStart.Session.ExpiresAt)
+	h.authCookies.SetSession(w, sessionStart.Token, sessionStart.Session.ExpiresAt.Time)
 	h.authCookies.ClearLoginAttempt(w)
 
-	return h.apiSessionForUser(w, r, http.StatusOK, userID)
+	return h.apiSessionForUser(w, r, http.StatusOK, userID, sessionStart.Session.ID)
 }
 
 // APIPasswordAuth signs in with email and password.
@@ -1119,7 +1080,7 @@ func (h *authHandler) APICompleteLoginAttempt(w http.ResponseWriter, r *http.Req
 //	@Produce		json
 //	@Param			request	body	apiPasswordLoginRequest	true	"Password login request"
 //	@Security		CSRFToken
-//	@Success		200	{object}	sessionResponse
+//	@Success		200	{object}	model.SessionResponse
 //	@Failure		400	{object}	api.Problem
 //	@Failure		401	{object}	api.Problem
 //	@Failure		429	{object}	api.Problem
@@ -1151,9 +1112,9 @@ func (h *authHandler) APIPasswordAuth(w http.ResponseWriter, r *http.Request) er
 		return fmt.Errorf("create password login session: %w", err)
 	}
 
-	h.authCookies.SetSession(w, sessionStart.Token, sessionStart.Session.ExpiresAt)
+	h.authCookies.SetSession(w, sessionStart.Token, sessionStart.Session.ExpiresAt.Time)
 
-	return h.apiSessionForKnownUser(w, r, http.StatusOK, user)
+	return h.apiSessionForKnownUser(w, r, http.StatusOK, user, sessionStart.Session.ID)
 }
 
 func mapPasswordLoginError(err error) error {
@@ -1212,7 +1173,7 @@ func (h *authHandler) APILogout(w http.ResponseWriter, r *http.Request) error {
 //	@Produce		json
 //	@Param			request	body	apiOnboardingRequest	true	"Onboarding request"
 //	@Security		SessionCookie && CSRFToken
-//	@Success		200	{object}	sessionResponse
+//	@Success		200	{object}	model.SessionResponse
 //	@Failure		400	{object}	api.Problem
 //	@Failure		401	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
@@ -1238,7 +1199,7 @@ func (h *authHandler) APICompleteOnboarding(w http.ResponseWriter, r *http.Reque
 		return fmt.Errorf("complete onboarding: %w", err)
 	}
 
-	return h.apiSessionForKnownUserAndProfile(w, r, http.StatusOK, completion.User, completion.Profile)
+	return h.apiSessionForKnownUserAndProfile(w, r, http.StatusOK, completion.User, completion.Profile, ctxkeys.Get(r.Context(), ctxkeys.SessionID))
 }
 
 // APIForgotPassword sends a password reset link.
@@ -1292,7 +1253,7 @@ func (h *authHandler) APIForgotPassword(w http.ResponseWriter, r *http.Request) 
 //	@Produce		json
 //	@Param			request	body	apiResetPasswordRequest	true	"Password reset request"
 //	@Security		CSRFToken
-//	@Success		200	{object}	sessionResponse
+//	@Success		200	{object}	model.SessionResponse
 //	@Failure		400	{object}	api.Problem
 //	@Failure		401	{object}	api.Problem
 //	@Failure		429	{object}	api.Problem
@@ -1323,10 +1284,10 @@ func (h *authHandler) APIResetPassword(w http.ResponseWriter, r *http.Request) e
 		return fmt.Errorf("reset password: %w", err)
 	}
 
-	h.authCookies.SetSession(w, completion.SessionStart.Token, completion.SessionStart.Session.ExpiresAt)
+	h.authCookies.SetSession(w, completion.SessionStart.Token, completion.SessionStart.Session.ExpiresAt.Time)
 	h.authCookies.ClearPasswordReset(w)
 
-	return h.apiSessionForUser(w, r, http.StatusOK, completion.UserID)
+	return h.apiSessionForUser(w, r, http.StatusOK, completion.UserID, completion.SessionStart.Session.ID)
 }
 
 func (h *authHandler) startSession(w http.ResponseWriter, r *http.Request, userID string, source string) bool {
@@ -1337,45 +1298,48 @@ func (h *authHandler) startSession(w http.ResponseWriter, r *http.Request, userI
 		return false
 	}
 
-	h.authCookies.SetSession(w, sessionStart.Token, sessionStart.Session.ExpiresAt)
+	h.authCookies.SetSession(w, sessionStart.Token, sessionStart.Session.ExpiresAt.Time)
 
 	return true
 }
 
 func (h *authHandler) sessionRequestInfo(r *http.Request) service.SessionRequestInfo {
 	info := service.SessionRequestInfo{UserAgent: r.UserAgent()}
-	if h.clientIPResolver != nil {
-		info.IPAddress = h.clientIPResolver.Resolve(r)
-	}
+	info.IPAddress = h.clientIPResolver.Resolve(r)
 
 	return info
 }
 
-func (h *authHandler) apiSessionForUser(w http.ResponseWriter, r *http.Request, status int, userID string) error {
+func (h *authHandler) apiSessionForUser(w http.ResponseWriter, r *http.Request, status int, userID, sessionID string) error {
 	user, err := h.userService.ByID(r.Context(), userID)
 	if err != nil {
 		return fmt.Errorf("load api session user: %w", err)
 	}
 
-	return h.apiSessionForKnownUser(w, r, status, user)
+	return h.apiSessionForKnownUser(w, r, status, user, sessionID)
 }
 
-func (h *authHandler) apiSessionForKnownUser(w http.ResponseWriter, r *http.Request, status int, user *model.User) error {
+func (h *authHandler) apiSessionForKnownUser(w http.ResponseWriter, r *http.Request, status int, user *model.User, sessionID string) error {
 	profile, err := h.profileService.ByUserID(r.Context(), user.ID)
 	if err != nil {
 		return fmt.Errorf("load api session profile: %w", err)
 	}
 
-	return h.apiSessionForKnownUserAndProfile(w, r, status, user, profile)
+	return h.apiSessionForKnownUserAndProfile(w, r, status, user, profile, sessionID)
 }
 
-func (h *authHandler) apiSessionForKnownUserAndProfile(w http.ResponseWriter, r *http.Request, status int, user *model.User, profile *model.Profile) error {
+func (h *authHandler) apiSessionForKnownUserAndProfile(w http.ResponseWriter, r *http.Request, status int, user *model.User, profile *model.Profile, sessionID string) error {
 	subscription, err := h.subscriptionService.Subscription(r.Context(), user.ID)
 	if err != nil {
 		return fmt.Errorf("load api session subscription: %w", err)
 	}
 
-	writeSessionResponse(r.Context(), w, status, ctxkeys.Get(r.Context(), ctxkeys.Config), user, profile, subscription, ctxkeys.Get(r.Context(), ctxkeys.CSRFToken))
+	recentAuth, err := h.authService.RecentAuthState(r.Context(), sessionID)
+	if err != nil {
+		return fmt.Errorf("load api recent auth state: %w", err)
+	}
+
+	writeSessionResponse(r.Context(), w, status, ctxkeys.Get(r.Context(), ctxkeys.Config), user, profile, subscription, ctxkeys.Get(r.Context(), ctxkeys.CSRFToken), recentAuth)
 
 	return nil
 }

@@ -161,6 +161,66 @@
                 ],
                 "type": "object"
             },
+            "handler.apiKeyCreateRequest": {
+                "properties": {
+                    "actions": {
+                        "items": {
+                            "enum": [
+                                "account:read",
+                                "billing_subscription:read",
+                                "goals:read",
+                                "goals:write"
+                            ],
+                            "type": "string"
+                        },
+                        "minItems": 1,
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "expires_at": {
+                        "type": "string"
+                    },
+                    "ip_allowlist": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "name": {
+                        "type": "string"
+                    },
+                    "not_before": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "actions",
+                    "name"
+                ],
+                "type": "object"
+            },
+            "handler.apiKeyPatchRequest": {
+                "properties": {
+                    "expires_at": {
+                        "type": "string"
+                    },
+                    "ip_allowlist": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "name": {
+                        "type": "string"
+                    },
+                    "not_before": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
             "handler.apiMagicLinkResponse": {
                 "properties": {
                     "expires_at": {
@@ -171,14 +231,6 @@
                     },
                     "status": {
                         "type": "string"
-                    }
-                },
-                "type": "object"
-            },
-            "handler.apiMagicLinkSignInMethod": {
-                "properties": {
-                    "available": {
-                        "type": "boolean"
                     }
                 },
                 "type": "object"
@@ -207,23 +259,6 @@
                 ],
                 "type": "object"
             },
-            "handler.apiOAuthIdentity": {
-                "properties": {
-                    "connected_at": {
-                        "type": "string"
-                    },
-                    "last_used_at": {
-                        "type": "string"
-                    },
-                    "provider": {
-                        "type": "string"
-                    },
-                    "provider_email": {
-                        "type": "string"
-                    }
-                },
-                "type": "object"
-            },
             "handler.apiOnboardingRequest": {
                 "properties": {
                     "name": {
@@ -250,14 +285,6 @@
                     "email",
                     "password"
                 ],
-                "type": "object"
-            },
-            "handler.apiPasswordSignInMethod": {
-                "properties": {
-                    "enabled": {
-                        "type": "boolean"
-                    }
-                },
                 "type": "object"
             },
             "handler.apiResetPasswordRequest": {
@@ -292,35 +319,6 @@
                     "confirm_password",
                     "new_password"
                 ],
-                "type": "object"
-            },
-            "handler.apiSignInMethodsResponse": {
-                "properties": {
-                    "magic_link": {
-                        "$ref": "#/components/schemas/handler.apiMagicLinkSignInMethod"
-                    },
-                    "oauth_identities": {
-                        "items": {
-                            "$ref": "#/components/schemas/handler.apiOAuthIdentity"
-                        },
-                        "type": "array",
-                        "uniqueItems": false
-                    },
-                    "password": {
-                        "$ref": "#/components/schemas/handler.apiPasswordSignInMethod"
-                    }
-                },
-                "type": "object"
-            },
-            "handler.billingSubscriptionResponse": {
-                "properties": {
-                    "entitlements": {
-                        "$ref": "#/components/schemas/handler.sessionEntitlements"
-                    },
-                    "subscription": {
-                        "$ref": "#/components/schemas/model.Subscription"
-                    }
-                },
                 "type": "object"
             },
             "handler.blogPostsResponse": {
@@ -399,68 +397,120 @@
                 },
                 "type": "object"
             },
-            "handler.sessionEntitlements": {
+            "model.APIKeyCreateResponse": {
                 "properties": {
-                    "can_export": {
-                        "type": "boolean"
+                    "api_key": {
+                        "$ref": "#/components/schemas/model.APIKeyResponse"
                     },
-                    "goal_limit": {
-                        "type": "integer"
-                    },
-                    "priority_support": {
-                        "type": "boolean"
-                    }
-                },
-                "type": "object"
-            },
-            "handler.sessionPublicConfig": {
-                "properties": {
-                    "app_env": {
-                        "type": "string"
-                    },
-                    "app_name": {
-                        "type": "string"
-                    },
-                    "app_url": {
-                        "type": "string"
-                    },
-                    "github_oauth_enabled": {
-                        "type": "boolean"
-                    },
-                    "google_oauth_enabled": {
-                        "type": "boolean"
-                    },
-                    "support_email": {
+                    "secret": {
                         "type": "string"
                     }
                 },
                 "type": "object"
             },
-            "handler.sessionResponse": {
+            "model.APIKeyListResponse": {
                 "properties": {
-                    "authenticated": {
-                        "type": "boolean"
+                    "items": {
+                        "items": {
+                            "$ref": "#/components/schemas/model.APIKeyResponse"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    }
+                },
+                "type": "object"
+            },
+            "model.APIKeyResponse": {
+                "properties": {
+                    "actions": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
                     },
-                    "csrf_token": {
+                    "created_at": {
                         "type": "string"
                     },
+                    "expires_at": {
+                        "type": "string"
+                    },
+                    "id": {
+                        "type": "string"
+                    },
+                    "ip_allowlist": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "key_id": {
+                        "type": "string"
+                    },
+                    "key_prefix": {
+                        "type": "string"
+                    },
+                    "last_used_at": {
+                        "type": "string"
+                    },
+                    "last_used_ip": {
+                        "type": "string"
+                    },
+                    "last_used_user_agent": {
+                        "type": "string"
+                    },
+                    "name": {
+                        "type": "string"
+                    },
+                    "not_before": {
+                        "type": "string"
+                    },
+                    "revoked_at": {
+                        "type": "string"
+                    },
+                    "revoked_reason": {
+                        "type": "string"
+                    },
+                    "status": {
+                        "type": "string"
+                    },
+                    "updated_at": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "model.AuthIdentity": {
+                "properties": {
+                    "connected_at": {
+                        "type": "string"
+                    },
+                    "id": {
+                        "type": "string"
+                    },
+                    "last_used_at": {
+                        "type": "string"
+                    },
+                    "provider": {
+                        "type": "string"
+                    },
+                    "provider_email": {
+                        "type": "string"
+                    },
+                    "provider_email_verified": {
+                        "type": "boolean"
+                    }
+                },
+                "type": "object"
+            },
+            "model.BillingSubscriptionResponse": {
+                "properties": {
                     "entitlements": {
-                        "$ref": "#/components/schemas/handler.sessionEntitlements"
-                    },
-                    "profile": {
-                        "$ref": "#/components/schemas/model.Profile"
-                    },
-                    "public_config": {
-                        "$ref": "#/components/schemas/handler.sessionPublicConfig"
-                    },
-                    "requires_onboarding": {
-                        "type": "boolean"
+                        "$ref": "#/components/schemas/model.SessionEntitlements"
                     },
                     "subscription": {
                         "$ref": "#/components/schemas/model.Subscription"
-                    },
-                    "user": {
-                        "$ref": "#/components/schemas/model.User"
                     }
                 },
                 "type": "object"
@@ -630,6 +680,42 @@
                 },
                 "type": "object"
             },
+            "model.MagicLinkSignInMethod": {
+                "properties": {
+                    "available": {
+                        "type": "boolean"
+                    },
+                    "email": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "model.MeResponse": {
+                "properties": {
+                    "entitlements": {
+                        "$ref": "#/components/schemas/model.SessionEntitlements"
+                    },
+                    "profile": {
+                        "$ref": "#/components/schemas/model.Profile"
+                    },
+                    "subscription": {
+                        "$ref": "#/components/schemas/model.Subscription"
+                    },
+                    "user": {
+                        "$ref": "#/components/schemas/model.UserResponse"
+                    }
+                },
+                "type": "object"
+            },
+            "model.PasswordSignInMethod": {
+                "properties": {
+                    "enabled": {
+                        "type": "boolean"
+                    }
+                },
+                "type": "object"
+            },
             "model.Profile": {
                 "properties": {
                     "created_at": {
@@ -646,6 +732,104 @@
                     },
                     "user_id": {
                         "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "model.RecentAuthState": {
+                "properties": {
+                    "expires_at": {
+                        "type": "string"
+                    },
+                    "verified": {
+                        "type": "boolean"
+                    }
+                },
+                "type": "object"
+            },
+            "model.SessionEntitlements": {
+                "properties": {
+                    "can_export": {
+                        "type": "boolean"
+                    },
+                    "goal_limit": {
+                        "type": "integer"
+                    },
+                    "priority_support": {
+                        "type": "boolean"
+                    }
+                },
+                "type": "object"
+            },
+            "model.SessionPublicConfig": {
+                "properties": {
+                    "app_env": {
+                        "type": "string"
+                    },
+                    "app_name": {
+                        "type": "string"
+                    },
+                    "app_url": {
+                        "type": "string"
+                    },
+                    "github_oauth_enabled": {
+                        "type": "boolean"
+                    },
+                    "google_oauth_enabled": {
+                        "type": "boolean"
+                    },
+                    "support_email": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "model.SessionResponse": {
+                "properties": {
+                    "authenticated": {
+                        "type": "boolean"
+                    },
+                    "csrf_token": {
+                        "type": "string"
+                    },
+                    "entitlements": {
+                        "$ref": "#/components/schemas/model.SessionEntitlements"
+                    },
+                    "profile": {
+                        "$ref": "#/components/schemas/model.Profile"
+                    },
+                    "public_config": {
+                        "$ref": "#/components/schemas/model.SessionPublicConfig"
+                    },
+                    "recent_auth": {
+                        "$ref": "#/components/schemas/model.RecentAuthState"
+                    },
+                    "requires_onboarding": {
+                        "type": "boolean"
+                    },
+                    "subscription": {
+                        "$ref": "#/components/schemas/model.Subscription"
+                    },
+                    "user": {
+                        "$ref": "#/components/schemas/model.UserResponse"
+                    }
+                },
+                "type": "object"
+            },
+            "model.SignInMethods": {
+                "properties": {
+                    "magic_link": {
+                        "$ref": "#/components/schemas/model.MagicLinkSignInMethod"
+                    },
+                    "oauth_identities": {
+                        "items": {
+                            "$ref": "#/components/schemas/model.AuthIdentity"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "password": {
+                        "$ref": "#/components/schemas/model.PasswordSignInMethod"
                     }
                 },
                 "type": "object"
@@ -694,7 +878,7 @@
                 },
                 "type": "object"
             },
-            "model.User": {
+            "model.UserResponse": {
                 "properties": {
                     "created_at": {
                         "type": "string"
@@ -706,10 +890,12 @@
                         "type": "string"
                     },
                     "has_password": {
-                        "description": "Computed fields (not in database)",
                         "type": "boolean"
                     },
                     "id": {
+                        "type": "string"
+                    },
+                    "onboarded_at": {
                         "type": "string"
                     },
                     "pending_email": {
@@ -720,6 +906,12 @@
             }
         },
         "securitySchemes": {
+            "BearerAPIKey": {
+                "bearerFormat": "opaque",
+                "description": "Account-owned server-to-server API key.",
+                "scheme": "bearer",
+                "type": "http"
+            },
             "CSRFToken": {
                 "description": "CSRF token returned by GET /api/v1/session.",
                 "in": "header",
@@ -825,6 +1017,328 @@
                 "summary": "Delete account",
                 "tags": [
                     "account"
+                ]
+            }
+        },
+        "/api/v1/account/api-keys": {
+            "get": {
+                "description": "Lists metadata for API keys owned by the authenticated user. Raw secrets and hashes are never returned.",
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/model.APIKeyListResponse"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "500": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    }
+                },
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "summary": "List API keys",
+                "tags": [
+                    "api-keys"
+                ]
+            },
+            "post": {
+                "description": "Creates an account-owned API key. The raw secret is returned only in this response.",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/handler.apiKeyCreateRequest",
+                                "description": "API key request",
+                                "summary": "request"
+                            }
+                        }
+                    },
+                    "description": "API key request",
+                    "required": true
+                },
+                "responses": {
+                    "201": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/model.APIKeyCreateResponse"
+                                }
+                            }
+                        },
+                        "description": "Created"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Bad Request"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "500": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    }
+                },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
+                "summary": "Create API key",
+                "tags": [
+                    "api-keys"
+                ]
+            }
+        },
+        "/api/v1/account/api-keys/{id}": {
+            "delete": {
+                "description": "Soft-revokes an API key owned by the authenticated user.",
+                "parameters": [
+                    {
+                        "description": "API key ID",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "500": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    }
+                },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
+                "summary": "Revoke API key",
+                "tags": [
+                    "api-keys"
+                ]
+            },
+            "patch": {
+                "description": "Updates API-key metadata with an RFC 7396 merge patch. Raw secrets and hashes are never returned.",
+                "parameters": [
+                    {
+                        "description": "API key ID",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/merge-patch+json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/handler.apiKeyPatchRequest"
+                            }
+                        }
+                    },
+                    "description": "API key merge patch",
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/model.APIKeyResponse"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Bad Request"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "500": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    }
+                },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
+                "summary": "Update API key",
+                "tags": [
+                    "api-keys"
                 ]
             }
         },
@@ -1010,16 +1524,9 @@
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handler.apiChangeEmailRequest",
-                                        "description": "Email change request",
-                                        "summary": "request"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handler.apiChangeEmailRequest",
+                                "description": "Email change request",
+                                "summary": "request"
                             }
                         }
                     },
@@ -1031,7 +1538,7 @@
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "$ref": "#/components/schemas/model.User"
+                                    "$ref": "#/components/schemas/model.UserResponse"
                                 }
                             }
                         },
@@ -1326,7 +1833,7 @@
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "$ref": "#/components/schemas/model.User"
+                                    "$ref": "#/components/schemas/model.UserResponse"
                                 }
                             }
                         },
@@ -1406,7 +1913,7 @@
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "$ref": "#/components/schemas/model.User"
+                                    "$ref": "#/components/schemas/model.UserResponse"
                                 }
                             }
                         },
@@ -1483,7 +1990,7 @@
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "$ref": "#/components/schemas/handler.apiSignInMethodsResponse"
+                                    "$ref": "#/components/schemas/model.SignInMethods"
                                 }
                             }
                         },
@@ -1681,7 +2188,7 @@
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "$ref": "#/components/schemas/handler.sessionResponse"
+                                    "$ref": "#/components/schemas/model.SessionResponse"
                                 }
                             }
                         },
@@ -1879,7 +2386,7 @@
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "$ref": "#/components/schemas/handler.sessionResponse"
+                                    "$ref": "#/components/schemas/model.SessionResponse"
                                 }
                             }
                         },
@@ -1959,7 +2466,7 @@
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "$ref": "#/components/schemas/handler.sessionResponse"
+                                    "$ref": "#/components/schemas/model.SessionResponse"
                                 }
                             }
                         },
@@ -2048,7 +2555,7 @@
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "$ref": "#/components/schemas/handler.sessionResponse"
+                                    "$ref": "#/components/schemas/model.SessionResponse"
                                 }
                             }
                         },
@@ -2280,7 +2787,7 @@
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "$ref": "#/components/schemas/handler.billingSubscriptionResponse"
+                                    "$ref": "#/components/schemas/model.BillingSubscriptionResponse"
                                 }
                             }
                         },
@@ -2320,6 +2827,9 @@
                 "security": [
                     {
                         "SessionCookie": []
+                    },
+                    {
+                        "BearerAPIKey": []
                     }
                 ],
                 "summary": "Get billing subscription",
@@ -2803,6 +3313,9 @@
                 "security": [
                     {
                         "SessionCookie": []
+                    },
+                    {
+                        "BearerAPIKey": []
                     }
                 ],
                 "summary": "List goals",
@@ -2891,6 +3404,9 @@
                     {
                         "CSRFToken": [],
                         "SessionCookie": []
+                    },
+                    {
+                        "BearerAPIKey": []
                     }
                 ],
                 "summary": "Create goal",
@@ -2972,6 +3488,9 @@
                     {
                         "CSRFToken": [],
                         "SessionCookie": []
+                    },
+                    {
+                        "BearerAPIKey": []
                     }
                 ],
                 "summary": "Delete goal",
@@ -3057,6 +3576,9 @@
                 "security": [
                     {
                         "SessionCookie": []
+                    },
+                    {
+                        "BearerAPIKey": []
                     }
                 ],
                 "summary": "Get goal",
@@ -3164,6 +3686,9 @@
                     {
                         "CSRFToken": [],
                         "SessionCookie": []
+                    },
+                    {
+                        "BearerAPIKey": []
                     }
                 ],
                 "summary": "Update goal",
@@ -3264,6 +3789,9 @@
                     {
                         "CSRFToken": [],
                         "SessionCookie": []
+                    },
+                    {
+                        "BearerAPIKey": []
                     }
                 ],
                 "summary": "Uncomplete goal entry",
@@ -3380,6 +3908,9 @@
                     {
                         "CSRFToken": [],
                         "SessionCookie": []
+                    },
+                    {
+                        "BearerAPIKey": []
                     }
                 ],
                 "summary": "Update goal entry",
@@ -3487,11 +4018,73 @@
                     {
                         "CSRFToken": [],
                         "SessionCookie": []
+                    },
+                    {
+                        "BearerAPIKey": []
                     }
                 ],
                 "summary": "Complete goal entry",
                 "tags": [
                     "goals"
+                ]
+            }
+        },
+        "/api/v1/me": {
+            "get": {
+                "description": "Returns stable user, profile, subscription, and entitlement data for browser sessions or API keys with account:read access.",
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/model.MeResponse"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "500": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    }
+                },
+                "security": [
+                    {
+                        "SessionCookie": []
+                    },
+                    {
+                        "BearerAPIKey": []
+                    }
+                ],
+                "summary": "Get current account",
+                "tags": [
+                    "account"
                 ]
             }
         },
@@ -3640,7 +4233,7 @@
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "$ref": "#/components/schemas/handler.sessionResponse"
+                                    "$ref": "#/components/schemas/model.SessionResponse"
                                 }
                             }
                         },
@@ -3674,8 +4267,7 @@
                 },
                 "summary": "Verify forgot password token",
                 "tags": [
-                    "auth",
-                    "internal"
+                    "auth"
                 ]
             }
         },
@@ -3699,8 +4291,7 @@
                 },
                 "summary": "Start GitHub OAuth sign-in",
                 "tags": [
-                    "auth",
-                    "internal"
+                    "auth"
                 ]
             }
         },
@@ -3744,8 +4335,7 @@
                 },
                 "summary": "Handle GitHub OAuth callback",
                 "tags": [
-                    "auth",
-                    "internal"
+                    "auth"
                 ]
             }
         },
@@ -3769,8 +4359,7 @@
                 },
                 "summary": "Start Google OAuth sign-in",
                 "tags": [
-                    "auth",
-                    "internal"
+                    "auth"
                 ]
             }
         },
@@ -3814,8 +4403,7 @@
                 },
                 "summary": "Handle Google OAuth callback",
                 "tags": [
-                    "auth",
-                    "internal"
+                    "auth"
                 ]
             }
         },
@@ -3840,8 +4428,7 @@
                 },
                 "summary": "Verify magic link token",
                 "tags": [
-                    "auth",
-                    "internal"
+                    "auth"
                 ]
             }
         },
@@ -3866,8 +4453,7 @@
                 },
                 "summary": "Verify email change token",
                 "tags": [
-                    "auth",
-                    "internal"
+                    "auth"
                 ]
             }
         },
@@ -3888,8 +4474,7 @@
                 },
                 "summary": "Get robots.txt",
                 "tags": [
-                    "content",
-                    "internal"
+                    "seo"
                 ]
             }
         },
@@ -3920,8 +4505,7 @@
                 },
                 "summary": "Get sitemap.xml",
                 "tags": [
-                    "content",
-                    "internal"
+                    "seo"
                 ]
             }
         },
@@ -4002,8 +4586,7 @@
                 },
                 "summary": "Handle payment webhook",
                 "tags": [
-                    "billing",
-                    "internal"
+                    "webhooks"
                 ]
             }
         }

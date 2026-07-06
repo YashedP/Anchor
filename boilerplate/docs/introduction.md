@@ -20,7 +20,7 @@ Boilerplate is a backend-only Go SaaS boilerplate. It provides the backend servi
 - Markdown-backed blog, docs, and legal content APIs
 - S3-compatible storage for avatars and files
 - Structured logging, security headers, optional analytics, and optional Sentry
-- Swagger UI at `/docs/*`
+- Public API-key Swagger UI at `/docs/api/*`, with non-production browser/session docs at `/docs/session/*`
 
 ## Deployment Model
 
@@ -38,4 +38,4 @@ cp .env.example .env
 make run
 ```
 
-Open `http://localhost:8090/docs/` for Swagger.
+Open `http://localhost:8090/docs/api/` for public API-key Swagger docs. In non-production, open `http://localhost:8090/docs/session/` for browser/session development docs.

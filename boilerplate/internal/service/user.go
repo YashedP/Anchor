@@ -11,6 +11,8 @@ import (
 
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/repository"
+	"github.com/YashedP/go-boilerplate/internal/service/email"
+	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
 var (
@@ -36,6 +38,11 @@ type userFileService interface {
 type userEmailService interface {
 	SendAccountDeletedEmail(ctx context.Context, email, name string) error
 }
+
+var (
+	_ userFileService  = (*FileService)(nil)
+	_ userEmailService = email.EmailService(nil)
+)
 
 func NewUserService(
 	authRepository repository.AuthRepository,
@@ -94,7 +101,7 @@ func (s *UserService) UpdatePassword(
 		currentSessionID,
 		*user.PasswordHash,
 		hashStr,
-		time.Now(),
+		timestamp.Now(),
 	); err != nil {
 		if errors.Is(err, repository.ErrPasswordStateChanged) {
 			return nil, ErrInvalidCurrentPassword
@@ -109,16 +116,12 @@ func (s *UserService) UpdatePassword(
 }
 
 func (s *UserService) DeleteAccount(ctx context.Context, userID string) error {
-	// Check if user has an active paid subscription or current period is still running
 	subscription, err := s.subscriptionService.Subscription(ctx, userID)
 	if err != nil {
 		return fmt.Errorf("failed to check subscription: %w", err)
 	}
 
-	// Block deletion if user has paid plan (not free) AND (subscription is active OR period hasn't ended yet)
-	if subscription.PlanID != model.SubscriptionPlanFree &&
-		(subscription.Status == model.SubscriptionStatusActive ||
-			(subscription.CurrentPeriodEnd != nil && subscription.CurrentPeriodEnd.After(time.Now()))) {
+	if subscription.BlocksAccountDeletionAt(time.Now()) {
 		return ErrActiveSubscription
 	}
 

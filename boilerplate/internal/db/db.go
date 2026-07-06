@@ -15,13 +15,13 @@ import (
 )
 
 const (
-	dataDirMode     = 0o755
-	maxOpenConns    = 25
-	maxIdleConns    = 5
-	connMaxLifetime = 5 * time.Minute
+	dataDirMode             = 0o755
+	maxOpenConns            = 25
+	maxIdleConns            = 5
+	connMaxLifetime         = 5 * time.Minute
+	sqliteBusyTimeoutPragma = "_pragma=busy_timeout(5000)"
+	sqliteForeignKeysPragma = "_pragma=foreign_keys(1)"
 )
-
-const sqliteBusyTimeoutPragma = "_pragma=busy_timeout(5000)"
 
 func Init(ctx context.Context, driver, connection string) (*sqlx.DB, error) {
 	// SQLite: create data directory if needed
@@ -57,7 +57,18 @@ func Init(ctx context.Context, driver, connection string) (*sqlx.DB, error) {
 }
 
 func normalizeConnection(driver, connection string) string {
-	if driver != "sqlite" || sqliteDSNHasBusyTimeout(connection) {
+	if driver != "sqlite" {
+		return connection
+	}
+
+	connection = appendSQLitePragmaIfMissing(connection, "busy_timeout", sqliteBusyTimeoutPragma)
+	connection = appendSQLitePragmaIfMissing(connection, "foreign_keys", sqliteForeignKeysPragma)
+
+	return connection
+}
+
+func appendSQLitePragmaIfMissing(connection, queryKey, pragma string) string {
+	if sqliteDSNHasQueryKey(connection, queryKey) {
 		return connection
 	}
 
@@ -65,18 +76,19 @@ func normalizeConnection(driver, connection string) string {
 	if strings.Contains(connection, "?") {
 		separator = "&"
 	}
+
 	if strings.HasSuffix(connection, "?") || strings.HasSuffix(connection, "&") {
 		separator = ""
 	}
 
-	return connection + separator + sqliteBusyTimeoutPragma
+	return connection + separator + pragma
 }
 
-func sqliteDSNHasBusyTimeout(connection string) bool {
-	queryStart := strings.Index(connection, "?")
-	if queryStart == -1 {
+func sqliteDSNHasQueryKey(connection, queryKey string) bool {
+	_, query, ok := strings.Cut(connection, "?")
+	if !ok {
 		return false
 	}
 
-	return strings.Contains(strings.ToLower(connection[queryStart+1:]), "busy_timeout")
+	return strings.Contains(strings.ToLower(query), strings.ToLower(queryKey))
 }

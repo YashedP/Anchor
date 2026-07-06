@@ -24,9 +24,9 @@ The `{path...}` route accepts nested slash-separated values such as
 path parameter cannot formally contain unescaped slashes, so some generated
 clients may not model this catch-all behavior correctly.
 
-Swagger is served from one environment-selected surface: `/docs/` serves the
-UI and `/docs/doc.json` serves the specification. Production serves the public
-specification; non-production environments serve the internal specification.
+Swagger API docs are served from `/docs/api/` and `/docs/api/doc.json`.
+Non-production environments also expose browser/session development docs at
+`/docs/session/` and `/docs/session/doc.json`.
 Markdown content remains available through `/api/v1/content/docs*`.
 
 ## Legal
