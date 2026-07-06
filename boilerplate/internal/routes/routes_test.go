@@ -259,6 +259,110 @@ func TestSetupRoutesFreshRecentAuthReachesSensitiveAccountHandlers(t *testing.T)
 	}
 }
 
+//nolint:paralleltest // Uses real goose migrations; goose keeps package-level migration state.
+func TestSetupRoutesRateLimitsRecentAuthPassword(t *testing.T) {
+	fixture := newAuthenticatedSecurityRouteFixture(t)
+
+	for range 5 {
+		response := httptest.NewRecorder()
+		fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(
+			http.MethodPost,
+			"/api/v1/auth/recent/password",
+			`{"password":"wrong-password"}`,
+		))
+
+		if response.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("pre-limit status = %d, want passwordless validation; body = %s", response.Code, response.Body.String())
+		}
+	}
+
+	response := httptest.NewRecorder()
+	fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(
+		http.MethodPost,
+		"/api/v1/auth/recent/password",
+		`{"password":"wrong-password"}`,
+	))
+
+	if response.Code != http.StatusTooManyRequests {
+		t.Fatalf("sixth status = %d, want %d; body = %s", response.Code, http.StatusTooManyRequests, response.Body.String())
+	}
+	if got := response.Header().Get("Retry-After"); got == "" {
+		t.Fatal("sixth response missing Retry-After")
+	}
+	if body := response.Body.String(); !strings.Contains(body, `"code":"rate_limited"`) {
+		t.Fatalf("body = %s, want rate_limited problem", body)
+	}
+}
+
+//nolint:paralleltest // Uses real goose migrations; goose keeps package-level migration state.
+func TestSetupRoutesRateLimitsRecentAuthMagicLink(t *testing.T) {
+	fixture := newAuthenticatedSecurityRouteFixture(t)
+
+	for range 5 {
+		response := httptest.NewRecorder()
+		fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(
+			http.MethodPost,
+			"/api/v1/auth/recent/magic-link",
+			`{}`,
+		))
+
+		if response.Code != http.StatusAccepted {
+			t.Fatalf("pre-limit status = %d, want %d; body = %s", response.Code, http.StatusAccepted, response.Body.String())
+		}
+	}
+
+	response := httptest.NewRecorder()
+	fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(
+		http.MethodPost,
+		"/api/v1/auth/recent/magic-link",
+		`{}`,
+	))
+
+	if response.Code != http.StatusTooManyRequests {
+		t.Fatalf("sixth status = %d, want %d; body = %s", response.Code, http.StatusTooManyRequests, response.Body.String())
+	}
+	if got := response.Header().Get("Retry-After"); got == "" {
+		t.Fatal("sixth response missing Retry-After")
+	}
+	if body := response.Body.String(); !strings.Contains(body, `"code":"rate_limited"`) {
+		t.Fatalf("body = %s, want rate_limited problem", body)
+	}
+}
+
+//nolint:paralleltest // Uses real goose migrations; goose keeps package-level migration state.
+func TestSetupRoutesRecentAuthCSRFRejectionDoesNotConsumeRateLimit(t *testing.T) {
+	fixture := newAuthenticatedSecurityRouteFixture(t)
+
+	for range 6 {
+		response := httptest.NewRecorder()
+		request := fixture.authenticatedJSONRequest(http.MethodPost, "/api/v1/auth/recent/password", `{"password":"wrong-password"}`)
+		request.Header.Del("X-Csrf-Token")
+
+		fixture.handler.ServeHTTP(response, request)
+
+		if response.Code != http.StatusForbidden {
+			t.Fatalf("csrf status = %d, want %d; body = %s", response.Code, http.StatusForbidden, response.Body.String())
+		}
+		if body := response.Body.String(); !strings.Contains(body, `"code":"invalid_csrf_token"`) {
+			t.Fatalf("body = %s, want invalid_csrf_token problem", body)
+		}
+	}
+
+	response := httptest.NewRecorder()
+	fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(
+		http.MethodPost,
+		"/api/v1/auth/recent/password",
+		`{"password":"wrong-password"}`,
+	))
+
+	if response.Code == http.StatusTooManyRequests {
+		t.Fatalf("valid request after csrf failures was rate limited: body = %s", response.Body.String())
+	}
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("valid request status = %d, want passwordless validation; body = %s", response.Code, response.Body.String())
+	}
+}
+
 func TestSetupRoutesCORSPreflightRunsBeforeAuthAndCSRF(t *testing.T) {
 	t.Parallel()
 

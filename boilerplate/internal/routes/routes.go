@@ -37,6 +37,8 @@ func SetupRoutes(app *app.App) http.Handler {
 
 	// Auth - Authentication flow (rate limited)
 	rateLimiter := middleware.RateLimitAuth(app.ClientIPResolver)
+	recentAuthPasswordLimiter := middleware.RateLimitRecentAuthPassword(app.ClientIPResolver)
+	recentAuthMagicLinkLimiter := middleware.RateLimitRecentAuthMagicLink(app.ClientIPResolver)
 
 	// SEO
 	router.HandleFunc("GET /robots.txt", seo.Robots)
@@ -51,8 +53,8 @@ func SetupRoutes(app *app.App) http.Handler {
 	router.HandleAPI("GET /api/v1/auth/login-attempts/{id}", auth.APILoginAttempt)
 	router.HandleAPI("POST /api/v1/auth/login-attempts/{id}/complete", auth.APICompleteLoginAttempt)
 	router.HandleFunc("POST /api/v1/auth/password", rateLimiter(api.Handle(auth.APIPasswordAuth)))
-	router.HandleAPI("POST /api/v1/auth/recent/password", auth.APIConfirmRecentAuthPassword, middleware.RequireAPISessionAuth)
-	router.HandleAPI("POST /api/v1/auth/recent/magic-link", auth.APISendRecentAuthMagicLink, middleware.RequireAPISessionAuth)
+	router.HandleFunc("POST /api/v1/auth/recent/password", recentAuthPasswordLimiter(api.Handle(middleware.RequireAPISessionAuth(auth.APIConfirmRecentAuthPassword))))
+	router.HandleFunc("POST /api/v1/auth/recent/magic-link", recentAuthMagicLinkLimiter(api.Handle(middleware.RequireAPISessionAuth(auth.APISendRecentAuthMagicLink))))
 	router.HandleAPI("POST /api/v1/auth/recent/oauth/{provider}", auth.APIStartRecentAuthOAuth, middleware.RequireAPISessionAuth)
 	router.HandleAPI("POST /api/v1/auth/logout", auth.APILogout, middleware.RequireAPIAuth)
 	router.HandleAPI("POST /api/v1/auth/onboarding", auth.APICompleteOnboarding, middleware.RequireAPIAuth)
