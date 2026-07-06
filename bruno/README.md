@@ -29,9 +29,14 @@ For email-change testing, run `account/change-email`, copy the token from the
 dev-mode email URL printed in the server logs, paste it into
 `email_change_token`, then run `auth/verify-email-change`.
 
+For password recovery, run `auth/forgot-password`, copy the token from the
+dev-mode email URL into `forgot_password_token`, run
+`auth/verify-forgot-password`, refresh `csrf_token` from the session endpoint,
+then run `auth/reset-password` in the same Bruno cookie jar.
+
 Requests that depend on a created goal use `goal_id`. After running
 `goals/create-goal`, copy the returned `id` into the environment.
 
-Swagger is served from one docs surface: `/docs/` for the UI and
-`/docs/doc.json` for the OpenAPI JSON. Production serves the public spec; local
-and other non-production environments serve the internal spec.
+Swagger API docs are served from `/docs/api/` and `/docs/api/doc.json`.
+Non-production environments also expose browser/session development docs at
+`/docs/session/` and `/docs/session/doc.json`.

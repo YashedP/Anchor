@@ -11,9 +11,7 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 )
 
-var (
-	ErrNewsletterAudienceNotConfigured = errors.New("newsletter audience not configured")
-)
+var ErrNewsletterAudienceNotConfigured = errors.New("newsletter audience not configured")
 
 type ResendEmailService struct {
 	client     *resend.Client
@@ -26,8 +24,7 @@ type ResendEmailService struct {
 var _ EmailService = (*ResendEmailService)(nil)
 
 func NewEmailService(apiKey, fromEmail, audienceID, appURL, appName string) *ResendEmailService {
-	var client *resend.Client
-	client = resend.NewClient(apiKey)
+	client := resend.NewClient(apiKey)
 
 	return &ResendEmailService{
 		client:     client,
@@ -84,6 +81,29 @@ func (s *ResendEmailService) SendMagicLinkEmail(ctx context.Context, email, toke
 	return nil
 }
 
+func (s *ResendEmailService) SendRecentAuthMagicLinkEmail(ctx context.Context, email, token string) error {
+	magicURL := fmt.Sprintf("%s/auth/recent/magic-link/%s", s.appURL, token)
+	subject, body := recentAuthMagicLinkEmailTemplate(magicURL, s.appName)
+
+	params := &resend.SendEmailRequest{
+		From:    s.fromEmail,
+		To:      []string{email},
+		Subject: subject,
+		Text:    body,
+	}
+
+	_, err := s.client.Emails.SendWithContext(ctx, params)
+	if err == nil {
+		slog.InfoContext(ctx, "email sent", "type", "recent_auth_magic_link", "to", email)
+	}
+
+	if err != nil {
+		return fmt.Errorf("send recent auth magic link email: %w", err)
+	}
+
+	return nil
+}
+
 func (s *ResendEmailService) SubscribeNewsletter(ctx context.Context, email string) error {
 	if s.audienceID == "" {
 		return ErrNewsletterAudienceNotConfigured
@@ -94,7 +114,7 @@ func (s *ResendEmailService) SubscribeNewsletter(ctx context.Context, email stri
 		AudienceId: s.audienceID,
 	}
 
-	_, err := s.client.Contacts.Create(params)
+	_, err := s.client.Contacts.CreateWithContext(ctx, params)
 	if err != nil {
 		return fmt.Errorf("create newsletter contact: %w", err)
 	}
@@ -106,7 +126,7 @@ func (s *ResendEmailService) SubscribeNewsletter(ctx context.Context, email stri
 
 func (s *ResendEmailService) SendWelcomeEmail(ctx context.Context, email, name string) error {
 	cfg := ctxkeys.Get(ctx, ctxkeys.Config)
-	dashboardURL := s.appURL + cfg.FrontendAppPath
+	dashboardURL := cfg.FrontendURLFor(cfg.FrontendAppPath)
 	subject, body := welcomeEmailTemplate(name, dashboardURL, s.appName)
 
 	params := &resend.SendEmailRequest{
@@ -168,6 +188,50 @@ func (s *ResendEmailService) SendEmailChangeNotification(ctx context.Context, ol
 
 	if err != nil {
 		return fmt.Errorf("send email change notification: %w", err)
+	}
+
+	return nil
+}
+
+func (s *ResendEmailService) SendOAuthIdentityConnectedEmail(ctx context.Context, email, provider, providerEmail, userName string) error {
+	subject, body := oauthIdentityConnectedEmailTemplate(userName, provider, providerEmail, s.appName)
+
+	params := &resend.SendEmailRequest{
+		From:    s.fromEmail,
+		To:      []string{email},
+		Subject: subject,
+		Text:    body,
+	}
+
+	_, err := s.client.Emails.SendWithContext(ctx, params)
+	if err == nil {
+		slog.InfoContext(ctx, "email sent", "type", "oauth_identity_connected", "to", email, "provider", provider)
+	}
+
+	if err != nil {
+		return fmt.Errorf("send oauth identity connected email: %w", err)
+	}
+
+	return nil
+}
+
+func (s *ResendEmailService) SendOAuthIdentityDisconnectedEmail(ctx context.Context, email, provider, providerEmail, userName string) error {
+	subject, body := oauthIdentityDisconnectedEmailTemplate(userName, provider, providerEmail, s.appName)
+
+	params := &resend.SendEmailRequest{
+		From:    s.fromEmail,
+		To:      []string{email},
+		Subject: subject,
+		Text:    body,
+	}
+
+	_, err := s.client.Emails.SendWithContext(ctx, params)
+	if err == nil {
+		slog.InfoContext(ctx, "email sent", "type", "oauth_identity_disconnected", "to", email, "provider", provider)
+	}
+
+	if err != nil {
+		return fmt.Errorf("send oauth identity disconnected email: %w", err)
 	}
 
 	return nil

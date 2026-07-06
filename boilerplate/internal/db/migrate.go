@@ -2,12 +2,15 @@ package db
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
 
 	"github.com/pressly/goose/v3"
 )
+
+var errUnsupportedMigrationDialect = errors.New("unsupported migration dialect")
 
 // dialectMap maps database drivers to Goose dialect names
 //
@@ -31,13 +34,19 @@ func getDialect(driver string) string {
 // setupGoose configures Goose with the correct dialect and filesystem
 func setupGoose(driver string) error {
 	// Set dialect based on driver
-	err := goose.SetDialect(getDialect(driver))
+	dialect := getDialect(driver)
+	err := goose.SetDialect(dialect)
 	if err != nil {
 		return fmt.Errorf("failed to set dialect: %w", err)
 	}
 
 	// Get migrations subdirectory from embed.FS
-	migrationsDir, err := fs.Sub(migrationsFS, "migrations")
+	migrationPath, err := migrationPathForDialect(dialect)
+	if err != nil {
+		return err
+	}
+
+	migrationsDir, err := fs.Sub(migrationsFS, migrationPath)
 	if err != nil {
 		return fmt.Errorf("failed to get migrations directory: %w", err)
 	}
@@ -46,6 +55,17 @@ func setupGoose(driver string) error {
 	goose.SetBaseFS(migrationsDir)
 
 	return nil
+}
+
+func migrationPathForDialect(dialect string) (string, error) {
+	switch dialect {
+	case "sqlite3":
+		return "migrations/sqlite", nil
+	case "postgres":
+		return "migrations/postgres", nil
+	default:
+		return "", fmt.Errorf("%w: %s", errUnsupportedMigrationDialect, dialect)
+	}
 }
 
 func RunMigrations(db *sql.DB, driver string) error {
@@ -64,6 +84,10 @@ func RunMigrations(db *sql.DB, driver string) error {
 	return nil
 }
 
+// MigrateDown is intentionally kept for future manual rollback tooling.
+// The application should continue to run migrations upward on startup through RunMigrations.
+// Use this only from an explicit admin/CLI workflow when rolling back one Goose migration is the desired operator action.
+// Do not delete this helper just because it has no runtime callers.
 func MigrateDown(db *sql.DB, driver string) error {
 	err := setupGoose(driver)
 	if err != nil {

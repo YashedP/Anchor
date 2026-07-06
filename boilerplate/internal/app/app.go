@@ -1,13 +1,18 @@
 package app
 
 import (
+	"context"
 	"fmt"
-	"path/filepath"
 
 	"github.com/jmoiron/sqlx"
 
+	"github.com/YashedP/go-boilerplate/internal/clientip"
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/db"
+	"github.com/YashedP/go-boilerplate/internal/httpcookie"
+	"github.com/YashedP/go-boilerplate/internal/middleware"
+	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/ratelimit"
 	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/service"
 	"github.com/YashedP/go-boilerplate/internal/service/email"
@@ -18,32 +23,44 @@ import (
 type App struct {
 	Cfg                 *config.Config
 	DB                  *sqlx.DB
-	StaticFileMounts    []StaticFileMount
+	ClientIPResolver    *clientip.Resolver
+	AuthCookies         *httpcookie.AuthCookies
 	AuthService         *service.AuthService
 	UserService         *service.UserService
 	ProfileService      *service.ProfileService
 	EmailService        email.EmailService
 	FileService         *service.FileService
 	SubscriptionService *service.SubscriptionService
-	PaymentService      payment.Provider
+	PaymentService      *payment.Registry
 	GoalService         *service.GoalService
+	APIKeyService       *service.APIKeyService
+	APIKeyRateLimiters  middleware.APIKeyRateLimiters
 	BlogService         *service.BlogService
 	DocsService         *service.DocsService
 	LegalService        *service.LegalService
 	SitemapService      *service.SitemapService
 }
 
-type StaticFileMount struct {
-	URLPrefix string
-	Dir       string
-}
+func New(ctx context.Context, cfg *config.Config) (*App, error) {
+	clientIPResolver, err := clientip.NewResolver(clientip.Options{
+		TrustedProxyCIDRs: cfg.TrustedProxyCIDRs,
+		HeaderStrategy:    cfg.ClientIPStrategy,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("initialize client IP resolver: %w", err)
+	}
 
-func New(cfg *config.Config) (*App, error) {
 	// Initialize database
-	database, err := db.Init(cfg.DBDriver, cfg.DBConnection)
+	database, err := db.Init(ctx, cfg.DBDriver, cfg.DBConnection)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize database: %w", err)
 	}
+
+	defer func() {
+		if err != nil {
+			_ = database.Close()
+		}
+	}()
 
 	// Run database migrations
 	err = db.RunMigrations(database.DB, cfg.DBDriver)
@@ -53,6 +70,8 @@ func New(cfg *config.Config) (*App, error) {
 
 	// Repositories
 	userRepository := repository.NewUserRepository(database)
+	authRepository := repository.NewAuthRepository(database)
+	authIdentityRepository := repository.NewAuthIdentityRepository(database)
 	profileRepository := repository.NewProfileRepository(database)
 	tokenRepository := repository.NewTokenRepository(database)
 	sessionRepository := repository.NewSessionRepository(database)
@@ -61,23 +80,10 @@ func New(cfg *config.Config) (*App, error) {
 	subscriptionRepository := repository.NewSubscriptionRepository(database)
 	goalRepository := repository.NewGoalRepository(database)
 	goalEntryRepository := repository.NewGoalEntryRepository(database)
+	apiKeyRepository := repository.NewAPIKeyRepository(database)
 
 	// Storage
-	var (
-		fileStorage      storage.Storage
-		staticFileMounts []StaticFileMount
-	)
-
-	if cfg.IsProduction() {
-		fileStorage, err = storage.NewS3Storage(cfg)
-	} else {
-		fileStorage, err = storage.NewLocalStorage(storage.LocalRoot)
-		staticFileMounts = append(staticFileMounts, StaticFileMount{
-			URLPrefix: storage.LocalURLPrefix,
-			Dir:       filepath.Join(storage.LocalRoot, "public"),
-		})
-	}
-
+	fileStorage, err := storage.NewS3Storage(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize storage: %w", err)
 	}
@@ -105,27 +111,45 @@ func New(cfg *config.Config) (*App, error) {
 	subscriptionService := service.NewSubscriptionService(subscriptionRepository)
 
 	// Payment Provider
-	var paymentProvider payment.Provider
+	var (
+		paymentProvider        payment.Provider
+		defaultPaymentProvider string
+	)
 	if cfg.IsProduction() {
 		paymentProvider = payment.NewStripeProvider(cfg, subscriptionService)
+		defaultPaymentProvider = model.ProviderStripe
 	} else {
 		paymentProvider = payment.NewDisabledProvider()
+		defaultPaymentProvider = paymentProvider.Name()
+	}
+
+	paymentRegistry, err := payment.NewRegistry(defaultPaymentProvider, paymentProvider)
+	if err != nil {
+		return nil, fmt.Errorf("failed to initialize payment providers: %w", err)
 	}
 
 	goalService := service.NewGoalService(goalRepository, goalEntryRepository, subscriptionService)
+	apiKeyService := service.NewAPIKeyService(apiKeyRepository, cfg.APIKeyHashPepper, cfg.APIKeyPrefix, cfg.APIKeyUsageMetadataUpdateInterval)
+	apiKeyRateLimiters := middleware.APIKeyRateLimiters{
+		PerKey:    ratelimit.NewMemoryLimiter(cfg.APIKeyPerKeyRateLimitRequests, cfg.APIKeyRateLimitWindow),
+		PerUser:   ratelimit.NewMemoryLimiter(cfg.APIKeyPerUserRateLimitRequests, cfg.APIKeyRateLimitWindow),
+		FailedIP:  ratelimit.NewMemoryLimiter(cfg.APIKeyFailedIPRateLimitRequests, cfg.APIKeyFailedRateLimitWindow),
+		FailedKey: ratelimit.NewMemoryLimiter(cfg.APIKeyFailedKeyRateLimitRequests, cfg.APIKeyFailedRateLimitWindow),
+	}
+	authCookies := httpcookie.NewAuthCookies(cfg)
 	authService := service.NewAuthService(
+		authRepository,
 		userRepository,
+		authIdentityRepository,
 		profileRepository,
 		tokenRepository,
 		sessionRepository,
 		loginAttemptRepository,
-		subscriptionService,
 		emailService,
-		cfg.IsProduction(),
 		cfg.SessionExpiry,
 		cfg.EmailTokenExpiry,
 	)
-	userService := service.NewUserService(userRepository, profileRepository, fileService, emailService, subscriptionService)
+	userService := service.NewUserService(authRepository, userRepository, profileRepository, fileService, emailService, subscriptionService)
 	profileService := service.NewProfileService(profileRepository)
 	blogService := service.NewBlogService(cfg.ContentPath)
 	docsService := service.NewDocsService(cfg.ContentPath)
@@ -135,15 +159,18 @@ func New(cfg *config.Config) (*App, error) {
 	return &App{
 		Cfg:                 cfg,
 		DB:                  database,
-		StaticFileMounts:    staticFileMounts,
+		ClientIPResolver:    clientIPResolver,
+		AuthCookies:         authCookies,
 		AuthService:         authService,
 		UserService:         userService,
 		ProfileService:      profileService,
 		EmailService:        emailService,
 		FileService:         fileService,
 		SubscriptionService: subscriptionService,
-		PaymentService:      paymentProvider,
+		PaymentService:      paymentRegistry,
 		GoalService:         goalService,
+		APIKeyService:       apiKeyService,
+		APIKeyRateLimiters:  apiKeyRateLimiters,
 		BlogService:         blogService,
 		DocsService:         docsService,
 		LegalService:        legalService,

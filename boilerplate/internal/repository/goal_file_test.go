@@ -1,0 +1,333 @@
+//nolint:paralleltest,wsl_v5 // Tests group repository transition and ownership invariants.
+package repository_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/repository"
+	"github.com/YashedP/go-boilerplate/internal/timestamp"
+)
+
+func TestGoalRepositoryOwnershipSortingAndDeletion(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	seedUser(t, database, "user-1")
+	seedUser(t, database, "user-2")
+	repo := repository.NewGoalRepository(database)
+	entryRepo := repository.NewGoalEntryRepository(database)
+	now := repositoryTestNow()
+	nowTimestamp := timestamp.From(now)
+
+	invalidGoal := &model.Goal{ID: "goal-invalid", UserID: "user-1", Title: "Invalid", Status: model.GoalStatusActive, CreatedAt: nowTimestamp, UpdatedAt: nowTimestamp}
+	if err := repo.CreateWithEntries(context.Background(), invalidGoal, 0); !errors.Is(err, repository.ErrInvalidGoalEntryCount) {
+		t.Fatalf("CreateWithEntries() zero entries error = %v, want ErrInvalidGoalEntryCount", err)
+	}
+	if err := repo.CreateWithEntries(context.Background(), invalidGoal, 101); !errors.Is(err, repository.ErrInvalidGoalEntryCount) {
+		t.Fatalf("CreateWithEntries() too many entries error = %v, want ErrInvalidGoalEntryCount", err)
+	}
+
+	created := &model.Goal{
+		ID:          "goal-created",
+		UserID:      "user-1",
+		Title:       "Created Goal",
+		Description: "Created through repository",
+		Status:      model.GoalStatusActive,
+		CreatedAt:   nowTimestamp,
+		UpdatedAt:   nowTimestamp,
+	}
+	if err := repo.CreateWithEntries(context.Background(), created, 3); err != nil {
+		t.Fatalf("CreateWithEntries() error = %v", err)
+	}
+
+	entries, err := entryRepo.Entries(context.Background(), "user-1", created.ID)
+	if err != nil {
+		t.Fatalf("Entries() error = %v", err)
+	}
+	if len(entries) != 3 || entries[0].Step != 1 || entries[2].Step != 3 {
+		t.Fatalf("Entries() = %#v, want three ordered entries", entries)
+	}
+
+	wrongUserEntries, err := entryRepo.Entries(context.Background(), "user-2", created.ID)
+	if err != nil {
+		t.Fatalf("Entries() wrong user error = %v", err)
+	}
+	if len(wrongUserEntries) != 0 {
+		t.Fatalf("Entries() wrong user count = %d, want 0", len(wrongUserEntries))
+	}
+
+	if _, err := repo.ByID(context.Background(), "user-2", created.ID); !errors.Is(err, repository.ErrGoalNotFound) {
+		t.Fatalf("ByID() wrong user error = %v, want ErrGoalNotFound", err)
+	}
+
+	seedGoal(t, database, "goal-alpha", "user-1", "Alpha", 1, model.GoalStatusActive)
+	seedGoal(t, database, "goal-bravo", "user-1", "bravo", 4, model.GoalStatusActive)
+	seedGoal(t, database, "goal-completed", "user-1", "Completed", 10, model.GoalStatusCompleted)
+	seedGoal(t, database, "goal-other-user", "user-2", "Other", 100, model.GoalStatusActive)
+
+	count, err := repo.CountUserGoals(context.Background(), "user-1")
+	if err != nil {
+		t.Fatalf("CountUserGoals() error = %v", err)
+	}
+	if count != 3 {
+		t.Fatalf("CountUserGoals() = %d, want active-only count 3", count)
+	}
+
+	titleSorted, err := repo.Goals(context.Background(), "user-1", repository.GoalSortTitle, 10, 0)
+	if err != nil {
+		t.Fatalf("Goals(title) error = %v", err)
+	}
+	if got := goalIDs(titleSorted); len(got) != 4 || got[0] != "goal-alpha" || got[1] != "goal-bravo" {
+		t.Fatalf("Goals(title) ids = %#v", got)
+	}
+
+	progressSorted, err := repo.Goals(context.Background(), "user-1", repository.GoalSortProgress, 2, 0)
+	if err != nil {
+		t.Fatalf("Goals(progress) error = %v", err)
+	}
+	if got := goalIDs(progressSorted); len(got) != 2 || got[0] != "goal-completed" || got[1] != "goal-bravo" {
+		t.Fatalf("Goals(progress) ids = %#v", got)
+	}
+
+	user2Goals, err := repo.Goals(context.Background(), "user-2", repository.GoalSortProgress, 10, 0)
+	if err != nil {
+		t.Fatalf("Goals(user-2) error = %v", err)
+	}
+	if got := goalIDs(user2Goals); len(got) != 1 || got[0] != "goal-other-user" {
+		t.Fatalf("Goals(user-2) ids = %#v", got)
+	}
+
+	created.Title = "Updated Goal"
+	updated, err := repo.Update(context.Background(), created)
+	if err != nil {
+		t.Fatalf("Update() error = %v", err)
+	}
+	if updated.Title != "Updated Goal" {
+		t.Fatalf("Update() title = %q, want Updated Goal", updated.Title)
+	}
+
+	wrongUserUpdate := *created
+	wrongUserUpdate.UserID = "user-2"
+	if _, err := repo.Update(context.Background(), &wrongUserUpdate); !errors.Is(err, repository.ErrGoalNotFound) {
+		t.Fatalf("Update() wrong user error = %v, want ErrGoalNotFound", err)
+	}
+	if err := repo.Delete(context.Background(), "user-2", created.ID); !errors.Is(err, repository.ErrGoalNotFound) {
+		t.Fatalf("Delete() wrong user error = %v, want ErrGoalNotFound", err)
+	}
+	if err := repo.Delete(context.Background(), "user-1", created.ID); err != nil {
+		t.Fatalf("Delete() error = %v", err)
+	}
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM goal_entries WHERE goal_id = $1`, created.ID); got != 0 {
+		t.Fatalf("deleted goal entries count = %d, want cascade delete", got)
+	}
+}
+
+func TestGoalRepositoryEntryTransitions(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	seedUser(t, database, "user-1")
+	seedUser(t, database, "user-2")
+	repo := repository.NewGoalRepository(database)
+	entryRepo := repository.NewGoalEntryRepository(database)
+	now := repositoryTestNow()
+	nowTimestamp := timestamp.From(now)
+
+	goal := &model.Goal{
+		ID:          "goal-transitions",
+		UserID:      "user-1",
+		Title:       "Transitions",
+		Description: "Step transitions",
+		Status:      model.GoalStatusActive,
+		CreatedAt:   nowTimestamp,
+		UpdatedAt:   nowTimestamp,
+	}
+	if err := repo.CreateWithEntries(context.Background(), goal, 3); err != nil {
+		t.Fatalf("CreateWithEntries() error = %v", err)
+	}
+
+	if _, err := repo.CompleteEntry(context.Background(), "user-1", goal.ID, 2, 3); !errors.Is(err, repository.ErrGoalTransitionConflict) {
+		t.Fatalf("CompleteEntry() skipped step error = %v, want ErrGoalTransitionConflict", err)
+	}
+	if _, err := repo.CompleteEntry(context.Background(), "user-2", goal.ID, 1, 3); !errors.Is(err, repository.ErrGoalNotFound) {
+		t.Fatalf("CompleteEntry() wrong user error = %v, want ErrGoalNotFound", err)
+	}
+
+	afterStep1, err := repo.CompleteEntry(context.Background(), "user-1", goal.ID, 1, 3)
+	if err != nil {
+		t.Fatalf("CompleteEntry() step 1 error = %v", err)
+	}
+	if afterStep1.CurrentStep != 1 || afterStep1.Status != model.GoalStatusActive {
+		t.Fatalf("after step 1 goal = %#v", afterStep1)
+	}
+	if _, err := repo.CompleteEntry(context.Background(), "user-1", goal.ID, 1, 3); !errors.Is(err, repository.ErrGoalTransitionConflict) {
+		t.Fatalf("CompleteEntry() duplicate step error = %v, want ErrGoalTransitionConflict", err)
+	}
+	if err := entryRepo.UpdateEntry(context.Background(), "user-1", goal.ID, 2, "too early", timestamp.Ptr(now)); !errors.Is(err, repository.ErrGoalEntryNotFound) {
+		t.Fatalf("UpdateEntry() incomplete entry error = %v, want ErrGoalEntryNotFound", err)
+	}
+
+	if _, err := repo.CompleteEntry(context.Background(), "user-1", goal.ID, 2, 3); err != nil {
+		t.Fatalf("CompleteEntry() step 2 error = %v", err)
+	}
+	noteAt := now.Add(10 * time.Minute)
+	if err := entryRepo.UpdateEntry(context.Background(), "user-1", goal.ID, 2, "step 2 note", timestamp.Ptr(noteAt)); err != nil {
+		t.Fatalf("UpdateEntry() step 2 error = %v", err)
+	}
+	if err := entryRepo.UpdateEntry(context.Background(), "user-2", goal.ID, 2, "wrong user", timestamp.Ptr(noteAt)); !errors.Is(err, repository.ErrGoalEntryNotFound) {
+		t.Fatalf("UpdateEntry() wrong user error = %v, want ErrGoalEntryNotFound", err)
+	}
+	if got := goalEntryNote(t, database, goal.ID, 2); got != "step 2 note" {
+		t.Fatalf("entry note = %q, want step 2 note", got)
+	}
+
+	completed, err := repo.CompleteEntry(context.Background(), "user-1", goal.ID, 3, 3)
+	if err != nil {
+		t.Fatalf("CompleteEntry() step 3 error = %v", err)
+	}
+	if completed.Status != model.GoalStatusCompleted || completed.CurrentStep != 3 {
+		t.Fatalf("completed goal = %#v", completed)
+	}
+	if _, err := repo.CompleteEntry(context.Background(), "user-1", goal.ID, 4, 3); !errors.Is(err, repository.ErrGoalAlreadyCompleted) {
+		t.Fatalf("CompleteEntry() completed goal error = %v, want ErrGoalAlreadyCompleted", err)
+	}
+	if _, err := repo.UncompleteEntry(context.Background(), "user-1", goal.ID, 2); !errors.Is(err, repository.ErrGoalTransitionConflict) {
+		t.Fatalf("UncompleteEntry() skipped rewind error = %v, want ErrGoalTransitionConflict", err)
+	}
+
+	rewound, err := repo.UncompleteEntry(context.Background(), "user-1", goal.ID, 3)
+	if err != nil {
+		t.Fatalf("UncompleteEntry() step 3 error = %v", err)
+	}
+	if rewound.Status != model.GoalStatusActive || rewound.CurrentStep != 2 {
+		t.Fatalf("rewound goal = %#v", rewound)
+	}
+	if completed := goalEntryCompleted(t, database, goal.ID, 3); completed {
+		t.Fatal("entry 3 completed = true, want false after uncomplete")
+	}
+	if _, err := repo.UncompleteEntry(context.Background(), "user-2", goal.ID, 2); !errors.Is(err, repository.ErrGoalNotFound) {
+		t.Fatalf("UncompleteEntry() wrong user error = %v, want ErrGoalNotFound", err)
+	}
+}
+
+func TestFileRepositoryOwnershipAndAvatarReplacement(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	seedUser(t, database, "user-1")
+	seedUser(t, database, "user-2")
+	repo := repository.NewFileRepository(database)
+	now := repositoryTestNow()
+
+	oldAvatar := seedFile(t, database, "file-old-avatar", "user-1", "user", "user-1", model.FileTypeAvatar, now)
+	latestAvatar := seedFile(t, database, "file-latest-avatar", "user-1", "user", "user-1", "document", now.Add(time.Minute))
+	otherUserAvatar := seedFile(t, database, "file-other-avatar", "user-2", "user", "user-2", model.FileTypeAvatar, now.Add(2*time.Minute))
+
+	loaded, err := repo.ByID(context.Background(), "user-1", oldAvatar.ID)
+	if err != nil {
+		t.Fatalf("ByID() error = %v", err)
+	}
+	if loaded.ID != oldAvatar.ID {
+		t.Fatalf("ByID() id = %q, want %q", loaded.ID, oldAvatar.ID)
+	}
+	if _, err := repo.ByID(context.Background(), "user-2", oldAvatar.ID); !errors.Is(err, repository.ErrFileNotFound) {
+		t.Fatalf("ByID() wrong user error = %v, want ErrFileNotFound", err)
+	}
+
+	files, err := repo.AllUserFiles(context.Background(), "user-1")
+	if err != nil {
+		t.Fatalf("AllUserFiles() error = %v", err)
+	}
+	if got := fileIDs(files); len(got) != 2 || got[0] != latestAvatar.ID || got[1] != oldAvatar.ID {
+		t.Fatalf("AllUserFiles() ids = %#v", got)
+	}
+
+	byType, err := repo.FileByType(context.Background(), "user-1", "user", "user-1", model.FileTypeAvatar)
+	if err != nil {
+		t.Fatalf("FileByType() error = %v", err)
+	}
+	if byType.ID != oldAvatar.ID {
+		t.Fatalf("FileByType() id = %q, want %q", byType.ID, oldAvatar.ID)
+	}
+	if _, err := repo.FileByType(context.Background(), "user-2", "user", "user-1", model.FileTypeAvatar); !errors.Is(err, repository.ErrFileNotFound) {
+		t.Fatalf("FileByType() wrong user error = %v, want ErrFileNotFound", err)
+	}
+
+	if err := repo.Delete(context.Background(), "user-2", oldAvatar.ID); !errors.Is(err, repository.ErrFileNotFound) {
+		t.Fatalf("Delete() wrong user error = %v, want ErrFileNotFound", err)
+	}
+	if err := repo.Delete(context.Background(), "user-1", latestAvatar.ID); err != nil {
+		t.Fatalf("Delete() error = %v", err)
+	}
+	if _, err := repo.ByID(context.Background(), "user-1", latestAvatar.ID); !errors.Is(err, repository.ErrFileNotFound) {
+		t.Fatalf("ByID() after delete error = %v, want ErrFileNotFound", err)
+	}
+
+	replacement := &model.File{
+		ID:           "file-replacement-avatar",
+		UserID:       "user-1",
+		OwnerType:    "user",
+		OwnerID:      "user-1",
+		Type:         model.FileTypeAvatar,
+		Filename:     "replacement.png",
+		OriginalName: "replacement-original.png",
+		MimeType:     "image/png",
+		Size:         100,
+		StoragePath:  "avatars/replacement.png",
+		CreatedAt:    timestamp.From(now.Add(3 * time.Minute)),
+	}
+	if err := repo.ReplaceAvatar(context.Background(), replacement); err != nil {
+		t.Fatalf("ReplaceAvatar() error = %v", err)
+	}
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM files WHERE user_id = $1 AND owner_type = $2 AND owner_id = $3 AND type = $4`, "user-1", "user", "user-1", model.FileTypeAvatar); got != 1 {
+		t.Fatalf("user-1 avatar count = %d, want 1", got)
+	}
+	replaced, err := repo.FileByType(context.Background(), "user-1", "user", "user-1", model.FileTypeAvatar)
+	if err != nil {
+		t.Fatalf("FileByType() replacement error = %v", err)
+	}
+	if replaced.ID != replacement.ID {
+		t.Fatalf("replacement avatar id = %q, want %q", replaced.ID, replacement.ID)
+	}
+	if _, err := repo.ByID(context.Background(), "user-2", otherUserAvatar.ID); err != nil {
+		t.Fatalf("ByID() other user avatar error = %v", err)
+	}
+}
+
+func goalIDs(goals []*model.Goal) []string {
+	ids := make([]string, 0, len(goals))
+	for _, goal := range goals {
+		ids = append(ids, goal.ID)
+	}
+
+	return ids
+}
+
+func fileIDs(files []*model.File) []string {
+	ids := make([]string, 0, len(files))
+	for _, file := range files {
+		ids = append(ids, file.ID)
+	}
+
+	return ids
+}
+
+func goalEntryNote(t *testing.T, database repositoryGetter, goalID string, step int) string {
+	t.Helper()
+
+	var note string
+	if err := database.GetContext(context.Background(), &note, `SELECT note FROM goal_entries WHERE goal_id = $1 AND step = $2`, goalID, step); err != nil {
+		t.Fatalf("load goal entry note: %v", err)
+	}
+
+	return note
+}
+
+func goalEntryCompleted(t *testing.T, database repositoryGetter, goalID string, step int) bool {
+	t.Helper()
+
+	var completed bool
+	if err := database.GetContext(context.Background(), &completed, `SELECT completed FROM goal_entries WHERE goal_id = $1 AND step = $2`, goalID, step); err != nil {
+		t.Fatalf("load goal entry completed: %v", err)
+	}
+
+	return completed
+}

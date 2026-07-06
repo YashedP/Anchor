@@ -16,6 +16,8 @@ import (
 
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/service"
+	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
 type StripeProvider struct {
@@ -27,15 +29,28 @@ var _ Provider = (*StripeProvider)(nil)
 
 type subscriptionService interface {
 	Subscription(ctx context.Context, userID string) (*model.Subscription, error)
-	ByProviderSubscriptionID(ctx context.Context, providerSubID string) (*model.Subscription, error)
-	ByProviderCustomerID(ctx context.Context, providerCustomerID string) (*model.Subscription, error)
-	UpdateSubscription(ctx context.Context, sub *model.Subscription) error
-	DowngradeToFree(ctx context.Context, sub *model.Subscription) error
+	ByID(ctx context.Context, userID, subscriptionID string) (*model.Subscription, error)
+	ByProviderSubscriptionID(ctx context.Context, provider, providerSubID string) (*model.Subscription, error)
+	ByProviderCustomerID(ctx context.Context, provider, providerCustomerID string) (*model.Subscription, error)
+	IsNotFound(err error) bool
+	RecordProviderEvent(ctx context.Context, event model.ProviderEvent, subscriptionID string) (bool, error)
+	ReconcileProviderIdentifiers(ctx context.Context, event model.ProviderEvent, subscriptionID, providerCustomerID, providerSubscriptionID string) (bool, error)
+	ApplyProviderEvent(ctx context.Context, event model.ProviderEvent, subscriptionID string, rank int, update model.ProviderSubscriptionUpdate) (bool, error)
 }
+
+var _ subscriptionService = (*service.SubscriptionService)(nil)
 
 var (
 	ErrStripePriceNotConfigured       = errors.New("stripe price not configured")
 	ErrStripeSubscriptionItemsMissing = errors.New("stripe subscription has no items")
+	ErrStripeSubscriptionUnresolved   = errors.New("stripe subscription could not be resolved")
+)
+
+const (
+	stripeEventRankSubscriptionDeleted = 100
+	stripeEventRankSubscriptionUpdated = 200
+	stripeEventRankSubscriptionCreated = 300
+	stripeEventRankInvoiceSucceeded    = 400
 )
 
 func NewStripeProvider(cfg *config.Config, subscriptionService subscriptionService) *StripeProvider {
@@ -54,6 +69,10 @@ func (s *StripeProvider) Name() string {
 	return model.ProviderStripe
 }
 
+func (s *StripeProvider) WebhookEnabled() bool {
+	return true
+}
+
 func (s *StripeProvider) CreateCheckoutURL(ctx context.Context, userID, planID, interval, customerEmail, customerName string) (string, error) {
 	sub, err := s.subscriptionService.Subscription(ctx, userID)
 	if err != nil {
@@ -65,8 +84,8 @@ func (s *StripeProvider) CreateCheckoutURL(ctx context.Context, userID, planID, 
 		return "", fmt.Errorf("%w: %s (%s)", ErrStripePriceNotConfigured, planID, interval)
 	}
 
-	successURL := fmt.Sprintf("%s%s?session_id={CHECKOUT_SESSION_ID}", s.cfg.AppURL, s.cfg.FrontendBillingPath)
-	cancelURL := fmt.Sprintf("%s%s", s.cfg.AppURL, s.cfg.FrontendBillingPath)
+	successURL := fmt.Sprintf("%s?session_id={CHECKOUT_SESSION_ID}", s.cfg.FrontendURLFor(s.cfg.FrontendBillingPath))
+	cancelURL := s.cfg.FrontendURLFor(s.cfg.FrontendBillingPath)
 
 	params := &stripe.CheckoutSessionParams{
 		Mode:       stripe.String(string(stripe.CheckoutSessionModeSubscription)),
@@ -83,6 +102,13 @@ func (s *StripeProvider) CreateCheckoutURL(ctx context.Context, userID, planID, 
 			"user_id":         userID,
 			"subscription_id": sub.ID,
 			"plan_id":         planID,
+		},
+		SubscriptionData: &stripe.CheckoutSessionSubscriptionDataParams{
+			Metadata: map[string]string{
+				"user_id":         userID,
+				"subscription_id": sub.ID,
+				"plan_id":         planID,
+			},
 		},
 		AllowPromotionCodes: stripe.Bool(true),
 		ManagedPayments: &stripe.CheckoutSessionManagedPaymentsParams{
@@ -110,7 +136,7 @@ func (s *StripeProvider) CustomerPortalURL(ctx context.Context, userID string) (
 		return "", ErrCustomerPortalUnavailable
 	}
 
-	returnURL := fmt.Sprintf("%s%s", s.cfg.AppURL, s.cfg.FrontendBillingPath)
+	returnURL := s.cfg.FrontendURLFor(s.cfg.FrontendBillingPath)
 
 	params := &stripe.BillingPortalSessionParams{
 		Customer:  stripe.String(*sub.ProviderCustomerID),
@@ -141,24 +167,24 @@ func (s *StripeProvider) HandleWebhook(ctx context.Context, payload []byte, head
 		},
 	)
 	if err != nil {
-		return fmt.Errorf("failed to verify webhook signature: %w", err)
+		return fmt.Errorf("%w: verify stripe signature: %w", ErrInvalidWebhook, err)
 	}
 
-	slog.InfoContext(ctx, "stripe webhook received", "event_type", event.Type)
+	slog.InfoContext(ctx, "stripe webhook received", "event_id", event.ID, "event_type", event.Type)
 
 	switch event.Type {
 	case "checkout.session.completed":
-		return s.handleCheckoutSessionCompleted(ctx, event.Data.Raw)
+		return s.handleCheckoutSessionCompleted(ctx, event)
 	case "customer.subscription.created":
-		return s.handleSubscriptionCreated(ctx, event.Data.Raw)
+		return s.handleSubscriptionCreated(ctx, event)
 	case "customer.subscription.updated":
-		return s.handleSubscriptionUpdated(ctx, event.Data.Raw)
+		return s.handleSubscriptionUpdated(ctx, event)
 	case "customer.subscription.deleted":
-		return s.handleSubscriptionDeleted(ctx, event.Data.Raw)
+		return s.handleSubscriptionDeleted(ctx, event)
 	case "invoice.payment_succeeded":
-		return s.handleInvoicePaymentSucceeded(ctx, event.Data.Raw)
+		return s.handleInvoicePaymentSucceeded(ctx, event)
 	case "invoice.payment_failed":
-		return s.handleInvoicePaymentFailed(ctx, event.Data.Raw)
+		return s.handleInvoicePaymentFailed(ctx, event)
 	default:
 		slog.WarnContext(ctx, "stripe webhook unknown event type", "event_type", event.Type)
 
@@ -166,45 +192,56 @@ func (s *StripeProvider) HandleWebhook(ctx context.Context, payload []byte, head
 	}
 }
 
-func (s *StripeProvider) handleCheckoutSessionCompleted(ctx context.Context, data json.RawMessage) error {
+func (s *StripeProvider) handleCheckoutSessionCompleted(ctx context.Context, event stripe.Event) error {
 	var checkoutSession struct {
-		ID         string            `json:"id"`
-		CustomerID string            `json:"customer"`
-		Metadata   map[string]string `json:"metadata"`
+		ID             string            `json:"id"`
+		CustomerID     string            `json:"customer"`
+		SubscriptionID string            `json:"subscription"`
+		Metadata       map[string]string `json:"metadata"`
 	}
 
-	err := json.Unmarshal(data, &checkoutSession)
+	err := json.Unmarshal(event.Data.Raw, &checkoutSession)
 	if err != nil {
-		return fmt.Errorf("failed to parse checkout session: %w", err)
+		return fmt.Errorf("%w: parse checkout session: %w", ErrInvalidWebhook, err)
 	}
 
 	userID := checkoutSession.Metadata["user_id"]
-	if userID == "" {
-		slog.WarnContext(ctx, "stripe checkout session has no user_id in metadata, skipping")
 
-		return nil
+	subscriptionID := checkoutSession.Metadata["subscription_id"]
+	if userID == "" || subscriptionID == "" {
+		return fmt.Errorf("%w: checkout metadata is incomplete", ErrInvalidWebhook)
 	}
 
-	sub, err := s.subscriptionService.Subscription(ctx, userID)
+	if _, err := s.subscriptionService.ByID(ctx, userID, subscriptionID); err != nil {
+		if s.subscriptionService.IsNotFound(err) {
+			return fmt.Errorf("%w: checkout subscription metadata does not match", ErrInvalidWebhook)
+		}
+
+		return fmt.Errorf("load checkout subscription: %w", err)
+	}
+
+	applied, err := s.subscriptionService.ReconcileProviderIdentifiers(
+		ctx,
+		stripeProviderEvent(event),
+		subscriptionID,
+		checkoutSession.CustomerID,
+		checkoutSession.SubscriptionID,
+	)
 	if err != nil {
-		return fmt.Errorf("failed to get subscription: %w", err)
+		return fmt.Errorf("persist checkout identifiers: %w", err)
 	}
 
-	// Store customer ID for future use
-	sub.Provider = model.ProviderStripe
-	sub.ProviderCustomerID = &checkoutSession.CustomerID
-
-	err = s.subscriptionService.UpdateSubscription(ctx, sub)
-	if err != nil {
-		return fmt.Errorf("failed to update subscription: %w", err)
-	}
-
-	slog.InfoContext(ctx, "stripe checkout completed", "user_id", userID, "customer_id", checkoutSession.CustomerID)
+	slog.InfoContext(ctx, "stripe checkout completed",
+		"user_id", userID,
+		"stripe_customer_id", checkoutSession.CustomerID,
+		"stripe_subscription_id", checkoutSession.SubscriptionID,
+		"applied", applied,
+	)
 
 	return nil
 }
 
-func (s *StripeProvider) handleSubscriptionCreated(ctx context.Context, data json.RawMessage) error {
+func (s *StripeProvider) handleSubscriptionCreated(ctx context.Context, event stripe.Event) error {
 	var subscription struct {
 		ID               string `json:"id"`
 		CustomerID       string `json:"customer"`
@@ -225,61 +262,77 @@ func (s *StripeProvider) handleSubscriptionCreated(ctx context.Context, data jso
 		Metadata map[string]string `json:"metadata"`
 	}
 
-	err := json.Unmarshal(data, &subscription)
+	err := json.Unmarshal(event.Data.Raw, &subscription)
 	if err != nil {
-		return fmt.Errorf("failed to parse subscription: %w", err)
+		return fmt.Errorf("%w: parse subscription: %w", ErrInvalidWebhook, err)
 	}
 
-	// Find user by customer ID
-	sub, err := s.subscriptionService.ByProviderCustomerID(ctx, subscription.CustomerID)
+	sub, err := s.resolveSubscription(ctx, subscription.ID, subscription.CustomerID, subscription.Metadata)
 	if err != nil {
-		slog.WarnContext(ctx, "stripe subscription has unknown customer, skipping", "customer_id", subscription.CustomerID)
+		if errors.Is(err, ErrStripeSubscriptionUnresolved) {
+			slog.WarnContext(ctx, "stripe subscription could not be resolved, skipping creation",
+				"stripe_sub_id", subscription.ID,
+			)
 
-		//nolint:nilerr // Stripe webhooks can arrive out of order; unknown customers are safely ignored.
-		return nil
+			return nil
+		}
+
+		return err
 	}
 
 	if len(subscription.Items.Data) == 0 {
-		return ErrStripeSubscriptionItemsMissing
+		return fmt.Errorf("%w: %w", ErrInvalidWebhook, ErrStripeSubscriptionItemsMissing)
 	}
 
-	priceID := subscription.Items.Data[0].Price.ID
-
-	planID := s.getLocalPlanID(priceID)
-	if planID != "" {
-		sub.PlanID = planID
-	}
-
-	sub.Provider = model.ProviderStripe
-	sub.ProviderSubscriptionID = &subscription.ID
-	sub.Status = s.mapStripeStatus(subscription.Status)
-
+	planID := s.getLocalPlanID(subscription.Items.Data[0].Price.ID)
+	status := s.mapStripeStatus(subscription.Status)
 	amount := int(subscription.Items.Data[0].Price.UnitAmount)
-	sub.Amount = &amount
-	sub.Currency = subscription.Items.Data[0].Price.Currency
-
+	currency := subscription.Items.Data[0].Price.Currency
 	interval := s.mapStripeInterval(subscription.Items.Data[0].Price.Recurring.Interval)
-	sub.Interval = &interval
+	periodEnd := timestamp.From(time.Unix(subscription.CurrentPeriodEnd, 0))
 
-	periodEnd := time.Unix(subscription.CurrentPeriodEnd, 0)
-	sub.CurrentPeriodEnd = &periodEnd
-
-	err = s.subscriptionService.UpdateSubscription(ctx, sub)
-	if err != nil {
-		return fmt.Errorf("failed to update subscription: %w", err)
+	update := model.ProviderSubscriptionUpdate{
+		Status:                 &status,
+		ProviderCustomerID:     &subscription.CustomerID,
+		ProviderSubscriptionID: &subscription.ID,
+		CurrentPeriodEnd:       &periodEnd,
+		Amount:                 &amount,
+		Currency:               &currency,
+		Interval:               &interval,
+	}
+	if planID != "" {
+		update.PlanID = &planID
 	}
 
-	slog.InfoContext(ctx, "stripe subscription created", "user_id", sub.UserID, "plan_id", planID, "stripe_sub_id", subscription.ID)
+	applied, err := s.subscriptionService.ApplyProviderEvent(
+		ctx,
+		stripeProviderEvent(event),
+		sub.ID,
+		stripeEventRankSubscriptionCreated,
+		update,
+	)
+	if err != nil {
+		return fmt.Errorf("apply stripe subscription creation: %w", err)
+	}
+
+	slog.InfoContext(ctx, "stripe subscription created",
+		"user_id", sub.UserID,
+		"plan_id", planID,
+		"stripe_sub_id", subscription.ID,
+		"applied", applied,
+	)
 
 	return nil
 }
 
-func (s *StripeProvider) handleSubscriptionUpdated(ctx context.Context, data json.RawMessage) error {
+func (s *StripeProvider) handleSubscriptionUpdated(ctx context.Context, event stripe.Event) error {
 	var subscription struct {
-		ID                string `json:"id"`
-		Status            string `json:"status"`
-		CurrentPeriodEnd  int64  `json:"current_period_end"`
-		CancelAtPeriodEnd bool   `json:"cancel_at_period_end"`
+		ID                string            `json:"id"`
+		CustomerID        string            `json:"customer"`
+		Status            string            `json:"status"`
+		CurrentPeriodEnd  int64             `json:"current_period_end"`
+		CancelAtPeriodEnd bool              `json:"cancel_at_period_end"`
+		Metadata          map[string]string `json:"metadata"`
 		Items             struct {
 			Data []struct {
 				Price struct {
@@ -294,97 +347,126 @@ func (s *StripeProvider) handleSubscriptionUpdated(ctx context.Context, data jso
 		} `json:"items"`
 	}
 
-	err := json.Unmarshal(data, &subscription)
+	err := json.Unmarshal(event.Data.Raw, &subscription)
 	if err != nil {
-		return fmt.Errorf("failed to parse subscription: %w", err)
+		return fmt.Errorf("%w: parse subscription update: %w", ErrInvalidWebhook, err)
 	}
 
-	sub, err := s.subscriptionService.ByProviderSubscriptionID(ctx, subscription.ID)
+	sub, err := s.resolveSubscription(ctx, subscription.ID, subscription.CustomerID, subscription.Metadata)
 	if err != nil {
-		slog.WarnContext(ctx, "stripe subscription not found, skipping update", "stripe_sub_id", subscription.ID)
+		if errors.Is(err, ErrStripeSubscriptionUnresolved) {
+			slog.WarnContext(ctx, "stripe subscription not found, skipping update", "stripe_sub_id", subscription.ID)
 
-		//nolint:nilerr // Stripe webhooks are idempotent; unknown subscriptions are safely ignored.
-		return nil
+			return nil
+		}
+
+		return err
 	}
+
+	update := model.ProviderSubscriptionUpdate{}
 
 	if len(subscription.Items.Data) > 0 {
 		priceID := subscription.Items.Data[0].Price.ID
 
 		planID := s.getLocalPlanID(priceID)
 		if planID != "" {
-			sub.PlanID = planID
+			update.PlanID = &planID
 		}
 
 		amount := int(subscription.Items.Data[0].Price.UnitAmount)
-		sub.Amount = &amount
-		sub.Currency = subscription.Items.Data[0].Price.Currency
+		update.Amount = &amount
+		currency := subscription.Items.Data[0].Price.Currency
+		update.Currency = &currency
 
 		interval := s.mapStripeInterval(subscription.Items.Data[0].Price.Recurring.Interval)
-		sub.Interval = &interval
+		update.Interval = &interval
 	}
 
-	sub.Status = s.mapStripeStatus(subscription.Status)
+	status := s.mapStripeStatus(subscription.Status)
 
 	// If subscription is set to cancel at period end, mark as cancelled
 	if subscription.CancelAtPeriodEnd {
-		sub.Status = model.SubscriptionStatusCancelled
+		status = model.SubscriptionStatusCancelled
 	}
 
-	periodEnd := time.Unix(subscription.CurrentPeriodEnd, 0)
-	sub.CurrentPeriodEnd = &periodEnd
+	update.Status = &status
+	update.ProviderCustomerID = &subscription.CustomerID
+	update.ProviderSubscriptionID = &subscription.ID
+	periodEnd := timestamp.From(time.Unix(subscription.CurrentPeriodEnd, 0))
+	update.CurrentPeriodEnd = &periodEnd
 
-	err = s.subscriptionService.UpdateSubscription(ctx, sub)
+	applied, err := s.subscriptionService.ApplyProviderEvent(
+		ctx,
+		stripeProviderEvent(event),
+		sub.ID,
+		stripeEventRankSubscriptionUpdated,
+		update,
+	)
 	if err != nil {
-		return fmt.Errorf("failed to update subscription: %w", err)
+		return fmt.Errorf("apply stripe subscription update: %w", err)
 	}
 
-	slog.InfoContext(ctx, "stripe subscription updated", "user_id", sub.UserID, "stripe_sub_id", subscription.ID, "status", sub.Status)
+	slog.InfoContext(ctx, "stripe subscription updated",
+		"user_id", sub.UserID,
+		"stripe_sub_id", subscription.ID,
+		"status", status,
+		"applied", applied,
+	)
 
 	return nil
 }
 
-func (s *StripeProvider) handleSubscriptionDeleted(ctx context.Context, data json.RawMessage) error {
+func (s *StripeProvider) handleSubscriptionDeleted(ctx context.Context, event stripe.Event) error {
 	var subscription struct {
-		ID string `json:"id"`
+		ID         string            `json:"id"`
+		CustomerID string            `json:"customer"`
+		Metadata   map[string]string `json:"metadata"`
 	}
 
-	err := json.Unmarshal(data, &subscription)
+	err := json.Unmarshal(event.Data.Raw, &subscription)
 	if err != nil {
-		return fmt.Errorf("failed to parse subscription: %w", err)
+		return fmt.Errorf("%w: parse subscription deletion: %w", ErrInvalidWebhook, err)
 	}
 
-	sub, err := s.subscriptionService.ByProviderSubscriptionID(ctx, subscription.ID)
+	sub, err := s.resolveSubscription(ctx, subscription.ID, subscription.CustomerID, subscription.Metadata)
 	if err != nil {
-		slog.WarnContext(ctx, "stripe subscription not found, ignoring deletion", "stripe_sub_id", subscription.ID)
+		if errors.Is(err, ErrStripeSubscriptionUnresolved) {
+			slog.WarnContext(ctx, "stripe subscription not found, ignoring deletion", "stripe_sub_id", subscription.ID)
 
-		//nolint:nilerr // Stripe webhooks are idempotent; unknown subscriptions are safely ignored.
-		return nil
+			return nil
+		}
+
+		return err
 	}
 
-	if sub.PlanID == model.SubscriptionPlanFree {
-		slog.WarnContext(ctx, "stripe subscription already free, ignoring deletion")
-
-		return nil
-	}
-
-	err = s.subscriptionService.DowngradeToFree(ctx, sub)
+	applied, err := s.subscriptionService.ApplyProviderEvent(
+		ctx,
+		stripeProviderEvent(event),
+		sub.ID,
+		stripeEventRankSubscriptionDeleted,
+		model.ProviderSubscriptionUpdate{ClearProviderData: true},
+	)
 	if err != nil {
-		return fmt.Errorf("failed to downgrade subscription: %w", err)
+		return fmt.Errorf("apply stripe subscription deletion: %w", err)
 	}
 
-	slog.InfoContext(ctx, "stripe subscription deleted, downgraded to free", "user_id", sub.UserID, "stripe_sub_id", subscription.ID)
+	slog.InfoContext(ctx, "stripe subscription deleted, downgraded to free",
+		"user_id", sub.UserID,
+		"stripe_sub_id", subscription.ID,
+		"applied", applied,
+	)
 
 	return nil
 }
 
-func (s *StripeProvider) handleInvoicePaymentSucceeded(ctx context.Context, data json.RawMessage) error {
+func (s *StripeProvider) handleInvoicePaymentSucceeded(ctx context.Context, event stripe.Event) error {
 	var invoice struct {
 		SubscriptionID string `json:"subscription"`
 	}
 
-	err := json.Unmarshal(data, &invoice)
+	err := json.Unmarshal(event.Data.Raw, &invoice)
 	if err != nil {
-		return fmt.Errorf("failed to parse invoice: %w", err)
+		return fmt.Errorf("%w: parse successful invoice: %w", ErrInvalidWebhook, err)
 	}
 
 	if invoice.SubscriptionID == "" {
@@ -392,54 +474,131 @@ func (s *StripeProvider) handleInvoicePaymentSucceeded(ctx context.Context, data
 		return nil
 	}
 
-	sub, err := s.subscriptionService.ByProviderSubscriptionID(ctx, invoice.SubscriptionID)
+	sub, err := s.subscriptionService.ByProviderSubscriptionID(ctx, model.ProviderStripe, invoice.SubscriptionID)
 	if err != nil {
+		if !s.subscriptionService.IsNotFound(err) {
+			return fmt.Errorf("load invoice subscription: %w", err)
+		}
+
 		slog.WarnContext(ctx, "stripe invoice has unknown subscription, skipping", "subscription_id", invoice.SubscriptionID)
 
-		//nolint:nilerr // Stripe invoice events can arrive before subscription state is stored.
 		return nil
 	}
 
-	// Ensure subscription is active after successful payment
-	if sub.Status != model.SubscriptionStatusActive {
-		sub.Status = model.SubscriptionStatusActive
+	status := model.SubscriptionStatusActive
 
-		err = s.subscriptionService.UpdateSubscription(ctx, sub)
-		if err != nil {
-			return fmt.Errorf("failed to update subscription: %w", err)
-		}
+	applied, err := s.subscriptionService.ApplyProviderEvent(
+		ctx,
+		stripeProviderEvent(event),
+		sub.ID,
+		stripeEventRankInvoiceSucceeded,
+		model.ProviderSubscriptionUpdate{Status: &status},
+	)
+	if err != nil {
+		return fmt.Errorf("apply successful stripe invoice: %w", err)
 	}
 
-	slog.InfoContext(ctx, "stripe invoice payment succeeded", "user_id", sub.UserID, "subscription_id", invoice.SubscriptionID)
+	slog.InfoContext(ctx, "stripe invoice payment succeeded",
+		"user_id", sub.UserID,
+		"subscription_id", invoice.SubscriptionID,
+		"applied", applied,
+	)
 
 	return nil
 }
 
-func (s *StripeProvider) handleInvoicePaymentFailed(ctx context.Context, data json.RawMessage) error {
+func (s *StripeProvider) handleInvoicePaymentFailed(ctx context.Context, event stripe.Event) error {
 	var invoice struct {
 		SubscriptionID string `json:"subscription"`
 	}
 
-	err := json.Unmarshal(data, &invoice)
+	err := json.Unmarshal(event.Data.Raw, &invoice)
 	if err != nil {
-		return fmt.Errorf("failed to parse invoice: %w", err)
+		return fmt.Errorf("%w: parse failed invoice: %w", ErrInvalidWebhook, err)
 	}
 
 	if invoice.SubscriptionID == "" {
 		return nil
 	}
 
-	sub, err := s.subscriptionService.ByProviderSubscriptionID(ctx, invoice.SubscriptionID)
+	sub, err := s.subscriptionService.ByProviderSubscriptionID(ctx, model.ProviderStripe, invoice.SubscriptionID)
 	if err != nil {
+		if !s.subscriptionService.IsNotFound(err) {
+			return fmt.Errorf("load failed invoice subscription: %w", err)
+		}
+
 		slog.WarnContext(ctx, "stripe invoice has unknown subscription, skipping", "subscription_id", invoice.SubscriptionID)
 
-		//nolint:nilerr // Stripe invoice events can arrive before subscription state is stored.
 		return nil
 	}
 
-	slog.WarnContext(ctx, "stripe invoice payment failed", "user_id", sub.UserID, "subscription_id", invoice.SubscriptionID)
+	recorded, err := s.subscriptionService.RecordProviderEvent(ctx, stripeProviderEvent(event), sub.ID)
+	if err != nil {
+		return fmt.Errorf("record failed stripe invoice: %w", err)
+	}
+
+	slog.WarnContext(ctx, "stripe invoice payment failed",
+		"user_id", sub.UserID,
+		"subscription_id", invoice.SubscriptionID,
+		"recorded", recorded,
+	)
 	// Note: Don't automatically cancel - Stripe will retry and eventually send subscription.deleted
 	return nil
+}
+
+func (s *StripeProvider) resolveSubscription(
+	ctx context.Context,
+	providerSubscriptionID, providerCustomerID string,
+	metadata map[string]string,
+) (*model.Subscription, error) {
+	if providerSubscriptionID != "" {
+		sub, err := s.subscriptionService.ByProviderSubscriptionID(ctx, model.ProviderStripe, providerSubscriptionID)
+		if err == nil {
+			return sub, nil
+		}
+
+		if !s.subscriptionService.IsNotFound(err) {
+			return nil, fmt.Errorf("load subscription by provider subscription id: %w", err)
+		}
+	}
+
+	if providerCustomerID != "" {
+		sub, err := s.subscriptionService.ByProviderCustomerID(ctx, model.ProviderStripe, providerCustomerID)
+		if err == nil {
+			return sub, nil
+		}
+
+		if !s.subscriptionService.IsNotFound(err) {
+			return nil, fmt.Errorf("load subscription by provider customer id: %w", err)
+		}
+	}
+
+	userID := metadata["user_id"]
+
+	subscriptionID := metadata["subscription_id"]
+	if userID == "" || subscriptionID == "" {
+		return nil, ErrStripeSubscriptionUnresolved
+	}
+
+	sub, err := s.subscriptionService.ByID(ctx, userID, subscriptionID)
+	if err != nil {
+		if s.subscriptionService.IsNotFound(err) {
+			return nil, ErrStripeSubscriptionUnresolved
+		}
+
+		return nil, fmt.Errorf("load subscription by stripe metadata: %w", err)
+	}
+
+	return sub, nil
+}
+
+func stripeProviderEvent(event stripe.Event) model.ProviderEvent {
+	return model.ProviderEvent{
+		Provider:  model.ProviderStripe,
+		ID:        event.ID,
+		Type:      string(event.Type),
+		CreatedAt: timestamp.From(time.Unix(event.Created, 0)),
+	}
 }
 
 func (s *StripeProvider) getStripePriceID(planID, interval string) string {

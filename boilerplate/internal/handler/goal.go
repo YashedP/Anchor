@@ -5,13 +5,13 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
-	"time"
 
 	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/service"
+	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
 type GoalHandler struct {
@@ -31,6 +31,8 @@ type goalService interface {
 	UncompleteEntry(ctx context.Context, userID, goalID string, step int) error
 }
 
+var _ goalService = (*service.GoalService)(nil)
+
 func NewGoalHandler(goalService goalService) *GoalHandler {
 	return &GoalHandler{
 		goalService: goalService,
@@ -43,8 +45,8 @@ type apiGoalRequest struct {
 }
 
 type apiGoalEntryRequest struct {
-	Note        string     `json:"note"         validate:"required"`
-	CompletedAt *time.Time `json:"completed_at"`
+	Note        string          `json:"note"         validate:"required"`
+	CompletedAt *timestamp.Time `json:"completed_at"`
 }
 
 type apiGoalPathRequest struct {
@@ -94,14 +96,16 @@ type goalDetailResponse struct {
 //	@Description	Returns the authenticated user's goals sorted by recent, progress, or title.
 //	@Tags			goals
 //	@Produce		json
-//	@Param			limit	query		int		false	"Page size"		default(25)		minimum(1)	maximum(100)
-//	@Param			cursor	query		int		false	"Offset cursor"	default(0)		minimum(0)
-//	@Param			sort	query		string	false	"Sort order"	default(recent)	Enums(recent,progress,title)
-//	@Success		200		{object}	goalsListResponse
-//	@Failure		401		{object}	api.Problem
-//	@Failure		403		{object}	api.Problem
-//	@Failure		422		{object}	api.Problem
-//	@Failure		500		{object}	api.Problem
+//	@Param			limit	query	int		false	"Page size"		default(25)		minimum(1)	maximum(100)
+//	@Param			cursor	query	int		false	"Offset cursor"	default(0)		minimum(0)
+//	@Param			sort	query	string	false	"Sort order"	default(recent)	Enums(recent,progress,title)
+//	@Security		SessionCookie
+//	@Security		BearerAPIKey
+//	@Success		200	{object}	goalsListResponse
+//	@Failure		401	{object}	api.Problem
+//	@Failure		403	{object}	api.Problem
+//	@Failure		422	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/goals [get]
 func (h *GoalHandler) APIGoals(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
@@ -147,7 +151,9 @@ func (h *GoalHandler) APIGoals(w http.ResponseWriter, r *http.Request) error {
 //	@Description	Returns a goal and its 100 entries.
 //	@Tags			goals
 //	@Produce		json
-//	@Param			id	path		string	true	"Goal ID"
+//	@Param			id	path	string	true	"Goal ID"
+//	@Security		SessionCookie
+//	@Security		BearerAPIKey
 //	@Success		200	{object}	goalDetailResponse
 //	@Failure		401	{object}	api.Problem
 //	@Failure		403	{object}	api.Problem
@@ -182,13 +188,15 @@ func (h *GoalHandler) APIGoal(w http.ResponseWriter, r *http.Request) error {
 //	@Description	Creates a goal for the authenticated user.
 //	@Tags			goals
 //	@Produce		json
-//	@Param			request	body		apiGoalRequest	true	"Goal request"
-//	@Success		201		{object}	model.Goal
-//	@Failure		400		{object}	api.Problem
-//	@Failure		401		{object}	api.Problem
-//	@Failure		403		{object}	api.Problem
-//	@Failure		422		{object}	api.Problem
-//	@Failure		500		{object}	api.Problem
+//	@Param			request	body	apiGoalRequest	true	"Goal request"
+//	@Security		SessionCookie && CSRFToken
+//	@Security		BearerAPIKey
+//	@Success		201	{object}	model.Goal
+//	@Failure		400	{object}	api.Problem
+//	@Failure		401	{object}	api.Problem
+//	@Failure		403	{object}	api.Problem
+//	@Failure		422	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/goals [post]
 func (h *GoalHandler) APICreate(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
@@ -219,15 +227,17 @@ func (h *GoalHandler) APICreate(w http.ResponseWriter, r *http.Request) error {
 //	@Tags			goals
 //	@Accept			application/merge-patch+json
 //	@Produce		json
-//	@Param			id		path		string			true	"Goal ID"
-//	@Param			request	body		apiGoalRequest	true	"Goal merge patch"
-//	@Success		200		{object}	goalDetailResponse
-//	@Failure		400		{object}	api.Problem
-//	@Failure		401		{object}	api.Problem
-//	@Failure		403		{object}	api.Problem
-//	@Failure		404		{object}	api.Problem
-//	@Failure		422		{object}	api.Problem
-//	@Failure		500		{object}	api.Problem
+//	@Param			id		path	string			true	"Goal ID"
+//	@Param			request	body	apiGoalRequest	true	"Goal merge patch"
+//	@Security		SessionCookie && CSRFToken
+//	@Security		BearerAPIKey
+//	@Success		200	{object}	goalDetailResponse
+//	@Failure		400	{object}	api.Problem
+//	@Failure		401	{object}	api.Problem
+//	@Failure		403	{object}	api.Problem
+//	@Failure		404	{object}	api.Problem
+//	@Failure		422	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/goals/{id} [patch]
 func (h *GoalHandler) APIUpdate(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
@@ -272,6 +282,8 @@ func (h *GoalHandler) APIUpdate(w http.ResponseWriter, r *http.Request) error {
 //	@Description	Deletes a goal owned by the authenticated user.
 //	@Tags			goals
 //	@Param			id	path	string	true	"Goal ID"
+//	@Security		SessionCookie && CSRFToken
+//	@Security		BearerAPIKey
 //	@Success		204
 //	@Failure		401	{object}	api.Problem
 //	@Failure		403	{object}	api.Problem
@@ -302,15 +314,17 @@ func (h *GoalHandler) APIDelete(w http.ResponseWriter, r *http.Request) error {
 //	@Description	Completes a goal entry by step and returns the updated goal with entries.
 //	@Tags			goals
 //	@Produce		json
-//	@Param			id		path		string	true	"Goal ID"
-//	@Param			step	path		int		true	"Entry step"
-//	@Success		200		{object}	goalDetailResponse
-//	@Failure		400		{object}	api.Problem
-//	@Failure		401		{object}	api.Problem
-//	@Failure		403		{object}	api.Problem
-//	@Failure		404		{object}	api.Problem
-//	@Failure		422		{object}	api.Problem
-//	@Failure		500		{object}	api.Problem
+//	@Param			id		path	string	true	"Goal ID"
+//	@Param			step	path	int		true	"Entry step"
+//	@Security		SessionCookie && CSRFToken
+//	@Security		BearerAPIKey
+//	@Success		200	{object}	goalDetailResponse
+//	@Failure		400	{object}	api.Problem
+//	@Failure		401	{object}	api.Problem
+//	@Failure		403	{object}	api.Problem
+//	@Failure		404	{object}	api.Problem
+//	@Failure		422	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/goals/{id}/entries/{step}/complete [post]
 func (h *GoalHandler) APICompleteEntry(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
@@ -345,16 +359,18 @@ func (h *GoalHandler) APICompleteEntry(w http.ResponseWriter, r *http.Request) e
 //	@Tags			goals
 //	@Accept			application/merge-patch+json
 //	@Produce		json
-//	@Param			id		path		string				true	"Goal ID"
-//	@Param			step	path		int					true	"Entry step"
-//	@Param			request	body		apiGoalEntryRequest	true	"Entry merge patch"
-//	@Success		200		{object}	goalDetailResponse
-//	@Failure		400		{object}	api.Problem
-//	@Failure		401		{object}	api.Problem
-//	@Failure		403		{object}	api.Problem
-//	@Failure		404		{object}	api.Problem
-//	@Failure		422		{object}	api.Problem
-//	@Failure		500		{object}	api.Problem
+//	@Param			id		path	string				true	"Goal ID"
+//	@Param			step	path	int					true	"Entry step"
+//	@Param			request	body	apiGoalEntryRequest	true	"Entry merge patch"
+//	@Security		SessionCookie && CSRFToken
+//	@Security		BearerAPIKey
+//	@Success		200	{object}	goalDetailResponse
+//	@Failure		400	{object}	api.Problem
+//	@Failure		401	{object}	api.Problem
+//	@Failure		403	{object}	api.Problem
+//	@Failure		404	{object}	api.Problem
+//	@Failure		422	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/goals/{id}/entries/{step} [patch]
 func (h *GoalHandler) APIUpdateEntry(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
@@ -418,6 +434,8 @@ func (h *GoalHandler) APIUpdateEntry(w http.ResponseWriter, r *http.Request) err
 //	@Produce		json
 //	@Param			id		path	string	true	"Goal ID"
 //	@Param			step	path	int		true	"Entry step"
+//	@Security		SessionCookie && CSRFToken
+//	@Security		BearerAPIKey
 //	@Success		204
 //	@Failure		400	{object}	api.Problem
 //	@Failure		401	{object}	api.Problem

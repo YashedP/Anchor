@@ -15,7 +15,7 @@ Use a same-site proxy:
 - `/api/*` -> backend
 - `/auth/*` -> backend
 - `/webhooks/*` -> backend
-- `/docs/*` -> backend Swagger UI
+- `/docs/api/*` -> backend public API-key Swagger UI
 - frontend UI paths -> external frontend app
 
 ## Environment
@@ -29,7 +29,11 @@ Set production values for:
 - token expiries
 - frontend redirect paths
 - Stripe secrets and price IDs
-- Resend, storage, analytics, and Sentry as needed
+- Resend, S3-compatible storage, analytics, and Sentry as needed
+
+Keep object storage private to the app network unless a deployment explicitly
+uses direct browser object access. The default avatar flow serves the current
+user's avatar through a backend route.
 
 ## Build
 

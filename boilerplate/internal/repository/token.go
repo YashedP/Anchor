@@ -11,6 +11,7 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
 var (
@@ -23,7 +24,7 @@ var (
 // consumeriface:ignore
 type TokenRepository interface {
 	Create(ctx context.Context, token *model.Token) error
-	ConsumeToken(ctx context.Context, token string) (*model.Token, error)
+	ConsumeToken(ctx context.Context, tokenHash, expectedType string) (*model.Token, error)
 	DeleteByUserAndType(ctx context.Context, userID, tokenType string) error
 }
 
@@ -43,11 +44,11 @@ func (r *tokenRepository) Create(ctx context.Context, token *model.Token) error 
 	}
 
 	if token.CreatedAt.IsZero() {
-		token.CreatedAt = time.Now()
+		token.CreatedAt = timestamp.Now()
 	}
 
 	query := `
-		INSERT INTO tokens (id, user_id, type, token, expires_at, created_at)
+		INSERT INTO tokens (id, user_id, type, token_hash, expires_at, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6)
 	`
 
@@ -55,7 +56,7 @@ func (r *tokenRepository) Create(ctx context.Context, token *model.Token) error 
 		token.ID,
 		token.UserID,
 		token.Type,
-		token.Token,
+		token.TokenHash,
 		token.ExpiresAt,
 		token.CreatedAt,
 	)
@@ -69,28 +70,28 @@ func (r *tokenRepository) Create(ctx context.Context, token *model.Token) error 
 // ConsumeToken atomically marks token as used and returns it
 // This prevents race conditions where two requests could use the same token
 // Only the first request will succeed, the second will get ErrTokenNotFound
-func (r *tokenRepository) ConsumeToken(ctx context.Context, token string) (*model.Token, error) {
+func (r *tokenRepository) ConsumeToken(ctx context.Context, tokenHash, expectedType string) (*model.Token, error) {
 	var t model.Token
 
-	now := time.Now()
+	now := timestamp.Now()
 
 	// Atomic UPDATE with RETURNING - only one request can succeed
 	// This is a single database operation, preventing race conditions
 	query := `
 		UPDATE tokens
 		SET used_at = $1
-		WHERE token = $2
+		WHERE token_hash = $2
+		AND type = $3
 		AND used_at IS NULL
-		AND expires_at > $3
+		AND expires_at > $4
 		RETURNING *
 	`
 
-	err := r.db.GetContext(ctx, &t, query, now, token, now)
-	if errors.Is(err, sql.ErrNoRows) {
+	err := r.db.GetContext(ctx, &t, query, now, tokenHash, expectedType, now)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrTokenNotFound
-	}
-
-	if err != nil {
+	case err != nil:
 		return nil, fmt.Errorf("consume token: %w", err)
 	}
 
@@ -124,7 +125,7 @@ func (r *tokenRepository) DeleteByUserAndType(ctx context.Context, userID, token
 //   - You need to comply with data retention policies
 //   - Your database storage is constrained
 func (r *tokenRepository) CleanupExpired(ctx context.Context, olderThan time.Duration) (int64, error) {
-	cutoff := time.Now().Add(-olderThan)
+	cutoff := timestamp.Now().Add(-olderThan)
 	query := `
 		DELETE FROM tokens
 		WHERE (used_at IS NOT NULL AND used_at < $1)

@@ -1,0 +1,1586 @@
+//nolint:wsl_v5 // Contract tests group setup, action, and assertions tightly for readability.
+package handler_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/YashedP/go-boilerplate/internal/api"
+	"github.com/YashedP/go-boilerplate/internal/config"
+	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
+	"github.com/YashedP/go-boilerplate/internal/handler"
+	"github.com/YashedP/go-boilerplate/internal/httpcookie"
+	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/repository"
+	"github.com/YashedP/go-boilerplate/internal/service"
+	"github.com/YashedP/go-boilerplate/internal/service/payment"
+	"github.com/YashedP/go-boilerplate/internal/storage"
+	"github.com/YashedP/go-boilerplate/internal/timestamp"
+)
+
+const (
+	contractUserID    = "user-contract-1"
+	contractSessionID = "session-contract-1"
+	contractGoalID    = "550e8400-e29b-41d4-a716-446655440000"
+	contractEmail     = "user@example.com"
+)
+
+var (
+	errContractProviderDown   = errors.New("provider down")
+	errContractNotImplemented = errors.New("not implemented")
+)
+
+func contractNow() time.Time {
+	return time.Date(2026, 7, 4, 12, 0, 0, 0, time.UTC)
+}
+
+//nolint:gocognit,gocyclo,maintidx // Subtests intentionally keep related auth API contracts together.
+func TestAuthHandlerRequestContracts(t *testing.T) {
+	t.Parallel()
+
+	t.Run("password login normalizes credentials and returns sanitized session", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		userReader := newContractUserReader()
+		profileReader := newContractProfileReader()
+		subscriptionReader := newContractSubscriptionReader()
+		authHandler := newContractAuthHandler(authService, userReader, profileReader, subscriptionReader)
+		request := newAPIRequest(
+			context.Background(),
+			http.MethodPost,
+			"/api/v1/auth/password",
+			`{"email":"  USER@Example.COM  ","password":"correct-password"}`,
+			api.JSONContentType,
+		)
+		request.Header.Set("User-Agent", "contract-agent")
+		response := serveAPI(request, authHandler.APIPasswordAuth)
+
+		assertStatus(t, response, http.StatusOK)
+		assertJSONContentType(t, response)
+		if authService.loginEmail != contractEmail {
+			t.Fatalf("Login email = %q, want normalized %s", authService.loginEmail, contractEmail)
+		}
+		if authService.loginPassword != "correct-password" {
+			t.Fatalf("Login password = %q, want request password", authService.loginPassword)
+		}
+		if authService.createSessionUserID != contractUserID {
+			t.Fatalf("CreateSession userID = %q, want %q", authService.createSessionUserID, contractUserID)
+		}
+		if authService.createSessionInfo.UserAgent != "contract-agent" || authService.createSessionInfo.IPAddress != "203.0.113.10" {
+			t.Fatalf("CreateSession info = %#v", authService.createSessionInfo)
+		}
+		assertBodyNotContains(t, response, "password_hash", "hash-material", "session-token")
+		assertJSONPath(t, response, "authenticated", true)
+		assertJSONPath(t, response, "recent_auth.verified", true)
+		assertJSONPath(t, response, "recent_auth.expires_at", contractNow().Add(15*time.Minute).Format(time.RFC3339))
+		assertJSONPath(t, response, "user.email", contractEmail)
+		assertJSONPath(t, response, "user.has_password", true)
+	})
+
+	t.Run("magic link normalizes email and returns one login attempt cookie", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(context.Background(), http.MethodPost, "/api/v1/auth/magic-link", `{"email":"  USER@Example.COM  "}`, api.JSONContentType)
+		response := serveAPI(request, authHandler.APISendMagicLink)
+
+		assertStatus(t, response, http.StatusAccepted)
+		if authService.magicLinkEmail != contractEmail {
+			t.Fatalf("SendMagicLink email = %q, want normalized %s", authService.magicLinkEmail, contractEmail)
+		}
+		if got := countSetCookies(response, "login_attempt_secret"); got != 1 {
+			t.Fatalf("login attempt cookie count = %d, want 1", got)
+		}
+		assertJSONPath(t, response, "status", "accepted")
+		assertJSONPath(t, response, "login_attempt_id", "login-attempt-1")
+	})
+
+	t.Run("forgot password masks unknown users", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authService.sendForgotPasswordErr = service.ErrForgotPasswordUserNotFound
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(context.Background(), http.MethodPost, "/api/v1/auth/forgot-password", `{"email":" Missing@Example.COM "}`, api.JSONContentType)
+		response := serveAPI(request, authHandler.APIForgotPassword)
+
+		assertStatus(t, response, http.StatusAccepted)
+		if authService.forgotPasswordEmail != "missing@example.com" {
+			t.Fatalf("SendForgotPasswordLink email = %q, want normalized missing@example.com", authService.forgotPasswordEmail)
+		}
+		assertJSONPath(t, response, "status", "accepted")
+	})
+
+	t.Run("reset password requires browser grant cookie before body is trusted", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(context.Background(), http.MethodPost, "/api/v1/auth/reset-password", `{"new_password":"correct horse battery","confirm_password":"correct horse battery"}`, api.JSONContentType)
+		response := serveAPI(request, authHandler.APIResetPassword)
+
+		assertProblemResponse(t, response, http.StatusUnauthorized, "unauthorized")
+		if authService.resetPasswordCalls != 0 {
+			t.Fatalf("ResetPassword calls = %d, want 0 without grant cookie", authService.resetPasswordCalls)
+		}
+	})
+
+	t.Run("reset password consumes grant cookie and returns sanitized session", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(context.Background(), http.MethodPost, "/api/v1/auth/reset-password", `{"new_password":"correct horse battery","confirm_password":"correct horse battery"}`, api.JSONContentType)
+		request.AddCookie(&http.Cookie{Name: "password_reset_grant", Value: "reset-grant-secret"})
+		response := serveAPI(request, authHandler.APIResetPassword)
+
+		assertStatus(t, response, http.StatusOK)
+		if authService.resetPasswordGrant != "reset-grant-secret" || authService.resetPasswordNewPassword != "correct horse battery" {
+			t.Fatalf("ResetPassword input = grant %q password %q", authService.resetPasswordGrant, authService.resetPasswordNewPassword)
+		}
+		if got := countSetCookies(response, "session_id"); got != 1 {
+			t.Fatalf("session cookie count = %d, want 1", got)
+		}
+		if got := countSetCookies(response, "password_reset_grant"); got != 1 {
+			t.Fatalf("password reset clear cookie count = %d, want 1", got)
+		}
+		assertJSONPath(t, response, "recent_auth.verified", true)
+		assertBodyNotContains(t, response, "correct horse battery", "reset-grant-secret", "session-token", "password_hash")
+	})
+
+	t.Run("onboarding trims name and uses authenticated user id", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/auth/onboarding", `{"name":"  Ada Lovelace  "}`, api.JSONContentType)
+		response := serveAPI(request, authHandler.APICompleteOnboarding)
+
+		assertStatus(t, response, http.StatusOK)
+		if authService.completeOnboardingUserID != contractUserID || authService.completeOnboardingName != "Ada Lovelace" {
+			t.Fatalf("CompleteOnboarding input = userID %q name %q", authService.completeOnboardingUserID, authService.completeOnboardingName)
+		}
+		assertJSONPath(t, response, "profile.name", "Ada Lovelace")
+		assertJSONPath(t, response, "recent_auth.verified", true)
+	})
+
+	t.Run("logout revokes raw session cookie and clears it", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/auth/logout", "", "")
+		request.AddCookie(&http.Cookie{Name: "session_id", Value: "raw-session-token"})
+		response := serveAPI(request, authHandler.APILogout)
+
+		assertStatus(t, response, http.StatusNoContent)
+		if authService.revokedSessionToken != "raw-session-token" {
+			t.Fatalf("RevokeSession token = %q, want raw-session-token", authService.revokedSessionToken)
+		}
+		if got := countSetCookies(response, "session_id"); got != 1 {
+			t.Fatalf("cleared session cookie count = %d, want 1", got)
+		}
+	})
+
+	t.Run("sign in methods uses authenticated user and response hides identity internals", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(contractCtx(), http.MethodGet, "/api/v1/account/sign-in-methods", "", "")
+		response := serveAPI(request, authHandler.APISignInMethods)
+
+		assertStatus(t, response, http.StatusOK)
+		if authService.signInMethodsUserID != contractUserID {
+			t.Fatalf("SignInMethods userID = %q, want authenticated user", authService.signInMethodsUserID)
+		}
+		assertJSONPath(t, response, "password.enabled", true)
+		assertJSONPath(t, response, "magic_link.available", true)
+		assertBodyNotContains(t, response, "provider_subject", contractUserID)
+	})
+
+	t.Run("recent auth password uses authenticated session and returns no content", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/auth/recent/password", `{"password":"correct-password"}`, api.JSONContentType)
+		response := serveAPI(request, authHandler.APIConfirmRecentAuthPassword)
+
+		assertStatus(t, response, http.StatusNoContent)
+		if authService.recentAuthUserID != contractUserID ||
+			authService.recentAuthSessionIDInput != contractSessionID ||
+			authService.recentAuthPassword != "correct-password" {
+			t.Fatalf("ConfirmRecentAuthPassword input = userID %q sessionID %q password %q", authService.recentAuthUserID, authService.recentAuthSessionIDInput, authService.recentAuthPassword)
+		}
+	})
+
+	t.Run("recent auth magic link uses authenticated session and returns polling attempt", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/auth/recent/magic-link", `{}`, api.JSONContentType)
+		response := serveAPI(request, authHandler.APISendRecentAuthMagicLink)
+
+		assertStatus(t, response, http.StatusAccepted)
+		if authService.recentAuthMagicLinkUserID != contractUserID || authService.recentAuthMagicLinkSessionID != contractSessionID {
+			t.Fatalf("SendRecentAuthMagicLink input = userID %q sessionID %q", authService.recentAuthMagicLinkUserID, authService.recentAuthMagicLinkSessionID)
+		}
+		if got := countSetCookies(response, "login_attempt_secret"); got != 1 {
+			t.Fatalf("login attempt cookie count = %d, want 1", got)
+		}
+		assertJSONPath(t, response, "status", "sent")
+		assertJSONPath(t, response, "login_attempt_id", "00000000-0000-4000-8000-000000000001")
+		assertJSONPath(t, response, "expires_at", contractNow().Add(time.Hour).Format(time.RFC3339))
+	})
+
+	t.Run("recent auth login attempt status uses authenticated session and cookie", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(contractCtx(), http.MethodGet, "/api/v1/auth/recent/login-attempts/00000000-0000-4000-8000-000000000001", "", "")
+		request.SetPathValue("id", "00000000-0000-4000-8000-000000000001")
+		request.AddCookie(&http.Cookie{Name: "login_attempt_secret", Value: "recent-login-attempt-fixture"})
+		response := serveAPI(request, authHandler.APIRecentAuthLoginAttempt)
+
+		assertStatus(t, response, http.StatusOK)
+		if authService.recentAuthAttemptUserID != contractUserID ||
+			authService.recentAuthAttemptSessionID != contractSessionID ||
+			authService.recentAuthAttemptID != "00000000-0000-4000-8000-000000000001" ||
+			authService.recentAuthAttemptSecret != "recent-login-attempt-fixture" {
+			t.Fatalf("RecentAuthLoginAttemptStatus input = userID %q sessionID %q id %q secret %q", authService.recentAuthAttemptUserID, authService.recentAuthAttemptSessionID, authService.recentAuthAttemptID, authService.recentAuthAttemptSecret)
+		}
+		assertJSONPath(t, response, "status", "approved")
+	})
+
+	t.Run("recent auth login attempt complete refreshes current session and clears cookie", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/auth/recent/login-attempts/00000000-0000-4000-8000-000000000001/complete", "", "")
+		request.SetPathValue("id", "00000000-0000-4000-8000-000000000001")
+		request.AddCookie(&http.Cookie{Name: "login_attempt_secret", Value: "recent-login-attempt-fixture"})
+		response := serveAPI(request, authHandler.APICompleteRecentAuthLoginAttempt)
+
+		assertStatus(t, response, http.StatusNoContent)
+		if authService.completeRecentAuthAttemptUserID != contractUserID ||
+			authService.completeRecentAuthAttemptSessionID != contractSessionID ||
+			authService.completeRecentAuthAttemptID != "00000000-0000-4000-8000-000000000001" ||
+			authService.completeRecentAuthAttemptSecret != "recent-login-attempt-fixture" {
+			t.Fatalf("CompleteRecentAuthLoginAttempt input = userID %q sessionID %q id %q secret %q", authService.completeRecentAuthAttemptUserID, authService.completeRecentAuthAttemptSessionID, authService.completeRecentAuthAttemptID, authService.completeRecentAuthAttemptSecret)
+		}
+		if got := countSetCookies(response, "login_attempt_secret"); got != 1 {
+			t.Fatalf("login attempt clear cookie count = %d, want 1", got)
+		}
+	})
+
+	t.Run("recent auth oauth validates provider and starts bound oauth state", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(contractConfigCtx(contractCtx()), http.MethodPost, "/api/v1/auth/recent/oauth/google", `{}`, api.JSONContentType)
+		request.SetPathValue("provider", "google")
+		response := serveAPI(request, authHandler.APIStartRecentAuthOAuth)
+
+		assertStatus(t, response, http.StatusOK)
+		if authService.recentAuthOAuthUserID != contractUserID || authService.recentAuthOAuthProvider != model.OAuthProviderGoogle {
+			t.Fatalf("StartRecentAuthOAuth input = userID %q provider %q", authService.recentAuthOAuthUserID, authService.recentAuthOAuthProvider)
+		}
+		var body struct {
+			AuthorizationURL string `json:"authorization_url"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode oauth start response: %v", err)
+		}
+		if !strings.HasPrefix(body.AuthorizationURL, "https://accounts.google.com/o/oauth2/auth?") ||
+			!strings.Contains(body.AuthorizationURL, "redirect_uri=https%3A%2F%2Fapi.example.test%2Fauth%2Fgoogle%2Fcallback") ||
+			!strings.Contains(body.AuthorizationURL, "state=") {
+			t.Fatalf("authorization_url = %q, want Google OAuth URL with callback and state", body.AuthorizationURL)
+		}
+		if got := countSetCookies(response, "oauth_state"); got != 1 {
+			t.Fatalf("oauth_state cookie count = %d, want 1", got)
+		}
+	})
+}
+
+func TestAccountHandlerContracts(t *testing.T) {
+	t.Parallel()
+
+	t.Run("change email normalizes input and uses authenticated user", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		userReader := newContractUserReader()
+		accountHandler := handler.NewAccountHandler(authService, userReader, &contractFileService{}, contractAuthCookies())
+		request := newAPIRequest(contractCtx(), http.MethodPatch, "/api/v1/account/email", `{"email":"  NEW@Example.COM  "}`, api.JSONContentType)
+		response := serveAPI(request, accountHandler.APIChangeEmail)
+
+		assertStatus(t, response, http.StatusOK)
+		if userReader.byID != contractUserID {
+			t.Fatalf("ByID id = %q, want authenticated user", userReader.byID)
+		}
+		if authService.emailChangeUserID != contractUserID || authService.emailChangeNewEmail != "new@example.com" {
+			t.Fatalf("RequestEmailChange input = userID %q email %q", authService.emailChangeUserID, authService.emailChangeNewEmail)
+		}
+		assertBodyNotContains(t, response, "password_hash", "hash-material")
+	})
+
+	t.Run("change email maps duplicate email to validation field", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authService.emailChangeErr = service.ErrEmailAlreadyExists
+		accountHandler := handler.NewAccountHandler(authService, newContractUserReader(), &contractFileService{}, contractAuthCookies())
+		request := newAPIRequest(contractCtx(), http.MethodPatch, "/api/v1/account/email", `{"email":"new@example.com"}`, api.JSONContentType)
+		response := serveAPI(request, accountHandler.APIChangeEmail)
+
+		assertProblemResponse(t, response, http.StatusUnprocessableEntity, "validation_error")
+		assertJSONPath(t, response, "fields.email", "email already exists")
+	})
+
+	t.Run("change password passes session scoped ownership", func(t *testing.T) {
+		t.Parallel()
+
+		userReader := newContractUserReader()
+		accountHandler := handler.NewAccountHandler(newContractAuthService(), userReader, &contractFileService{}, contractAuthCookies())
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/account/password", `{"current_password":"old","new_password":"correct horse battery","confirm_password":"correct horse battery"}`, api.JSONContentType)
+		response := serveAPI(request, accountHandler.APIChangePassword)
+
+		assertStatus(t, response, http.StatusOK)
+		if userReader.updatePasswordUserID != contractUserID || userReader.updatePasswordSessionID != contractSessionID {
+			t.Fatalf("UpdatePassword scoped to userID %q sessionID %q", userReader.updatePasswordUserID, userReader.updatePasswordSessionID)
+		}
+	})
+
+	t.Run("change password mismatch returns lower snake case field", func(t *testing.T) {
+		t.Parallel()
+
+		accountHandler := handler.NewAccountHandler(newContractAuthService(), newContractUserReader(), &contractFileService{}, contractAuthCookies())
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/account/password", `{"current_password":"old","new_password":"correct horse battery","confirm_password":"wrong horse battery"}`, api.JSONContentType)
+		response := serveAPI(request, accountHandler.APIChangePassword)
+
+		assertProblemResponse(t, response, http.StatusUnprocessableEntity, "validation_error")
+		assertJSONPath(t, response, "fields.confirm_password", "Values do not match.")
+	})
+
+	t.Run("oauth disconnect uses authenticated session and provider path", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(contractCtx(), http.MethodDelete, "/api/v1/account/oauth/google", "", "")
+		request.SetPathValue("provider", "google")
+		response := serveAPI(request, authHandler.APIDisconnectOAuth)
+
+		assertStatus(t, response, http.StatusNoContent)
+		if authService.disconnectOAuthUserID != contractUserID || authService.disconnectOAuthSessionID != contractSessionID || authService.disconnectOAuthProvider != "google" {
+			t.Fatalf("DisconnectOAuth input = userID %q sessionID %q provider %q", authService.disconnectOAuthUserID, authService.disconnectOAuthSessionID, authService.disconnectOAuthProvider)
+		}
+	})
+
+	t.Run("oauth connect rejects unsupported provider before service work", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/account/oauth/slack/connect", "", "")
+		request.SetPathValue("provider", "slack")
+		response := serveAPI(request, authHandler.APIStartOAuthConnect)
+
+		assertProblemResponse(t, response, http.StatusUnprocessableEntity, "validation_error")
+		assertJSONPath(t, response, "fields.provider", "Must be one of: google, github.")
+	})
+
+	t.Run("delete account maps active subscription and does not revoke session", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		userReader := newContractUserReader()
+		userReader.deleteAccountErr = service.ErrActiveSubscription
+		accountHandler := handler.NewAccountHandler(authService, userReader, &contractFileService{}, contractAuthCookies())
+		request := newAPIRequest(contractCtx(), http.MethodDelete, "/api/v1/account", `{"delete_confirmation":" DELETE "}`, api.JSONContentType)
+		request.AddCookie(&http.Cookie{Name: "session_id", Value: "raw-session-token"})
+		response := serveAPI(request, accountHandler.APIDeleteAccount)
+
+		assertProblemResponse(t, response, http.StatusConflict, "active_subscription")
+		if userReader.deleteAccountUserID != contractUserID {
+			t.Fatalf("DeleteAccount userID = %q, want authenticated user", userReader.deleteAccountUserID)
+		}
+		if authService.revokedSessionToken != "" {
+			t.Fatalf("RevokeSession token = %q, want no revoke on failed delete", authService.revokedSessionToken)
+		}
+	})
+}
+
+func TestProfileSessionAndMeHandlerContracts(t *testing.T) {
+	t.Parallel()
+
+	t.Run("profile name patch trims and rejects ownership fields", func(t *testing.T) {
+		t.Parallel()
+
+		profileReader := newContractProfileReader()
+		profileHandler := handler.NewProfileHandler(profileReader)
+
+		rejected := newAPIRequest(contractCtx(), http.MethodPatch, "/api/v1/profile/name", `{"user_id":"attacker"}`, api.MergePatchContentType)
+		rejectedResponse := serveAPI(rejected, profileHandler.APIUpdateName)
+		assertProblemResponse(t, rejectedResponse, http.StatusBadRequest, "bad_request")
+		if profileReader.updateNameCalls != 0 {
+			t.Fatalf("UpdateName calls = %d, want 0 for rejected patch", profileReader.updateNameCalls)
+		}
+
+		accepted := newAPIRequest(contractCtx(), http.MethodPatch, "/api/v1/profile/name", `{"name":"  Ada  "}`, api.MergePatchContentType)
+		acceptedResponse := serveAPI(accepted, profileHandler.APIUpdateName)
+		assertStatus(t, acceptedResponse, http.StatusOK)
+		if profileReader.byUserID != contractUserID || profileReader.updateNameUserID != contractUserID || profileReader.updateName != "Ada" {
+			t.Fatalf("profile service input = byUserID %q updateUserID %q name %q", profileReader.byUserID, profileReader.updateNameUserID, profileReader.updateName)
+		}
+	})
+
+	t.Run("session anonymous response contains public config and no service reads", func(t *testing.T) {
+		t.Parallel()
+
+		userReader := newContractUserReader()
+		profileReader := newContractProfileReader()
+		subscriptionReader := newContractSubscriptionReader()
+		sessionHandler := handler.NewSessionHandler(userReader, profileReader, subscriptionReader, newContractAuthService())
+		request := newAPIRequest(contractConfigCtx(context.Background()), http.MethodGet, "/api/v1/session", "", "")
+		response := serveAPI(request, sessionHandler.Session)
+
+		assertStatus(t, response, http.StatusOK)
+		assertJSONPath(t, response, "authenticated", false)
+		assertJSONPath(t, response, "csrf_token", "csrf-token-1")
+		assertJSONPath(t, response, "recent_auth.verified", false)
+		assertJSONPath(t, response, "recent_auth.expires_at", nil)
+		assertJSONPath(t, response, "public_config.app_name", "Contract App")
+		if userReader.byID != "" || profileReader.byUserID != "" || subscriptionReader.userID != "" {
+			t.Fatalf("anonymous session unexpectedly loaded services: user=%q profile=%q subscription=%q", userReader.byID, profileReader.byUserID, subscriptionReader.userID)
+		}
+	})
+
+	t.Run("session authenticated response is sanitized and includes entitlements", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		sessionHandler := handler.NewSessionHandler(newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader(), authService)
+		request := newAPIRequest(contractConfigCtx(contractCtx()), http.MethodGet, "/api/v1/session", "", "")
+		response := serveAPI(request, sessionHandler.Session)
+
+		assertStatus(t, response, http.StatusOK)
+		assertJSONPath(t, response, "authenticated", true)
+		assertJSONPath(t, response, "requires_onboarding", false)
+		assertJSONPath(t, response, "recent_auth.verified", true)
+		assertJSONPath(t, response, "recent_auth.expires_at", contractNow().Add(15*time.Minute).Format(time.RFC3339))
+		assertJSONPath(t, response, "entitlements.can_export", true)
+		if authService.recentAuthSessionID != contractSessionID {
+			t.Fatalf("RecentAuthState session ID = %q, want %q", authService.recentAuthSessionID, contractSessionID)
+		}
+		assertBodyNotContains(t, response, "password_hash", "hash-material")
+	})
+
+	t.Run("session authenticated response includes stale recent auth expiry", func(t *testing.T) {
+		t.Parallel()
+
+		expiresAt := contractNow().Add(-time.Minute)
+		authService := newContractAuthService()
+		authService.recentAuthState = &model.RecentAuthState{Verified: false, ExpiresAt: timestamp.Ptr(expiresAt)}
+		sessionHandler := handler.NewSessionHandler(newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader(), authService)
+		request := newAPIRequest(contractConfigCtx(contractCtx()), http.MethodGet, "/api/v1/session", "", "")
+		response := serveAPI(request, sessionHandler.Session)
+
+		assertStatus(t, response, http.StatusOK)
+		assertJSONPath(t, response, "authenticated", true)
+		assertJSONPath(t, response, "recent_auth.verified", false)
+		assertJSONPath(t, response, "recent_auth.expires_at", expiresAt.Format(time.RFC3339))
+	})
+
+	t.Run("me response uses authenticated user and is sanitized", func(t *testing.T) {
+		t.Parallel()
+
+		userReader := newContractUserReader()
+		profileReader := newContractProfileReader()
+		subscriptionReader := newContractSubscriptionReader()
+		meHandler := handler.NewMeHandler(userReader, profileReader, subscriptionReader)
+		request := newAPIRequest(contractCtx(), http.MethodGet, "/api/v1/me", "", "")
+		response := serveAPI(request, meHandler.APIGet)
+
+		assertStatus(t, response, http.StatusOK)
+		if userReader.byID != contractUserID || profileReader.byUserID != contractUserID || subscriptionReader.userID != contractUserID {
+			t.Fatalf("me service inputs = user %q profile %q subscription %q", userReader.byID, profileReader.byUserID, subscriptionReader.userID)
+		}
+		assertJSONPath(t, response, "user.email", contractEmail)
+		assertJSONPath(t, response, "entitlements.goal_limit", float64(25))
+		assertBodyNotContains(t, response, "password_hash", "hash-material")
+	})
+}
+
+func TestGoalHandlerContracts(t *testing.T) {
+	t.Parallel()
+
+	t.Run("list uses query defaults, fetches one extra item, and returns next cursor", func(t *testing.T) {
+		t.Parallel()
+
+		goalService := newContractGoalService()
+		goalHandler := handler.NewGoalHandler(goalService)
+		request := newAPIRequest(contractCtx(), http.MethodGet, "/api/v1/goals?limit=2&cursor=1&sort=title&ignored=1", "", "")
+		response := serveAPI(request, goalHandler.APIGoals)
+
+		assertStatus(t, response, http.StatusOK)
+		if goalService.goalsUserID != contractUserID || goalService.goalsSort != "title" || goalService.goalsLimit != 3 || goalService.goalsOffset != 1 {
+			t.Fatalf("Goals input = userID %q sort %q limit %d offset %d", goalService.goalsUserID, goalService.goalsSort, goalService.goalsLimit, goalService.goalsOffset)
+		}
+		assertJSONPath(t, response, "limit", float64(2))
+		assertJSONPath(t, response, "next_cursor", "3")
+	})
+
+	t.Run("create validates body and uses authenticated user", func(t *testing.T) {
+		t.Parallel()
+
+		goalService := newContractGoalService()
+		goalHandler := handler.NewGoalHandler(goalService)
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/goals", `{"title":"Launch","description":"Ship it"}`, api.JSONContentType)
+		response := serveAPI(request, goalHandler.APICreate)
+
+		assertStatus(t, response, http.StatusCreated)
+		if goalService.createUserID != contractUserID || goalService.createTitle != "Launch" || goalService.createDescription != "Ship it" {
+			t.Fatalf("Create input = userID %q title %q description %q", goalService.createUserID, goalService.createTitle, goalService.createDescription)
+		}
+	})
+
+	t.Run("update rejects server managed fields before mutation", func(t *testing.T) {
+		t.Parallel()
+
+		goalService := newContractGoalService()
+		goalHandler := handler.NewGoalHandler(goalService)
+		request := newAPIRequest(contractCtx(), http.MethodPatch, "/api/v1/goals/"+contractGoalID, `{"status":"completed"}`, api.MergePatchContentType)
+		request.SetPathValue("id", contractGoalID)
+		response := serveAPI(request, goalHandler.APIUpdate)
+
+		assertProblemResponse(t, response, http.StatusBadRequest, "bad_request")
+		if goalService.updateCalls != 0 {
+			t.Fatalf("Update calls = %d, want 0 for rejected patch", goalService.updateCalls)
+		}
+	})
+
+	t.Run("update preserves ownership and mutable fields", func(t *testing.T) {
+		t.Parallel()
+
+		goalService := newContractGoalService()
+		goalHandler := handler.NewGoalHandler(goalService)
+		request := newAPIRequest(contractCtx(), http.MethodPatch, "/api/v1/goals/"+contractGoalID, `{"title":"Updated"}`, api.MergePatchContentType)
+		request.SetPathValue("id", contractGoalID)
+		response := serveAPI(request, goalHandler.APIUpdate)
+
+		assertStatus(t, response, http.StatusOK)
+		if goalService.byIDUserID != contractUserID || goalService.updateUserID != contractUserID {
+			t.Fatalf("update ownership = byID %q update %q", goalService.byIDUserID, goalService.updateUserID)
+		}
+		if goalService.updatedGoal.Title != "Updated" || goalService.updatedGoal.UserID != contractUserID || goalService.updatedGoal.Status != model.GoalStatusActive {
+			t.Fatalf("updated goal = %#v", goalService.updatedGoal)
+		}
+	})
+
+	t.Run("entry path validation rejects invalid step", func(t *testing.T) {
+		t.Parallel()
+
+		goalService := newContractGoalService()
+		goalHandler := handler.NewGoalHandler(goalService)
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/goals/"+contractGoalID+"/entries/101/complete", "", "")
+		request.SetPathValue("id", contractGoalID)
+		request.SetPathValue("step", "101")
+		response := serveAPI(request, goalHandler.APICompleteEntry)
+
+		assertProblemResponse(t, response, http.StatusUnprocessableEntity, "validation_error")
+		if goalService.completeEntryCalls != 0 {
+			t.Fatalf("CompleteEntry calls = %d, want 0", goalService.completeEntryCalls)
+		}
+	})
+
+	t.Run("entry update rejects unknown fields and uses authenticated user", func(t *testing.T) {
+		t.Parallel()
+
+		goalService := newContractGoalService()
+		goalHandler := handler.NewGoalHandler(goalService)
+
+		rejected := newAPIRequest(contractCtx(), http.MethodPatch, "/api/v1/goals/"+contractGoalID+"/entries/1", `{"goal_id":"attacker"}`, api.MergePatchContentType)
+		rejected.SetPathValue("id", contractGoalID)
+		rejected.SetPathValue("step", "1")
+		rejectedResponse := serveAPI(rejected, goalHandler.APIUpdateEntry)
+		assertProblemResponse(t, rejectedResponse, http.StatusBadRequest, "bad_request")
+
+		accepted := newAPIRequest(contractCtx(), http.MethodPatch, "/api/v1/goals/"+contractGoalID+"/entries/1", `{"note":"Updated note"}`, api.MergePatchContentType)
+		accepted.SetPathValue("id", contractGoalID)
+		accepted.SetPathValue("step", "1")
+		acceptedResponse := serveAPI(accepted, goalHandler.APIUpdateEntry)
+		assertStatus(t, acceptedResponse, http.StatusOK)
+		if goalService.updateEntryUserID != contractUserID || goalService.updateEntryGoalID != contractGoalID || goalService.updatedEntry.Note != "Updated note" {
+			t.Fatalf("UpdateEntry input = userID %q goalID %q entry %#v", goalService.updateEntryUserID, goalService.updateEntryGoalID, goalService.updatedEntry)
+		}
+	})
+}
+
+func TestBillingHandlerContracts(t *testing.T) {
+	t.Parallel()
+
+	t.Run("subscription read uses authenticated user and returns entitlements", func(t *testing.T) {
+		t.Parallel()
+
+		subscriptionReader := newContractSubscriptionReader()
+		billingHandler := handler.NewBillingHandler(subscriptionReader, newContractUserReader(), newContractProfileReader(), newContractPaymentService())
+		request := newAPIRequest(contractCtx(), http.MethodGet, "/api/v1/billing/subscription", "", "")
+		response := serveAPI(request, billingHandler.APISubscription)
+
+		assertStatus(t, response, http.StatusOK)
+		if subscriptionReader.userID != contractUserID {
+			t.Fatalf("Subscription userID = %q, want authenticated user", subscriptionReader.userID)
+		}
+		assertJSONPath(t, response, "entitlements.goal_limit", float64(25))
+	})
+
+	t.Run("checkout defaults provider and interval and uses authenticated account data", func(t *testing.T) {
+		t.Parallel()
+
+		paymentService := newContractPaymentService()
+		userReader := newContractUserReader()
+		profileReader := newContractProfileReader()
+		billingHandler := handler.NewBillingHandler(newContractSubscriptionReader(), userReader, profileReader, paymentService)
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/billing/checkout", `{"plan_id":"pro"}`, api.JSONContentType)
+		response := serveAPI(request, billingHandler.APICreateCheckout)
+
+		assertStatus(t, response, http.StatusOK)
+		if paymentService.checkoutProvider != "stripe" || paymentService.checkoutUserID != contractUserID || paymentService.checkoutInterval != model.SubscriptionIntervalMonthly {
+			t.Fatalf("checkout input = provider %q userID %q interval %q", paymentService.checkoutProvider, paymentService.checkoutUserID, paymentService.checkoutInterval)
+		}
+		if paymentService.checkoutEmail != contractEmail || paymentService.checkoutName != "Ada Lovelace" {
+			t.Fatalf("checkout account data = email %q name %q", paymentService.checkoutEmail, paymentService.checkoutName)
+		}
+		assertJSONPath(t, response, "url", "https://billing.example/checkout")
+	})
+
+	t.Run("checkout maps unsupported provider to validation field", func(t *testing.T) {
+		t.Parallel()
+
+		paymentService := newContractPaymentService()
+		paymentService.checkoutErr = payment.ErrProviderNotFound
+		billingHandler := handler.NewBillingHandler(newContractSubscriptionReader(), newContractUserReader(), newContractProfileReader(), paymentService)
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/billing/checkout", `{"plan_id":"pro","provider":"unknown"}`, api.JSONContentType)
+		response := serveAPI(request, billingHandler.APICreateCheckout)
+
+		assertProblemResponse(t, response, http.StatusUnprocessableEntity, "validation_error")
+		assertJSONPath(t, response, "fields.provider", "unsupported payment provider")
+	})
+
+	t.Run("portal is unavailable before paid provider customer exists", func(t *testing.T) {
+		t.Parallel()
+
+		subscriptionReader := newContractSubscriptionReader()
+		subscriptionReader.subscription = contractSubscription()
+		subscriptionReader.subscription.Provider = model.ProviderNone
+		billingHandler := handler.NewBillingHandler(subscriptionReader, newContractUserReader(), newContractProfileReader(), newContractPaymentService())
+		request := newAPIRequest(contractCtx(), http.MethodGet, "/api/v1/billing/portal", "", "")
+		response := serveAPI(request, billingHandler.APICustomerPortal)
+
+		assertProblemResponse(t, response, http.StatusUnprocessableEntity, "billing_portal_unavailable")
+	})
+
+	t.Run("webhook maps provider errors and preserves payload", func(t *testing.T) {
+		t.Parallel()
+
+		paymentService := newContractPaymentService()
+		billingHandler := handler.NewBillingHandler(newContractSubscriptionReader(), newContractUserReader(), newContractProfileReader(), paymentService)
+		request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/webhooks/payment/stripe", strings.NewReader(`{"id":"evt_1"}`))
+		request.SetPathValue("provider", "stripe")
+		request.Header.Set("Stripe-Signature", "test-signature")
+		response := httptest.NewRecorder()
+
+		billingHandler.Webhook(response, request)
+
+		assertStatus(t, response, http.StatusOK)
+		if paymentService.webhookProvider != "stripe" || string(paymentService.webhookPayload) != `{"id":"evt_1"}` || paymentService.webhookHeaders.Get("Stripe-Signature") != "test-signature" {
+			t.Fatalf("webhook input = provider %q payload %q headers %#v", paymentService.webhookProvider, string(paymentService.webhookPayload), paymentService.webhookHeaders)
+		}
+		assertJSONPath(t, response, "received", true)
+	})
+
+	t.Run("webhook too large returns 413 before service work", func(t *testing.T) {
+		t.Parallel()
+
+		paymentService := newContractPaymentService()
+		billingHandler := handler.NewBillingHandler(newContractSubscriptionReader(), newContractUserReader(), newContractProfileReader(), paymentService)
+		request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/webhooks/payment/stripe", strings.NewReader(strings.Repeat("a", 1<<20+1)))
+		request.SetPathValue("provider", "stripe")
+		response := httptest.NewRecorder()
+
+		billingHandler.Webhook(response, request)
+
+		assertStatus(t, response, http.StatusRequestEntityTooLarge)
+		if paymentService.webhookProvider != "" {
+			t.Fatalf("webhook service provider = %q, want no call", paymentService.webhookProvider)
+		}
+	})
+}
+
+func TestContentAndNewsletterSmokeContracts(t *testing.T) {
+	t.Parallel()
+
+	t.Run("blog list validates query and paginates", func(t *testing.T) {
+		t.Parallel()
+
+		blogService := newContractBlogService()
+		blogHandler := handler.NewBlogHandler(blogService)
+		request := newAPIRequest(context.Background(), http.MethodGet, "/api/v1/content/blog/posts?limit=1&cursor=0&sort=title", "", "")
+		response := serveAPI(request, blogHandler.APIListPosts)
+
+		assertStatus(t, response, http.StatusOK)
+		if blogService.postsSort != "title" {
+			t.Fatalf("Posts sort = %q, want title", blogService.postsSort)
+		}
+		assertJSONPath(t, response, "limit", float64(1))
+		assertJSONPath(t, response, "next_cursor", "1")
+
+		invalid := newAPIRequest(context.Background(), http.MethodGet, "/api/v1/content/blog/posts?limit=0", "", "")
+		invalidResponse := serveAPI(invalid, blogHandler.APIListPosts)
+		assertProblemResponse(t, invalidResponse, http.StatusUnprocessableEntity, "validation_error")
+	})
+
+	t.Run("content path validation rejects traversal", func(t *testing.T) {
+		t.Parallel()
+
+		blogHandler := handler.NewBlogHandler(newContractBlogService())
+		request := newAPIRequest(context.Background(), http.MethodGet, "/api/v1/content/blog/posts/../secret", "", "")
+		request.SetPathValue("slug", "../secret")
+		response := serveAPI(request, blogHandler.APIShowPost)
+		assertProblemResponse(t, response, http.StatusUnprocessableEntity, "validation_error")
+
+		docsHandler := handler.NewDocsHandler(newContractDocsService())
+		docsRequest := newAPIRequest(context.Background(), http.MethodGet, "/api/v1/content/docs/../secret", "", "")
+		docsRequest.SetPathValue("path", "../secret")
+		docsResponse := serveAPI(docsRequest, docsHandler.APIDocsPage)
+		assertProblemResponse(t, docsResponse, http.StatusUnprocessableEntity, "validation_error")
+
+		legalHandler := handler.NewLegalHandler(newContractLegalService())
+		legalRequest := newAPIRequest(context.Background(), http.MethodGet, "/api/v1/content/legal/../secret", "", "")
+		legalRequest.SetPathValue("page", "../secret")
+		legalResponse := serveAPI(legalRequest, legalHandler.APIShowPage)
+		assertProblemResponse(t, legalResponse, http.StatusUnprocessableEntity, "validation_error")
+	})
+
+	t.Run("newsletter normalizes email and masks provider errors", func(t *testing.T) {
+		t.Parallel()
+
+		emailService := &contractNewsletterService{err: errContractProviderDown}
+		newsletterHandler := handler.NewNewsletterHandler(emailService)
+		request := newAPIRequest(context.Background(), http.MethodPost, "/api/v1/newsletter/subscribe", `{"email":"  USER@Example.COM "}`, api.JSONContentType)
+		response := serveAPI(request, newsletterHandler.APISubscribe)
+
+		assertStatus(t, response, http.StatusAccepted)
+		if emailService.email != contractEmail {
+			t.Fatalf("SubscribeNewsletter email = %q, want normalized %s", emailService.email, contractEmail)
+		}
+		assertJSONPath(t, response, "status", "accepted")
+	})
+}
+
+func newAPIRequest(ctx context.Context, method string, target string, body string, contentType string) *http.Request {
+	request := httptest.NewRequestWithContext(ctx, method, target, strings.NewReader(body))
+	if contentType != "" {
+		request.Header.Set("Content-Type", contentType)
+	}
+
+	return request
+}
+
+func serveAPI(request *http.Request, next api.HandlerFunc) *httptest.ResponseRecorder {
+	response := httptest.NewRecorder()
+	api.Handle(next).ServeHTTP(response, request)
+
+	return response
+}
+
+func contractCtx() context.Context {
+	ctx := context.Background()
+	ctx = ctxkeys.Set(ctx, ctxkeys.UserID, contractUserID)
+	ctx = ctxkeys.Set(ctx, ctxkeys.SessionID, contractSessionID)
+
+	return ctx
+}
+
+func contractConfigCtx(ctx context.Context) context.Context {
+	ctx = ctxkeys.Set(ctx, ctxkeys.Config, &config.Config{
+		AppName:        "Contract App",
+		AppEnv:         "test",
+		AppURL:         "https://api.example.test",
+		SupportEmail:   "support@example.test",
+		GoogleClientID: "google-client",
+	})
+	ctx = ctxkeys.Set(ctx, ctxkeys.CSRFToken, "csrf-token-1")
+
+	return ctx
+}
+
+func contractAuthCookies() *httpcookie.AuthCookies {
+	return httpcookie.NewAuthCookies(&config.Config{})
+}
+
+//nolint:interfacebloat // Test helper returns the subset of auth handler methods exercised by the contract table.
+func newContractAuthHandler(authService *contractAuthService, userReader *contractUserReader, profileReader *contractProfileReader, subscriptionReader *contractSubscriptionReader) interface {
+	APIPasswordAuth(w http.ResponseWriter, r *http.Request) error
+	APISendMagicLink(w http.ResponseWriter, r *http.Request) error
+	APIForgotPassword(w http.ResponseWriter, r *http.Request) error
+	APIResetPassword(w http.ResponseWriter, r *http.Request) error
+	APICompleteOnboarding(w http.ResponseWriter, r *http.Request) error
+	APILogout(w http.ResponseWriter, r *http.Request) error
+	APISignInMethods(w http.ResponseWriter, r *http.Request) error
+	APIConfirmRecentAuthPassword(w http.ResponseWriter, r *http.Request) error
+	APISendRecentAuthMagicLink(w http.ResponseWriter, r *http.Request) error
+	APIRecentAuthLoginAttempt(w http.ResponseWriter, r *http.Request) error
+	APICompleteRecentAuthLoginAttempt(w http.ResponseWriter, r *http.Request) error
+	APIStartRecentAuthOAuth(w http.ResponseWriter, r *http.Request) error
+	APIDisconnectOAuth(w http.ResponseWriter, r *http.Request) error
+	APIStartOAuthConnect(w http.ResponseWriter, r *http.Request) error
+} {
+	return handler.NewAuthHandler(
+		authService,
+		userReader,
+		profileReader,
+		subscriptionReader,
+		&config.Config{
+			AppURL:                  "https://api.example.test",
+			FrontendURL:             "https://app.example.test",
+			OAuthStateEncryptionKey: []byte("0123456789abcdef0123456789abcdef"),
+		},
+		contractClientIPResolver{},
+		contractAuthCookies(),
+	)
+}
+
+type contractClientIPResolver struct{}
+
+func (contractClientIPResolver) Resolve(*http.Request) string {
+	return "203.0.113.10"
+}
+
+func assertStatus(t *testing.T, response *httptest.ResponseRecorder, status int) {
+	t.Helper()
+
+	if response.Code != status {
+		t.Fatalf("status = %d, want %d; body = %s", response.Code, status, response.Body.String())
+	}
+}
+
+func assertJSONContentType(t *testing.T, response *httptest.ResponseRecorder) {
+	t.Helper()
+
+	if got := response.Header().Get("Content-Type"); got != api.JSONContentType {
+		t.Fatalf("Content-Type = %q, want %q", got, api.JSONContentType)
+	}
+}
+
+func assertProblemResponse(t *testing.T, response *httptest.ResponseRecorder, status int, code string) {
+	t.Helper()
+
+	assertStatus(t, response, status)
+	if got := response.Header().Get("Content-Type"); got != api.ProblemContentType {
+		t.Fatalf("Content-Type = %q, want %q", got, api.ProblemContentType)
+	}
+	assertJSONPath(t, response, "code", code)
+	assertJSONPath(t, response, "status", float64(status))
+}
+
+func assertJSONPath(t *testing.T, response *httptest.ResponseRecorder, path string, want any) {
+	t.Helper()
+
+	var body any
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode json body: %v; body = %s", err, response.Body.String())
+	}
+
+	got := body
+	for part := range strings.SplitSeq(path, ".") {
+		object, ok := got.(map[string]any)
+		if !ok {
+			t.Fatalf("path %q segment %q parent = %T, want object", path, part, got)
+		}
+		got = object[part]
+	}
+
+	if got != want {
+		t.Fatalf("json path %q = %#v (%T), want %#v (%T); body = %s", path, got, got, want, want, response.Body.String())
+	}
+}
+
+func assertBodyNotContains(t *testing.T, response *httptest.ResponseRecorder, values ...string) {
+	t.Helper()
+
+	body := response.Body.String()
+	for _, value := range values {
+		if strings.Contains(body, value) {
+			t.Fatalf("response body contains %q: %s", value, body)
+		}
+	}
+}
+
+func countSetCookies(response *httptest.ResponseRecorder, name string) int {
+	count := 0
+	for _, cookie := range response.Result().Cookies() {
+		if cookie.Name == name {
+			count++
+		}
+	}
+
+	return count
+}
+
+func contractUser() *model.User {
+	hash := "hash-material"
+	verifiedAt := timestamp.From(contractNow())
+	onboardedAt := timestamp.From(contractNow())
+
+	return &model.User{
+		ID:              contractUserID,
+		Email:           contractEmail,
+		PasswordHash:    &hash,
+		EmailVerifiedAt: &verifiedAt,
+		OnboardedAt:     &onboardedAt,
+		CreatedAt:       timestamp.From(contractNow()),
+	}
+}
+
+func contractProfile() *model.Profile {
+	return &model.Profile{
+		ID:        "profile-contract-1",
+		UserID:    contractUserID,
+		Name:      "Ada Lovelace",
+		CreatedAt: timestamp.From(contractNow()),
+		UpdatedAt: timestamp.From(contractNow()),
+	}
+}
+
+func contractSubscription() *model.Subscription {
+	interval := model.SubscriptionIntervalMonthly
+
+	return &model.Subscription{
+		ID:        "subscription-contract-1",
+		UserID:    contractUserID,
+		PlanID:    model.SubscriptionPlanPro,
+		Status:    model.SubscriptionStatusActive,
+		Provider:  model.ProviderStripe,
+		Interval:  &interval,
+		CreatedAt: timestamp.From(contractNow()),
+		UpdatedAt: timestamp.From(contractNow()),
+	}
+}
+
+func contractGoal(title string) *model.Goal {
+	return &model.Goal{
+		ID:          contractGoalID,
+		UserID:      contractUserID,
+		Title:       title,
+		Description: "Description",
+		Status:      model.GoalStatusActive,
+		CurrentStep: 1,
+		CreatedAt:   timestamp.From(contractNow()),
+		UpdatedAt:   timestamp.From(contractNow()),
+	}
+}
+
+func contractEntry(step int, note string) *model.GoalEntry {
+	completedAt := timestamp.From(contractNow())
+
+	return &model.GoalEntry{
+		ID:          "entry-contract-1",
+		GoalID:      contractGoalID,
+		Step:        step,
+		Completed:   true,
+		Note:        note,
+		CompletedAt: &completedAt,
+		CreatedAt:   timestamp.From(contractNow()),
+	}
+}
+
+type contractAuthService struct {
+	loginEmail                         string
+	loginPassword                      string
+	loginErr                           error
+	magicLinkEmail                     string
+	recentAuthPassword                 string
+	recentAuthUserID                   string
+	recentAuthSessionIDInput           string
+	recentAuthMagicLinkUserID          string
+	recentAuthMagicLinkSessionID       string
+	recentAuthAttemptUserID            string
+	recentAuthAttemptSessionID         string
+	recentAuthAttemptID                string
+	recentAuthAttemptSecret            string
+	completeRecentAuthAttemptUserID    string
+	completeRecentAuthAttemptSessionID string
+	completeRecentAuthAttemptID        string
+	completeRecentAuthAttemptSecret    string
+	recentAuthOAuthUserID              string
+	recentAuthOAuthProvider            string
+	sendForgotPasswordErr              error
+	forgotPasswordEmail                string
+	resetPasswordCalls                 int
+	resetPasswordGrant                 string
+	resetPasswordNewPassword           string
+	resetPasswordErr                   error
+	createSessionUserID                string
+	createSessionInfo                  service.SessionRequestInfo
+	recentAuthSessionID                string
+	recentAuthState                    *model.RecentAuthState
+	revokedSessionToken                string
+
+	completeOnboardingUserID string
+	completeOnboardingName   string
+
+	emailChangeUserID   string
+	emailChangeNewEmail string
+	emailChangeErr      error
+
+	disconnectOAuthUserID    string
+	disconnectOAuthSessionID string
+	disconnectOAuthProvider  string
+	disconnectOAuthErr       error
+
+	signInMethodsUserID string
+}
+
+func newContractAuthService() *contractAuthService {
+	return &contractAuthService{}
+}
+
+func (s *contractAuthService) VerifyMagicLink(context.Context, string) (*model.User, error) {
+	return contractUser(), nil
+}
+
+func (s *contractAuthService) CompleteRecentAuthMagicLink(context.Context, string) error {
+	return nil
+}
+
+func (s *contractAuthService) VerifyForgotPassword(context.Context, string) (*service.PasswordResetStart, error) {
+	return &service.PasswordResetStart{GrantSecret: "password-reset-grant", ExpiresAt: timestamp.From(contractNow().Add(time.Hour))}, nil
+}
+
+func (s *contractAuthService) SendMagicLink(_ context.Context, email string) (*service.MagicLinkStart, error) {
+	s.magicLinkEmail = email
+
+	return &service.MagicLinkStart{LoginAttemptID: "login-attempt-1", LoginAttemptSecret: "login-attempt-fixture", ExpiresAt: timestamp.From(contractNow().Add(time.Hour))}, nil
+}
+
+func (s *contractAuthService) SendRecentAuthMagicLink(_ context.Context, userID, sessionID string) (*service.MagicLinkStart, error) {
+	s.recentAuthMagicLinkUserID = userID
+	s.recentAuthMagicLinkSessionID = sessionID
+
+	return &service.MagicLinkStart{LoginAttemptID: "00000000-0000-4000-8000-000000000001", LoginAttemptSecret: "recent-login-attempt-fixture", ExpiresAt: timestamp.From(contractNow().Add(time.Hour))}, nil //nolint:gosec // Deterministic handler contract test fixture.
+}
+
+func (s *contractAuthService) VerifyEmailChange(context.Context, string) (*model.User, error) {
+	return contractUser(), nil
+}
+
+func (s *contractAuthService) SendForgotPasswordLink(_ context.Context, email string) error {
+	s.forgotPasswordEmail = email
+
+	return s.sendForgotPasswordErr
+}
+
+func (s *contractAuthService) ResetPassword(_ context.Context, grantSecret, newPassword string, _ service.SessionRequestInfo) (*service.PasswordResetCompletion, error) {
+	s.resetPasswordCalls++
+	s.resetPasswordGrant = grantSecret
+	s.resetPasswordNewPassword = newPassword
+	if s.resetPasswordErr != nil {
+		return nil, s.resetPasswordErr
+	}
+
+	return &service.PasswordResetCompletion{
+		UserID: contractUserID,
+		SessionStart: &service.SessionStart{
+			Token:   "session-token",
+			Session: &model.Session{ID: contractSessionID, UserID: contractUserID, ExpiresAt: timestamp.From(contractNow().Add(time.Hour)), CreatedAt: timestamp.From(contractNow())},
+		},
+	}, nil
+}
+
+func (s *contractAuthService) AuthenticateOAuth(context.Context, service.OAuthIdentityInput) (*model.User, error) {
+	return contractUser(), nil
+}
+
+func (s *contractAuthService) StartRecentAuthOAuth(_ context.Context, userID, provider string) error {
+	s.recentAuthOAuthUserID = userID
+	s.recentAuthOAuthProvider = provider
+
+	return nil
+}
+
+func (s *contractAuthService) CompleteRecentAuthOAuth(context.Context, string, string, service.OAuthIdentityInput) error {
+	return nil
+}
+
+func (s *contractAuthService) ConnectOAuthIdentity(context.Context, string, string, service.OAuthIdentityInput) error {
+	return nil
+}
+
+func (s *contractAuthService) DisconnectOAuthIdentity(_ context.Context, userID, sessionID, provider string) error {
+	s.disconnectOAuthUserID = userID
+	s.disconnectOAuthSessionID = sessionID
+	s.disconnectOAuthProvider = provider
+
+	return s.disconnectOAuthErr
+}
+
+func (s *contractAuthService) SignInMethods(_ context.Context, userID string) (*model.SignInMethods, error) {
+	s.signInMethodsUserID = userID
+
+	return &model.SignInMethods{
+		Password:  model.PasswordSignInMethod{Enabled: true},
+		MagicLink: model.MagicLinkSignInMethod{Available: true, Email: contractEmail},
+		OAuthIdentities: []*model.AuthIdentity{
+			{Provider: model.OAuthProviderGoogle, ProviderEmail: "user@gmail.com", CreatedAt: timestamp.From(contractNow())},
+		},
+	}, nil
+}
+
+func (s *contractAuthService) LoginAttemptStatus(context.Context, string, string) (string, error) {
+	return "pending", nil
+}
+
+func (s *contractAuthService) CompleteLoginAttempt(context.Context, string, string) (string, error) {
+	return contractUserID, nil
+}
+
+func (s *contractAuthService) RecentAuthLoginAttemptStatus(_ context.Context, userID, sessionID, id, secret string) (string, error) {
+	s.recentAuthAttemptUserID = userID
+	s.recentAuthAttemptSessionID = sessionID
+	s.recentAuthAttemptID = id
+	s.recentAuthAttemptSecret = secret
+
+	return "approved", nil
+}
+
+func (s *contractAuthService) CompleteRecentAuthLoginAttempt(_ context.Context, userID, sessionID, id, secret string) error {
+	s.completeRecentAuthAttemptUserID = userID
+	s.completeRecentAuthAttemptSessionID = sessionID
+	s.completeRecentAuthAttemptID = id
+	s.completeRecentAuthAttemptSecret = secret
+
+	return nil
+}
+
+func (s *contractAuthService) CreateSession(_ context.Context, userID string, info service.SessionRequestInfo) (*service.SessionStart, error) {
+	s.createSessionUserID = userID
+	s.createSessionInfo = info
+
+	return &service.SessionStart{
+		Token:   "session-token",
+		Session: &model.Session{ID: contractSessionID, UserID: userID, ExpiresAt: timestamp.From(contractNow().Add(time.Hour)), CreatedAt: timestamp.From(contractNow())},
+	}, nil
+}
+
+func (s *contractAuthService) RecentAuthState(_ context.Context, sessionID string) (*model.RecentAuthState, error) {
+	s.recentAuthSessionID = sessionID
+	if s.recentAuthState != nil {
+		return s.recentAuthState, nil
+	}
+	expiresAt := contractNow().Add(15 * time.Minute)
+
+	return &model.RecentAuthState{Verified: sessionID != "", ExpiresAt: timestamp.Ptr(expiresAt)}, nil
+}
+
+func (s *contractAuthService) RevokeSession(_ context.Context, rawSessionToken string) error {
+	s.revokedSessionToken = rawSessionToken
+
+	return nil
+}
+
+func (s *contractAuthService) Login(_ context.Context, email, password string) (*model.User, error) {
+	s.loginEmail = email
+	s.loginPassword = password
+	if s.loginErr != nil {
+		return nil, s.loginErr
+	}
+
+	return contractUser(), nil
+}
+
+func (s *contractAuthService) ConfirmRecentAuthPassword(_ context.Context, userID, sessionID, password string) error {
+	s.recentAuthUserID = userID
+	s.recentAuthSessionIDInput = sessionID
+	s.recentAuthPassword = password
+
+	return nil
+}
+
+func (s *contractAuthService) CompleteOnboarding(_ context.Context, userID, name string) (*service.OnboardingCompletion, error) {
+	s.completeOnboardingUserID = userID
+	s.completeOnboardingName = name
+	profile := contractProfile()
+	profile.Name = name
+
+	return &service.OnboardingCompletion{User: contractUser(), Profile: profile}, nil
+}
+
+func (s *contractAuthService) RequestEmailChange(_ context.Context, user *model.User, newEmail string) (*model.User, error) {
+	s.emailChangeUserID = user.ID
+	s.emailChangeNewEmail = newEmail
+	if s.emailChangeErr != nil {
+		return nil, s.emailChangeErr
+	}
+
+	updated := contractUser()
+	pending := newEmail
+	updated.PendingEmail = &pending
+
+	return updated, nil
+}
+
+func (s *contractAuthService) SetPassword(context.Context, string, string) (*model.User, error) {
+	return contractUser(), nil
+}
+
+func (s *contractAuthService) RemovePassword(context.Context, string, string) (*model.User, error) {
+	return contractUser(), nil
+}
+
+type contractUserReader struct {
+	byID                    string
+	updatePasswordUserID    string
+	updatePasswordSessionID string
+	deleteAccountUserID     string
+	deleteAccountErr        error
+}
+
+func newContractUserReader() *contractUserReader {
+	return &contractUserReader{}
+}
+
+func (r *contractUserReader) ByID(_ context.Context, id string) (*model.User, error) {
+	r.byID = id
+
+	return contractUser(), nil
+}
+
+func (r *contractUserReader) UpdatePassword(_ context.Context, userID, sessionID, _, _ string) (*model.User, error) {
+	r.updatePasswordUserID = userID
+	r.updatePasswordSessionID = sessionID
+
+	return contractUser(), nil
+}
+
+func (r *contractUserReader) DeleteAccount(_ context.Context, userID string) error {
+	r.deleteAccountUserID = userID
+
+	return r.deleteAccountErr
+}
+
+type contractProfileReader struct {
+	byUserID         string
+	updateNameUserID string
+	updateName       string
+	updateNameCalls  int
+	profile          *model.Profile
+}
+
+func newContractProfileReader() *contractProfileReader {
+	return &contractProfileReader{profile: contractProfile()}
+}
+
+func (r *contractProfileReader) ByUserID(_ context.Context, userID string) (*model.Profile, error) {
+	r.byUserID = userID
+	profile := *r.profile
+
+	return &profile, nil
+}
+
+func (r *contractProfileReader) UpdateName(_ context.Context, userID, name string) (*model.Profile, error) {
+	r.updateNameCalls++
+	r.updateNameUserID = userID
+	r.updateName = name
+	profile := contractProfile()
+	profile.Name = name
+
+	return profile, nil
+}
+
+type contractSubscriptionReader struct {
+	userID       string
+	subscription *model.Subscription
+}
+
+func newContractSubscriptionReader() *contractSubscriptionReader {
+	return &contractSubscriptionReader{subscription: contractSubscription()}
+}
+
+func (r *contractSubscriptionReader) Subscription(_ context.Context, userID string) (*model.Subscription, error) {
+	r.userID = userID
+	subscription := *r.subscription
+
+	return &subscription, nil
+}
+
+type contractFileService struct{}
+
+func (contractFileService) ReplaceAvatar(context.Context, string, multipart.File, *multipart.FileHeader) (*model.File, error) {
+	return &model.File{ID: "avatar-file-1"}, nil
+}
+
+func (contractFileService) Avatar(context.Context, string, string, string) (*model.File, error) {
+	return nil, repository.ErrFileNotFound
+}
+
+func (contractFileService) Open(context.Context, *model.File) (*storage.Object, error) {
+	return nil, errContractNotImplemented
+}
+
+func (contractFileService) DeleteUserAvatar(context.Context, string) error {
+	return nil
+}
+
+type contractGoalService struct {
+	goalsUserID string
+	goalsSort   string
+	goalsLimit  int
+	goalsOffset int
+
+	createUserID      string
+	createTitle       string
+	createDescription string
+
+	byIDUserID string
+	byIDGoalID string
+
+	updateCalls  int
+	updateUserID string
+	updatedGoal  *model.Goal
+
+	completeEntryCalls  int
+	completeEntryUserID string
+	completeEntryGoalID string
+	completeEntryStep   int
+
+	updateEntryUserID string
+	updateEntryGoalID string
+	updatedEntry      *model.GoalEntry
+}
+
+func newContractGoalService() *contractGoalService {
+	return &contractGoalService{}
+}
+
+func (s *contractGoalService) ByID(_ context.Context, userID, goalID string) (*model.Goal, error) {
+	s.byIDUserID = userID
+	s.byIDGoalID = goalID
+
+	return contractGoal("Original"), nil
+}
+
+func (s *contractGoalService) Goals(_ context.Context, userID, sortBy string, limit, offset int) ([]*model.Goal, error) {
+	s.goalsUserID = userID
+	s.goalsSort = sortBy
+	s.goalsLimit = limit
+	s.goalsOffset = offset
+
+	return []*model.Goal{contractGoal("One"), contractGoal("Two"), contractGoal("Three")}, nil
+}
+
+func (s *contractGoalService) GoalWithEntries(_ context.Context, userID, goalID string) (*model.Goal, []*model.GoalEntry, error) {
+	s.byIDUserID = userID
+	s.byIDGoalID = goalID
+
+	return contractGoal("Original"), []*model.GoalEntry{contractEntry(1, "Original note")}, nil
+}
+
+func (s *contractGoalService) Entries(context.Context, string, string) ([]*model.GoalEntry, error) {
+	return []*model.GoalEntry{contractEntry(1, "Original note")}, nil
+}
+
+func (s *contractGoalService) Create(_ context.Context, userID, title, description string) (*model.Goal, error) {
+	s.createUserID = userID
+	s.createTitle = title
+	s.createDescription = description
+	goal := contractGoal(title)
+	goal.Description = description
+
+	return goal, nil
+}
+
+func (s *contractGoalService) Update(_ context.Context, userID string, goal *model.Goal) (*model.Goal, error) {
+	s.updateCalls++
+	s.updateUserID = userID
+	copied := *goal
+	s.updatedGoal = &copied
+
+	return goal, nil
+}
+
+func (s *contractGoalService) Delete(context.Context, string, string) error {
+	return nil
+}
+
+func (s *contractGoalService) CompleteEntry(_ context.Context, userID, goalID string, step int) (*model.Goal, error) {
+	s.completeEntryCalls++
+	s.completeEntryUserID = userID
+	s.completeEntryGoalID = goalID
+	s.completeEntryStep = step
+
+	return contractGoal("Original"), nil
+}
+
+func (s *contractGoalService) UpdateEntry(_ context.Context, userID, goalID string, entry *model.GoalEntry) error {
+	s.updateEntryUserID = userID
+	s.updateEntryGoalID = goalID
+	copied := *entry
+	s.updatedEntry = &copied
+
+	return nil
+}
+
+func (s *contractGoalService) UncompleteEntry(context.Context, string, string, int) error {
+	return nil
+}
+
+type contractPaymentService struct {
+	checkoutProvider string
+	checkoutUserID   string
+	checkoutPlanID   string
+	checkoutInterval string
+	checkoutEmail    string
+	checkoutName     string
+	checkoutErr      error
+
+	portalProvider string
+	portalUserID   string
+	portalErr      error
+
+	webhookProvider string
+	webhookPayload  []byte
+	webhookHeaders  http.Header
+	webhookErr      error
+}
+
+func newContractPaymentService() *contractPaymentService {
+	return &contractPaymentService{}
+}
+
+func (s *contractPaymentService) DefaultName() string {
+	return model.ProviderStripe
+}
+
+func (s *contractPaymentService) CreateCheckoutURL(_ context.Context, providerName, userID, planID, interval, customerEmail, customerName string) (string, error) {
+	s.checkoutProvider = providerName
+	s.checkoutUserID = userID
+	s.checkoutPlanID = planID
+	s.checkoutInterval = interval
+	s.checkoutEmail = customerEmail
+	s.checkoutName = customerName
+	if s.checkoutErr != nil {
+		return "", s.checkoutErr
+	}
+
+	return "https://billing.example/checkout", nil
+}
+
+func (s *contractPaymentService) CustomerPortalURL(_ context.Context, providerName, userID string) (string, error) {
+	s.portalProvider = providerName
+	s.portalUserID = userID
+	if s.portalErr != nil {
+		return "", s.portalErr
+	}
+
+	return "https://billing.example/portal", nil
+}
+
+func (s *contractPaymentService) HandleWebhook(_ context.Context, providerName string, payload []byte, headers http.Header) error {
+	s.webhookProvider = providerName
+	s.webhookPayload = append([]byte(nil), payload...)
+	s.webhookHeaders = headers.Clone()
+
+	return s.webhookErr
+}
+
+type contractBlogService struct {
+	postsSort string
+}
+
+func newContractBlogService() *contractBlogService {
+	return &contractBlogService{}
+}
+
+func (s *contractBlogService) Posts(sortBy string) ([]*model.BlogPost, error) {
+	s.postsSort = sortBy
+
+	return []*model.BlogPost{
+		{Title: "One", Slug: "one", Date: contractNow()},
+		{Title: "Two", Slug: "two", Date: contractNow().Add(-time.Hour)},
+	}, nil
+}
+
+func (s *contractBlogService) Post(slug string) (*model.BlogPost, error) {
+	if slug == "missing" {
+		return nil, service.ErrBlogPostNotFound
+	}
+
+	return &model.BlogPost{Title: "One", Slug: slug, Date: contractNow()}, nil
+}
+
+func (s *contractBlogService) PostsByTag(string, string) ([]*model.BlogPost, error) {
+	return []*model.BlogPost{{Title: "One", Slug: "one", Date: contractNow()}}, nil
+}
+
+type contractDocsService struct{}
+
+func newContractDocsService() *contractDocsService {
+	return &contractDocsService{}
+}
+
+func (contractDocsService) BuildDocsTree() error {
+	return nil
+}
+
+func (contractDocsService) DocPage(slug string) (*model.DocPage, error) {
+	return &model.DocPage{Title: "Docs", Slug: slug, Path: slug}, nil
+}
+
+func (contractDocsService) DocsTree() (*model.DocPage, error) {
+	return &model.DocPage{Title: "Root", Slug: "", Path: ""}, nil
+}
+
+func (contractDocsService) PrevNextPages(*model.DocPage) (*model.DocPage, *model.DocPage) {
+	return nil, nil
+}
+
+type contractLegalService struct{}
+
+func newContractLegalService() *contractLegalService {
+	return &contractLegalService{}
+}
+
+func (contractLegalService) LoadPages() error {
+	return nil
+}
+
+func (contractLegalService) Page(slug string) (*model.LegalPage, error) {
+	return &model.LegalPage{Title: "Legal", Slug: slug, Content: "<p>Legal</p>", LastUpdated: "2026-07-04"}, nil
+}
+
+type contractNewsletterService struct {
+	email string
+	err   error
+}
+
+func (s *contractNewsletterService) SubscribeNewsletter(_ context.Context, email string) error {
+	s.email = email
+
+	return s.err
+}

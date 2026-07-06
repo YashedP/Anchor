@@ -15,7 +15,8 @@ The API server listens on `http://localhost:8090` by default.
 
 ## API Docs
 
-Swagger UI is available at `/docs/` when the server is running.
+Public API-key Swagger UI is available at `/docs/api/` when the server is running.
+Non-production environments also expose browser/session development docs at `/docs/session/`.
 
 Useful commands:
 

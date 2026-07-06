@@ -1,26 +1,25 @@
 package model
 
-import (
-	"time"
-)
+import "github.com/YashedP/go-boilerplate/internal/timestamp"
 
 type Token struct {
-	ID        string     `db:"id"`
-	UserID    string     `db:"user_id"`
-	Type      string     `db:"type"`
-	Token     string     `db:"token"`
-	ExpiresAt time.Time  `db:"expires_at"`
-	UsedAt    *time.Time `db:"used_at"`
-	CreatedAt time.Time  `db:"created_at"`
+	ID        string          `db:"id"`
+	UserID    string          `db:"user_id"`
+	Type      string          `db:"type"`
+	TokenHash string          `db:"token_hash"`
+	ExpiresAt timestamp.Time  `db:"expires_at"`
+	UsedAt    *timestamp.Time `db:"used_at"`
+	CreatedAt timestamp.Time  `db:"created_at"`
 }
 
 const (
-	TokenTypeEmailChange = "email_change"
-	TokenTypeMagicLink   = "magic_link"
+	TokenTypeEmailChange    = "email_change"
+	TokenTypeForgotPassword = "forgot_password"
+	TokenTypeMagicLink      = "magic_link"
 )
 
 func (t *Token) IsExpired() bool {
-	return time.Now().After(t.ExpiresAt)
+	return timestamp.Now().After(t.ExpiresAt.Time)
 }
 
 func (t *Token) IsUsed() bool {

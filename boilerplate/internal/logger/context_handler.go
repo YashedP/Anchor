@@ -12,6 +12,8 @@ type contextHandler struct {
 	slog.Handler
 }
 
+var _ slog.Handler = contextHandler{}
+
 func (h contextHandler) Handle(ctx context.Context, record slog.Record) error {
 	requestID := ctxkeys.Get(ctx, ctxkeys.RequestID)
 	userID := ctxkeys.Get(ctx, ctxkeys.UserID)

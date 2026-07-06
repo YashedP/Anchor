@@ -2,17 +2,11 @@ package payment
 
 import (
 	"context"
+	"errors"
 	"net/http"
-
-	"github.com/YashedP/go-boilerplate/internal/api"
 )
 
-var ErrProviderNotConfigured = api.Error( //nolint:wrapcheck
-	http.StatusServiceUnavailable,
-	"billing_unavailable",
-	"Billing unavailable",
-	"Billing is not configured in this environment.",
-)
+var ErrProviderNotConfigured = errors.New("payment provider not configured")
 
 const disabledProviderName = "disabled"
 
@@ -38,4 +32,8 @@ func (p *disabledProvider) HandleWebhook(_ context.Context, _ []byte, _ http.Hea
 
 func (p *disabledProvider) Name() string {
 	return disabledProviderName
+}
+
+func (p *disabledProvider) WebhookEnabled() bool {
+	return false
 }

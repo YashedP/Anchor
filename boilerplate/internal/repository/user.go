@@ -18,7 +18,7 @@ var (
 	ErrProfileNotFound = errors.New("profile not found")
 )
 
-const userColumns = "id, email, password_hash, pending_email, email_verified_at, created_at"
+const userColumns = "id, email, password_hash, pending_email, email_verified_at, onboarded_at, created_at"
 
 // UserRepository defines persistence operations for users.
 // consumeriface:ignore
@@ -41,14 +41,12 @@ func NewUserRepository(db *sqlx.DB) *userRepository {
 }
 
 func (r *userRepository) Create(ctx context.Context, user *model.User) error {
-	query := `INSERT INTO users (id, email, password_hash, email_verified_at, created_at) VALUES ($1, $2, $3, $4, $5)`
+	query := `INSERT INTO users (id, email, password_hash, email_verified_at, onboarded_at, created_at) VALUES ($1, $2, $3, $4, $5, $6)`
 
-	_, err := r.db.ExecContext(ctx, query, user.ID, user.Email, user.PasswordHash, user.EmailVerifiedAt, user.CreatedAt)
+	_, err := r.db.ExecContext(ctx, query, user.ID, user.Email, user.PasswordHash, user.EmailVerifiedAt, user.OnboardedAt, user.CreatedAt)
 	if err != nil {
-		// Check for unique constraint violation (works for both SQLite and PostgreSQL)
-		errStr := err.Error()
-		if strings.Contains(errStr, "UNIQUE constraint failed") || strings.Contains(errStr, "duplicate key value") {
-			return ErrDuplicateEmail
+		if classified := classifyUserWriteError(err); errors.Is(classified, ErrDuplicateEmail) {
+			return classified
 		}
 
 		return fmt.Errorf("create user: %w", err)
@@ -62,11 +60,10 @@ func (r *userRepository) ByID(ctx context.Context, id string) (*model.User, erro
 	query := `SELECT ` + userColumns + ` FROM users WHERE id = $1`
 
 	err := r.db.GetContext(ctx, user, query, id)
-	if errors.Is(err, sql.ErrNoRows) {
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrUserNotFound
-	}
-
-	if err != nil {
+	case err != nil:
 		return nil, fmt.Errorf("get user by id: %w", err)
 	}
 
@@ -78,11 +75,10 @@ func (r *userRepository) ByEmail(ctx context.Context, email string) (*model.User
 	query := `SELECT ` + userColumns + ` FROM users WHERE email = $1`
 
 	err := r.db.GetContext(ctx, user, query, email)
-	if errors.Is(err, sql.ErrNoRows) {
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrUserNotFound
-	}
-
-	if err != nil {
+	case err != nil:
 		return nil, fmt.Errorf("get user by email: %w", err)
 	}
 
@@ -90,14 +86,18 @@ func (r *userRepository) ByEmail(ctx context.Context, email string) (*model.User
 }
 
 func (r *userRepository) Update(ctx context.Context, user *model.User) error {
-	query := `UPDATE users SET email = $1, password_hash = $2, pending_email = $3, email_verified_at = $4 WHERE id = $5`
+	query := `UPDATE users SET email = $1, password_hash = $2, pending_email = $3, email_verified_at = $4, onboarded_at = $5 WHERE id = $6`
 
-	_, err := r.db.ExecContext(ctx, query, user.Email, user.PasswordHash, user.PendingEmail, user.EmailVerifiedAt, user.ID)
+	result, err := r.db.ExecContext(ctx, query, user.Email, user.PasswordHash, user.PendingEmail, user.EmailVerifiedAt, user.OnboardedAt, user.ID)
 	if err != nil {
+		if classified := classifyUserWriteError(err); errors.Is(classified, ErrDuplicateEmail) {
+			return classified
+		}
+
 		return fmt.Errorf("update user: %w", err)
 	}
 
-	return nil
+	return requireAffectedRows(result, ErrUserNotFound)
 }
 
 func (r *userRepository) Delete(ctx context.Context, id string) error {
@@ -118,4 +118,25 @@ func (r *userRepository) Delete(ctx context.Context, id string) error {
 	}
 
 	return nil
+}
+
+func isDuplicateEmailError(err error) bool {
+	if err == nil {
+		return false
+	}
+
+	message := strings.ToLower(err.Error())
+
+	return (strings.Contains(message, "unique constraint failed") &&
+		strings.Contains(message, "users.email")) ||
+		(strings.Contains(message, "duplicate key value") &&
+			(strings.Contains(message, "users_email") || strings.Contains(message, "(email)")))
+}
+
+func classifyUserWriteError(err error) error {
+	if isDuplicateEmailError(err) {
+		return ErrDuplicateEmail
+	}
+
+	return err
 }

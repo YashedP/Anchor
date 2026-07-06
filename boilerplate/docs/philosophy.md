@@ -15,7 +15,8 @@ Boilerplate favors a small, explicit backend that can be copied into real produc
 - Versioned JSON APIs over backend-rendered UI.
 - Opaque server-side sessions over browser token storage.
 - Same-site proxy deployments over broad cookie CORS.
-- Stripe-only billing until another provider is truly needed.
+- Provider-neutral billing contracts with independently registered provider
+  implementations.
 - Focused service/repository boundaries over broad generic frameworks.
 
 ## Frontend Independence

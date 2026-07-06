@@ -23,6 +23,8 @@ type docsService interface {
 	PrevNextPages(currentPage *model.DocPage) (prev, next *model.DocPage)
 }
 
+var _ docsService = (*service.DocsService)(nil)
+
 type docsResponse struct {
 	Tree     *model.DocPage `json:"tree"`
 	Page     *model.DocPage `json:"page"`
@@ -60,9 +62,10 @@ func (h *DocsHandler) APIDocs(w http.ResponseWriter, r *http.Request) error {
 }
 
 // APIDocsPage returns a docs page by path.
+// Runtime route uses {path...}; OpenAPI documents this as {path}.
 //
 //	@Summary		Get docs page
-//	@Description	Returns a docs page by path with the docs navigation tree and adjacent pages.
+//	@Description	Returns a docs page, navigation tree, and adjacent pages.
 //	@Tags			content
 //	@Produce		json
 //
