@@ -104,6 +104,9 @@ func TestAuthServiceSessionLifecycle(t *testing.T) {
 		fixture.sessionRepo.created.IPAddress != "203.0.113.10" {
 		t.Fatalf("CreateSession() stored session = %#v, want request user and metadata", fixture.sessionRepo.created)
 	}
+	if fixture.sessionRepo.created.RecentAuthVerifiedAt.IsZero() || !fixture.sessionRepo.created.RecentAuthVerifiedAt.Equal(fixture.sessionRepo.created.CreatedAt.Time) {
+		t.Fatalf("CreateSession() RecentAuthVerifiedAt = %v, want created_at %v", fixture.sessionRepo.created.RecentAuthVerifiedAt, fixture.sessionRepo.created.CreatedAt)
+	}
 
 	verified, err := fixture.service.VerifySession(context.Background(), start.Token)
 	if err != nil {
@@ -176,6 +179,128 @@ func TestAuthServiceVerifySessionRejectsInvalidExpiredAndRevoked(t *testing.T) {
 	fixture.sessionRepo.sessionsByHash[start.Session.TokenHash] = revoked
 	if _, err := fixture.service.VerifySession(context.Background(), start.Token); !errors.Is(err, repository.ErrSessionNotFound) {
 		t.Fatalf("VerifySession() revoked error = %v, want repository.ErrSessionNotFound", err)
+	}
+}
+
+func TestAuthServiceConfirmRecentAuthPasswordRefreshesOnlyCurrentSession(t *testing.T) {
+	t.Parallel()
+
+	fixture := newAuthServiceFixture(t)
+	user := testUser(t, serviceTestUserID, "user@example.com", "correct-password", true)
+	fixture.userRepo.users[user.ID] = user
+	fixture.sessionRepo.sessionsByID[serviceTestSessionID] = &model.Session{ID: serviceTestSessionID, UserID: user.ID, TokenHash: "hash-1", RecentAuthVerifiedAt: timestamp.From(time.Now().Add(-time.Hour))}
+
+	if err := fixture.service.ConfirmRecentAuthPassword(context.Background(), user.ID, serviceTestSessionID, "wrong-password"); !errors.Is(err, service.ErrInvalidCredentials) {
+		t.Fatalf("ConfirmRecentAuthPassword() wrong password error = %v, want ErrInvalidCredentials", err)
+	}
+	if fixture.sessionRepo.recentAuthSessionID != "" {
+		t.Fatalf("recent auth updated after wrong password for session %q", fixture.sessionRepo.recentAuthSessionID)
+	}
+
+	if err := fixture.service.ConfirmRecentAuthPassword(context.Background(), user.ID, serviceTestSessionID, "correct-password"); err != nil {
+		t.Fatalf("ConfirmRecentAuthPassword() error = %v", err)
+	}
+	if fixture.sessionRepo.recentAuthSessionID != serviceTestSessionID || fixture.sessionRepo.recentAuthUserID != user.ID {
+		t.Fatalf("recent auth update scoped to session/user = %q/%q", fixture.sessionRepo.recentAuthSessionID, fixture.sessionRepo.recentAuthUserID)
+	}
+}
+
+func TestAuthServiceRecentAuthMagicLinkBindsCurrentUserAndSession(t *testing.T) {
+	t.Parallel()
+
+	fixture := newAuthServiceFixture(t)
+	user := testUser(t, serviceTestUserID, "user@example.com", "", true)
+	fixture.userRepo.users[user.ID] = user
+	fixture.sessionRepo.sessionsByID[serviceTestSessionID] = &model.Session{ID: serviceTestSessionID, UserID: user.ID, TokenHash: "hash-1", RecentAuthVerifiedAt: timestamp.From(time.Now().Add(-time.Hour))}
+
+	start, err := fixture.service.SendRecentAuthMagicLink(context.Background(), user.ID, serviceTestSessionID)
+	if err != nil {
+		t.Fatalf("SendRecentAuthMagicLink() error = %v", err)
+	}
+	if start.LoginAttemptID == "" || start.LoginAttemptSecret == "" {
+		t.Fatalf("SendRecentAuthMagicLink() start = %#v, want login attempt credentials", start)
+	}
+	if len(fixture.email.recentAuthMagicLinkEmails) != 1 || fixture.email.recentAuthMagicLinkEmails[0].email != user.Email {
+		t.Fatalf("recent auth emails = %#v, want current user email", fixture.email.recentAuthMagicLinkEmails)
+	}
+	if len(fixture.tokenRepo.tokens) != 1 || fixture.tokenRepo.tokens[0].SessionID == nil || *fixture.tokenRepo.tokens[0].SessionID != serviceTestSessionID {
+		t.Fatalf("recent auth token = %#v, want session-bound token", fixture.tokenRepo.tokens)
+	}
+	attempt := fixture.loginAttemptRepo.attempts[start.LoginAttemptID]
+	if attempt == nil || attempt.Purpose != model.LoginAttemptPurposeRecentAuth || attempt.SessionID == nil || *attempt.SessionID != serviceTestSessionID {
+		t.Fatalf("recent auth attempt = %#v, want session-bound recent-auth attempt", attempt)
+	}
+
+	if _, err := fixture.service.RecentAuthLoginAttemptStatus(context.Background(), user.ID, "wrong-session", start.LoginAttemptID, start.LoginAttemptSecret); !errors.Is(err, service.ErrLoginAttemptMissing) {
+		t.Fatalf("RecentAuthLoginAttemptStatus() wrong session error = %v, want ErrLoginAttemptMissing", err)
+	}
+	if _, err := fixture.service.CompleteLoginAttempt(context.Background(), start.LoginAttemptID, start.LoginAttemptSecret); !errors.Is(err, service.ErrLoginAttemptMissing) {
+		t.Fatalf("CompleteLoginAttempt() recent-auth attempt error = %v, want ErrLoginAttemptMissing", err)
+	}
+
+	rawToken := fixture.email.recentAuthMagicLinkEmails[0].token
+	if err := fixture.service.CompleteRecentAuthMagicLink(context.Background(), rawToken); err != nil {
+		t.Fatalf("CompleteRecentAuthMagicLink() error = %v", err)
+	}
+	status, err := fixture.service.RecentAuthLoginAttemptStatus(context.Background(), user.ID, serviceTestSessionID, start.LoginAttemptID, start.LoginAttemptSecret)
+	if err != nil {
+		t.Fatalf("RecentAuthLoginAttemptStatus() error = %v", err)
+	}
+	if status != model.LoginAttemptStatusApproved {
+		t.Fatalf("RecentAuthLoginAttemptStatus() = %q, want approved", status)
+	}
+	if fixture.sessionRepo.recentAuthSessionID != "" {
+		t.Fatalf("recent auth updated before login attempt completion for %q", fixture.sessionRepo.recentAuthSessionID)
+	}
+	if err := fixture.service.CompleteRecentAuthLoginAttempt(context.Background(), user.ID, serviceTestSessionID, start.LoginAttemptID, start.LoginAttemptSecret); err != nil {
+		t.Fatalf("CompleteRecentAuthLoginAttempt() error = %v", err)
+	}
+	if fixture.sessionRepo.recentAuthSessionID != serviceTestSessionID || fixture.sessionRepo.recentAuthUserID != user.ID {
+		t.Fatalf("recent auth update scoped to session/user = %q/%q", fixture.sessionRepo.recentAuthSessionID, fixture.sessionRepo.recentAuthUserID)
+	}
+}
+
+func TestAuthServiceRecentAuthOAuthRequiresExistingCurrentUserIdentity(t *testing.T) {
+	t.Parallel()
+
+	fixture := newAuthServiceFixture(t)
+	fixture.sessionRepo.sessionsByID[serviceTestSessionID] = &model.Session{ID: serviceTestSessionID, UserID: serviceTestUserID, TokenHash: "hash-1", RecentAuthVerifiedAt: timestamp.From(time.Now().Add(-time.Hour))}
+	input := service.OAuthIdentityInput{
+		Provider:              model.OAuthProviderGoogle,
+		ProviderSubject:       "subject-1",
+		ProviderEmail:         "user@gmail.com",
+		ProviderEmailVerified: true,
+	}
+
+	if err := fixture.service.StartRecentAuthOAuth(context.Background(), serviceTestUserID, model.OAuthProviderGoogle); !errors.Is(err, service.ErrOAuthIdentityNotLinked) {
+		t.Fatalf("StartRecentAuthOAuth() missing provider error = %v, want ErrOAuthIdentityNotLinked", err)
+	}
+	if err := fixture.service.CompleteRecentAuthOAuth(context.Background(), serviceTestUserID, serviceTestSessionID, input); !errors.Is(err, service.ErrOAuthIdentityNotLinked) {
+		t.Fatalf("CompleteRecentAuthOAuth() missing subject error = %v, want ErrOAuthIdentityNotLinked", err)
+	}
+
+	fixture.identityRepo.identities["identity-other"] = &model.AuthIdentity{ID: "identity-other", UserID: "other-user", Provider: model.OAuthProviderGoogle, ProviderSubject: "subject-1", ProviderEmail: "other@gmail.com"}
+	if err := fixture.service.CompleteRecentAuthOAuth(context.Background(), serviceTestUserID, serviceTestSessionID, input); !errors.Is(err, service.ErrOAuthIdentityNotLinked) {
+		t.Fatalf("CompleteRecentAuthOAuth() wrong account error = %v, want ErrOAuthIdentityNotLinked", err)
+	}
+	if fixture.sessionRepo.recentAuthSessionID != "" {
+		t.Fatalf("recent auth updated after wrong oauth account for %q", fixture.sessionRepo.recentAuthSessionID)
+	}
+
+	fixture.identityRepo.identities = map[string]*model.AuthIdentity{
+		"identity-1": {ID: "identity-1", UserID: serviceTestUserID, Provider: model.OAuthProviderGoogle, ProviderSubject: "subject-1", ProviderEmail: "old@gmail.com"},
+	}
+	if err := fixture.service.StartRecentAuthOAuth(context.Background(), serviceTestUserID, model.OAuthProviderGoogle); err != nil {
+		t.Fatalf("StartRecentAuthOAuth() connected provider error = %v", err)
+	}
+	if err := fixture.service.CompleteRecentAuthOAuth(context.Background(), serviceTestUserID, serviceTestSessionID, input); err != nil {
+		t.Fatalf("CompleteRecentAuthOAuth() error = %v", err)
+	}
+	if fixture.identityRepo.markedID != "identity-1" || fixture.sessionRepo.recentAuthSessionID != serviceTestSessionID {
+		t.Fatalf("oauth recent auth marked/updated = %q/%q, want identity and current session", fixture.identityRepo.markedID, fixture.sessionRepo.recentAuthSessionID)
+	}
+	if len(fixture.identityRepo.identities) != 1 {
+		t.Fatalf("identity count = %d, want no provisioning/linking", len(fixture.identityRepo.identities))
 	}
 }
 
@@ -446,10 +571,11 @@ func TestAuthServicePasswordAndOAuthManagement(t *testing.T) {
 		}
 
 		fixture.sessionRepo.sessionsByID[serviceTestSessionID] = &model.Session{
-			ID:        serviceTestSessionID,
-			UserID:    user.ID,
-			CreatedAt: timestamp.Now(),
-			ExpiresAt: timestamp.From(time.Now().Add(time.Hour)),
+			ID:                   serviceTestSessionID,
+			UserID:               user.ID,
+			CreatedAt:            timestamp.Now(),
+			ExpiresAt:            timestamp.From(time.Now().Add(time.Hour)),
+			RecentAuthVerifiedAt: timestamp.Now(),
 		}
 		if _, err := fixture.service.RemovePassword(context.Background(), user.ID, serviceTestSessionID); !errors.Is(err, service.ErrLastSignInMethod) {
 			t.Fatalf("RemovePassword() last method error = %v, want ErrLastSignInMethod", err)
@@ -485,7 +611,7 @@ func TestAuthServicePasswordAndOAuthManagement(t *testing.T) {
 			t.Fatalf("ConnectOAuthIdentity() no recent auth error = %v, want ErrRecentAuthRequired", err)
 		}
 
-		fixture.sessionRepo.sessionsByID[serviceTestSessionID] = &model.Session{ID: serviceTestSessionID, UserID: serviceTestUserID, CreatedAt: timestamp.Now(), ExpiresAt: timestamp.From(time.Now().Add(time.Hour))}
+		fixture.sessionRepo.sessionsByID[serviceTestSessionID] = &model.Session{ID: serviceTestSessionID, UserID: serviceTestUserID, CreatedAt: timestamp.Now(), ExpiresAt: timestamp.From(time.Now().Add(time.Hour)), RecentAuthVerifiedAt: timestamp.Now()}
 		if err := fixture.service.ConnectOAuthIdentity(context.Background(), serviceTestUserID, serviceTestSessionID, service.OAuthIdentityInput{Provider: "gitlab", ProviderEmailVerified: true}); !errors.Is(err, service.ErrUnsupportedOAuthProvider) {
 			t.Fatalf("ConnectOAuthIdentity() unsupported provider error = %v, want ErrUnsupportedOAuthProvider", err)
 		}
@@ -511,7 +637,7 @@ func TestAuthServicePasswordAndOAuthManagement(t *testing.T) {
 		t.Parallel()
 
 		fixture := newAuthServiceFixture(t)
-		fixture.sessionRepo.sessionsByID[serviceTestSessionID] = &model.Session{ID: serviceTestSessionID, UserID: serviceTestUserID, CreatedAt: timestamp.Now(), ExpiresAt: timestamp.From(time.Now().Add(time.Hour))}
+		fixture.sessionRepo.sessionsByID[serviceTestSessionID] = &model.Session{ID: serviceTestSessionID, UserID: serviceTestUserID, CreatedAt: timestamp.Now(), ExpiresAt: timestamp.From(time.Now().Add(time.Hour)), RecentAuthVerifiedAt: timestamp.Now()}
 		if err := fixture.service.DisconnectOAuthIdentity(context.Background(), serviceTestUserID, serviceTestSessionID, model.OAuthProviderGitHub); err != nil {
 			t.Fatalf("DisconnectOAuthIdentity() missing identity error = %v, want idempotent nil", err)
 		}
@@ -658,12 +784,12 @@ func TestAuthServiceOnboardingAndRecentAuth(t *testing.T) {
 		t.Fatalf("RequireRecentAuth() missing session error = %v, want ErrRecentAuthRequired", err)
 	}
 
-	fixture.sessionRepo.sessionsByID["old-session"] = &model.Session{ID: "old-session", CreatedAt: timestamp.From(time.Now().Add(-time.Hour))}
+	fixture.sessionRepo.sessionsByID["old-session"] = &model.Session{ID: "old-session", RecentAuthVerifiedAt: timestamp.From(time.Now().Add(-time.Hour))}
 	if err := fixture.service.RequireRecentAuth(context.Background(), "old-session"); !errors.Is(err, service.ErrRecentAuthRequired) {
 		t.Fatalf("RequireRecentAuth() old session error = %v, want ErrRecentAuthRequired", err)
 	}
 
-	fixture.sessionRepo.sessionsByID["fresh-session"] = &model.Session{ID: "fresh-session", CreatedAt: timestamp.Now(), ExpiresAt: timestamp.From(time.Now().Add(time.Hour))}
+	fixture.sessionRepo.sessionsByID["fresh-session"] = &model.Session{ID: "fresh-session", RecentAuthVerifiedAt: timestamp.Now(), ExpiresAt: timestamp.From(time.Now().Add(time.Hour))}
 	if err := fixture.service.RequireRecentAuth(context.Background(), "fresh-session"); err != nil {
 		t.Fatalf("RequireRecentAuth() fresh session error = %v", err)
 	}
@@ -676,15 +802,15 @@ func TestAuthServiceRecentAuthState(t *testing.T) {
 		t.Parallel()
 
 		fixture := newAuthServiceFixture(t)
-		createdAt := time.Now().Add(-time.Minute)
-		fixture.sessionRepo.sessionsByID["fresh-session"] = &model.Session{ID: "fresh-session", CreatedAt: timestamp.From(createdAt)}
+		verifiedAt := time.Now().Add(-time.Minute)
+		fixture.sessionRepo.sessionsByID["fresh-session"] = &model.Session{ID: "fresh-session", CreatedAt: timestamp.From(time.Now().Add(-time.Hour)), RecentAuthVerifiedAt: timestamp.From(verifiedAt)}
 
 		state, err := fixture.service.RecentAuthState(context.Background(), "fresh-session")
 		if err != nil {
 			t.Fatalf("RecentAuthState() error = %v", err)
 		}
 
-		wantExpiresAt := createdAt.Add(15 * time.Minute)
+		wantExpiresAt := verifiedAt.Add(15 * time.Minute)
 		if !state.Verified || state.ExpiresAt == nil || !state.ExpiresAt.Equal(timestamp.From(wantExpiresAt).Time) {
 			t.Fatalf("RecentAuthState() = %#v, want verified with expiry %v", state, wantExpiresAt)
 		}
@@ -694,15 +820,15 @@ func TestAuthServiceRecentAuthState(t *testing.T) {
 		t.Parallel()
 
 		fixture := newAuthServiceFixture(t)
-		createdAt := time.Now().Add(-16 * time.Minute)
-		fixture.sessionRepo.sessionsByID["stale-session"] = &model.Session{ID: "stale-session", CreatedAt: timestamp.From(createdAt)}
+		verifiedAt := time.Now().Add(-16 * time.Minute)
+		fixture.sessionRepo.sessionsByID["stale-session"] = &model.Session{ID: "stale-session", CreatedAt: timestamp.Now(), RecentAuthVerifiedAt: timestamp.From(verifiedAt)}
 
 		state, err := fixture.service.RecentAuthState(context.Background(), "stale-session")
 		if err != nil {
 			t.Fatalf("RecentAuthState() error = %v", err)
 		}
 
-		wantExpiresAt := createdAt.Add(15 * time.Minute)
+		wantExpiresAt := verifiedAt.Add(15 * time.Minute)
 		if state.Verified || state.ExpiresAt == nil || !state.ExpiresAt.Equal(timestamp.From(wantExpiresAt).Time) {
 			t.Fatalf("RecentAuthState() = %#v, want unverified with expiry %v", state, wantExpiresAt)
 		}

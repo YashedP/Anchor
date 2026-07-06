@@ -139,7 +139,9 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 	}
 
 	assertSQLiteColumnExists(t, database, "subscriptions", "provider")
+	assertSQLiteColumnExists(t, database, "api_keys", "user_id")
 	assertSQLiteColumnExists(t, database, "api_keys", "key_hash")
+	assertSQLiteColumnMissing(t, database, "api_keys", "created_by_user_id")
 	assertSQLiteColumnType(t, database, "users", "created_at", "TEXT")
 	assertSQLiteColumnType(t, database, "sessions", "expires_at", "TEXT")
 	assertSQLiteColumnType(t, database, "api_keys", "created_at", "TEXT")
@@ -267,6 +269,14 @@ func assertSQLiteColumnExists(t *testing.T, database *sql.DB, tableName, columnN
 	_ = sqliteColumnInfo(t, database, tableName, columnName)
 }
 
+func assertSQLiteColumnMissing(t *testing.T, database *sql.DB, tableName, columnName string) {
+	t.Helper()
+
+	if _, ok := sqliteColumnInfoIfExists(t, database, tableName, columnName); ok {
+		t.Fatalf("column %s.%s exists, want missing", tableName, columnName)
+	}
+}
+
 func assertSQLiteColumnType(t *testing.T, database *sql.DB, tableName, columnName, wantType string) {
 	t.Helper()
 
@@ -281,6 +291,19 @@ type sqliteColumn struct {
 }
 
 func sqliteColumnInfo(t *testing.T, database *sql.DB, tableName, columnName string) sqliteColumn {
+	t.Helper()
+
+	column, ok := sqliteColumnInfoIfExists(t, database, tableName, columnName)
+	if ok {
+		return column
+	}
+
+	t.Fatalf("column %s.%s was not found", tableName, columnName)
+
+	return sqliteColumn{}
+}
+
+func sqliteColumnInfoIfExists(t *testing.T, database *sql.DB, tableName, columnName string) (sqliteColumn, bool) {
 	t.Helper()
 
 	rows, err := database.QueryContext(context.Background(), "PRAGMA table_info("+tableName+")")
@@ -304,16 +327,14 @@ func sqliteColumnInfo(t *testing.T, database *sql.DB, tableName, columnName stri
 			t.Fatalf("scan PRAGMA table_info(%s): %v", tableName, err)
 		}
 		if name == columnName {
-			return sqliteColumn{columnType: columnType}
+			return sqliteColumn{columnType: columnType}, true
 		}
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate PRAGMA table_info(%s): %v", tableName, err)
 	}
 
-	t.Fatalf("column %s.%s was not found", tableName, columnName)
-
-	return sqliteColumn{}
+	return sqliteColumn{}, false
 }
 
 func assertSQLiteTimestampTextOrdering(t *testing.T, database *sql.DB) {
@@ -321,9 +342,9 @@ func assertSQLiteTimestampTextOrdering(t *testing.T, database *sql.DB) {
 
 	_, err := database.ExecContext(context.Background(), `
 		INSERT INTO users (id, email, created_at) VALUES ('ordering-user', 'ordering@example.com', '2026-07-05T15:19:23Z');
-		INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at, last_seen_at) VALUES
-			('ordering-session-late', 'ordering-user', 'ordering-session-hash-late', '2026-07-05T15:19:24Z', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z'),
-			('ordering-session-early', 'ordering-user', 'ordering-session-hash-early', '2026-07-05T15:19:22Z', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z');
+		INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at, last_seen_at, recent_auth_verified_at) VALUES
+			('ordering-session-late', 'ordering-user', 'ordering-session-hash-late', '2026-07-05T15:19:24Z', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z'),
+			('ordering-session-early', 'ordering-user', 'ordering-session-hash-early', '2026-07-05T15:19:22Z', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z');
 	`)
 	if err != nil {
 		t.Fatalf("seed timestamp ordering rows: %v", err)
@@ -360,12 +381,12 @@ func assertSQLiteForeignKeysCascadeOwnedRows(t *testing.T, database *sql.DB) {
 	_, err := database.ExecContext(context.Background(), `
 		INSERT INTO users (id, email, created_at) VALUES ('cascade-user', 'cascade@example.com', '2026-07-05T15:19:23Z');
 		INSERT INTO profiles (id, user_id, name, created_at, updated_at) VALUES ('cascade-profile', 'cascade-user', 'Cascade', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z');
-		INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at, last_seen_at) VALUES ('cascade-session', 'cascade-user', 'cascade-session-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z');
+		INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at, last_seen_at, recent_auth_verified_at) VALUES ('cascade-session', 'cascade-user', 'cascade-session-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z');
 		INSERT INTO api_keys (
-			id, key_id, user_id, created_by_user_id, name, key_prefix, key_hash,
+			id, key_id, user_id, name, key_prefix, key_hash,
 			hash_version, actions, status, created_at, updated_at
 		) VALUES (
-			'cascade-api-key', 'akcascade', 'cascade-user', 'cascade-user',
+			'cascade-api-key', 'akcascade', 'cascade-user',
 			'Cascade Key', 'gbp_akcascade', 'cascade-api-key-hash',
 			1, '["goals:read"]', 'active', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z'
 		);

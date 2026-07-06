@@ -115,10 +115,15 @@ Behavior:
 - Do not accept a request-controlled email address.
 - Do not create or switch accounts.
 
-Callback behavior may reuse the existing magic-link verification path if token
-type/intent is clear, or use a dedicated callback path if that keeps the
-contract cleaner. On success, update `recent_auth_verified_at` and redirect to
-settings.
+Callback behavior uses a dedicated recent-auth path:
+
+```http
+GET /auth/recent/magic-link/{token}
+```
+
+On success, update `recent_auth_verified_at` for the matching current browser
+session and redirect to settings. The existing `/auth/magic-link/{token}` route
+stays sign-in only and continues to create a new session.
 
 Suggested redirects:
 
@@ -215,8 +220,8 @@ OAuth connect and disconnect continue to require recent auth.
 5. Add service methods:
    - `ConfirmRecentAuthPassword(ctx, userID, sessionID, password)`
    - `SendRecentAuthMagicLink(ctx, userID, sessionID)`
-   - `CompleteRecentAuthMagicLink(ctx, token)`
-   - `StartRecentAuthOAuth(ctx, userID, sessionID, provider)` or equivalent
+   - `CompleteRecentAuthMagicLink(ctx, token, userID, sessionID)`
+   - `StartRecentAuthOAuth(ctx, userID, provider)` or equivalent
    - `CompleteRecentAuthOAuth(ctx, userID, sessionID, input)`
 6. Add handler endpoints under `/api/v1/auth/recent/*`.
 7. Add `oauthModeRecentAuth` and callback branch.

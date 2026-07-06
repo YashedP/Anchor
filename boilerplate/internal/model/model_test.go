@@ -1,7 +1,9 @@
 package model_test
 
 import (
+	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -300,6 +302,80 @@ func TestAPIActionHelpers(t *testing.T) {
 
 	if _, err := model.NormalizeAPIKeyActions([]string{"unknown"}); err == nil {
 		t.Fatal("NormalizeAPIKeyActions(unknown) error = nil, want error")
+	}
+}
+
+func TestAPIKeyIPAllowlistSQLAndJSON(t *testing.T) {
+	t.Parallel()
+
+	allowlist := model.APIKeyIPAllowlist{"127.0.0.1/32", "203.0.113.0/24"}
+	value, err := allowlist.Value()
+	if err != nil {
+		t.Fatalf("APIKeyIPAllowlist.Value() error = %v", err)
+	}
+
+	if value != `["127.0.0.1/32","203.0.113.0/24"]` {
+		t.Fatalf("APIKeyIPAllowlist.Value() = %v, want JSON array", value)
+	}
+
+	var scanned model.APIKeyIPAllowlist
+	if err := scanned.Scan([]byte(`["127.0.0.1/32","203.0.113.0/24"]`)); err != nil {
+		t.Fatalf("APIKeyIPAllowlist.Scan([]byte) error = %v", err)
+	}
+
+	if !reflect.DeepEqual(scanned, allowlist) {
+		t.Fatalf("APIKeyIPAllowlist.Scan([]byte) = %#v, want %#v", scanned, allowlist)
+	}
+
+	if err := scanned.Scan(`["198.51.100.0/24"]`); err != nil {
+		t.Fatalf("APIKeyIPAllowlist.Scan(string) error = %v", err)
+	}
+
+	if !reflect.DeepEqual(scanned, model.APIKeyIPAllowlist{"198.51.100.0/24"}) {
+		t.Fatalf("APIKeyIPAllowlist.Scan(string) = %#v", scanned)
+	}
+
+	if err := scanned.Scan(`{"cidr":"127.0.0.1/32"}`); err == nil {
+		t.Fatal("APIKeyIPAllowlist.Scan(object) error = nil, want error")
+	}
+
+	if err := scanned.Scan(123); err == nil {
+		t.Fatal("APIKeyIPAllowlist.Scan(int) error = nil, want error")
+	}
+}
+
+func TestAPIKeyJSONExposure(t *testing.T) {
+	t.Parallel()
+
+	key := model.APIKey{
+		ID:          "key-1",
+		KeyID:       "ak123",
+		UserID:      "user-1",
+		Name:        "Worker",
+		KeyPrefix:   "gbp_ak123",
+		KeyHash:     "hash-material",
+		HashVersion: model.APIKeyHashVersionHMACSHA256,
+		Actions:     model.APIKeyActions{model.APIActionGoalsRead},
+		Status:      model.APIKeyStatusActive,
+		IPAllowlist: model.APIKeyIPAllowlist{"127.0.0.1/32"},
+		CreatedAt:   timestamp.From(time.Date(2026, 7, 5, 15, 19, 23, 0, time.UTC)),
+		UpdatedAt:   timestamp.From(time.Date(2026, 7, 5, 15, 19, 23, 0, time.UTC)),
+	}
+
+	encoded, err := json.Marshal(key)
+	if err != nil {
+		t.Fatalf("json.Marshal(APIKey) error = %v", err)
+	}
+
+	body := string(encoded)
+	for _, leaked := range []string{"user_id", "key_hash", "hash_version", "hash-material"} {
+		if strings.Contains(body, leaked) {
+			t.Fatalf("APIKey JSON leaked %q: %s", leaked, body)
+		}
+	}
+
+	if !strings.Contains(body, `"ip_allowlist":["127.0.0.1/32"]`) {
+		t.Fatalf("APIKey JSON = %s, want ip_allowlist array", body)
 	}
 }
 

@@ -41,7 +41,7 @@ func contractNow() time.Time {
 	return time.Date(2026, 7, 4, 12, 0, 0, 0, time.UTC)
 }
 
-//nolint:gocognit // Subtests intentionally keep related auth API contracts together.
+//nolint:gocognit,gocyclo,maintidx // Subtests intentionally keep related auth API contracts together.
 func TestAuthHandlerRequestContracts(t *testing.T) {
 	t.Parallel()
 
@@ -206,6 +206,113 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		assertJSONPath(t, response, "password.enabled", true)
 		assertJSONPath(t, response, "magic_link.available", true)
 		assertBodyNotContains(t, response, "provider_subject", contractUserID)
+	})
+
+	t.Run("recent auth password uses authenticated session and returns no content", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/auth/recent/password", `{"password":"correct-password"}`, api.JSONContentType)
+		response := serveAPI(request, authHandler.APIConfirmRecentAuthPassword)
+
+		assertStatus(t, response, http.StatusNoContent)
+		if authService.recentAuthUserID != contractUserID ||
+			authService.recentAuthSessionIDInput != contractSessionID ||
+			authService.recentAuthPassword != "correct-password" {
+			t.Fatalf("ConfirmRecentAuthPassword input = userID %q sessionID %q password %q", authService.recentAuthUserID, authService.recentAuthSessionIDInput, authService.recentAuthPassword)
+		}
+	})
+
+	t.Run("recent auth magic link uses authenticated session and returns polling attempt", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/auth/recent/magic-link", `{}`, api.JSONContentType)
+		response := serveAPI(request, authHandler.APISendRecentAuthMagicLink)
+
+		assertStatus(t, response, http.StatusAccepted)
+		if authService.recentAuthMagicLinkUserID != contractUserID || authService.recentAuthMagicLinkSessionID != contractSessionID {
+			t.Fatalf("SendRecentAuthMagicLink input = userID %q sessionID %q", authService.recentAuthMagicLinkUserID, authService.recentAuthMagicLinkSessionID)
+		}
+		if got := countSetCookies(response, "login_attempt_secret"); got != 1 {
+			t.Fatalf("login attempt cookie count = %d, want 1", got)
+		}
+		assertJSONPath(t, response, "status", "sent")
+		assertJSONPath(t, response, "login_attempt_id", "00000000-0000-4000-8000-000000000001")
+		assertJSONPath(t, response, "expires_at", contractNow().Add(time.Hour).Format(time.RFC3339))
+	})
+
+	t.Run("recent auth login attempt status uses authenticated session and cookie", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(contractCtx(), http.MethodGet, "/api/v1/auth/recent/login-attempts/00000000-0000-4000-8000-000000000001", "", "")
+		request.SetPathValue("id", "00000000-0000-4000-8000-000000000001")
+		request.AddCookie(&http.Cookie{Name: "login_attempt_secret", Value: "recent-login-attempt-fixture"})
+		response := serveAPI(request, authHandler.APIRecentAuthLoginAttempt)
+
+		assertStatus(t, response, http.StatusOK)
+		if authService.recentAuthAttemptUserID != contractUserID ||
+			authService.recentAuthAttemptSessionID != contractSessionID ||
+			authService.recentAuthAttemptID != "00000000-0000-4000-8000-000000000001" ||
+			authService.recentAuthAttemptSecret != "recent-login-attempt-fixture" {
+			t.Fatalf("RecentAuthLoginAttemptStatus input = userID %q sessionID %q id %q secret %q", authService.recentAuthAttemptUserID, authService.recentAuthAttemptSessionID, authService.recentAuthAttemptID, authService.recentAuthAttemptSecret)
+		}
+		assertJSONPath(t, response, "status", "approved")
+	})
+
+	t.Run("recent auth login attempt complete refreshes current session and clears cookie", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/auth/recent/login-attempts/00000000-0000-4000-8000-000000000001/complete", "", "")
+		request.SetPathValue("id", "00000000-0000-4000-8000-000000000001")
+		request.AddCookie(&http.Cookie{Name: "login_attempt_secret", Value: "recent-login-attempt-fixture"})
+		response := serveAPI(request, authHandler.APICompleteRecentAuthLoginAttempt)
+
+		assertStatus(t, response, http.StatusNoContent)
+		if authService.completeRecentAuthAttemptUserID != contractUserID ||
+			authService.completeRecentAuthAttemptSessionID != contractSessionID ||
+			authService.completeRecentAuthAttemptID != "00000000-0000-4000-8000-000000000001" ||
+			authService.completeRecentAuthAttemptSecret != "recent-login-attempt-fixture" {
+			t.Fatalf("CompleteRecentAuthLoginAttempt input = userID %q sessionID %q id %q secret %q", authService.completeRecentAuthAttemptUserID, authService.completeRecentAuthAttemptSessionID, authService.completeRecentAuthAttemptID, authService.completeRecentAuthAttemptSecret)
+		}
+		if got := countSetCookies(response, "login_attempt_secret"); got != 1 {
+			t.Fatalf("login attempt clear cookie count = %d, want 1", got)
+		}
+	})
+
+	t.Run("recent auth oauth validates provider and starts bound oauth state", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(contractConfigCtx(contractCtx()), http.MethodPost, "/api/v1/auth/recent/oauth/google", `{}`, api.JSONContentType)
+		request.SetPathValue("provider", "google")
+		response := serveAPI(request, authHandler.APIStartRecentAuthOAuth)
+
+		assertStatus(t, response, http.StatusOK)
+		if authService.recentAuthOAuthUserID != contractUserID || authService.recentAuthOAuthProvider != model.OAuthProviderGoogle {
+			t.Fatalf("StartRecentAuthOAuth input = userID %q provider %q", authService.recentAuthOAuthUserID, authService.recentAuthOAuthProvider)
+		}
+		var body struct {
+			AuthorizationURL string `json:"authorization_url"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode oauth start response: %v", err)
+		}
+		if !strings.HasPrefix(body.AuthorizationURL, "https://accounts.google.com/o/oauth2/auth?") ||
+			!strings.Contains(body.AuthorizationURL, "redirect_uri=https%3A%2F%2Fapi.example.test%2Fauth%2Fgoogle%2Fcallback") ||
+			!strings.Contains(body.AuthorizationURL, "state=") {
+			t.Fatalf("authorization_url = %q, want Google OAuth URL with callback and state", body.AuthorizationURL)
+		}
+		if got := countSetCookies(response, "oauth_state"); got != 1 {
+			t.Fatalf("oauth_state cookie count = %d, want 1", got)
+		}
 	})
 }
 
@@ -727,6 +834,7 @@ func contractAuthCookies() *httpcookie.AuthCookies {
 	return httpcookie.NewAuthCookies(&config.Config{})
 }
 
+//nolint:interfacebloat // Test helper returns the subset of auth handler methods exercised by the contract table.
 func newContractAuthHandler(authService *contractAuthService, userReader *contractUserReader, profileReader *contractProfileReader, subscriptionReader *contractSubscriptionReader) interface {
 	APIPasswordAuth(w http.ResponseWriter, r *http.Request) error
 	APISendMagicLink(w http.ResponseWriter, r *http.Request) error
@@ -735,6 +843,11 @@ func newContractAuthHandler(authService *contractAuthService, userReader *contra
 	APICompleteOnboarding(w http.ResponseWriter, r *http.Request) error
 	APILogout(w http.ResponseWriter, r *http.Request) error
 	APISignInMethods(w http.ResponseWriter, r *http.Request) error
+	APIConfirmRecentAuthPassword(w http.ResponseWriter, r *http.Request) error
+	APISendRecentAuthMagicLink(w http.ResponseWriter, r *http.Request) error
+	APIRecentAuthLoginAttempt(w http.ResponseWriter, r *http.Request) error
+	APICompleteRecentAuthLoginAttempt(w http.ResponseWriter, r *http.Request) error
+	APIStartRecentAuthOAuth(w http.ResponseWriter, r *http.Request) error
 	APIDisconnectOAuth(w http.ResponseWriter, r *http.Request) error
 	APIStartOAuthConnect(w http.ResponseWriter, r *http.Request) error
 } {
@@ -743,7 +856,11 @@ func newContractAuthHandler(authService *contractAuthService, userReader *contra
 		userReader,
 		profileReader,
 		subscriptionReader,
-		&config.Config{AppURL: "https://api.example.test", FrontendURL: "https://app.example.test"},
+		&config.Config{
+			AppURL:                  "https://api.example.test",
+			FrontendURL:             "https://app.example.test",
+			OAuthStateEncryptionKey: []byte("0123456789abcdef0123456789abcdef"),
+		},
 		contractClientIPResolver{},
 		contractAuthCookies(),
 	)
@@ -894,21 +1011,36 @@ func contractEntry(step int, note string) *model.GoalEntry {
 }
 
 type contractAuthService struct {
-	loginEmail               string
-	loginPassword            string
-	loginErr                 error
-	magicLinkEmail           string
-	sendForgotPasswordErr    error
-	forgotPasswordEmail      string
-	resetPasswordCalls       int
-	resetPasswordGrant       string
-	resetPasswordNewPassword string
-	resetPasswordErr         error
-	createSessionUserID      string
-	createSessionInfo        service.SessionRequestInfo
-	recentAuthSessionID      string
-	recentAuthState          *model.RecentAuthState
-	revokedSessionToken      string
+	loginEmail                         string
+	loginPassword                      string
+	loginErr                           error
+	magicLinkEmail                     string
+	recentAuthPassword                 string
+	recentAuthUserID                   string
+	recentAuthSessionIDInput           string
+	recentAuthMagicLinkUserID          string
+	recentAuthMagicLinkSessionID       string
+	recentAuthAttemptUserID            string
+	recentAuthAttemptSessionID         string
+	recentAuthAttemptID                string
+	recentAuthAttemptSecret            string
+	completeRecentAuthAttemptUserID    string
+	completeRecentAuthAttemptSessionID string
+	completeRecentAuthAttemptID        string
+	completeRecentAuthAttemptSecret    string
+	recentAuthOAuthUserID              string
+	recentAuthOAuthProvider            string
+	sendForgotPasswordErr              error
+	forgotPasswordEmail                string
+	resetPasswordCalls                 int
+	resetPasswordGrant                 string
+	resetPasswordNewPassword           string
+	resetPasswordErr                   error
+	createSessionUserID                string
+	createSessionInfo                  service.SessionRequestInfo
+	recentAuthSessionID                string
+	recentAuthState                    *model.RecentAuthState
+	revokedSessionToken                string
 
 	completeOnboardingUserID string
 	completeOnboardingName   string
@@ -933,6 +1065,10 @@ func (s *contractAuthService) VerifyMagicLink(context.Context, string) (*model.U
 	return contractUser(), nil
 }
 
+func (s *contractAuthService) CompleteRecentAuthMagicLink(context.Context, string) error {
+	return nil
+}
+
 func (s *contractAuthService) VerifyForgotPassword(context.Context, string) (*service.PasswordResetStart, error) {
 	return &service.PasswordResetStart{GrantSecret: "password-reset-grant", ExpiresAt: timestamp.From(contractNow().Add(time.Hour))}, nil
 }
@@ -941,6 +1077,13 @@ func (s *contractAuthService) SendMagicLink(_ context.Context, email string) (*s
 	s.magicLinkEmail = email
 
 	return &service.MagicLinkStart{LoginAttemptID: "login-attempt-1", LoginAttemptSecret: "login-attempt-fixture", ExpiresAt: timestamp.From(contractNow().Add(time.Hour))}, nil
+}
+
+func (s *contractAuthService) SendRecentAuthMagicLink(_ context.Context, userID, sessionID string) (*service.MagicLinkStart, error) {
+	s.recentAuthMagicLinkUserID = userID
+	s.recentAuthMagicLinkSessionID = sessionID
+
+	return &service.MagicLinkStart{LoginAttemptID: "00000000-0000-4000-8000-000000000001", LoginAttemptSecret: "recent-login-attempt-fixture", ExpiresAt: timestamp.From(contractNow().Add(time.Hour))}, nil //nolint:gosec // Deterministic handler contract test fixture.
 }
 
 func (s *contractAuthService) VerifyEmailChange(context.Context, string) (*model.User, error) {
@@ -974,6 +1117,17 @@ func (s *contractAuthService) AuthenticateOAuth(context.Context, service.OAuthId
 	return contractUser(), nil
 }
 
+func (s *contractAuthService) StartRecentAuthOAuth(_ context.Context, userID, provider string) error {
+	s.recentAuthOAuthUserID = userID
+	s.recentAuthOAuthProvider = provider
+
+	return nil
+}
+
+func (s *contractAuthService) CompleteRecentAuthOAuth(context.Context, string, string, service.OAuthIdentityInput) error {
+	return nil
+}
+
 func (s *contractAuthService) ConnectOAuthIdentity(context.Context, string, string, service.OAuthIdentityInput) error {
 	return nil
 }
@@ -1004,6 +1158,24 @@ func (s *contractAuthService) LoginAttemptStatus(context.Context, string, string
 
 func (s *contractAuthService) CompleteLoginAttempt(context.Context, string, string) (string, error) {
 	return contractUserID, nil
+}
+
+func (s *contractAuthService) RecentAuthLoginAttemptStatus(_ context.Context, userID, sessionID, id, secret string) (string, error) {
+	s.recentAuthAttemptUserID = userID
+	s.recentAuthAttemptSessionID = sessionID
+	s.recentAuthAttemptID = id
+	s.recentAuthAttemptSecret = secret
+
+	return "approved", nil
+}
+
+func (s *contractAuthService) CompleteRecentAuthLoginAttempt(_ context.Context, userID, sessionID, id, secret string) error {
+	s.completeRecentAuthAttemptUserID = userID
+	s.completeRecentAuthAttemptSessionID = sessionID
+	s.completeRecentAuthAttemptID = id
+	s.completeRecentAuthAttemptSecret = secret
+
+	return nil
 }
 
 func (s *contractAuthService) CreateSession(_ context.Context, userID string, info service.SessionRequestInfo) (*service.SessionStart, error) {
@@ -1040,6 +1212,14 @@ func (s *contractAuthService) Login(_ context.Context, email, password string) (
 	}
 
 	return contractUser(), nil
+}
+
+func (s *contractAuthService) ConfirmRecentAuthPassword(_ context.Context, userID, sessionID, password string) error {
+	s.recentAuthUserID = userID
+	s.recentAuthSessionIDInput = sessionID
+	s.recentAuthPassword = password
+
+	return nil
 }
 
 func (s *contractAuthService) CompleteOnboarding(_ context.Context, userID, name string) (*service.OnboardingCompletion, error) {

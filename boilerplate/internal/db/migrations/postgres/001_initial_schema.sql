@@ -50,6 +50,7 @@ ON auth_identities(user_id);
 CREATE TABLE IF NOT EXISTS tokens (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
+    session_id TEXT NULL,
     type TEXT NOT NULL,
     token_hash TEXT UNIQUE NOT NULL,
     expires_at TIMESTAMPTZ(0) NOT NULL,
@@ -61,6 +62,7 @@ CREATE TABLE IF NOT EXISTS tokens (
 CREATE INDEX IF NOT EXISTS idx_tokens_token_hash ON tokens(token_hash);
 CREATE INDEX IF NOT EXISTS idx_tokens_expires_at ON tokens(expires_at);
 CREATE INDEX IF NOT EXISTS idx_tokens_user_id ON tokens(user_id);
+CREATE INDEX IF NOT EXISTS idx_tokens_session_id ON tokens(session_id);
 
 -- ============================================================================
 -- SESSIONS TABLE
@@ -76,12 +78,17 @@ CREATE TABLE IF NOT EXISTS sessions (
     revoked_at TIMESTAMPTZ(0) NULL,
     created_at TIMESTAMPTZ(0) NOT NULL,
     last_seen_at TIMESTAMPTZ(0) NOT NULL,
+    recent_auth_verified_at TIMESTAMPTZ(0) NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_token_hash ON sessions(token_hash);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
+
+ALTER TABLE tokens
+ADD CONSTRAINT fk_tokens_session_id
+FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE;
 
 -- ============================================================================
 -- LOGIN ATTEMPTS TABLE

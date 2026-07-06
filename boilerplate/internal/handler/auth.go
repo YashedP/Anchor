@@ -205,29 +205,29 @@ type oauthCallbackStateValidation struct {
 func (v oauthCallbackStateValidation) Validate() error {
 	switch {
 	case v.Envelope.State != v.Callback.State:
-		return validation.Field("state", "oauth state does not match callback")
+		return validation.Field("state", "oauth state does not match callback") //nolint:wrapcheck
 	case v.Envelope.Provider != v.Provider:
-		return validation.Field("provider", "oauth provider does not match state")
+		return validation.Field("provider", "oauth provider does not match state") //nolint:wrapcheck
 	case v.Envelope.ExpiresAt.Before(v.Now):
-		return validation.Field("expires_at", "oauth state has expired")
+		return validation.Field("expires_at", "oauth state has expired") //nolint:wrapcheck
 	}
 
 	switch v.Envelope.Mode {
 	case oauthModeSignIn:
 		return nil
-	case oauthModeConnect:
+	case oauthModeConnect, oauthModeRecentAuth:
 		switch {
 		case v.UserID == "" || v.UserID != v.Envelope.UserID:
-			return validation.Field("user_id", "oauth connect user binding is invalid")
+			return validation.Field("user_id", "oauth state user binding is invalid") //nolint:wrapcheck
 		case v.SessionID == "" || v.SessionID != v.Envelope.SessionID:
-			return validation.Field("session_id", "oauth connect session binding is invalid")
+			return validation.Field("session_id", "oauth state session binding is invalid") //nolint:wrapcheck
 		case v.CSRFToken == "" || v.CSRFToken != v.Envelope.CSRFToken:
-			return validation.Field("csrf_token", "oauth connect csrf binding is invalid")
+			return validation.Field("csrf_token", "oauth state csrf binding is invalid") //nolint:wrapcheck
 		default:
 			return nil
 		}
 	default:
-		return validation.Field("mode", "oauth state mode is invalid")
+		return validation.Field("mode", "oauth state mode is invalid") //nolint:wrapcheck
 	}
 }
 

@@ -1479,18 +1479,20 @@ func parseBrunoRequest(data []byte) (string, string, bool) {
 	rawURL = brunoURLVar.ReplaceAllStringFunc(rawURL, func(value string) string {
 		name := strings.TrimSuffix(strings.TrimPrefix(value, "{{"), "}}")
 		aliases := map[string]string{
-			"blog_slug":             "slug",
-			"blog_tag":              "tag",
-			"docs_page":             "path",
-			"email_change_token":    "token",
-			"api_key_id":            "id",
-			"forgot_password_token": "token",
-			"goal_id":               "id",
-			"goal_step":             "step",
-			"legal_page":            "page",
-			"login_attempt_id":      "id",
-			"magic_link_token":      "token",
-			"payment_provider":      "provider",
+			"blog_slug":                    "slug",
+			"blog_tag":                     "tag",
+			"docs_page":                    "path",
+			"email_change_token":           "token",
+			"api_key_id":                   "id",
+			"forgot_password_token":        "token",
+			"goal_id":                      "id",
+			"goal_step":                    "step",
+			"legal_page":                   "page",
+			"login_attempt_id":             "id",
+			"magic_link_token":             "token",
+			"recent_auth_login_attempt_id": "id",
+			"recent_auth_magic_link_token": "token",
+			"payment_provider":             "provider",
 		}
 		if alias, ok := aliases[name]; ok {
 			name = alias
@@ -1507,6 +1509,8 @@ func verifyBrunoEnvironments(root string) error {
 		"new_password",
 		"csrf_token",
 		"magic_link_token",
+		"recent_auth_magic_link_token",
+		"recent_auth_login_attempt_id",
 		"login_attempt_id",
 		"forgot_password_token",
 		"email_change_token",
@@ -1515,6 +1519,8 @@ func verifyBrunoEnvironments(root string) error {
 	runtimeValues := []string{
 		"csrf_token",
 		"magic_link_token",
+		"recent_auth_magic_link_token",
+		"recent_auth_login_attempt_id",
 		"login_attempt_id",
 		"forgot_password_token",
 		"email_change_token",

@@ -1,0 +1,18 @@
+meta {
+  name: Verify Recent Auth Magic Link
+  type: http
+  seq: 11
+}
+
+get {
+  url: {{base_url}}/auth/recent/magic-link/{{recent_auth_magic_link_token}}
+  body: none
+  auth: none
+}
+
+docs {
+  # Verify Recent Auth Magic Link
+
+  Consumes a session-bound recent-auth magic-link token and redirects to
+  settings with `recent_auth=magic_link`.
+}

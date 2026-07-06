@@ -118,9 +118,22 @@ To connect Google or GitHub:
 4. The backend callback redirects to settings with `oauth_connected={provider}`
    or `oauth_error={code}`.
 
-Connect, disconnect, and password removal require a session created within the
-last 15 minutes. If the backend returns `recent_auth_required`, send the user
-through sign-in again before retrying the settings action.
+Connect, disconnect, and password removal require recent auth. If the backend
+returns `recent_auth_required`, show the confirm-identity UI and use one of the
+dedicated recent-auth routes:
+
+- `POST /api/v1/auth/recent/password`
+- `POST /api/v1/auth/recent/magic-link`
+- `POST /api/v1/auth/recent/oauth/{provider}`
+
+Recent auth refreshes the current browser session only. It does not create,
+rotate, switch, provision, or link accounts.
+
+OAuth recent-auth redirects back to settings with `recent_auth=oauth` on
+success or `recent_auth_error=<code>` on failure. Magic-link recent-auth uses
+`/auth/recent/magic-link/{token}` and redirects back to settings with
+`recent_auth=magic_link` on success or `recent_auth_error=invalid_magic_link`
+on failure.
 
 ## Magic-Link Handoff Flow
 

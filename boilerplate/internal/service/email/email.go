@@ -81,6 +81,29 @@ func (s *ResendEmailService) SendMagicLinkEmail(ctx context.Context, email, toke
 	return nil
 }
 
+func (s *ResendEmailService) SendRecentAuthMagicLinkEmail(ctx context.Context, email, token string) error {
+	magicURL := fmt.Sprintf("%s/auth/recent/magic-link/%s", s.appURL, token)
+	subject, body := recentAuthMagicLinkEmailTemplate(magicURL, s.appName)
+
+	params := &resend.SendEmailRequest{
+		From:    s.fromEmail,
+		To:      []string{email},
+		Subject: subject,
+		Text:    body,
+	}
+
+	_, err := s.client.Emails.SendWithContext(ctx, params)
+	if err == nil {
+		slog.InfoContext(ctx, "email sent", "type", "recent_auth_magic_link", "to", email)
+	}
+
+	if err != nil {
+		return fmt.Errorf("send recent auth magic link email: %w", err)
+	}
+
+	return nil
+}
+
 func (s *ResendEmailService) SubscribeNewsletter(ctx context.Context, email string) error {
 	if s.audienceID == "" {
 		return ErrNewsletterAudienceNotConfigured

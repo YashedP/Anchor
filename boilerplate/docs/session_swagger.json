@@ -287,6 +287,17 @@
                 ],
                 "type": "object"
             },
+            "handler.apiRecentAuthPasswordRequest": {
+                "properties": {
+                    "password": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "password"
+                ],
+                "type": "object"
+            },
             "handler.apiResetPasswordRequest": {
                 "properties": {
                     "confirm_password": {
@@ -397,34 +408,26 @@
                 },
                 "type": "object"
             },
-            "model.APIKeyCreateResponse": {
-                "properties": {
-                    "api_key": {
-                        "$ref": "#/components/schemas/model.APIKeyResponse"
-                    },
-                    "secret": {
-                        "type": "string"
-                    }
-                },
-                "type": "object"
+            "model.APIAction": {
+                "enum": [
+                    "account:read",
+                    "billing_subscription:read",
+                    "goals:read",
+                    "goals:write"
+                ],
+                "type": "string",
+                "x-enum-varnames": [
+                    "APIActionAccountRead",
+                    "APIActionBillingSubscriptionRead",
+                    "APIActionGoalsRead",
+                    "APIActionGoalsWrite"
+                ]
             },
-            "model.APIKeyListResponse": {
-                "properties": {
-                    "items": {
-                        "items": {
-                            "$ref": "#/components/schemas/model.APIKeyResponse"
-                        },
-                        "type": "array",
-                        "uniqueItems": false
-                    }
-                },
-                "type": "object"
-            },
-            "model.APIKeyResponse": {
+            "model.APIKey": {
                 "properties": {
                     "actions": {
                         "items": {
-                            "type": "string"
+                            "$ref": "#/components/schemas/model.APIAction"
                         },
                         "type": "array",
                         "uniqueItems": false
@@ -476,6 +479,35 @@
                         "type": "string"
                     },
                     "updated_at": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "model.APIKeyCreateResponse": {
+                "properties": {
+                    "api_key": {
+                        "$ref": "#/components/schemas/model.APIKey"
+                    },
+                    "secret": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "model.APIKeyListResponse": {
+                "properties": {
+                    "items": {
+                        "items": {
+                            "$ref": "#/components/schemas/model.APIKey"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "limit": {
+                        "type": "integer"
+                    },
+                    "next_cursor": {
                         "type": "string"
                     }
                 },
@@ -1023,6 +1055,43 @@
         "/api/v1/account/api-keys": {
             "get": {
                 "description": "Lists metadata for API keys owned by the authenticated user. Raw secrets and hashes are never returned.",
+                "parameters": [
+                    {
+                        "description": "Page size",
+                        "in": "query",
+                        "name": "limit",
+                        "schema": {
+                            "default": 25,
+                            "maximum": 100,
+                            "minimum": 1,
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "Offset cursor",
+                        "in": "query",
+                        "name": "cursor",
+                        "schema": {
+                            "default": 0,
+                            "minimum": 0,
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "Status filter",
+                        "in": "query",
+                        "name": "status",
+                        "schema": {
+                            "default": "active",
+                            "enum": [
+                                "active",
+                                "revoked",
+                                "all"
+                            ],
+                            "type": "string"
+                        }
+                    }
+                ],
                 "responses": {
                     "200": {
                         "content": {
@@ -1043,6 +1112,16 @@
                             }
                         },
                         "description": "Unauthorized"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
                     },
                     "500": {
                         "content": {
@@ -1263,7 +1342,7 @@
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "$ref": "#/components/schemas/model.APIKeyResponse"
+                                    "$ref": "#/components/schemas/model.APIKey"
                                 }
                             }
                         },
@@ -2529,6 +2608,228 @@
                     }
                 ],
                 "summary": "Password login",
+                "tags": [
+                    "auth"
+                ]
+            }
+        },
+        "/api/v1/auth/recent/magic-link": {
+            "post": {
+                "description": "Sends a magic link to the current account email to refresh the current browser session's recent-auth window.",
+                "responses": {
+                    "202": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.StatusResponse"
+                                }
+                            }
+                        },
+                        "description": "Accepted"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "500": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    }
+                },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
+                "summary": "Send recent-auth magic link",
+                "tags": [
+                    "auth"
+                ]
+            }
+        },
+        "/api/v1/auth/recent/oauth/{provider}": {
+            "post": {
+                "description": "Creates a provider authorization URL for refreshing the current browser session's recent-auth window.",
+                "parameters": [
+                    {
+                        "description": "OAuth provider",
+                        "in": "path",
+                        "name": "provider",
+                        "required": true,
+                        "schema": {
+                            "enum": [
+                                "google",
+                                "github"
+                            ],
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/handler.oauthConnectStartResponse"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "500": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    }
+                },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
+                "summary": "Start OAuth recent auth",
+                "tags": [
+                    "auth"
+                ]
+            }
+        },
+        "/api/v1/auth/recent/password": {
+            "post": {
+                "description": "Refreshes the current browser session's recent-auth window after verifying the current account password.",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/handler.apiRecentAuthPasswordRequest",
+                                "description": "Recent auth password request",
+                                "summary": "request"
+                            }
+                        }
+                    },
+                    "description": "Recent auth password request",
+                    "required": true
+                },
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Bad Request"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "500": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    }
+                },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
+                "summary": "Confirm recent auth with password",
                 "tags": [
                     "auth"
                 ]
@@ -4427,6 +4728,31 @@
                     }
                 },
                 "summary": "Verify magic link token",
+                "tags": [
+                    "auth"
+                ]
+            }
+        },
+        "/auth/recent/magic-link/{token}": {
+            "get": {
+                "description": "Consumes a session-bound recent-auth magic-link token and redirects to settings.",
+                "parameters": [
+                    {
+                        "description": "Recent-auth magic link token",
+                        "in": "path",
+                        "name": "token",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "303": {
+                        "description": "Redirect to frontend settings recent-auth error"
+                    }
+                },
+                "summary": "Verify recent-auth magic link",
                 "tags": [
                     "auth"
                 ]

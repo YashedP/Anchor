@@ -28,14 +28,15 @@ func TestSessionRepositoryLifecycle(t *testing.T) {
 	}
 
 	session := &model.Session{
-		ID:         "session-1",
-		UserID:     "user-1",
-		TokenHash:  "session-token-hash-1",
-		UserAgent:  "repository-test-agent",
-		IPAddress:  "203.0.113.10",
-		ExpiresAt:  timestamp.From(now.Add(24 * time.Hour)),
-		CreatedAt:  nowTs,
-		LastSeenAt: nowTs,
+		ID:                   "session-1",
+		UserID:               "user-1",
+		TokenHash:            "session-token-hash-1",
+		UserAgent:            "repository-test-agent",
+		IPAddress:            "203.0.113.10",
+		ExpiresAt:            timestamp.From(now.Add(24 * time.Hour)),
+		CreatedAt:            nowTs,
+		LastSeenAt:           nowTs,
+		RecentAuthVerifiedAt: nowTs,
 	}
 	if err := repo.Create(context.Background(), session); err != nil {
 		t.Fatalf("Create() error = %v", err)
@@ -47,6 +48,9 @@ func TestSessionRepositoryLifecycle(t *testing.T) {
 	}
 	if loaded.ID != session.ID || loaded.UserID != "user-1" {
 		t.Fatalf("ByTokenHash() = %#v", loaded)
+	}
+	if !loaded.RecentAuthVerifiedAt.Equal(nowTs.Time) {
+		t.Fatalf("RecentAuthVerifiedAt = %v, want %v", loaded.RecentAuthVerifiedAt, nowTs)
 	}
 
 	duplicate := *session
@@ -70,6 +74,21 @@ func TestSessionRepositoryLifecycle(t *testing.T) {
 	}
 	if updated {
 		t.Fatal("UpdateLastSeenIfStale() second updated = true, want false")
+	}
+
+	recentAuthAt := timestamp.From(now.Add(4 * time.Minute))
+	if err := repo.UpdateRecentAuthVerifiedAt(context.Background(), session.ID, "wrong-user", recentAuthAt); !errors.Is(err, repository.ErrSessionNotFound) {
+		t.Fatalf("UpdateRecentAuthVerifiedAt() wrong user error = %v, want ErrSessionNotFound", err)
+	}
+	if err := repo.UpdateRecentAuthVerifiedAt(context.Background(), session.ID, session.UserID, recentAuthAt); err != nil {
+		t.Fatalf("UpdateRecentAuthVerifiedAt() error = %v", err)
+	}
+	refreshed, err := repo.ByID(context.Background(), session.ID)
+	if err != nil {
+		t.Fatalf("ByID() after recent auth refresh error = %v", err)
+	}
+	if !refreshed.RecentAuthVerifiedAt.Equal(recentAuthAt.Time) || !refreshed.CreatedAt.Equal(nowTs.Time) {
+		t.Fatalf("refreshed session = %#v, want recent auth updated and created_at preserved", refreshed)
 	}
 
 	revokedAt := now.Add(5 * time.Minute)
@@ -171,6 +190,35 @@ func TestTokenRepositoryOneTimeConsumptionAndCleanup(t *testing.T) {
 	if got := mustCount(t, database, `SELECT COUNT(*) FROM tokens WHERE id IN ($1, $2)`, cleanupExpired.ID, cleanupUsed.ID); got != 0 {
 		t.Fatalf("cleanup token count = %d, want 0", got)
 	}
+
+	seedSession(t, database, "recent-session", "user-1", "recent-session-hash")
+	sessionID := "recent-session"
+	sessionToken := &model.Token{ //nolint:gosec // Deterministic repository test fixture hash.
+		UserID:    "user-1",
+		SessionID: &sessionID,
+		Type:      model.TokenTypeRecentAuthMagicLink,
+		TokenHash: "recent-auth-token-hash",
+		ExpiresAt: timestamp.From(future),
+	}
+	if err := repo.Create(context.Background(), sessionToken); err != nil {
+		t.Fatalf("Create() session-bound token error = %v", err)
+	}
+	if _, err := repo.ConsumeTokenForSession(context.Background(), sessionToken.TokenHash, sessionToken.Type, "user-2", sessionID); !errors.Is(err, repository.ErrTokenNotFound) {
+		t.Fatalf("ConsumeTokenForSession() wrong user error = %v, want ErrTokenNotFound", err)
+	}
+	if _, err := repo.ConsumeTokenForSession(context.Background(), sessionToken.TokenHash, sessionToken.Type, "user-1", "other-session"); !errors.Is(err, repository.ErrTokenNotFound) {
+		t.Fatalf("ConsumeTokenForSession() wrong session error = %v, want ErrTokenNotFound", err)
+	}
+	consumedSessionToken, err := repo.ConsumeTokenForSession(context.Background(), sessionToken.TokenHash, sessionToken.Type, "user-1", sessionID)
+	if err != nil {
+		t.Fatalf("ConsumeTokenForSession() error = %v", err)
+	}
+	if consumedSessionToken.SessionID == nil || *consumedSessionToken.SessionID != sessionID || consumedSessionToken.UsedAt == nil {
+		t.Fatalf("consumed session token = %#v, want session binding and used timestamp", consumedSessionToken)
+	}
+	if _, err := repo.ConsumeTokenForSession(context.Background(), sessionToken.TokenHash, sessionToken.Type, "user-1", sessionID); !errors.Is(err, repository.ErrTokenNotFound) {
+		t.Fatalf("ConsumeTokenForSession() reused error = %v, want ErrTokenNotFound", err)
+	}
 }
 
 func TestLoginAttemptRepositoryStateTransitions(t *testing.T) {
@@ -193,45 +241,45 @@ func TestLoginAttemptRepositoryStateTransitions(t *testing.T) {
 		t.Fatalf("Create() defaults = %#v", attempt)
 	}
 
-	if _, err := repo.ByIDAndSecretHash(context.Background(), attempt.ID, "wrong-secret"); !errors.Is(err, repository.ErrLoginAttemptNotFound) {
+	if _, err := repo.ByIDAndSecretHash(context.Background(), attempt.ID, "wrong-secret", model.LoginAttemptPurposeSignIn); !errors.Is(err, repository.ErrLoginAttemptNotFound) {
 		t.Fatalf("ByIDAndSecretHash() wrong secret error = %v, want ErrLoginAttemptNotFound", err)
 	}
 
 	approvedAt := now.Add(time.Minute)
-	approved, err := repo.ApproveByMagicTokenHash(context.Background(), attempt.MagicTokenHash, timestamp.From(approvedAt))
+	approved, err := repo.ApproveByMagicTokenHash(context.Background(), attempt.MagicTokenHash, model.LoginAttemptPurposeSignIn, timestamp.From(approvedAt))
 	if err != nil {
 		t.Fatalf("ApproveByMagicTokenHash() error = %v", err)
 	}
 	if approved.Status != model.LoginAttemptStatusApproved || approved.ApprovedAt == nil || !approved.ApprovedAt.Equal(approvedAt) {
 		t.Fatalf("approved attempt = %#v", approved)
 	}
-	if _, err := repo.ApproveByMagicTokenHash(context.Background(), attempt.MagicTokenHash, timestamp.From(approvedAt)); !errors.Is(err, repository.ErrLoginAttemptNotFound) {
+	if _, err := repo.ApproveByMagicTokenHash(context.Background(), attempt.MagicTokenHash, model.LoginAttemptPurposeSignIn, timestamp.From(approvedAt)); !errors.Is(err, repository.ErrLoginAttemptNotFound) {
 		t.Fatalf("ApproveByMagicTokenHash() reused error = %v, want ErrLoginAttemptNotFound", err)
 	}
 
 	completedAt := now.Add(2 * time.Minute)
-	completed, err := repo.Complete(context.Background(), attempt.ID, attempt.SecretHash, timestamp.From(completedAt))
+	completed, err := repo.Complete(context.Background(), attempt.ID, attempt.SecretHash, model.LoginAttemptPurposeSignIn, timestamp.From(completedAt))
 	if err != nil {
 		t.Fatalf("Complete() error = %v", err)
 	}
 	if completed.Status != model.LoginAttemptStatusCompleted || completed.CompletedAt == nil || !completed.CompletedAt.Equal(completedAt) {
 		t.Fatalf("completed attempt = %#v", completed)
 	}
-	if _, err := repo.Complete(context.Background(), attempt.ID, attempt.SecretHash, timestamp.From(completedAt)); !errors.Is(err, repository.ErrLoginAttemptNotFound) {
+	if _, err := repo.Complete(context.Background(), attempt.ID, attempt.SecretHash, model.LoginAttemptPurposeSignIn, timestamp.From(completedAt)); !errors.Is(err, repository.ErrLoginAttemptNotFound) {
 		t.Fatalf("Complete() reused error = %v, want ErrLoginAttemptNotFound", err)
 	}
 
 	expired := seedLoginAttempt(t, database, "attempt-expired", "user-1", "expired-secret", "expired-magic")
 	expiredAt := now.Add(2 * time.Hour)
 	mustExec(t, database, `UPDATE login_attempts SET expires_at = $1 WHERE id = $2`, timestamp.From(now.Add(-time.Minute)), expired.ID)
-	if _, err := repo.ApproveByMagicTokenHash(context.Background(), expired.MagicTokenHash, timestamp.From(expiredAt)); !errors.Is(err, repository.ErrLoginAttemptNotFound) {
+	if _, err := repo.ApproveByMagicTokenHash(context.Background(), expired.MagicTokenHash, model.LoginAttemptPurposeSignIn, timestamp.From(expiredAt)); !errors.Is(err, repository.ErrLoginAttemptNotFound) {
 		t.Fatalf("ApproveByMagicTokenHash() expired error = %v, want ErrLoginAttemptNotFound", err)
 	}
 
 	pending := seedLoginAttempt(t, database, "attempt-pending", "user-1", "pending-secret", "pending-magic")
 	approvedOther := seedLoginAttempt(t, database, "attempt-approved", "user-1", "approved-secret", "approved-magic")
 	mustExec(t, database, `UPDATE login_attempts SET status = $1 WHERE id = $2`, model.LoginAttemptStatusApproved, approvedOther.ID)
-	if err := repo.ExpirePendingForUser(context.Background(), "user-1"); err != nil {
+	if err := repo.ExpirePendingForUser(context.Background(), "user-1", model.LoginAttemptPurposeSignIn); err != nil {
 		t.Fatalf("ExpirePendingForUser() error = %v", err)
 	}
 	if got := loginAttemptStatus(t, database, pending.ID); got != model.LoginAttemptStatusExpired {
@@ -239,6 +287,62 @@ func TestLoginAttemptRepositoryStateTransitions(t *testing.T) {
 	}
 	if got := loginAttemptStatus(t, database, approvedOther.ID); got != model.LoginAttemptStatusApproved {
 		t.Fatalf("approved status = %q, want approved", got)
+	}
+}
+
+func TestLoginAttemptRepositoryRecentAuthSessionScope(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	seedUser(t, database, "user-1")
+	seedUser(t, database, "user-2")
+	seedSession(t, database, "session-1", "user-1", "session-hash-1")
+	seedSession(t, database, "session-2", "user-1", "session-hash-2")
+	repo := repository.NewLoginAttemptRepository(database)
+	now := repositoryTestNow()
+	sessionID := "session-1"
+
+	attempt := &model.LoginAttempt{
+		UserID:         "user-1",
+		SessionID:      &sessionID,
+		Email:          "user-1@example.com",
+		Purpose:        model.LoginAttemptPurposeRecentAuth,
+		SecretHash:     "recent-secret",
+		MagicTokenHash: "recent-magic",
+		ExpiresAt:      timestamp.From(now.Add(time.Hour)),
+	}
+	if err := repo.Create(context.Background(), attempt); err != nil {
+		t.Fatalf("Create() recent auth attempt error = %v", err)
+	}
+	if attempt.Purpose != model.LoginAttemptPurposeRecentAuth || attempt.SessionID == nil || *attempt.SessionID != sessionID {
+		t.Fatalf("Create() recent auth attempt = %#v, want purpose/session", attempt)
+	}
+
+	if _, err := repo.ByIDAndSecretHash(context.Background(), attempt.ID, attempt.SecretHash, model.LoginAttemptPurposeSignIn); !errors.Is(err, repository.ErrLoginAttemptNotFound) {
+		t.Fatalf("ByIDAndSecretHash() sign-in purpose error = %v, want ErrLoginAttemptNotFound", err)
+	}
+	if _, err := repo.ByIDAndSecretHashForSession(context.Background(), attempt.ID, attempt.SecretHash, model.LoginAttemptPurposeRecentAuth, "user-1", "session-2"); !errors.Is(err, repository.ErrLoginAttemptNotFound) {
+		t.Fatalf("ByIDAndSecretHashForSession() wrong session error = %v, want ErrLoginAttemptNotFound", err)
+	}
+	if _, err := repo.ApproveByMagicTokenHash(context.Background(), attempt.MagicTokenHash, model.LoginAttemptPurposeSignIn, timestamp.From(now)); !errors.Is(err, repository.ErrLoginAttemptNotFound) {
+		t.Fatalf("ApproveByMagicTokenHash() wrong purpose error = %v, want ErrLoginAttemptNotFound", err)
+	}
+
+	approved, err := repo.ApproveByMagicTokenHashForSession(context.Background(), attempt.MagicTokenHash, model.LoginAttemptPurposeRecentAuth, "user-1", sessionID, timestamp.From(now.Add(time.Minute)))
+	if err != nil {
+		t.Fatalf("ApproveByMagicTokenHashForSession() error = %v", err)
+	}
+	if approved.Status != model.LoginAttemptStatusApproved {
+		t.Fatalf("approved status = %q, want approved", approved.Status)
+	}
+	if _, err := repo.Complete(context.Background(), attempt.ID, attempt.SecretHash, model.LoginAttemptPurposeSignIn, timestamp.From(now.Add(2*time.Minute))); !errors.Is(err, repository.ErrLoginAttemptNotFound) {
+		t.Fatalf("Complete() sign-in purpose error = %v, want ErrLoginAttemptNotFound", err)
+	}
+
+	completed, err := repo.CompleteForSession(context.Background(), attempt.ID, attempt.SecretHash, model.LoginAttemptPurposeRecentAuth, "user-1", sessionID, timestamp.From(now.Add(2*time.Minute)))
+	if err != nil {
+		t.Fatalf("CompleteForSession() error = %v", err)
+	}
+	if completed.Status != model.LoginAttemptStatusCompleted || completed.CompletedAt == nil {
+		t.Fatalf("completed attempt = %#v, want completed", completed)
 	}
 }
 

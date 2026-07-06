@@ -5,7 +5,6 @@ CREATE TABLE IF NOT EXISTS api_keys (
     id TEXT PRIMARY KEY,
     key_id TEXT UNIQUE NOT NULL,
     user_id TEXT NOT NULL,
-    created_by_user_id TEXT NOT NULL,
     name TEXT NOT NULL,
     key_prefix TEXT NOT NULL,
     key_hash TEXT UNIQUE NOT NULL,
@@ -19,11 +18,10 @@ CREATE TABLE IF NOT EXISTS api_keys (
     last_used_at TEXT NULL,
     last_used_ip TEXT NOT NULL DEFAULT '',
     last_used_user_agent TEXT NOT NULL DEFAULT '',
-    ip_allowlist TEXT NOT NULL DEFAULT '',
+    ip_allowlist TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-    FOREIGN KEY (created_by_user_id) REFERENCES users(id) ON DELETE CASCADE,
     CHECK (status IN ('active', 'revoked', 'expired', 'suspended'))
 );
 

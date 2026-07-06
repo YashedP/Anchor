@@ -129,7 +129,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	}
 
 	goalService := service.NewGoalService(goalRepository, goalEntryRepository, subscriptionService)
-	apiKeyService := service.NewAPIKeyService(apiKeyRepository, cfg.APIKeyHashPepper, cfg.APIKeyUsageMetadataUpdateInterval)
+	apiKeyService := service.NewAPIKeyService(apiKeyRepository, cfg.APIKeyHashPepper, cfg.APIKeyPrefix, cfg.APIKeyUsageMetadataUpdateInterval)
 	apiKeyRateLimiters := middleware.APIKeyRateLimiters{
 		PerKey:    ratelimit.NewMemoryLimiter(cfg.APIKeyPerKeyRateLimitRequests, cfg.APIKeyRateLimitWindow),
 		PerUser:   ratelimit.NewMemoryLimiter(cfg.APIKeyPerUserRateLimitRequests, cfg.APIKeyRateLimitWindow),

@@ -100,11 +100,20 @@ Authorization: Bearer <api_key>
 API-key management routes:
 
 ```text
-GET    /api/v1/account/api-keys
+GET    /api/v1/account/api-keys?limit=25&cursor=0&status=active
 POST   /api/v1/account/api-keys
 PATCH  /api/v1/account/api-keys/{id}
 DELETE /api/v1/account/api-keys/{id}
 ```
+
+List query params:
+
+- `limit`: page size, default `25`, min `1`, max `100`
+- `cursor`: offset cursor, default `0`
+- `status`: `active`, `revoked`, or `all`; defaults to `active`
+
+The frontend can use `status=revoked` for revoked-key history and `status=all`
+for a combined account audit view.
 
 Requirements:
 
@@ -427,7 +436,6 @@ CREATE TABLE api_keys (
     id TEXT PRIMARY KEY,
     key_id TEXT UNIQUE NOT NULL,
     user_id TEXT NOT NULL,
-    created_by_user_id TEXT NOT NULL,
     name TEXT NOT NULL,
     key_prefix TEXT NOT NULL,
     key_hash TEXT UNIQUE NOT NULL,
@@ -441,11 +449,10 @@ CREATE TABLE api_keys (
     last_used_at TEXT NULL,
     last_used_ip TEXT NOT NULL DEFAULT '',
     last_used_user_agent TEXT NOT NULL DEFAULT '',
-    ip_allowlist TEXT NOT NULL DEFAULT '',
+    ip_allowlist TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-    FOREIGN KEY (created_by_user_id) REFERENCES users(id) ON DELETE CASCADE,
     CHECK (status IN ('active', 'revoked', 'expired', 'suspended'))
 );
 
@@ -947,7 +954,7 @@ api_key=
 
 Add requests for:
 
-- list API keys
+- list API keys with `status=active`, `status=revoked`, and `status=all`
 - create API key
 - revoke API key
 - get current machine-safe account (`GET /api/v1/me`)

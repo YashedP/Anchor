@@ -11,6 +11,8 @@ type EmailService interface {
 
 	SendMagicLinkEmail(ctx context.Context, email, token string) error
 
+	SendRecentAuthMagicLinkEmail(ctx context.Context, email, token string) error
+
 	SubscribeNewsletter(ctx context.Context, email string) error
 
 	SendWelcomeEmail(ctx context.Context, email, name string) error

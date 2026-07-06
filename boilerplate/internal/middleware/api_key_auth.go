@@ -43,11 +43,12 @@ var _ apiKeyAuthenticator = (*service.APIKeyService)(nil)
 
 func APIKeyAuthMiddleware(
 	apiKeyService apiKeyAuthenticator,
+	apiKeyPrefix string,
 	resolver clientIPResolver,
 	limiters APIKeyRateLimiters,
 	apiKeyPolicy APIKeyRoutePolicy,
 ) func(http.Handler) http.Handler {
-	requireAPIKeyAuthDependencies(apiKeyService, resolver, limiters, apiKeyPolicy)
+	requireAPIKeyAuthDependencies(apiKeyService, apiKeyPrefix, resolver, limiters, apiKeyPolicy)
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -55,6 +56,7 @@ func APIKeyAuthMiddleware(
 				w,
 				r,
 				apiKeyService,
+				apiKeyPrefix,
 				resolver,
 				limiters,
 				apiKeyPolicy,
@@ -70,12 +72,16 @@ func APIKeyAuthMiddleware(
 
 func requireAPIKeyAuthDependencies(
 	apiKeyService apiKeyAuthenticator,
+	apiKeyPrefix string,
 	resolver clientIPResolver,
 	limiters APIKeyRateLimiters,
 	apiKeyPolicy APIKeyRoutePolicy,
 ) {
 	if apiKeyService == nil {
 		panic("api key auth middleware requires api key service")
+	}
+	if strings.TrimSpace(apiKeyPrefix) == "" {
+		panic("api key auth middleware requires api key prefix")
 	}
 	if resolver == nil {
 		panic("api key auth middleware requires client IP resolver")
@@ -92,6 +98,7 @@ func authenticateAPIKeyRequest(
 	w http.ResponseWriter,
 	r *http.Request,
 	apiKeyService apiKeyAuthenticator,
+	apiKeyPrefix string,
 	resolver clientIPResolver,
 	limiters APIKeyRateLimiters,
 	apiKeyPolicy APIKeyRoutePolicy,
@@ -122,7 +129,7 @@ func authenticateAPIKeyRequest(
 		return r, true
 	}
 
-	return authenticateAPIKeyCredential(w, r, rawBearer, ip, apiKeyService, limiters)
+	return authenticateAPIKeyCredential(w, r, rawBearer, ip, apiKeyService, apiKeyPrefix, limiters)
 }
 
 func routeExists(policy APIKeyRoutePolicy, method, path string) bool {
@@ -139,9 +146,10 @@ func authenticateAPIKeyCredential(
 	rawBearer string,
 	ip string,
 	apiKeyService apiKeyAuthenticator,
+	apiKeyPrefix string,
 	limiters APIKeyRateLimiters,
 ) (*http.Request, bool) {
-	keyID := service.APIKeyIDFromRaw(rawBearer)
+	keyID := service.APIKeyIDFromRaw(rawBearer, apiKeyPrefix)
 	if keyID == "" {
 		if !recordFailedAuthAttempt(w, r, limiters.FailedIP, "ip:"+ip) {
 			return r, true

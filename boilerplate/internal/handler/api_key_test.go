@@ -2,6 +2,7 @@ package handler_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -38,6 +39,9 @@ func TestAPIKeyManagementRequiresSessionAndRecentAuth(t *testing.T) {
 		wantStatus        int
 		wantRecentCalls   int
 		wantListByUserID  string
+		wantListStatus    string
+		wantListLimit     int
+		wantListOffset    int
 		wantListCallCount int
 	}{
 		{
@@ -67,6 +71,8 @@ func TestAPIKeyManagementRequiresSessionAndRecentAuth(t *testing.T) {
 			wantStatus:        http.StatusOK,
 			wantRecentCalls:   1,
 			wantListByUserID:  handlerTestUserID,
+			wantListStatus:    model.APIKeyStatusActive,
+			wantListLimit:     api.DefaultLimit + 1,
 			wantListCallCount: 1,
 		},
 	}
@@ -97,6 +103,18 @@ func TestAPIKeyManagementRequiresSessionAndRecentAuth(t *testing.T) {
 
 			if apiKeyService.listUserID != test.wantListByUserID {
 				t.Fatalf("List userID = %q, want %q", apiKeyService.listUserID, test.wantListByUserID)
+			}
+
+			if apiKeyService.listStatus != test.wantListStatus {
+				t.Fatalf("List status = %q, want %q", apiKeyService.listStatus, test.wantListStatus)
+			}
+
+			if apiKeyService.listLimit != test.wantListLimit {
+				t.Fatalf("List limit = %d, want %d", apiKeyService.listLimit, test.wantListLimit)
+			}
+
+			if apiKeyService.listOffset != test.wantListOffset {
+				t.Fatalf("List offset = %d, want %d", apiKeyService.listOffset, test.wantListOffset)
 			}
 		})
 	}
@@ -248,8 +266,8 @@ func TestAPIKeyHandlerResponsesDoNotLeakSecretsOrHashes(t *testing.T) {
 		t.Fatalf("create response leaked hash material: %s", createBody)
 	}
 
-	if apiKeyService.createInput.UserID != handlerTestUserID || apiKeyService.createInput.CreatedByUserID != handlerTestUserID {
-		t.Fatalf("create input user IDs = %#v, want authenticated user", apiKeyService.createInput)
+	if apiKeyService.createInput.UserID != handlerTestUserID {
+		t.Fatalf("create input user ID = %q, want authenticated user", apiKeyService.createInput.UserID)
 	}
 
 	listRequest := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/account/api-keys", nil)
@@ -288,6 +306,126 @@ func TestAPIKeyHandlerResponsesDoNotLeakSecretsOrHashes(t *testing.T) {
 	}
 }
 
+func TestAPIKeyHandlerListPaginationAndStatusFilters(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name           string
+		path           string
+		listKeys       []*model.APIKey
+		wantStatusCode int
+		wantStatus     string
+		wantLimit      int
+		wantOffset     int
+		wantNextCursor string
+		wantItems      int
+		wantListCalls  int
+	}{
+		{
+			name:           "defaults to active first page",
+			path:           "/api/v1/account/api-keys",
+			listKeys:       []*model.APIKey{apiKeyFixture()},
+			wantStatusCode: http.StatusOK,
+			wantStatus:     model.APIKeyStatusActive,
+			wantLimit:      api.DefaultLimit + 1,
+			wantItems:      1,
+			wantListCalls:  1,
+		},
+		{
+			name:           "revoked filter and cursor",
+			path:           "/api/v1/account/api-keys?status=revoked&limit=2&cursor=4",
+			listKeys:       []*model.APIKey{apiKeyFixture(), apiKeyFixture(), apiKeyFixture()},
+			wantStatusCode: http.StatusOK,
+			wantStatus:     model.APIKeyStatusRevoked,
+			wantLimit:      3,
+			wantOffset:     4,
+			wantNextCursor: "6",
+			wantItems:      2,
+			wantListCalls:  1,
+		},
+		{
+			name:           "all filter without next cursor",
+			path:           "/api/v1/account/api-keys?status=all&limit=2",
+			listKeys:       []*model.APIKey{apiKeyFixture(), apiKeyFixture()},
+			wantStatusCode: http.StatusOK,
+			wantStatus:     service.APIKeyListStatusAll,
+			wantLimit:      3,
+			wantItems:      2,
+			wantListCalls:  1,
+		},
+		{
+			name:           "invalid status",
+			path:           "/api/v1/account/api-keys?status=suspended",
+			wantStatusCode: http.StatusUnprocessableEntity,
+		},
+		{
+			name:           "invalid limit",
+			path:           "/api/v1/account/api-keys?limit=0",
+			wantStatusCode: http.StatusUnprocessableEntity,
+		},
+		{
+			name:           "invalid cursor",
+			path:           "/api/v1/account/api-keys?cursor=-1",
+			wantStatusCode: http.StatusUnprocessableEntity,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			apiKeyService := &fakeAPIKeyHandlerService{listKeys: test.listKeys}
+			apiKeyHandler := handler.NewAPIKeyHandler(apiKeyService)
+			request := httptest.NewRequestWithContext(withUserID(context.Background(), handlerTestUserID), http.MethodGet, test.path, nil)
+			response := httptest.NewRecorder()
+
+			err := apiKeyHandler.APIKeys(response, request)
+			if err != nil {
+				api.Handle(apiKeyHandler.APIKeys).ServeHTTP(response, request)
+			}
+
+			if response.Code != test.wantStatusCode {
+				t.Fatalf("status = %d, want %d; body = %s", response.Code, test.wantStatusCode, response.Body.String())
+			}
+
+			if apiKeyService.listCalls != test.wantListCalls {
+				t.Fatalf("List calls = %d, want %d", apiKeyService.listCalls, test.wantListCalls)
+			}
+
+			if test.wantStatusCode != http.StatusOK {
+				return
+			}
+
+			if apiKeyService.listStatus != test.wantStatus || apiKeyService.listLimit != test.wantLimit || apiKeyService.listOffset != test.wantOffset {
+				t.Fatalf("List inputs status/limit/offset = %q/%d/%d, want %q/%d/%d",
+					apiKeyService.listStatus,
+					apiKeyService.listLimit,
+					apiKeyService.listOffset,
+					test.wantStatus,
+					test.wantLimit,
+					test.wantOffset,
+				)
+			}
+
+			var body model.APIKeyListResponse
+			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+
+			if len(body.Items) != test.wantItems || body.Limit != test.wantLimit-1 || body.NextCursor != test.wantNextCursor {
+				t.Fatalf("response items/limit/next = %d/%d/%q, want %d/%d/%q",
+					len(body.Items),
+					body.Limit,
+					body.NextCursor,
+					test.wantItems,
+					test.wantLimit-1,
+					test.wantNextCursor,
+				)
+			}
+		})
+	}
+}
+
 func TestAPIKeyHandlerPatchAllowedFields(t *testing.T) {
 	t.Parallel()
 
@@ -319,6 +457,73 @@ func TestAPIKeyHandlerPatchAllowedFields(t *testing.T) {
 
 	if got := strings.Join(apiKeyService.updateInput.IPAllowlist, ","); got != "203.0.113.0/24" {
 		t.Fatalf("update ip_allowlist = %q, want 203.0.113.0/24", got)
+	}
+}
+
+func TestAPIKeyHandlerPatchRejectsRevokedKey(t *testing.T) {
+	t.Parallel()
+
+	revokedKey := apiKeyFixture()
+	revokedKey.Status = model.APIKeyStatusRevoked
+	apiKeyService := &fakeAPIKeyHandlerService{apiKey: revokedKey}
+	apiKeyHandler := handler.NewAPIKeyHandler(apiKeyService)
+	request := apiKeyPatchRequest(withUserID(context.Background(), handlerTestUserID), `{"name":"Updated"}`)
+	response := httptest.NewRecorder()
+
+	err := apiKeyHandler.APIUpdate(response, request)
+	if err == nil {
+		t.Fatal("APIUpdate() error = nil, want revoked key conflict")
+	}
+
+	var problem *api.ProblemError
+	if !errors.As(err, &problem) {
+		t.Fatalf("APIUpdate() error = %T, want *api.ProblemError", err)
+	}
+
+	if got := problem.Problem().Status; got != http.StatusConflict {
+		t.Fatalf("APIUpdate() status = %d, want %d", got, http.StatusConflict)
+	}
+
+	if got := problem.Problem().Code; got != "api_key_revoked" {
+		t.Fatalf("APIUpdate() code = %q, want api_key_revoked", got)
+	}
+
+	if apiKeyService.updateCalls != 0 {
+		t.Fatalf("Update calls = %d, want 0 for revoked key", apiKeyService.updateCalls)
+	}
+}
+
+func TestAPIKeyHandlerRevokeIsIdempotent(t *testing.T) {
+	t.Parallel()
+
+	apiKeyService := &fakeAPIKeyHandlerService{apiKey: apiKeyFixture()}
+	apiKeyHandler := handler.NewAPIKeyHandler(apiKeyService)
+
+	for range 2 {
+		request := httptest.NewRequestWithContext(
+			withUserID(context.Background(), handlerTestUserID),
+			http.MethodDelete,
+			"/api/v1/account/api-keys/"+apiKeyIDForHandlerTest,
+			nil,
+		)
+		request.SetPathValue("id", apiKeyIDForHandlerTest)
+		response := httptest.NewRecorder()
+
+		if err := apiKeyHandler.APIRevoke(response, request); err != nil {
+			t.Fatalf("APIRevoke() error = %v", err)
+		}
+
+		if response.Code != http.StatusNoContent {
+			t.Fatalf("APIRevoke() status = %d, want %d", response.Code, http.StatusNoContent)
+		}
+	}
+
+	if apiKeyService.revokeCalls != 2 {
+		t.Fatalf("Revoke calls = %d, want 2", apiKeyService.revokeCalls)
+	}
+
+	if apiKeyService.revokeUserID != handlerTestUserID || apiKeyService.revokeID != apiKeyIDForHandlerTest {
+		t.Fatalf("revoke ownership = user %q id %q", apiKeyService.revokeUserID, apiKeyService.revokeID)
 	}
 }
 
@@ -429,6 +634,9 @@ type fakeAPIKeyHandlerService struct {
 	createInput  service.APIKeyCreateInput
 	updateInput  service.APIKeyUpdateInput
 	listUserID   string
+	listStatus   string
+	listLimit    int
+	listOffset   int
 	revokeUserID string
 	revokeID     string
 
@@ -460,9 +668,12 @@ func (s *fakeAPIKeyHandlerService) Create(_ context.Context, input service.APIKe
 	return &service.APIKeyCreateResult{APIKey: key, Secret: secret}, nil
 }
 
-func (s *fakeAPIKeyHandlerService) List(_ context.Context, userID string) ([]*model.APIKey, error) {
+func (s *fakeAPIKeyHandlerService) List(_ context.Context, userID, status string, limit, offset int) ([]*model.APIKey, error) {
 	s.listCalls++
 	s.listUserID = userID
+	s.listStatus = status
+	s.listLimit = limit
+	s.listOffset = offset
 
 	return s.listKeys, nil
 }
@@ -502,7 +713,7 @@ func (s *fakeAPIKeyHandlerService) Update(_ context.Context, input service.APIKe
 	keyCopy.Name = input.Name
 	keyCopy.NotBefore = input.NotBefore
 	keyCopy.ExpiresAt = input.ExpiresAt
-	keyCopy.IPAllowlist = strings.Join(input.IPAllowlist, ",")
+	keyCopy.IPAllowlist = model.APIKeyIPAllowlist(input.IPAllowlist)
 
 	return &keyCopy, nil
 }
@@ -548,7 +759,6 @@ func apiKeyFixture() *model.APIKey {
 		ID:                apiKeyIDForHandlerTest,
 		KeyID:             "ak000000000000000001",
 		UserID:            handlerTestUserID,
-		CreatedByUserID:   handlerTestUserID,
 		Name:              "Worker",
 		KeyPrefix:         "gbp_ak000000000000000001",
 		KeyHash:           handlerTestHash,

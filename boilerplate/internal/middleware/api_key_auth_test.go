@@ -24,6 +24,7 @@ const (
 	middlewareTestUserID         = "user-1"
 	middlewareTestDeniedIP       = "203.0.113.10"
 	middlewareTestDeniedIPBucket = "ip:" + middlewareTestDeniedIP
+	middlewareTestAPIKeyPrefix   = "gbp"
 )
 
 func TestAPIKeyAuthMiddlewareRejectsBearerOnKnownNonAPIKeyRoute(t *testing.T) {
@@ -39,6 +40,8 @@ func TestAPIKeyAuthMiddlewareRejectsBearerOnKnownNonAPIKeyRoute(t *testing.T) {
 		{name: "password auth", method: http.MethodPost, path: "/api/v1/auth/password"},
 		{name: "login attempt", method: http.MethodGet, path: "/api/v1/auth/login-attempts/login-1"},
 		{name: "login attempt complete", method: http.MethodPost, path: "/api/v1/auth/login-attempts/login-1/complete"},
+		{name: "recent auth login attempt", method: http.MethodGet, path: "/api/v1/auth/recent/login-attempts/login-1"},
+		{name: "recent auth login attempt complete", method: http.MethodPost, path: "/api/v1/auth/recent/login-attempts/login-1/complete"},
 		{name: "logout", method: http.MethodPost, path: "/api/v1/auth/logout"},
 		{name: "onboarding", method: http.MethodPost, path: "/api/v1/auth/onboarding"},
 		{name: "forgot password", method: http.MethodPost, path: "/api/v1/auth/forgot-password"},
@@ -84,6 +87,7 @@ func TestAPIKeyAuthMiddlewareRejectsBearerOnKnownNonAPIKeyRoute(t *testing.T) {
 			limiters.FailedKey = failedKey
 			mw := middleware.APIKeyAuthMiddleware(
 				fakeAPIKeyAuthenticator{calls: &authenticateCalls},
+				middlewareTestAPIKeyPrefix,
 				fakeClientIPResolver{ip: middlewareTestDeniedIP},
 				limiters,
 				testAPIKeyRoutePolicy(),
@@ -142,6 +146,7 @@ func TestAPIKeyAuthMiddlewarePopulatesContext(t *testing.T) {
 	}
 	mw := middleware.APIKeyAuthMiddleware(
 		fakeAPIKeyAuthenticator{key: key},
+		middlewareTestAPIKeyPrefix,
 		fakeClientIPResolver{ip: "127.0.0.1"},
 		testAPIKeyRateLimiters(),
 		testAPIKeyRoutePolicy(),
@@ -205,6 +210,7 @@ func TestAPIKeyAuthMiddlewareAllowsBearerOnAPIKeyCapableRoutes(t *testing.T) {
 					key:   &model.APIKey{ID: "key-1", UserID: middlewareTestUserID, Actions: model.APIKeyActions{model.APIActionGoalsWrite}},
 					calls: &authenticateCalls,
 				},
+				middlewareTestAPIKeyPrefix,
 				fakeClientIPResolver{ip: "127.0.0.1"},
 				testAPIKeyRateLimiters(),
 				testAPIKeyRoutePolicy(),
@@ -256,6 +262,7 @@ func TestAPIKeyAuthMiddlewarePassesThroughBearerOnUnknownRoute(t *testing.T) {
 			key:   &model.APIKey{ID: "key-1", UserID: middlewareTestUserID, Actions: model.APIKeyActions{model.APIActionGoalsRead}},
 			calls: &authenticateCalls,
 		},
+		middlewareTestAPIKeyPrefix,
 		fakeClientIPResolver{ip: "127.0.0.1"},
 		limiters,
 		testAPIKeyRoutePolicy(),
@@ -299,6 +306,7 @@ func TestAPIKeyAuthMiddlewarePassesThroughNonBearerAuthorization(t *testing.T) {
 
 	mw := middleware.APIKeyAuthMiddleware(
 		fakeAPIKeyAuthenticator{err: service.ErrAPIKeyInvalid},
+		middlewareTestAPIKeyPrefix,
 		fakeClientIPResolver{},
 		testAPIKeyRateLimiters(),
 		testAPIKeyRoutePolicy(),
@@ -341,6 +349,7 @@ func TestAPIKeyAuthMiddlewareDoesNotRateLimitMissingOrNonBearerAuthorization(t *
 			limiters.FailedKey = failedKey
 			mw := middleware.APIKeyAuthMiddleware(
 				fakeAPIKeyAuthenticator{err: service.ErrAPIKeyInvalid},
+				middlewareTestAPIKeyPrefix,
 				fakeClientIPResolver{},
 				limiters,
 				testAPIKeyRoutePolicy(),
@@ -377,6 +386,7 @@ func TestAPIKeyAuthMiddlewareLimitsMalformedBearerByIP(t *testing.T) {
 	limiters.FailedIP = failedIP
 	mw := middleware.APIKeyAuthMiddleware(
 		fakeAPIKeyAuthenticator{err: service.ErrAPIKeyInvalid},
+		middlewareTestAPIKeyPrefix,
 		fakeClientIPResolver{ip: middlewareTestDeniedIP},
 		limiters,
 		testAPIKeyRoutePolicy(),
@@ -411,6 +421,7 @@ func TestAPIKeyAuthMiddlewareLimitsDuplicateBearerByIPOnce(t *testing.T) {
 	limiters.FailedKey = failedKey
 	mw := middleware.APIKeyAuthMiddleware(
 		fakeAPIKeyAuthenticator{err: service.ErrAPIKeyInvalid},
+		middlewareTestAPIKeyPrefix,
 		fakeClientIPResolver{ip: middlewareTestDeniedIP},
 		limiters,
 		testAPIKeyRoutePolicy(),
@@ -450,6 +461,7 @@ func TestAPIKeyAuthMiddlewareLimitsInvalidParseableBearerByIPAndKey(t *testing.T
 	limiters.FailedKey = failedKey
 	mw := middleware.APIKeyAuthMiddleware(
 		fakeAPIKeyAuthenticator{err: service.ErrAPIKeyInvalid},
+		middlewareTestAPIKeyPrefix,
 		fakeClientIPResolver{ip: middlewareTestDeniedIP},
 		limiters,
 		testAPIKeyRoutePolicy(),
@@ -488,6 +500,7 @@ func TestAPIKeyAuthMiddlewareRotatingInvalidKeyIDsHitsIPLimit(t *testing.T) {
 	limiters.FailedKey = failedKey
 	mw := middleware.APIKeyAuthMiddleware(
 		fakeAPIKeyAuthenticator{err: service.ErrAPIKeyInvalid},
+		middlewareTestAPIKeyPrefix,
 		fakeClientIPResolver{ip: middlewareTestDeniedIP},
 		limiters,
 		testAPIKeyRoutePolicy(),
@@ -557,6 +570,7 @@ func TestAPIKeyAuthMiddlewareAuthenticatedRateLimitOrderAndHeaders(t *testing.T)
 
 			mw := middleware.APIKeyAuthMiddleware(
 				fakeAPIKeyAuthenticator{key: &model.APIKey{ID: "key-1", UserID: middlewareTestUserID, Actions: model.APIKeyActions{model.APIActionGoalsRead}}},
+				middlewareTestAPIKeyPrefix,
 				fakeClientIPResolver{ip: "127.0.0.1"},
 				middleware.APIKeyRateLimiters{
 					PerKey:    test.perKey,
@@ -672,6 +686,7 @@ func TestAPIKeyAuthMiddlewareCSRFBypassRequiresVerifiedAPIKey(t *testing.T) {
 				}),
 				middleware.APIKeyAuthMiddleware(
 					test.verifier,
+					middlewareTestAPIKeyPrefix,
 					fakeClientIPResolver{ip: "127.0.0.1"},
 					testAPIKeyRateLimiters(),
 					testAPIKeyRoutePolicy(),
@@ -877,11 +892,11 @@ func (l *recordingLimiter) Allow(_ context.Context, key string) ratelimit.Result
 
 func validRawAPIKeyForTest(keyID string) string {
 	secret := strings.Repeat("A", 52)
-	checksumInput := strings.Join([]string{"gbp", keyID, secret}, "_")
+	checksumInput := strings.Join([]string{middlewareTestAPIKeyPrefix, keyID, secret}, "_")
 	hash := sha256.Sum256([]byte(checksumInput))
 	checksum := hex.EncodeToString(hash[:4])
 
-	return strings.Join([]string{"gbp", keyID, secret, checksum}, "_")
+	return strings.Join([]string{middlewareTestAPIKeyPrefix, keyID, secret, checksum}, "_")
 }
 
 func sessionAuthContext() context.Context {
@@ -902,6 +917,8 @@ func testAPIKeyRoutePolicy() *routes.Router {
 	router.HandleFunc("POST /api/v1/auth/magic-link", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("GET /api/v1/auth/login-attempts/{id}", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("POST /api/v1/auth/login-attempts/{id}/complete", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("GET /api/v1/auth/recent/login-attempts/{id}", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("POST /api/v1/auth/recent/login-attempts/{id}/complete", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("POST /api/v1/auth/password", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("POST /api/v1/auth/logout", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("POST /api/v1/auth/onboarding", func(http.ResponseWriter, *http.Request) {})

@@ -26,10 +26,19 @@ They do not accept generated API keys as credentials.
 ### List API Keys
 
 ```http
-GET /api/v1/account/api-keys
+GET /api/v1/account/api-keys?limit=25&cursor=0&status=active
 ```
 
 Auth: browser session, recent auth required.
+
+Query params:
+
+- `limit`: page size, default `25`, min `1`, max `100`
+- `cursor`: offset cursor, default `0`
+- `status`: `active`, `revoked`, or `all`; defaults to `active`
+
+Use `status=revoked` for revoked-key history and `status=all` for a combined
+view. `all` can include suspended or expired keys if those states are used.
 
 Response `200`:
 
@@ -54,7 +63,9 @@ Response `200`:
       "created_at": "2026-07-04T12:00:00Z",
       "updated_at": "2026-07-04T12:00:00Z"
     }
-  ]
+  ],
+  "limit": 25,
+  "next_cursor": "25"
 }
 ```
 

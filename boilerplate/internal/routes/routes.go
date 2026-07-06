@@ -125,7 +125,7 @@ func SetupRoutes(app *app.App) http.Handler {
 		middleware.NonceMiddleware,
 		middleware.SecurityHeaders, // Security headers for all responses (XSS, clickjacking, etc.)
 		middleware.RequestLogging(app.ClientIPResolver),
-		middleware.APIKeyAuthMiddleware(app.APIKeyService, app.ClientIPResolver, app.APIKeyRateLimiters, router),
+		middleware.APIKeyAuthMiddleware(app.APIKeyService, app.Cfg.APIKeyPrefix, app.ClientIPResolver, app.APIKeyRateLimiters, router),
 		middleware.CSRFProtection(app.ClientIPResolver, app.AuthCookies), // CSRF protection for all state-changing requests
 		middleware.AuthMiddleware(app.AuthService, app.AuthCookies),
 		middleware.WithURLPath,

@@ -44,6 +44,15 @@ func (s *DevEmailService) SendMagicLinkEmail(ctx context.Context, email, token s
 	return nil
 }
 
+func (s *DevEmailService) SendRecentAuthMagicLinkEmail(ctx context.Context, email, token string) error {
+	magicURL := fmt.Sprintf("%s/auth/recent/magic-link/%s", s.appURL, token)
+	subject, _ := recentAuthMagicLinkEmailTemplate(magicURL, s.appName)
+
+	slog.InfoContext(ctx, "email sent (dev mode)", "type", "recent_auth_magic_link", "to", email, "subject", subject, "url", magicURL)
+
+	return nil
+}
+
 func (s *DevEmailService) SubscribeNewsletter(ctx context.Context, email string) error {
 	slog.InfoContext(ctx, "newsletter subscription (dev mode)", "email", email)
 

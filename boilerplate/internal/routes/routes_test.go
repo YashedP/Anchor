@@ -44,6 +44,42 @@ func TestSetupRoutesRejectsBearerBeforeCSRFOnSessionOnlyMutation(t *testing.T) {
 	}
 }
 
+func TestSetupRoutesRejectsBearerOnRecentAuthRoutes(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		method string
+		path   string
+	}{
+		{name: "password", method: http.MethodPost, path: "/api/v1/auth/recent/password"},
+		{name: "magic link", method: http.MethodPost, path: "/api/v1/auth/recent/magic-link"},
+		{name: "login attempt status", method: http.MethodGet, path: "/api/v1/auth/recent/login-attempts/00000000-0000-4000-8000-000000000001"},
+		{name: "login attempt complete", method: http.MethodPost, path: "/api/v1/auth/recent/login-attempts/00000000-0000-4000-8000-000000000001/complete"},
+		{name: "oauth", method: http.MethodPost, path: "/api/v1/auth/recent/oauth/google"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			handler := routes.SetupRoutes(newSecurityRouteTestApp(t))
+			request := httptest.NewRequestWithContext(context.Background(), test.method, test.path, nil)
+			request.Header.Set("Authorization", "Bearer "+validRouteRawAPIKeyForTest("ak000000000000000001"))
+
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+
+			if response.Code != http.StatusForbidden {
+				t.Fatalf("status = %d, want %d", response.Code, http.StatusForbidden)
+			}
+			if body := response.Body.String(); !strings.Contains(body, `"code":"api_key_not_allowed"`) {
+				t.Fatalf("body = %s, want api_key_not_allowed problem", body)
+			}
+		})
+	}
+}
+
 func TestSetupRoutesRejectsBearerOnKnownPublicRoute(t *testing.T) {
 	t.Parallel()
 
@@ -164,6 +200,7 @@ func newSecurityRouteTestApp(t *testing.T) *app.App {
 		AppURL:             "https://api.example.com",
 		FrontendURL:        "https://app.example.com",
 		SupportEmail:       "support@example.com",
+		APIKeyPrefix:       "gbp",
 		CORSAllowedOrigins: []string{"https://app.example.com"},
 	}
 

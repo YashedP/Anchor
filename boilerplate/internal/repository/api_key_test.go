@@ -3,6 +3,7 @@ package repository_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,26 +22,25 @@ func TestAPIKeyRepositoryCreateListUpdateRevokeAndUsage(t *testing.T) {
 	repo := repository.NewAPIKeyRepository(database)
 	now := timestamp.From(time.Now().UTC())
 	key := &model.APIKey{
-		ID:              "key-1",
-		KeyID:           "ak123",
-		UserID:          "user-1",
-		CreatedByUserID: "user-1",
-		Name:            "Worker",
-		KeyPrefix:       "gbp_ak123",
-		KeyHash:         "hash-1",
-		HashVersion:     model.APIKeyHashVersionHMACSHA256,
-		Actions:         model.APIKeyActions{model.APIActionGoalsRead},
-		Status:          model.APIKeyStatusActive,
-		IPAllowlist:     "127.0.0.1/32",
-		CreatedAt:       now,
-		UpdatedAt:       now,
+		ID:          "key-1",
+		KeyID:       "ak123",
+		UserID:      "user-1",
+		Name:        "Worker",
+		KeyPrefix:   "gbp_ak123",
+		KeyHash:     "hash-1",
+		HashVersion: model.APIKeyHashVersionHMACSHA256,
+		Actions:     model.APIKeyActions{model.APIActionGoalsRead},
+		Status:      model.APIKeyStatusActive,
+		IPAllowlist: model.APIKeyIPAllowlist{"127.0.0.1/32"},
+		CreatedAt:   now,
+		UpdatedAt:   now,
 	}
 
 	if err := repo.Create(context.Background(), key); err != nil {
 		t.Fatalf("Create() error = %v", err)
 	}
 
-	keys, err := repo.ListByUserID(context.Background(), "user-1")
+	keys, err := repo.ListByUserID(context.Background(), "user-1", "all", 100, 0)
 	if err != nil {
 		t.Fatalf("ListByUserID() error = %v", err)
 	}
@@ -64,7 +64,7 @@ func TestAPIKeyRepositoryCreateListUpdateRevokeAndUsage(t *testing.T) {
 	expiresAt := now.Add(24 * time.Hour)
 	key.NotBefore = &notBefore
 	key.ExpiresAt = &expiresAt
-	key.IPAllowlist = "203.0.113.0/24"
+	key.IPAllowlist = model.APIKeyIPAllowlist{"203.0.113.0/24"}
 
 	updated, err := repo.Update(context.Background(), key)
 	if err != nil {
@@ -74,7 +74,7 @@ func TestAPIKeyRepositoryCreateListUpdateRevokeAndUsage(t *testing.T) {
 	if updated.Name != "Updated" || !model.APIActionAllows(updated.Actions, model.APIActionGoalsRead) || model.APIActionAllows(updated.Actions, model.APIActionGoalsWrite) ||
 		updated.NotBefore == nil || !updated.NotBefore.Equal(notBefore.Time) ||
 		updated.ExpiresAt == nil || !updated.ExpiresAt.Equal(expiresAt.Time) ||
-		updated.IPAllowlist != "203.0.113.0/24" {
+		strings.Join(updated.IPAllowlist.Strings(), ",") != "203.0.113.0/24" {
 		t.Fatalf("Update() = %#v", updated)
 	}
 
@@ -110,6 +110,85 @@ func TestAPIKeyRepositoryCreateListUpdateRevokeAndUsage(t *testing.T) {
 	if revoked.Status != model.APIKeyStatusRevoked || revoked.RevokedAt == nil {
 		t.Fatalf("revoked key = %#v", revoked)
 	}
+
+	firstRevokedAt := *revoked.RevokedAt
+	firstUpdatedAt := revoked.UpdatedAt
+	if err := repo.Revoke(context.Background(), "user-1", key.ID, "second", now.Add(time.Hour)); err != nil {
+		t.Fatalf("Revoke() already revoked error = %v", err)
+	}
+
+	stillRevokedAfterDelete, err := repo.ByID(context.Background(), "user-1", key.ID)
+	if err != nil {
+		t.Fatalf("ByID() after second revoke error = %v", err)
+	}
+
+	if stillRevokedAfterDelete.RevokedAt == nil ||
+		!stillRevokedAfterDelete.RevokedAt.Equal(firstRevokedAt.Time) ||
+		stillRevokedAfterDelete.RevokedReason != "test" ||
+		!stillRevokedAfterDelete.UpdatedAt.Equal(firstUpdatedAt.Time) {
+		t.Fatalf("second Revoke() mutated revoked metadata: %#v", stillRevokedAfterDelete)
+	}
+
+	key.Name = "Should not update"
+	if _, err := repo.Update(context.Background(), key); !errors.Is(err, repository.ErrAPIKeyRevoked) {
+		t.Fatalf("Update() revoked key error = %v, want repository.ErrAPIKeyRevoked", err)
+	}
+
+	stillRevoked, err := repo.ByID(context.Background(), "user-1", key.ID)
+	if err != nil {
+		t.Fatalf("ByID() after revoked update error = %v", err)
+	}
+
+	if stillRevoked.Name == "Should not update" {
+		t.Fatal("revoked key name changed after Update(), want immutable revoked key")
+	}
+}
+
+func TestAPIKeyRepositoryListByUserIDFiltersAndPaginates(t *testing.T) {
+	t.Parallel()
+
+	database := newRepositoryTestDB(t)
+	seedUser(t, database, "user-1")
+	seedUser(t, database, "user-2")
+
+	repo := repository.NewAPIKeyRepository(database)
+	now := timestamp.From(repositoryTestNow())
+
+	keys := []*model.APIKey{
+		apiKeyRepositoryFixture("active-new", "akactive2", "user-1", model.APIKeyStatusActive, now.Add(2*time.Minute)),
+		apiKeyRepositoryFixture("revoked", "akrevoked1", "user-1", model.APIKeyStatusRevoked, now.Add(time.Minute)),
+		apiKeyRepositoryFixture("active-old", "akactive1", "user-1", model.APIKeyStatusActive, now),
+		apiKeyRepositoryFixture("other-user", "akother01", "user-2", model.APIKeyStatusActive, now.Add(3*time.Minute)),
+	}
+	for _, key := range keys {
+		if err := repo.Create(context.Background(), key); err != nil {
+			t.Fatalf("Create(%s) error = %v", key.ID, err)
+		}
+	}
+
+	active, err := repo.ListByUserID(context.Background(), "user-1", model.APIKeyStatusActive, 10, 0)
+	if err != nil {
+		t.Fatalf("ListByUserID(active) error = %v", err)
+	}
+	if got := apiKeyIDs(active); strings.Join(got, ",") != "active-new,active-old" {
+		t.Fatalf("active IDs = %#v, want active-new,active-old", got)
+	}
+
+	revoked, err := repo.ListByUserID(context.Background(), "user-1", model.APIKeyStatusRevoked, 10, 0)
+	if err != nil {
+		t.Fatalf("ListByUserID(revoked) error = %v", err)
+	}
+	if got := apiKeyIDs(revoked); strings.Join(got, ",") != "revoked" {
+		t.Fatalf("revoked IDs = %#v, want revoked", got)
+	}
+
+	all, err := repo.ListByUserID(context.Background(), "user-1", "all", 2, 1)
+	if err != nil {
+		t.Fatalf("ListByUserID(all) error = %v", err)
+	}
+	if got := apiKeyIDs(all); strings.Join(got, ",") != "revoked,active-old" {
+		t.Fatalf("all paginated IDs = %#v, want revoked,active-old", got)
+	}
 }
 
 func TestAPIKeyRepositoryScopesByUser(t *testing.T) {
@@ -123,18 +202,17 @@ func TestAPIKeyRepositoryScopesByUser(t *testing.T) {
 	now := timestamp.From(time.Now().UTC())
 
 	key := &model.APIKey{
-		ID:              "key-1",
-		KeyID:           "ak123",
-		UserID:          "user-1",
-		CreatedByUserID: "user-1",
-		Name:            "Worker",
-		KeyPrefix:       "gbp_ak123",
-		KeyHash:         "hash-1",
-		HashVersion:     model.APIKeyHashVersionHMACSHA256,
-		Actions:         model.APIKeyActions{model.APIActionGoalsRead},
-		Status:          model.APIKeyStatusActive,
-		CreatedAt:       now,
-		UpdatedAt:       now,
+		ID:          "key-1",
+		KeyID:       "ak123",
+		UserID:      "user-1",
+		Name:        "Worker",
+		KeyPrefix:   "gbp_ak123",
+		KeyHash:     "hash-1",
+		HashVersion: model.APIKeyHashVersionHMACSHA256,
+		Actions:     model.APIKeyActions{model.APIActionGoalsRead},
+		Status:      model.APIKeyStatusActive,
+		CreatedAt:   now,
+		UpdatedAt:   now,
 	}
 	if err := repo.Create(context.Background(), key); err != nil {
 		t.Fatalf("Create() error = %v", err)
@@ -162,18 +240,17 @@ func TestAPIKeyRepositoryUniqueConstraintsUseRealMigration(t *testing.T) {
 	now := timestamp.From(repositoryTestNow())
 
 	key := &model.APIKey{
-		ID:              "key-1",
-		KeyID:           "ak123",
-		UserID:          "user-1",
-		CreatedByUserID: "user-1",
-		Name:            "Worker",
-		KeyPrefix:       "gbp_ak123",
-		KeyHash:         "hash-1",
-		HashVersion:     model.APIKeyHashVersionHMACSHA256,
-		Actions:         model.APIKeyActions{model.APIActionGoalsRead},
-		Status:          model.APIKeyStatusActive,
-		CreatedAt:       now,
-		UpdatedAt:       now,
+		ID:          "key-1",
+		KeyID:       "ak123",
+		UserID:      "user-1",
+		Name:        "Worker",
+		KeyPrefix:   "gbp_ak123",
+		KeyHash:     "hash-1",
+		HashVersion: model.APIKeyHashVersionHMACSHA256,
+		Actions:     model.APIKeyActions{model.APIActionGoalsRead},
+		Status:      model.APIKeyStatusActive,
+		CreatedAt:   now,
+		UpdatedAt:   now,
 	}
 	if err := repo.Create(context.Background(), key); err != nil {
 		t.Fatalf("Create() first error = %v", err)
@@ -194,4 +271,29 @@ func TestAPIKeyRepositoryUniqueConstraintsUseRealMigration(t *testing.T) {
 	if err := repo.Create(context.Background(), &duplicateHash); err == nil {
 		t.Fatal("Create() duplicate key_hash error = nil, want unique constraint error")
 	}
+}
+
+func apiKeyRepositoryFixture(id, keyID, userID, status string, createdAt timestamp.Time) *model.APIKey {
+	return &model.APIKey{
+		ID:          id,
+		KeyID:       keyID,
+		UserID:      userID,
+		Name:        id,
+		KeyPrefix:   "gbp_" + keyID,
+		KeyHash:     "hash-" + id,
+		HashVersion: model.APIKeyHashVersionHMACSHA256,
+		Actions:     model.APIKeyActions{model.APIActionGoalsRead},
+		Status:      status,
+		CreatedAt:   createdAt,
+		UpdatedAt:   createdAt,
+	}
+}
+
+func apiKeyIDs(keys []*model.APIKey) []string {
+	ids := make([]string, 0, len(keys))
+	for _, key := range keys {
+		ids = append(ids, key.ID)
+	}
+
+	return ids
 }

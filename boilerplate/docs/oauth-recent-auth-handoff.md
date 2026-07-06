@@ -95,6 +95,18 @@ Once the endpoint exists, the frontend recent-auth dialog can:
 
 The frontend should not persist passwords, form payloads, API key secrets, CSRF tokens, or mutation bodies for this flow.
 
-## Open Decision
+## Final Redirect Contract
 
-The exact redirect query names can be adjusted, but the key backend requirement is a separate OAuth mode/endpoint for recent-auth. Normal sign-in OAuth and OAuth provider connection should remain separate flows.
+OAuth recent-auth success redirects to:
+
+```text
+FRONTEND_SETTINGS_PATH?recent_auth=oauth
+```
+
+OAuth recent-auth failure redirects to:
+
+```text
+FRONTEND_SETTINGS_PATH?recent_auth_error=<code>
+```
+
+Normal sign-in OAuth and OAuth provider connection remain separate flows.

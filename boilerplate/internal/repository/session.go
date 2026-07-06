@@ -14,7 +14,7 @@ import (
 
 var ErrSessionNotFound = errors.New("session not found")
 
-const sessionColumns = "id, user_id, token_hash, user_agent, ip_address, expires_at, revoked_at, created_at, last_seen_at"
+const sessionColumns = "id, user_id, token_hash, user_agent, ip_address, expires_at, revoked_at, created_at, last_seen_at, recent_auth_verified_at"
 
 // SessionRepository defines persistence operations for sessions.
 // consumeriface:ignore
@@ -23,6 +23,7 @@ type SessionRepository interface {
 	ByID(ctx context.Context, id string) (*model.Session, error)
 	ByTokenHash(ctx context.Context, tokenHash string) (*model.Session, error)
 	UpdateLastSeenIfStale(ctx context.Context, id string, lastSeenAt, staleBefore timestamp.Time) (bool, error)
+	UpdateRecentAuthVerifiedAt(ctx context.Context, id, userID string, verifiedAt timestamp.Time) error
 	Revoke(ctx context.Context, id string, revokedAt timestamp.Time) error
 	RevokeByTokenHash(ctx context.Context, tokenHash string, revokedAt timestamp.Time) error
 }
@@ -41,8 +42,8 @@ func (r *sessionRepository) Create(ctx context.Context, session *model.Session) 
 	query := `
 		INSERT INTO sessions (
 			id, user_id, token_hash, user_agent, ip_address,
-			expires_at, revoked_at, created_at, last_seen_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			expires_at, revoked_at, created_at, last_seen_at, recent_auth_verified_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 	`
 
 	_, err := r.db.ExecContext(ctx,
@@ -56,6 +57,7 @@ func (r *sessionRepository) Create(ctx context.Context, session *model.Session) 
 		session.RevokedAt,
 		session.CreatedAt,
 		session.LastSeenAt,
+		session.RecentAuthVerifiedAt,
 	)
 	if err != nil {
 		return fmt.Errorf("create session: %w", err)
@@ -108,6 +110,17 @@ func (r *sessionRepository) UpdateLastSeenIfStale(ctx context.Context, id string
 	}
 
 	return rows > 0, nil
+}
+
+func (r *sessionRepository) UpdateRecentAuthVerifiedAt(ctx context.Context, id, userID string, verifiedAt timestamp.Time) error {
+	query := `UPDATE sessions SET recent_auth_verified_at = $1 WHERE id = $2 AND user_id = $3`
+
+	result, err := r.db.ExecContext(ctx, query, verifiedAt, id, userID)
+	if err != nil {
+		return fmt.Errorf("update recent auth verified at: %w", err)
+	}
+
+	return requireAffectedRows(result, ErrSessionNotFound)
 }
 
 func (r *sessionRepository) Revoke(ctx context.Context, id string, revokedAt timestamp.Time) error {

@@ -34,6 +34,21 @@ The %s Team`, magicURL, appName)
 	return subject, body
 }
 
+func recentAuthMagicLinkEmailTemplate(magicURL, appName string) (string, string) {
+	subject := "Confirm your identity for " + appName
+	body := fmt.Sprintf(`Open this link to confirm your identity:
+%s
+
+This link expires in 10 minutes and can only be used once from the browser session that requested it.
+
+If you didn't request this, ignore this email.
+
+Best,
+The %s Team`, magicURL, appName)
+
+	return subject, body
+}
+
 func welcomeEmailTemplate(name, dashboardURL, appName string) (string, string) {
 	subject := fmt.Sprintf("Welcome to %s!", appName)
 	body := fmt.Sprintf(`Hi %s,

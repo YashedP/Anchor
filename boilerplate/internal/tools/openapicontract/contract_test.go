@@ -1229,6 +1229,8 @@ func brunoEnvironment(extraVars string) string {
   new_password: password2
   csrf_token: 
   magic_link_token: 
+  recent_auth_magic_link_token:
+  recent_auth_login_attempt_id:
   login_attempt_id: 
   forgot_password_token: 
   email_change_token: 
@@ -1243,6 +1245,8 @@ vars:secret [
   new_password,
   csrf_token,
   magic_link_token,
+  recent_auth_magic_link_token,
+  recent_auth_login_attempt_id,
   login_attempt_id,
   forgot_password_token,
   email_change_token,
