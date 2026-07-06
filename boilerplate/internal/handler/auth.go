@@ -39,11 +39,14 @@ const (
 	oauthStateAAD           = "oauth_state:v1"
 	oauthModeSignIn         = "sign_in"
 	oauthModeConnect        = "connect"
+	oauthModeRecentAuth     = "recent_auth"
 )
 
 var (
 	ErrProviderEmailRequestFailed   = errors.New("provider email request failed")
 	ErrProviderVerifiedEmailMissing = errors.New("provider verified email missing")
+	errInvalidOAuthStateFormat      = errors.New("invalid oauth state cookie format")
+	errInvalidOAuthStateNonceSize   = errors.New("invalid oauth state nonce size")
 )
 
 type authHandler struct {
@@ -61,17 +64,22 @@ type authHandler struct {
 //nolint:interfacebloat
 type authAuthService interface {
 	VerifyMagicLink(ctx context.Context, token string) (*model.User, error)
+	CompleteRecentAuthMagicLink(ctx context.Context, token string) error
 	VerifyForgotPassword(ctx context.Context, token string) (*service.PasswordResetStart, error)
 	SendMagicLink(ctx context.Context, email string) (*service.MagicLinkStart, error)
+	SendRecentAuthMagicLink(ctx context.Context, userID, sessionID string) (*service.MagicLinkStart, error)
 	VerifyEmailChange(ctx context.Context, token string) (*model.User, error)
 	SendForgotPasswordLink(ctx context.Context, email string) error
 	ResetPassword(ctx context.Context, grantSecret, newPassword string, info service.SessionRequestInfo) (*service.PasswordResetCompletion, error)
+	ConfirmRecentAuthPassword(ctx context.Context, userID, sessionID, password string) error
 	AuthenticateOAuth(ctx context.Context, input service.OAuthIdentityInput) (*model.User, error)
+	StartRecentAuthOAuth(ctx context.Context, userID, provider string) error
+	CompleteRecentAuthOAuth(ctx context.Context, userID, sessionID string, input service.OAuthIdentityInput) error
 	ConnectOAuthIdentity(ctx context.Context, userID, sessionID string, input service.OAuthIdentityInput) error
 	DisconnectOAuthIdentity(ctx context.Context, userID, sessionID, provider string) error
 	SignInMethods(ctx context.Context, userID string) (*model.SignInMethods, error)
 	LoginAttemptStatus(ctx context.Context, id, secret string) (string, error)
-	CompleteLoginAttempt(ctx context.Context, id, secret string) (string, error)
+	CompleteLoginAttempt(ctx context.Context, id, secret, currentUserID, currentSessionID string) (*service.LoginAttemptCompletion, error)
 	CreateSession(ctx context.Context, userID string, info service.SessionRequestInfo) (*service.SessionStart, error)
 	RecentAuthState(ctx context.Context, sessionID string) (*model.RecentAuthState, error)
 	RevokeSession(ctx context.Context, rawSessionToken string) error
@@ -153,6 +161,10 @@ type apiEmailRequest struct {
 
 type apiPasswordLoginRequest struct {
 	Email    string `json:"email"    validate:"required,email,max=254"`
+	Password string `json:"password" validate:"required"`
+}
+
+type apiRecentAuthPasswordRequest struct {
 	Password string `json:"password" validate:"required"`
 }
 
@@ -328,6 +340,30 @@ func (h *authHandler) VerifyMagicLink(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, cfg.FrontendURLFor(cfg.FrontendAppPath), http.StatusSeeOther)
 }
 
+// VerifyRecentAuthMagicLink verifies a session-bound recent-auth magic-link token.
+//
+//	@Summary		Verify recent-auth magic link
+//	@Description	Consumes a session-bound recent-auth magic-link token and redirects to settings.
+//	@Tags			auth
+//	@Produce		plain
+//	@Param			token	path	string	true	"Recent-auth magic link token"
+//	@Success		303		"Redirect to frontend settings"
+//	@Failure		303		"Redirect to frontend settings recent-auth error"
+//	@Router			/auth/recent/magic-link/{token} [get]
+func (h *authHandler) VerifyRecentAuthMagicLink(w http.ResponseWriter, r *http.Request) {
+	token := r.PathValue("token")
+	cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
+
+	if err := h.authService.CompleteRecentAuthMagicLink(r.Context(), token); err != nil {
+		slog.WarnContext(r.Context(), "recent auth magic link verification failed", "error", err)
+		http.Redirect(w, r, redirectWithQuery(cfg.FrontendURLFor(cfg.FrontendSettingsPath), "recent_auth_error", "invalid_magic_link"), http.StatusSeeOther)
+
+		return
+	}
+
+	http.Redirect(w, r, redirectWithQuery(cfg.FrontendURLFor(cfg.FrontendSettingsPath), "recent_auth", "magic_link"), http.StatusSeeOther)
+}
+
 // GoogleAuth starts Google OAuth sign-in.
 //
 //	@Summary		Start Google OAuth sign-in
@@ -339,6 +375,7 @@ func (h *authHandler) VerifyMagicLink(w http.ResponseWriter, r *http.Request) {
 //	@Router			/auth/google [get]
 func (h *authHandler) GoogleAuth(w http.ResponseWriter, r *http.Request) {
 	cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
+
 	authorizationURL, err := h.startOAuth(w, r, model.OAuthProviderGoogle, oauthModeSignIn, "", "")
 	if err != nil {
 		slog.ErrorContext(r.Context(), "start google oauth failed", "error", err)
@@ -411,6 +448,7 @@ func parseGoogleIdentity(reader io.Reader) (service.OAuthIdentityInput, error) {
 //	@Router			/auth/github [get]
 func (h *authHandler) GitHubAuth(w http.ResponseWriter, r *http.Request) {
 	cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
+
 	authorizationURL, err := h.startOAuth(w, r, model.OAuthProviderGitHub, oauthModeSignIn, "", "")
 	if err != nil {
 		slog.ErrorContext(r.Context(), "start github oauth failed", "error", err)
@@ -490,6 +528,7 @@ func (h *authHandler) oauthConfig(provider string) (*oauth2.Config, error) {
 	}
 }
 
+//nolint:funcorder // OAuth state helpers stay near the callback flow they protect.
 func (h *authHandler) encodeOAuthState(envelope oauthStateEnvelope) (string, error) {
 	data, err := json.Marshal(envelope)
 	if err != nil {
@@ -520,10 +559,11 @@ func (h *authHandler) encodeOAuthState(envelope oauthStateEnvelope) (string, err
 	}, "."), nil
 }
 
+//nolint:funcorder // OAuth state helpers stay near the callback flow they protect.
 func (h *authHandler) decodeOAuthState(value string) (oauthStateEnvelope, error) {
 	parts := strings.Split(value, ".")
 	if len(parts) != 3 || parts[0] != oauthStateCookieVersion {
-		return oauthStateEnvelope{}, errors.New("invalid oauth state cookie format")
+		return oauthStateEnvelope{}, errInvalidOAuthStateFormat
 	}
 
 	nonce, err := base64.RawURLEncoding.DecodeString(parts[1])
@@ -547,7 +587,7 @@ func (h *authHandler) decodeOAuthState(value string) (oauthStateEnvelope, error)
 	}
 
 	if len(nonce) != aead.NonceSize() {
-		return oauthStateEnvelope{}, errors.New("invalid oauth state nonce size")
+		return oauthStateEnvelope{}, errInvalidOAuthStateNonceSize
 	}
 
 	data, err := aead.Open(nil, nonce, ciphertext, []byte(oauthStateAAD))
@@ -601,6 +641,8 @@ func (h *authHandler) oauthCallback(
 		h.completeOAuthSignIn(w, r, input)
 	case oauthModeConnect:
 		h.completeOAuthConnect(w, r, envelope, input)
+	case oauthModeRecentAuth:
+		h.completeOAuthRecentAuth(w, r, envelope, input)
 	default:
 		http.Redirect(w, r, redirectWithQuery(cfg.FrontendURLFor(cfg.FrontendAuthErrorPath), "code", "oauth_state_invalid"), http.StatusSeeOther)
 	}
@@ -697,6 +739,19 @@ func (h *authHandler) completeOAuthConnect(w http.ResponseWriter, r *http.Reques
 	}
 
 	http.Redirect(w, r, redirectWithQuery(cfg.FrontendURLFor(cfg.FrontendSettingsPath), "oauth_connected", input.Provider), http.StatusSeeOther)
+}
+
+//nolint:funcorder // OAuth helpers stay beside provider callbacks so the state flow is readable.
+func (h *authHandler) completeOAuthRecentAuth(w http.ResponseWriter, r *http.Request, envelope oauthStateEnvelope, input service.OAuthIdentityInput) {
+	cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
+	if err := h.authService.CompleteRecentAuthOAuth(r.Context(), envelope.UserID, envelope.SessionID, input); err != nil {
+		slog.WarnContext(r.Context(), "oauth recent auth failed", "error", err, "user_id", envelope.UserID, "provider", input.Provider)
+		http.Redirect(w, r, redirectWithQuery(cfg.FrontendURLFor(cfg.FrontendSettingsPath), "recent_auth_error", oauthErrorCode(err)), http.StatusSeeOther)
+
+		return
+	}
+
+	http.Redirect(w, r, redirectWithQuery(cfg.FrontendURLFor(cfg.FrontendSettingsPath), "recent_auth", "oauth"), http.StatusSeeOther)
 }
 
 func redirectWithQuery(path, key, value string) string {
@@ -876,6 +931,111 @@ func (h *authHandler) APISignInMethods(w http.ResponseWriter, r *http.Request) e
 	return nil
 }
 
+// APIConfirmRecentAuthPassword confirms recent auth with the current account password.
+//
+//	@Summary		Confirm recent auth with password
+//	@Description	Refreshes the current browser session's recent-auth window after verifying the current account password.
+//	@Tags			auth
+//	@Produce		json
+//	@Param			request	body	apiRecentAuthPasswordRequest	true	"Recent auth password request"
+//	@Security		SessionCookie && CSRFToken
+//	@Success		204
+//	@Failure		400	{object}	api.Problem
+//	@Failure		401	{object}	api.Problem
+//	@Failure		403	{object}	api.Problem
+//	@Failure		422	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
+//	@Router			/api/v1/auth/recent/password [post]
+func (h *authHandler) APIConfirmRecentAuthPassword(w http.ResponseWriter, r *http.Request) error {
+	var body apiRecentAuthPasswordRequest
+	if err := api.DecodeJSON(r, &body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	if err := api.Validate(body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
+
+	if err := h.authService.ConfirmRecentAuthPassword(r.Context(), userID, sessionID, body.Password); err != nil {
+		return mapRecentAuthError(err)
+	}
+
+	api.WriteNoContent(w)
+
+	return nil
+}
+
+// APISendRecentAuthMagicLink sends a session-bound magic link for recent-auth confirmation.
+//
+//	@Summary		Send recent-auth magic link
+//	@Description	Sends a magic link to the current account email and creates a browser-bound login attempt for polling recent-auth completion.
+//	@Tags			auth
+//	@Produce		json
+//	@Security		SessionCookie && CSRFToken
+//	@Success		202	{object}	apiMagicLinkResponse
+//	@Failure		401	{object}	api.Problem
+//	@Failure		403	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
+//	@Router			/api/v1/auth/recent/magic-link [post]
+func (h *authHandler) APISendRecentAuthMagicLink(w http.ResponseWriter, r *http.Request) error {
+	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
+
+	start, err := h.authService.SendRecentAuthMagicLink(r.Context(), userID, sessionID)
+	if err != nil {
+		return mapRecentAuthError(err)
+	}
+
+	h.authCookies.SetLoginAttempt(w, start.LoginAttemptSecret, start.ExpiresAt.Time)
+	api.WriteJSON(r.Context(), w, http.StatusAccepted, apiMagicLinkResponse{
+		Status:         "sent",
+		LoginAttemptID: start.LoginAttemptID,
+		ExpiresAt:      start.ExpiresAt,
+	})
+
+	return nil
+}
+
+// APIStartRecentAuthOAuth starts an authenticated OAuth recent-auth flow.
+//
+//	@Summary		Start OAuth recent auth
+//	@Description	Creates a provider authorization URL for refreshing the current browser session's recent-auth window.
+//	@Tags			auth
+//	@Produce		json
+//	@Param			provider	path	string	true	"OAuth provider"	Enums(google, github)
+//	@Security		SessionCookie && CSRFToken
+//	@Success		200	{object}	oauthConnectStartResponse
+//	@Failure		401	{object}	api.Problem
+//	@Failure		403	{object}	api.Problem
+//	@Failure		422	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
+//	@Router			/api/v1/auth/recent/oauth/{provider} [post]
+func (h *authHandler) APIStartRecentAuthOAuth(w http.ResponseWriter, r *http.Request) error {
+	path := oauthProviderPathRequest{Provider: r.PathValue("provider")}
+	if err := api.Validate(path); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
+
+	if err := h.authService.StartRecentAuthOAuth(r.Context(), userID, path.Provider); err != nil {
+		return mapRecentAuthError(err)
+	}
+
+	authorizationURL, err := h.startOAuth(w, r, path.Provider, oauthModeRecentAuth, userID, sessionID)
+	if err != nil {
+		return fmt.Errorf("start recent auth oauth: %w", err)
+	}
+
+	api.WriteJSON(r.Context(), w, http.StatusOK, oauthConnectStartResponse{AuthorizationURL: authorizationURL})
+
+	return nil
+}
+
 // APIStartOAuthConnect starts an authenticated OAuth connection flow.
 //
 //	@Summary		Start OAuth connect
@@ -990,7 +1150,7 @@ func (h *authHandler) APISendMagicLink(w http.ResponseWriter, r *http.Request) e
 //	@Description	Returns the status of a browser-bound magic-link login attempt. Requires the HttpOnly login attempt cookie set by the magic-link request.
 //	@Tags			auth
 //	@Produce		json
-//	@Param			id	path		string	true	"Login attempt ID"
+//	@Param			id	path	string	true	"Login attempt ID"
 //	@Success		200	{object}	api.StatusResponse
 //	@Failure		401	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
@@ -1026,12 +1186,13 @@ func (h *authHandler) APILoginAttempt(w http.ResponseWriter, r *http.Request) er
 // APICompleteLoginAttempt completes a browser-bound magic-link login attempt.
 //
 //	@Summary		Complete login attempt
-//	@Description	Creates a server-side session for the original browser after its magic link has been approved on any device. Requires the HttpOnly login attempt cookie and a valid CSRF token.
+//	@Description	Completes a browser-bound login attempt. Sign-in attempts create a session response; recent-auth attempts refresh recent-auth state and return no content.
 //	@Tags			auth
 //	@Produce		json
-//	@Param			id	path	string	true	"Login attempt ID"
+//	@Param			id	path		string	true	"Login attempt ID"
 //	@Security		CSRFToken
 //	@Success		200	{object}	model.SessionResponse
+//	@Success		204
 //	@Failure		401	{object}	api.Problem
 //	@Failure		403	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
@@ -1048,7 +1209,10 @@ func (h *authHandler) APICompleteLoginAttempt(w http.ResponseWriter, r *http.Req
 		return err //nolint:wrapcheck
 	}
 
-	userID, err := h.authService.CompleteLoginAttempt(r.Context(), path.ID, secret)
+	currentUserID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	currentSessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
+
+	completion, err := h.authService.CompleteLoginAttempt(r.Context(), path.ID, secret, currentUserID, currentSessionID)
 	if err != nil {
 		slog.WarnContext(r.Context(), "api login attempt completion failed", "error", err, "login_attempt_id", path.ID)
 
@@ -1059,17 +1223,24 @@ func (h *authHandler) APICompleteLoginAttempt(w http.ResponseWriter, r *http.Req
 		return fmt.Errorf("complete login attempt: %w", err)
 	}
 
-	sessionStart, err := h.authService.CreateSession(r.Context(), userID, h.sessionRequestInfo(r))
+	h.authCookies.ClearLoginAttempt(w)
+
+	if completion.Purpose == model.LoginAttemptPurposeRecentAuth {
+		api.WriteNoContent(w)
+
+		return nil
+	}
+
+	sessionStart, err := h.authService.CreateSession(r.Context(), completion.UserID, h.sessionRequestInfo(r))
 	if err != nil {
-		slog.ErrorContext(r.Context(), "api login attempt session create failed", "error", err, "user_id", userID)
+		slog.ErrorContext(r.Context(), "api login attempt session create failed", "error", err, "user_id", completion.UserID)
 
 		return fmt.Errorf("create login attempt session: %w", err)
 	}
 
 	h.authCookies.SetSession(w, sessionStart.Token, sessionStart.Session.ExpiresAt.Time)
-	h.authCookies.ClearLoginAttempt(w)
 
-	return h.apiSessionForUser(w, r, http.StatusOK, userID, sessionStart.Session.ID)
+	return h.apiSessionForUser(w, r, http.StatusOK, completion.UserID, sessionStart.Session.ID)
 }
 
 // APIPasswordAuth signs in with email and password.
@@ -1125,6 +1296,23 @@ func mapPasswordLoginError(err error) error {
 		return api.Error(http.StatusUnauthorized, "invalid_credentials", "Invalid credentials", "Email or password is incorrect.") //nolint:wrapcheck
 	default:
 		return fmt.Errorf("password login: %w", err)
+	}
+}
+
+func mapRecentAuthError(err error) error {
+	switch {
+	case errors.Is(err, service.ErrInvalidCredentials):
+		return api.Error(http.StatusUnauthorized, "invalid_credentials", "Invalid credentials", "Password is incorrect.") //nolint:wrapcheck
+	case errors.Is(err, service.ErrPasswordlessAccount):
+		return api.Error(http.StatusUnprocessableEntity, "password_auth_unavailable", "Password auth unavailable", "This account does not have a password sign-in method.") //nolint:wrapcheck
+	case errors.Is(err, service.ErrOAuthIdentityNotLinked):
+		return api.Error(http.StatusUnprocessableEntity, "oauth_identity_not_linked", "OAuth identity not linked", "This provider is not connected to the current account.") //nolint:wrapcheck
+	case errors.Is(err, service.ErrUnsupportedOAuthProvider):
+		return api.Error(http.StatusUnprocessableEntity, "unsupported_oauth_provider", "Unsupported OAuth provider", "This OAuth provider is not supported.") //nolint:wrapcheck
+	case errors.Is(err, service.ErrRecentAuthRequired):
+		return api.Unauthorized() //nolint:wrapcheck
+	default:
+		return fmt.Errorf("recent auth: %w", err)
 	}
 }
 

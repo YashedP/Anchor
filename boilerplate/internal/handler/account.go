@@ -142,6 +142,7 @@ func NewAccountHandler(
 //	@Success		200	{object}	model.UserResponse
 //	@Failure		400	{object}	api.Problem
 //	@Failure		401	{object}	api.Problem
+//	@Failure		403	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/account/email [patch]
@@ -561,6 +562,7 @@ func (h *AccountHandler) APIDeleteAvatar(w http.ResponseWriter, r *http.Request)
 //	@Success		204
 //	@Failure		400	{object}	api.Problem
 //	@Failure		401	{object}	api.Problem
+//	@Failure		403	{object}	api.Problem
 //	@Failure		409	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem

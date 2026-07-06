@@ -161,12 +161,49 @@ func TestMigrateDownSQLiteLatestMigrationAndBackUp(t *testing.T) {
 	if err := MigrateDown(database, "sqlite"); err != nil {
 		t.Fatalf("MigrateDown() error = %v", err)
 	}
-	assertSQLiteObjectMissing(t, database, "table", "api_keys")
+	assertSQLiteTableMissing(t, database, "api_keys")
 
 	if err := RunMigrations(database, "sqlite"); err != nil {
 		t.Fatalf("RunMigrations() after down error = %v", err)
 	}
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
+}
+
+func TestMigrateDownSQLiteInitialSchemaWithSessionBoundToken(t *testing.T) {
+	database := openSQLiteMigrationDB(t)
+
+	if err := RunMigrations(database, "sqlite"); err != nil {
+		t.Fatalf("RunMigrations() error = %v", err)
+	}
+	_, err := database.ExecContext(context.Background(), `
+		INSERT INTO users (id, email, created_at) VALUES ('down-user', 'down@example.com', '2026-07-05T15:19:23Z');
+		INSERT INTO sessions (
+			id, user_id, token_hash, expires_at, created_at, last_seen_at, recent_auth_verified_at
+		) VALUES (
+			'down-session', 'down-user', 'down-session-hash',
+			'2026-07-06T15:19:23Z', '2026-07-05T15:19:23Z',
+			'2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z'
+		);
+		INSERT INTO tokens (
+			id, user_id, session_id, type, token_hash, expires_at, created_at
+		) VALUES (
+			'down-token', 'down-user', 'down-session', 'recent_auth_magic_link',
+			'down-token-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:19:23Z'
+		);
+	`)
+	if err != nil {
+		t.Fatalf("seed session-bound token: %v", err)
+	}
+
+	for version := 3; version >= 1; version-- {
+		if err := MigrateDown(database, "sqlite"); err != nil {
+			t.Fatalf("MigrateDown() version %d error = %v", version, err)
+		}
+	}
+
+	assertSQLiteTableMissing(t, database, "users")
+	assertSQLiteTableMissing(t, database, "sessions")
+	assertSQLiteTableMissing(t, database, "tokens")
 }
 
 func TestRunMigrationsPostgresCompatibility(t *testing.T) {
@@ -245,21 +282,21 @@ func assertSQLiteObjectExists(t *testing.T, database *sql.DB, objectType, name s
 	}
 }
 
-func assertSQLiteObjectMissing(t *testing.T, database *sql.DB, objectType, name string) {
+func assertSQLiteTableMissing(t *testing.T, database *sql.DB, name string) {
 	t.Helper()
 
 	var count int
 	err := database.QueryRowContext(
 		context.Background(),
 		`SELECT COUNT(*) FROM sqlite_master WHERE type = ? AND name = ?`,
-		objectType,
+		"table",
 		name,
 	).Scan(&count)
 	if err != nil {
-		t.Fatalf("query sqlite_master for missing %s %s: %v", objectType, name, err)
+		t.Fatalf("query sqlite_master for missing table %s: %v", name, err)
 	}
 	if count != 0 {
-		t.Fatalf("sqlite %s %s count = %d, want 0", objectType, name, count)
+		t.Fatalf("sqlite table %s count = %d, want 0", name, count)
 	}
 }
 

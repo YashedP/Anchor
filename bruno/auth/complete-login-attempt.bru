@@ -22,7 +22,8 @@ assert {
 docs {
   # Complete Login Attempt
 
-  Completes the original browser's login after the magic link has been opened
-  and the attempt status is `approved`. This creates a normal `session_id`
-  cookie for the original browser.
+  Completes the original browser's login or recent-auth confirmation after the
+  magic link has been opened and the attempt status is `approved`. Sign-in
+  attempts return `200` with a session response. Recent-auth attempts return
+  `204` and refresh recent auth for the existing `session_id`.
 }

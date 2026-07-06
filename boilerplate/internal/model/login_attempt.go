@@ -11,12 +11,17 @@ const (
 	LoginAttemptStatusApproved  = "approved"
 	LoginAttemptStatusCompleted = "completed"
 	LoginAttemptStatusExpired   = "expired"
+
+	LoginAttemptPurposeSignIn     = "sign_in"
+	LoginAttemptPurposeRecentAuth = "recent_auth"
 )
 
 type LoginAttempt struct {
 	ID             string          `db:"id"`
 	UserID         string          `db:"user_id"`
+	SessionID      *string         `db:"session_id"`
 	Email          string          `db:"email"`
+	Purpose        string          `db:"purpose"`
 	SecretHash     string          `db:"secret_hash"`
 	MagicTokenHash string          `db:"magic_token_hash"`
 	Status         string          `db:"status"`

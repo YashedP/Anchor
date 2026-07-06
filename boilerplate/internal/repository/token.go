@@ -20,11 +20,14 @@ var (
 	ErrTokenUsed     = errors.New("token has already been used")
 )
 
+const tokenColumns = "id, user_id, session_id, type, token_hash, expires_at, used_at, created_at" //nolint:gosec // SQL column list, not credential material.
+
 // TokenRepository defines persistence operations for tokens.
 // consumeriface:ignore
 type TokenRepository interface {
 	Create(ctx context.Context, token *model.Token) error
 	ConsumeToken(ctx context.Context, tokenHash, expectedType string) (*model.Token, error)
+	ConsumeTokenForSession(ctx context.Context, tokenHash, expectedType, userID, sessionID string) (*model.Token, error)
 	DeleteByUserAndType(ctx context.Context, userID, tokenType string) error
 }
 
@@ -48,13 +51,14 @@ func (r *tokenRepository) Create(ctx context.Context, token *model.Token) error 
 	}
 
 	query := `
-		INSERT INTO tokens (id, user_id, type, token_hash, expires_at, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO tokens (id, user_id, session_id, type, token_hash, expires_at, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
 	`
 
 	_, err := r.db.ExecContext(ctx, query,
 		token.ID,
 		token.UserID,
+		token.SessionID,
 		token.Type,
 		token.TokenHash,
 		token.ExpiresAt,
@@ -84,7 +88,7 @@ func (r *tokenRepository) ConsumeToken(ctx context.Context, tokenHash, expectedT
 		AND type = $3
 		AND used_at IS NULL
 		AND expires_at > $4
-		RETURNING *
+		RETURNING ` + tokenColumns + `
 	`
 
 	err := r.db.GetContext(ctx, &t, query, now, tokenHash, expectedType, now)
@@ -93,6 +97,33 @@ func (r *tokenRepository) ConsumeToken(ctx context.Context, tokenHash, expectedT
 		return nil, ErrTokenNotFound
 	case err != nil:
 		return nil, fmt.Errorf("consume token: %w", err)
+	}
+
+	return &t, nil
+}
+
+func (r *tokenRepository) ConsumeTokenForSession(ctx context.Context, tokenHash, expectedType, userID, sessionID string) (*model.Token, error) {
+	var t model.Token
+
+	now := timestamp.Now()
+	query := `
+		UPDATE tokens
+		SET used_at = $1
+		WHERE token_hash = $2
+		AND type = $3
+		AND user_id = $4
+		AND session_id = $5
+		AND used_at IS NULL
+		AND expires_at > $6
+		RETURNING ` + tokenColumns + `
+	`
+
+	err := r.db.GetContext(ctx, &t, query, now, tokenHash, expectedType, userID, sessionID, now)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, ErrTokenNotFound
+	case err != nil:
+		return nil, fmt.Errorf("consume session-bound token: %w", err)
 	}
 
 	return &t, nil

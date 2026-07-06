@@ -1490,7 +1490,6 @@ func parseBrunoRequest(data []byte) (string, string, bool) {
 			"legal_page":                   "page",
 			"login_attempt_id":             "id",
 			"magic_link_token":             "token",
-			"recent_auth_login_attempt_id": "id",
 			"recent_auth_magic_link_token": "token",
 			"payment_provider":             "provider",
 		}
@@ -1510,7 +1509,6 @@ func verifyBrunoEnvironments(root string) error {
 		"csrf_token",
 		"magic_link_token",
 		"recent_auth_magic_link_token",
-		"recent_auth_login_attempt_id",
 		"login_attempt_id",
 		"forgot_password_token",
 		"email_change_token",
@@ -1520,7 +1518,6 @@ func verifyBrunoEnvironments(root string) error {
 		"csrf_token",
 		"magic_link_token",
 		"recent_auth_magic_link_token",
-		"recent_auth_login_attempt_id",
 		"login_attempt_id",
 		"forgot_password_token",
 		"email_change_token",

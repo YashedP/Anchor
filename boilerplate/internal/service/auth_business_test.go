@@ -231,29 +231,30 @@ func TestAuthServiceRecentAuthMagicLinkBindsCurrentUserAndSession(t *testing.T) 
 		t.Fatalf("recent auth attempt = %#v, want session-bound recent-auth attempt", attempt)
 	}
 
-	if _, err := fixture.service.RecentAuthLoginAttemptStatus(context.Background(), user.ID, "wrong-session", start.LoginAttemptID, start.LoginAttemptSecret); !errors.Is(err, service.ErrLoginAttemptMissing) {
-		t.Fatalf("RecentAuthLoginAttemptStatus() wrong session error = %v, want ErrLoginAttemptMissing", err)
-	}
-	if _, err := fixture.service.CompleteLoginAttempt(context.Background(), start.LoginAttemptID, start.LoginAttemptSecret); !errors.Is(err, service.ErrLoginAttemptMissing) {
-		t.Fatalf("CompleteLoginAttempt() recent-auth attempt error = %v, want ErrLoginAttemptMissing", err)
+	if completion, err := fixture.service.CompleteLoginAttempt(context.Background(), start.LoginAttemptID, start.LoginAttemptSecret, user.ID, "wrong-session"); !errors.Is(err, service.ErrLoginAttemptMissing) || completion != nil {
+		t.Fatalf("CompleteLoginAttempt() wrong session = %#v, %v; want ErrLoginAttemptMissing", completion, err)
 	}
 
 	rawToken := fixture.email.recentAuthMagicLinkEmails[0].token
 	if err := fixture.service.CompleteRecentAuthMagicLink(context.Background(), rawToken); err != nil {
 		t.Fatalf("CompleteRecentAuthMagicLink() error = %v", err)
 	}
-	status, err := fixture.service.RecentAuthLoginAttemptStatus(context.Background(), user.ID, serviceTestSessionID, start.LoginAttemptID, start.LoginAttemptSecret)
+	status, err := fixture.service.LoginAttemptStatus(context.Background(), start.LoginAttemptID, start.LoginAttemptSecret)
 	if err != nil {
-		t.Fatalf("RecentAuthLoginAttemptStatus() error = %v", err)
+		t.Fatalf("LoginAttemptStatus() recent auth error = %v", err)
 	}
 	if status != model.LoginAttemptStatusApproved {
-		t.Fatalf("RecentAuthLoginAttemptStatus() = %q, want approved", status)
+		t.Fatalf("LoginAttemptStatus() recent auth = %q, want approved", status)
 	}
 	if fixture.sessionRepo.recentAuthSessionID != "" {
 		t.Fatalf("recent auth updated before login attempt completion for %q", fixture.sessionRepo.recentAuthSessionID)
 	}
-	if err := fixture.service.CompleteRecentAuthLoginAttempt(context.Background(), user.ID, serviceTestSessionID, start.LoginAttemptID, start.LoginAttemptSecret); err != nil {
-		t.Fatalf("CompleteRecentAuthLoginAttempt() error = %v", err)
+	completion, err := fixture.service.CompleteLoginAttempt(context.Background(), start.LoginAttemptID, start.LoginAttemptSecret, user.ID, serviceTestSessionID)
+	if err != nil {
+		t.Fatalf("CompleteLoginAttempt() recent auth error = %v", err)
+	}
+	if completion.Purpose != model.LoginAttemptPurposeRecentAuth || completion.UserID != user.ID {
+		t.Fatalf("CompleteLoginAttempt() recent auth completion = %#v, want recent-auth user", completion)
 	}
 	if fixture.sessionRepo.recentAuthSessionID != serviceTestSessionID || fixture.sessionRepo.recentAuthUserID != user.ID {
 		t.Fatalf("recent auth update scoped to session/user = %q/%q", fixture.sessionRepo.recentAuthSessionID, fixture.sessionRepo.recentAuthUserID)
@@ -414,13 +415,13 @@ func TestAuthServiceMagicLinkFlow(t *testing.T) {
 		t.Fatalf("VerifyMagicLink() user = %#v, want auto-verified user", verified)
 	}
 
-	completedUserID, err := fixture.service.CompleteLoginAttempt(context.Background(), start.LoginAttemptID, start.LoginAttemptSecret)
+	completion, err := fixture.service.CompleteLoginAttempt(context.Background(), start.LoginAttemptID, start.LoginAttemptSecret, "", "")
 	if err != nil {
 		t.Fatalf("CompleteLoginAttempt() error = %v", err)
 	}
 
-	if completedUserID != user.ID {
-		t.Fatalf("CompleteLoginAttempt() user ID = %q, want %q", completedUserID, user.ID)
+	if completion.Purpose != model.LoginAttemptPurposeSignIn || completion.UserID != user.ID {
+		t.Fatalf("CompleteLoginAttempt() completion = %#v, want sign-in user %q", completion, user.ID)
 	}
 }
 
@@ -455,7 +456,7 @@ func TestAuthServiceLoginAttemptErrors(t *testing.T) {
 		t.Fatalf("LoginAttemptStatus() missing id error = %v, want ErrLoginAttemptMissing", err)
 	}
 
-	if _, err := fixture.service.CompleteLoginAttempt(context.Background(), "missing", "secret"); !errors.Is(err, service.ErrLoginAttemptMissing) {
+	if _, err := fixture.service.CompleteLoginAttempt(context.Background(), "missing", "secret", "", ""); !errors.Is(err, service.ErrLoginAttemptMissing) {
 		t.Fatalf("CompleteLoginAttempt() missing attempt error = %v, want ErrLoginAttemptMissing", err)
 	}
 }
