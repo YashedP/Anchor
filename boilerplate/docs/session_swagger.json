@@ -4658,7 +4658,7 @@
                 "description": "Consumes a forgot-password token, creates a short-lived reset grant, and redirects to the frontend reset form.",
                 "parameters": [
                     {
-                        "description": "Forgot password token",
+                        "description": "64-character lowercase hex forgot password token",
                         "in": "path",
                         "name": "token",
                         "required": true,
@@ -4819,7 +4819,7 @@
                 "description": "Consumes a magic-link token, starts a session, and redirects to the frontend auth handoff route.",
                 "parameters": [
                     {
-                        "description": "Magic link token",
+                        "description": "64-character lowercase hex magic link token",
                         "in": "path",
                         "name": "token",
                         "required": true,
@@ -4844,7 +4844,7 @@
                 "description": "Consumes a session-bound recent-auth magic-link token and redirects to the frontend recent-auth handoff route.",
                 "parameters": [
                     {
-                        "description": "Recent-auth magic link token",
+                        "description": "64-character lowercase hex recent-auth magic link token",
                         "in": "path",
                         "name": "token",
                         "required": true,
@@ -4869,7 +4869,7 @@
                 "description": "Consumes an email-change token, starts a session, and redirects to the frontend auth handoff route.",
                 "parameters": [
                     {
-                        "description": "Email change token",
+                        "description": "64-character lowercase hex email change token",
                         "in": "path",
                         "name": "token",
                         "required": true,

@@ -30,6 +30,7 @@ const (
 	contractSessionID = "session-contract-1"
 	contractGoalID    = "550e8400-e29b-41d4-a716-446655440000"
 	contractEmail     = "user@example.com"
+	contractLinkToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 )
 
 var (
@@ -107,13 +108,17 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 	t.Run("magic link callback redirects to auth handoff route", func(t *testing.T) {
 		t.Parallel()
 
-		authHandler := newContractAuthHandler(newContractAuthService(), newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		authService := newContractAuthService()
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
 		request := newAPIRequest(contractConfigCtx(context.Background()), http.MethodGet, "/auth/magic-link/token", "", "")
-		request.SetPathValue("token", "token")
+		request.SetPathValue("token", contractLinkToken)
 		response := httptest.NewRecorder()
 		authHandler.VerifyMagicLink(response, request)
 
 		assertStatus(t, response, http.StatusSeeOther)
+		if authService.verifyMagicLinkToken != contractLinkToken {
+			t.Fatalf("VerifyMagicLink token = %q, want validated path token", authService.verifyMagicLinkToken)
+		}
 		if location := response.Header().Get("Location"); location != "https://app.example.test/auth/complete?auth=magic_link" {
 			t.Fatalf("Location = %q, want auth handoff route", location)
 		}
@@ -126,11 +131,30 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		authService.verifyMagicLinkErr = service.ErrInvalidVerifyToken
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
 		request := newAPIRequest(contractConfigCtx(context.Background()), http.MethodGet, "/auth/magic-link/token", "", "")
-		request.SetPathValue("token", "token")
+		request.SetPathValue("token", contractLinkToken)
 		response := httptest.NewRecorder()
 		authHandler.VerifyMagicLink(response, request)
 
 		assertStatus(t, response, http.StatusSeeOther)
+		if location := response.Header().Get("Location"); location != "https://app.example.test/auth/complete?auth_error=invalid_magic_link" {
+			t.Fatalf("Location = %q, want auth handoff error route", location)
+		}
+	})
+
+	t.Run("magic link callback rejects malformed token before service", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(contractConfigCtx(context.Background()), http.MethodGet, "/auth/magic-link/bad-token", "", "")
+		request.SetPathValue("token", "bad-token")
+		response := httptest.NewRecorder()
+		authHandler.VerifyMagicLink(response, request)
+
+		assertStatus(t, response, http.StatusSeeOther)
+		if authService.verifyMagicLinkCalls != 0 {
+			t.Fatalf("VerifyMagicLink calls = %d, want 0 for malformed token", authService.verifyMagicLinkCalls)
+		}
 		if location := response.Header().Get("Location"); location != "https://app.example.test/auth/complete?auth_error=invalid_magic_link" {
 			t.Fatalf("Location = %q, want auth handoff error route", location)
 		}
@@ -159,11 +183,30 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		authService.verifyForgotPasswordErr = service.ErrInvalidVerifyToken
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
 		request := newAPIRequest(contractConfigCtx(context.Background()), http.MethodGet, "/auth/forgot-password/token", "", "")
-		request.SetPathValue("token", "token")
+		request.SetPathValue("token", contractLinkToken)
 		response := httptest.NewRecorder()
 		authHandler.VerifyForgotPassword(response, request)
 
 		assertStatus(t, response, http.StatusSeeOther)
+		if location := response.Header().Get("Location"); location != "https://app.example.test/auth/complete?auth_error=invalid_reset_token" {
+			t.Fatalf("Location = %q, want auth handoff reset error route", location)
+		}
+	})
+
+	t.Run("forgot password callback rejects malformed token before service", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(contractConfigCtx(context.Background()), http.MethodGet, "/auth/forgot-password/bad-token", "", "")
+		request.SetPathValue("token", "bad-token")
+		response := httptest.NewRecorder()
+		authHandler.VerifyForgotPassword(response, request)
+
+		assertStatus(t, response, http.StatusSeeOther)
+		if authService.verifyForgotPasswordCalls != 0 {
+			t.Fatalf("VerifyForgotPassword calls = %d, want 0 for malformed token", authService.verifyForgotPasswordCalls)
+		}
 		if location := response.Header().Get("Location"); location != "https://app.example.test/auth/complete?auth_error=invalid_reset_token" {
 			t.Fatalf("Location = %q, want auth handoff reset error route", location)
 		}
@@ -276,13 +319,17 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 	t.Run("email change callback redirects to auth handoff route", func(t *testing.T) {
 		t.Parallel()
 
-		authHandler := newContractAuthHandler(newContractAuthService(), newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		authService := newContractAuthService()
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
 		request := newAPIRequest(contractConfigCtx(context.Background()), http.MethodGet, "/auth/verify-email-change/token", "", "")
-		request.SetPathValue("token", "token")
+		request.SetPathValue("token", contractLinkToken)
 		response := httptest.NewRecorder()
 		authHandler.VerifyEmailChange(response, request)
 
 		assertStatus(t, response, http.StatusSeeOther)
+		if authService.verifyEmailChangeToken != contractLinkToken {
+			t.Fatalf("VerifyEmailChange token = %q, want validated path token", authService.verifyEmailChangeToken)
+		}
 		if location := response.Header().Get("Location"); location != "https://app.example.test/auth/complete?auth=email_change" {
 			t.Fatalf("Location = %q, want auth email-change handoff route", location)
 		}
@@ -295,11 +342,30 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		authService.verifyEmailChangeErr = service.ErrInvalidVerifyToken
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
 		request := newAPIRequest(contractConfigCtx(context.Background()), http.MethodGet, "/auth/verify-email-change/token", "", "")
-		request.SetPathValue("token", "token")
+		request.SetPathValue("token", contractLinkToken)
 		response := httptest.NewRecorder()
 		authHandler.VerifyEmailChange(response, request)
 
 		assertStatus(t, response, http.StatusSeeOther)
+		if location := response.Header().Get("Location"); location != "https://app.example.test/auth/complete?auth_error=invalid_email_change" {
+			t.Fatalf("Location = %q, want auth email-change error handoff route", location)
+		}
+	})
+
+	t.Run("email change callback rejects malformed token before service", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(contractConfigCtx(context.Background()), http.MethodGet, "/auth/verify-email-change/bad-token", "", "")
+		request.SetPathValue("token", "bad-token")
+		response := httptest.NewRecorder()
+		authHandler.VerifyEmailChange(response, request)
+
+		assertStatus(t, response, http.StatusSeeOther)
+		if authService.verifyEmailChangeCalls != 0 {
+			t.Fatalf("VerifyEmailChange calls = %d, want 0 for malformed token", authService.verifyEmailChangeCalls)
+		}
 		if location := response.Header().Get("Location"); location != "https://app.example.test/auth/complete?auth_error=invalid_email_change" {
 			t.Fatalf("Location = %q, want auth email-change error handoff route", location)
 		}
@@ -328,13 +394,17 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 	t.Run("recent auth magic link callback redirects to handoff route", func(t *testing.T) {
 		t.Parallel()
 
-		authHandler := newContractAuthHandler(newContractAuthService(), newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		authService := newContractAuthService()
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
 		request := newAPIRequest(contractConfigCtx(context.Background()), http.MethodGet, "/auth/recent/magic-link/recent-token", "", "")
-		request.SetPathValue("token", "recent-token")
+		request.SetPathValue("token", contractLinkToken)
 		response := httptest.NewRecorder()
 		authHandler.VerifyRecentAuthMagicLink(response, request)
 
 		assertStatus(t, response, http.StatusSeeOther)
+		if authService.completeRecentAuthMagicLinkToken != contractLinkToken {
+			t.Fatalf("CompleteRecentAuthMagicLink token = %q, want validated path token", authService.completeRecentAuthMagicLinkToken)
+		}
 		if location := response.Header().Get("Location"); location != "https://app.example.test/auth/recent/complete?recent_auth=magic_link" {
 			t.Fatalf("Location = %q, want recent-auth handoff route", location)
 		}
@@ -347,11 +417,30 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		authService.completeRecentAuthMagicLinkErr = service.ErrInvalidVerifyToken
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
 		request := newAPIRequest(contractConfigCtx(context.Background()), http.MethodGet, "/auth/recent/magic-link/recent-token", "", "")
-		request.SetPathValue("token", "recent-token")
+		request.SetPathValue("token", contractLinkToken)
 		response := httptest.NewRecorder()
 		authHandler.VerifyRecentAuthMagicLink(response, request)
 
 		assertStatus(t, response, http.StatusSeeOther)
+		if location := response.Header().Get("Location"); location != "https://app.example.test/auth/recent/complete?recent_auth_error=invalid_magic_link" {
+			t.Fatalf("Location = %q, want recent-auth handoff error route", location)
+		}
+	})
+
+	t.Run("recent auth magic link callback rejects malformed token before service", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(contractConfigCtx(context.Background()), http.MethodGet, "/auth/recent/magic-link/bad-token", "", "")
+		request.SetPathValue("token", "bad-token")
+		response := httptest.NewRecorder()
+		authHandler.VerifyRecentAuthMagicLink(response, request)
+
+		assertStatus(t, response, http.StatusSeeOther)
+		if authService.completeRecentAuthMagicLinkCalls != 0 {
+			t.Fatalf("CompleteRecentAuthMagicLink calls = %d, want 0 for malformed token", authService.completeRecentAuthMagicLinkCalls)
+		}
 		if location := response.Header().Get("Location"); location != "https://app.example.test/auth/recent/complete?recent_auth_error=invalid_magic_link" {
 			t.Fatalf("Location = %q, want recent-auth handoff error route", location)
 		}
@@ -1128,46 +1217,54 @@ func contractEntry(step int, note string) *model.GoalEntry {
 }
 
 type contractAuthService struct {
-	loginEmail                     string
-	loginPassword                  string
-	loginErr                       error
-	magicLinkEmail                 string
-	verifyMagicLinkErr             error
-	recentAuthPassword             string
-	recentAuthUserID               string
-	recentAuthSessionIDInput       string
-	recentAuthMagicLinkUserID      string
-	recentAuthMagicLinkSessionID   string
-	completeRecentAuthMagicLinkErr error
-	recentAuthOAuthUserID          string
-	recentAuthOAuthProvider        model.OAuthProvider
-	loginAttemptID                 string
-	loginAttemptSecret             string
-	completeLoginAttemptID         string
-	completeLoginAttemptSecret     string
-	completeLoginAttemptUserID     string
-	completeLoginAttemptSessionID  string
-	completeLoginAttemptPurpose    model.LoginAttemptPurpose
-	sendForgotPasswordErr          error
-	verifyForgotPasswordErr        error
-	forgotPasswordEmail            string
-	resetPasswordCalls             int
-	resetPasswordGrant             string
-	resetPasswordNewPassword       string
-	resetPasswordErr               error
-	createSessionUserID            string
-	createSessionInfo              service.SessionRequestInfo
-	recentAuthSessionID            string
-	recentAuthState                *model.RecentAuthState
-	revokedSessionToken            string
+	loginEmail                       string
+	loginPassword                    string
+	loginErr                         error
+	magicLinkEmail                   string
+	verifyMagicLinkCalls             int
+	verifyMagicLinkToken             string
+	verifyMagicLinkErr               error
+	recentAuthPassword               string
+	recentAuthUserID                 string
+	recentAuthSessionIDInput         string
+	recentAuthMagicLinkUserID        string
+	recentAuthMagicLinkSessionID     string
+	completeRecentAuthMagicLinkCalls int
+	completeRecentAuthMagicLinkToken string
+	completeRecentAuthMagicLinkErr   error
+	recentAuthOAuthUserID            string
+	recentAuthOAuthProvider          model.OAuthProvider
+	loginAttemptID                   string
+	loginAttemptSecret               string
+	completeLoginAttemptID           string
+	completeLoginAttemptSecret       string
+	completeLoginAttemptUserID       string
+	completeLoginAttemptSessionID    string
+	completeLoginAttemptPurpose      model.LoginAttemptPurpose
+	sendForgotPasswordErr            error
+	verifyForgotPasswordCalls        int
+	verifyForgotPasswordToken        string
+	verifyForgotPasswordErr          error
+	forgotPasswordEmail              string
+	resetPasswordCalls               int
+	resetPasswordGrant               string
+	resetPasswordNewPassword         string
+	resetPasswordErr                 error
+	createSessionUserID              string
+	createSessionInfo                service.SessionRequestInfo
+	recentAuthSessionID              string
+	recentAuthState                  *model.RecentAuthState
+	revokedSessionToken              string
 
 	completeOnboardingUserID string
 	completeOnboardingName   string
 
-	emailChangeUserID    string
-	emailChangeNewEmail  string
-	emailChangeErr       error
-	verifyEmailChangeErr error
+	emailChangeUserID      string
+	emailChangeNewEmail    string
+	emailChangeErr         error
+	verifyEmailChangeCalls int
+	verifyEmailChangeToken string
+	verifyEmailChangeErr   error
 
 	disconnectOAuthUserID    string
 	disconnectOAuthSessionID string
@@ -1181,7 +1278,10 @@ func newContractAuthService() *contractAuthService {
 	return &contractAuthService{}
 }
 
-func (s *contractAuthService) VerifyMagicLink(context.Context, string) (*model.User, error) {
+func (s *contractAuthService) VerifyMagicLink(_ context.Context, token string) (*model.User, error) {
+	s.verifyMagicLinkCalls++
+	s.verifyMagicLinkToken = token
+
 	if s.verifyMagicLinkErr != nil {
 		return nil, s.verifyMagicLinkErr
 	}
@@ -1189,11 +1289,17 @@ func (s *contractAuthService) VerifyMagicLink(context.Context, string) (*model.U
 	return contractUser(), nil
 }
 
-func (s *contractAuthService) CompleteRecentAuthMagicLink(context.Context, string) error {
+func (s *contractAuthService) CompleteRecentAuthMagicLink(_ context.Context, token string) error {
+	s.completeRecentAuthMagicLinkCalls++
+	s.completeRecentAuthMagicLinkToken = token
+
 	return s.completeRecentAuthMagicLinkErr
 }
 
-func (s *contractAuthService) VerifyForgotPassword(context.Context, string) (*service.PasswordResetStart, error) {
+func (s *contractAuthService) VerifyForgotPassword(_ context.Context, token string) (*service.PasswordResetStart, error) {
+	s.verifyForgotPasswordCalls++
+	s.verifyForgotPasswordToken = token
+
 	if s.verifyForgotPasswordErr != nil {
 		return nil, s.verifyForgotPasswordErr
 	}
@@ -1214,7 +1320,10 @@ func (s *contractAuthService) SendRecentAuthMagicLink(_ context.Context, userID,
 	return &service.MagicLinkStart{LoginAttemptID: "00000000-0000-4000-8000-000000000001", LoginAttemptSecret: "recent-login-attempt-fixture", ExpiresAt: timestamp.From(contractNow().Add(time.Hour))}, nil //nolint:gosec // Deterministic handler contract test fixture.
 }
 
-func (s *contractAuthService) VerifyEmailChange(context.Context, string) (*model.User, error) {
+func (s *contractAuthService) VerifyEmailChange(_ context.Context, token string) (*model.User, error) {
+	s.verifyEmailChangeCalls++
+	s.verifyEmailChangeToken = token
+
 	if s.verifyEmailChangeErr != nil {
 		return nil, s.verifyEmailChangeErr
 	}

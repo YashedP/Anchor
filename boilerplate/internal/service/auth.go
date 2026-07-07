@@ -49,6 +49,7 @@ var (
 
 const (
 	sessionTokenBytes             = 32
+	authLinkTokenLength           = sessionTokenBytes * 2
 	passwordResetGrantExpiry      = 10 * time.Minute
 	recentAuthWindow              = 15 * time.Minute
 	sessionLastSeenUpdateInterval = time.Hour
@@ -220,6 +221,20 @@ func (s *AuthService) GenerateToken() (string, error) {
 	}
 
 	return hex.EncodeToString(bytes), nil
+}
+
+func IsAuthLinkTokenFormat(token string) bool {
+	if len(token) != authLinkTokenLength {
+		return false
+	}
+
+	for _, char := range token {
+		if (char < '0' || char > '9') && (char < 'a' || char > 'f') {
+			return false
+		}
+	}
+
+	return true
 }
 
 func (s *AuthService) CreateSession(ctx context.Context, userID string, info SessionRequestInfo) (*SessionStart, error) {
@@ -735,10 +750,6 @@ func (s *AuthService) VerifyMagicLink(ctx context.Context, token string) (*model
 }
 
 func (s *AuthService) CompleteRecentAuthMagicLink(ctx context.Context, token string) error {
-	if token == "" {
-		return ErrInvalidMagicLink
-	}
-
 	tokenModel, err := s.tokenRepository.ConsumeToken(ctx, hashOpaqueToken(token), model.TokenTypeRecentAuthMagicLink)
 	if err != nil || tokenModel.SessionID == nil || *tokenModel.SessionID == "" {
 		return ErrInvalidMagicLink

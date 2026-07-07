@@ -173,6 +173,18 @@ type apiLoginAttemptPathRequest struct {
 	ID string `json:"id" validate:"required,uuid4"`
 }
 
+type authTokenPathRequest struct {
+	Token string `json:"token" validate:"required"`
+}
+
+func (r authTokenPathRequest) Validate() error {
+	if !service.IsAuthLinkTokenFormat(r.Token) {
+		return validation.Field("token", "Enter a valid token.") //nolint:wrapcheck
+	}
+
+	return nil
+}
+
 type apiEmailRequest struct {
 	Email string `json:"email" validate:"required,email,max=254"`
 }
@@ -267,15 +279,22 @@ func (v oauthCallbackStateValidation) Validate() error {
 //	@Description	Consumes a forgot-password token, creates a short-lived reset grant, and redirects to the frontend reset form.
 //	@Tags			auth
 //	@Produce		plain
-//	@Param			token	path	string	true	"Forgot password token"
+//	@Param			token	path	string	true	"64-character lowercase hex forgot password token"
 //	@Success		303		"Redirect to frontend"
 //	@Failure		303		"Redirect to frontend auth handoff error"
 //	@Router			/auth/forgot-password/{token} [get]
 func (h *authHandler) VerifyForgotPassword(w http.ResponseWriter, r *http.Request) {
-	token := r.PathValue("token")
 	cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
 
-	start, err := h.authService.VerifyForgotPassword(r.Context(), token)
+	path := authTokenPathRequest{Token: r.PathValue("token")}
+	if err := api.Validate(path); err != nil {
+		slog.WarnContext(r.Context(), "forgot password verification token rejected", "error", err)
+		http.Redirect(w, r, authErrorRedirectURL(cfg, authErrorInvalidResetToken), http.StatusSeeOther)
+
+		return
+	}
+
+	start, err := h.authService.VerifyForgotPassword(r.Context(), path.Token)
 	if err != nil {
 		slog.WarnContext(r.Context(), "forgot password verification failed", "error", err)
 		http.Redirect(w, r, authErrorRedirectURL(cfg, authErrorInvalidResetToken), http.StatusSeeOther)
@@ -293,15 +312,22 @@ func (h *authHandler) VerifyForgotPassword(w http.ResponseWriter, r *http.Reques
 //	@Description	Consumes an email-change token, starts a session, and redirects to the frontend auth handoff route.
 //	@Tags			auth
 //	@Produce		plain
-//	@Param			token	path	string	true	"Email change token"
+//	@Param			token	path	string	true	"64-character lowercase hex email change token"
 //	@Success		303		"Redirect to frontend auth handoff"
 //	@Failure		303		"Redirect to frontend auth handoff error"
 //	@Router			/auth/verify-email-change/{token} [get]
 func (h *authHandler) VerifyEmailChange(w http.ResponseWriter, r *http.Request) {
-	token := r.PathValue("token")
 	cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
 
-	user, err := h.authService.VerifyEmailChange(r.Context(), token)
+	path := authTokenPathRequest{Token: r.PathValue("token")}
+	if err := api.Validate(path); err != nil {
+		slog.WarnContext(r.Context(), "email change verification token rejected", "error", err)
+		http.Redirect(w, r, authErrorRedirectURL(cfg, authErrorInvalidEmailChange), http.StatusSeeOther)
+
+		return
+	}
+
+	user, err := h.authService.VerifyEmailChange(r.Context(), path.Token)
 	if err != nil {
 		slog.WarnContext(r.Context(), "email change verification failed", "error", err)
 		http.Redirect(w, r, authErrorRedirectURL(cfg, authErrorInvalidEmailChange), http.StatusSeeOther)
@@ -325,15 +351,22 @@ func (h *authHandler) VerifyEmailChange(w http.ResponseWriter, r *http.Request) 
 //	@Description	Consumes a magic-link token, starts a session, and redirects to the frontend auth handoff route.
 //	@Tags			auth
 //	@Produce		plain
-//	@Param			token	path	string	true	"Magic link token"
+//	@Param			token	path	string	true	"64-character lowercase hex magic link token"
 //	@Success		303		"Redirect to frontend auth handoff"
 //	@Failure		303		"Redirect to frontend auth handoff error"
 //	@Router			/auth/magic-link/{token} [get]
 func (h *authHandler) VerifyMagicLink(w http.ResponseWriter, r *http.Request) {
-	token := r.PathValue("token")
 	cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
 
-	user, err := h.authService.VerifyMagicLink(r.Context(), token)
+	path := authTokenPathRequest{Token: r.PathValue("token")}
+	if err := api.Validate(path); err != nil {
+		slog.WarnContext(r.Context(), "magic link verification token rejected", "error", err)
+		http.Redirect(w, r, authErrorRedirectURL(cfg, authErrorInvalidMagicLink), http.StatusSeeOther)
+
+		return
+	}
+
+	user, err := h.authService.VerifyMagicLink(r.Context(), path.Token)
 	if err != nil {
 		slog.WarnContext(r.Context(), "magic link verification failed", "error", err)
 		http.Redirect(w, r, authErrorRedirectURL(cfg, authErrorInvalidMagicLink), http.StatusSeeOther)
@@ -362,15 +395,22 @@ func (h *authHandler) VerifyMagicLink(w http.ResponseWriter, r *http.Request) {
 //	@Description	Consumes a session-bound recent-auth magic-link token and redirects to the frontend recent-auth handoff route.
 //	@Tags			auth
 //	@Produce		plain
-//	@Param			token	path	string	true	"Recent-auth magic link token"
+//	@Param			token	path	string	true	"64-character lowercase hex recent-auth magic link token"
 //	@Success		303		"Redirect to frontend recent-auth handoff"
 //	@Failure		303		"Redirect to frontend recent-auth handoff error"
 //	@Router			/auth/recent/magic-link/{token} [get]
 func (h *authHandler) VerifyRecentAuthMagicLink(w http.ResponseWriter, r *http.Request) {
-	token := r.PathValue("token")
 	cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
 
-	if err := h.authService.CompleteRecentAuthMagicLink(r.Context(), token); err != nil {
+	path := authTokenPathRequest{Token: r.PathValue("token")}
+	if err := api.Validate(path); err != nil {
+		slog.WarnContext(r.Context(), "recent auth magic link verification token rejected", "error", err)
+		http.Redirect(w, r, recentAuthErrorRedirectURL(cfg, authErrorInvalidMagicLink), http.StatusSeeOther)
+
+		return
+	}
+
+	if err := h.authService.CompleteRecentAuthMagicLink(r.Context(), path.Token); err != nil {
 		slog.WarnContext(r.Context(), "recent auth magic link verification failed", "error", err)
 		http.Redirect(w, r, recentAuthErrorRedirectURL(cfg, authErrorInvalidMagicLink), http.StatusSeeOther)
 
