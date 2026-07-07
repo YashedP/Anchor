@@ -37,6 +37,7 @@
 - Keep webhooks defensive: `/webhooks/*` is a reserved server-to-server namespace that bypasses CSRF by convention; never place browser/session/API routes there, verify provider signatures or equivalent authentication before processing, handle duplicate or out-of-order events idempotently when safe, and document intentionally ignored errors with narrow lint comments.
 - Keep environment-specific implementation selection in `internal/app/app.go`. Production wires real providers and required configuration; development wires explicit dev or disabled implementations without leaking concrete infrastructure through service APIs.
 - Keep migrations and repository SQL compatible with both SQLite and PostgreSQL unless a change explicitly narrows database support.
+- Do not add DB enum/check constraints for app-owned constants by default; validate user-controlled values at app boundaries.
 - Client-facing bad-request errors should be generic enough to avoid leaking parser or internal details; keep detailed wrapped errors internal for logs/debugging.
 - Do not log sensitive values. Never log raw tokens, secrets, credentials, auth headers, or unsanitized request-derived values. Dev-only workflow logs must be intentional and must not leak into production behavior; internal IDs may be logged only when needed for diagnostics or audit trails.
 - Before relying on lint results, run `golangci-lint cache clean && make lint`; stale lint cache can hide or preserve old diagnostics.

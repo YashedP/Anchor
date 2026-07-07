@@ -108,10 +108,7 @@ CREATE TABLE IF NOT EXISTS login_attempts (
     completed_at TIMESTAMPTZ(0) NULL,
     created_at TIMESTAMPTZ(0) NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE,
-    CHECK (purpose IN ('sign_in', 'recent_auth')),
-    CHECK (status IN ('pending', 'approved', 'completed', 'expired')),
-    CHECK ((purpose = 'recent_auth' AND session_id IS NOT NULL) OR (purpose = 'sign_in' AND session_id IS NULL))
+    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_login_attempts_user_id ON login_attempts(user_id);
