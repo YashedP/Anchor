@@ -322,7 +322,7 @@ components:
         revoked_reason:
           type: string
         status:
-          type: string
+          $ref: '#/components/schemas/model.APIKeyStatus'
         updated_at:
           type: string
       type: object
@@ -345,6 +345,18 @@ components:
         next_cursor:
           type: string
       type: object
+    model.APIKeyStatus:
+      enum:
+      - active
+      - revoked
+      - expired
+      - suspended
+      type: string
+      x-enum-varnames:
+      - APIKeyStatusActive
+      - APIKeyStatusRevoked
+      - APIKeyStatusExpired
+      - APIKeyStatusSuspended
     model.AuthIdentity:
       properties:
         connected_at:
@@ -354,7 +366,7 @@ components:
         last_used_at:
           type: string
         provider:
-          type: string
+          $ref: '#/components/schemas/model.OAuthProvider'
         provider_email:
           type: string
         provider_email_verified:
@@ -440,7 +452,7 @@ components:
         id:
           type: string
         status:
-          type: string
+          $ref: '#/components/schemas/model.GoalStatus'
         title:
           type: string
         updated_at:
@@ -465,6 +477,14 @@ components:
         step:
           type: integer
       type: object
+    model.GoalStatus:
+      enum:
+      - active
+      - completed
+      type: string
+      x-enum-varnames:
+      - GoalStatusActive
+      - GoalStatusCompleted
     model.LegalPage:
       properties:
         html_content:
@@ -494,6 +514,14 @@ components:
         user:
           $ref: '#/components/schemas/model.UserResponse'
       type: object
+    model.OAuthProvider:
+      enum:
+      - google
+      - github
+      type: string
+      x-enum-varnames:
+      - OAuthProviderGoogle
+      - OAuthProviderGitHub
     model.PasswordSignInMethod:
       properties:
         enabled:
@@ -589,22 +617,56 @@ components:
         id:
           type: string
         interval:
-          type: string
+          $ref: '#/components/schemas/model.SubscriptionInterval'
         plan_id:
-          type: string
+          $ref: '#/components/schemas/model.SubscriptionPlanID'
         provider:
-          type: string
+          $ref: '#/components/schemas/model.SubscriptionProvider'
         provider_customer_id:
           type: string
         provider_subscription_id:
           type: string
         status:
-          type: string
+          $ref: '#/components/schemas/model.SubscriptionStatus'
         updated_at:
           type: string
         user_id:
           type: string
       type: object
+    model.SubscriptionInterval:
+      enum:
+      - monthly
+      - yearly
+      type: string
+      x-enum-varnames:
+      - SubscriptionIntervalMonthly
+      - SubscriptionIntervalYearly
+    model.SubscriptionPlanID:
+      enum:
+      - free
+      - pro
+      - enterprise
+      type: string
+      x-enum-varnames:
+      - SubscriptionPlanFree
+      - SubscriptionPlanPro
+      - SubscriptionPlanEnterprise
+    model.SubscriptionProvider:
+      enum:
+      - none
+      - stripe
+      type: string
+      x-enum-varnames:
+      - ProviderNone
+      - ProviderStripe
+    model.SubscriptionStatus:
+      enum:
+      - active
+      - cancelled
+      type: string
+      x-enum-varnames:
+      - SubscriptionStatusActive
+      - SubscriptionStatusCancelled
     model.UserResponse:
       properties:
         created_at:
@@ -2881,7 +2943,7 @@ paths:
           type: string
       responses:
         "303":
-          description: Redirect to frontend auth error
+          description: Redirect to frontend auth handoff error
       summary: Verify forgot password token
       tags:
       - auth
@@ -2904,8 +2966,8 @@ paths:
       - auth
   /auth/github/callback:
     get:
-      description: Validates OAuth state, exchanges the provider code, starts a session,
-        and redirects to the configured frontend path.
+      description: Validates OAuth state, exchanges the provider code, and redirects
+        to the appropriate frontend handoff route.
       parameters:
       - description: OAuth state
         in: query
@@ -2921,7 +2983,7 @@ paths:
           type: string
       responses:
         "303":
-          description: Redirect to frontend auth error
+          description: Redirect to frontend handoff error
         "429":
           content:
             text/plain:
@@ -2950,8 +3012,8 @@ paths:
       - auth
   /auth/google/callback:
     get:
-      description: Validates OAuth state, exchanges the provider code, starts a session,
-        and redirects to the configured frontend path.
+      description: Validates OAuth state, exchanges the provider code, and redirects
+        to the appropriate frontend handoff route.
       parameters:
       - description: OAuth state
         in: query
@@ -2967,7 +3029,7 @@ paths:
           type: string
       responses:
         "303":
-          description: Redirect to frontend auth error
+          description: Redirect to frontend handoff error
         "429":
           content:
             text/plain:
@@ -2980,7 +3042,7 @@ paths:
   /auth/magic-link/{token}:
     get:
       description: Consumes a magic-link token, starts a session, and redirects to
-        the configured frontend app or onboarding path.
+        the frontend auth handoff route.
       parameters:
       - description: Magic link token
         in: path
@@ -2990,14 +3052,14 @@ paths:
           type: string
       responses:
         "303":
-          description: Redirect to frontend auth error
+          description: Redirect to frontend auth handoff error
       summary: Verify magic link token
       tags:
       - auth
   /auth/recent/magic-link/{token}:
     get:
       description: Consumes a session-bound recent-auth magic-link token and redirects
-        to settings.
+        to the frontend recent-auth handoff route.
       parameters:
       - description: Recent-auth magic link token
         in: path
@@ -3007,14 +3069,14 @@ paths:
           type: string
       responses:
         "303":
-          description: Redirect to frontend settings recent-auth error
+          description: Redirect to frontend recent-auth handoff error
       summary: Verify recent-auth magic link
       tags:
       - auth
   /auth/verify-email-change/{token}:
     get:
       description: Consumes an email-change token, starts a session, and redirects
-        to the configured frontend settings path.
+        to the frontend auth handoff route.
       parameters:
       - description: Email change token
         in: path
@@ -3024,7 +3086,7 @@ paths:
           type: string
       responses:
         "303":
-          description: Redirect to frontend auth error
+          description: Redirect to frontend auth handoff error
       summary: Verify email change token
       tags:
       - auth

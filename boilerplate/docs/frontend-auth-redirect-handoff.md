@@ -1,0 +1,108 @@
+# Frontend Auth Redirect Handoff
+
+## Summary
+
+Backend-owned browser auth routes verify tokens/providers, create or update
+session state, and redirect to stable frontend handoff routes. The frontend owns
+final product navigation, including onboarding, dashboard routing, settings
+restoration, and error recovery.
+
+## Regular Auth Redirects
+
+Successful regular auth callbacks redirect to:
+
+```text
+/auth/complete?auth=magic_link
+/auth/complete?auth=oauth
+/auth/complete?auth=oauth_connect
+/auth/complete?auth=email_change
+```
+
+Regular auth callback failures redirect to:
+
+```text
+/auth/complete?auth_error=<code>
+```
+
+The `/auth/complete` frontend route should refresh `GET /api/v1/session`, then
+route unauthenticated users to `/auth`, users requiring onboarding to
+`/auth/onboarding`, and fully ready users to `/app/dashboard`. If `auth_error`
+is present, show the regular auth error UI with a back-to-sign-in recovery path.
+
+## Recent Auth Redirects
+
+Successful recent-auth callbacks redirect to:
+
+```text
+/auth/recent/complete?recent_auth=magic_link
+/auth/recent/complete?recent_auth=oauth
+```
+
+Recent-auth callback failures redirect to:
+
+```text
+/auth/recent/complete?recent_auth_error=<code>
+```
+
+The `/auth/recent/complete` frontend route should read short-lived
+`sessionStorage` return intent, validate the expected user, return path, surface,
+and expiry, refresh `GET /api/v1/session`, resume magic-link polling/completion
+when needed, and return to the stored surface. If intent is missing or invalid,
+fall back to `/app/dashboard`. Recent-auth errors should return to the locked
+settings surface and retry identity confirmation, not route to the regular auth
+error screen.
+
+## Backend-Owned Browser Routes
+
+Regular auth routes:
+
+```text
+GET /auth/magic-link/{token}
+GET /auth/google
+GET /auth/google/callback
+GET /auth/github
+GET /auth/github/callback
+GET /auth/forgot-password/{token}
+GET /auth/verify-email-change/{token}
+```
+
+Recent-auth routes:
+
+```text
+GET /auth/recent/magic-link/{token}
+```
+
+OAuth recent-auth reuses the provider callback routes with OAuth state mode
+`recent_auth`.
+
+## Frontend API Contracts
+
+Regular magic-link sign-in:
+
+```text
+POST /api/v1/auth/magic-link
+GET /api/v1/auth/login-attempts/{id}
+POST /api/v1/auth/login-attempts/{id}/complete
+```
+
+Sign-in completion returns `200` with `SessionResponse`.
+
+Recent-auth magic link:
+
+```text
+POST /api/v1/auth/recent/magic-link
+GET /api/v1/auth/login-attempts/{id}
+POST /api/v1/auth/login-attempts/{id}/complete
+```
+
+Recent-auth completion returns `204 No Content`.
+
+Other recent-auth APIs:
+
+```text
+POST /api/v1/auth/recent/password
+POST /api/v1/auth/recent/oauth/{provider}
+```
+
+Password recent-auth returns `204 No Content`. OAuth recent-auth returns
+`{"authorization_url":"..."}`.

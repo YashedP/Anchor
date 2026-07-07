@@ -114,7 +114,7 @@
                         "type": "string"
                     },
                     "status": {
-                        "type": "string"
+                        "$ref": "#/components/schemas/model.GoalStatus"
                     },
                     "title": {
                         "type": "string"
@@ -153,6 +153,17 @@
                     }
                 },
                 "type": "object"
+            },
+            "model.GoalStatus": {
+                "enum": [
+                    "active",
+                    "completed"
+                ],
+                "type": "string",
+                "x-enum-varnames": [
+                    "GoalStatusActive",
+                    "GoalStatusCompleted"
+                ]
             },
             "model.MeResponse": {
                 "properties": {
@@ -223,13 +234,13 @@
                         "type": "string"
                     },
                     "interval": {
-                        "type": "string"
+                        "$ref": "#/components/schemas/model.SubscriptionInterval"
                     },
                     "plan_id": {
-                        "type": "string"
+                        "$ref": "#/components/schemas/model.SubscriptionPlanID"
                     },
                     "provider": {
-                        "type": "string"
+                        "$ref": "#/components/schemas/model.SubscriptionProvider"
                     },
                     "provider_customer_id": {
                         "type": "string"
@@ -238,7 +249,7 @@
                         "type": "string"
                     },
                     "status": {
-                        "type": "string"
+                        "$ref": "#/components/schemas/model.SubscriptionStatus"
                     },
                     "updated_at": {
                         "type": "string"
@@ -248,6 +259,52 @@
                     }
                 },
                 "type": "object"
+            },
+            "model.SubscriptionInterval": {
+                "enum": [
+                    "monthly",
+                    "yearly"
+                ],
+                "type": "string",
+                "x-enum-varnames": [
+                    "SubscriptionIntervalMonthly",
+                    "SubscriptionIntervalYearly"
+                ]
+            },
+            "model.SubscriptionPlanID": {
+                "enum": [
+                    "free",
+                    "pro",
+                    "enterprise"
+                ],
+                "type": "string",
+                "x-enum-varnames": [
+                    "SubscriptionPlanFree",
+                    "SubscriptionPlanPro",
+                    "SubscriptionPlanEnterprise"
+                ]
+            },
+            "model.SubscriptionProvider": {
+                "enum": [
+                    "none",
+                    "stripe"
+                ],
+                "type": "string",
+                "x-enum-varnames": [
+                    "ProviderNone",
+                    "ProviderStripe"
+                ]
+            },
+            "model.SubscriptionStatus": {
+                "enum": [
+                    "active",
+                    "cancelled"
+                ],
+                "type": "string",
+                "x-enum-varnames": [
+                    "SubscriptionStatusActive",
+                    "SubscriptionStatusCancelled"
+                ]
             },
             "model.UserResponse": {
                 "properties": {

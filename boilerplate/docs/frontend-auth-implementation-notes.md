@@ -115,8 +115,8 @@ To connect Google or GitHub:
 1. Fetch a fresh session/CSRF token.
 2. Call `POST /api/v1/account/oauth/{provider}/connect` with `X-CSRF-Token`.
 3. Navigate the browser to the returned `authorization_url`.
-4. The backend callback redirects to settings with `oauth_connected={provider}`
-   or `oauth_error={code}`.
+4. The backend callback redirects to `/auth/complete?auth=oauth_connect` or
+   `/auth/complete?auth_error=<code>`.
 
 Connect, disconnect, and password removal require recent auth. If the backend
 returns `recent_auth_required`, show the confirm-identity UI and use one of the
@@ -131,14 +131,14 @@ dedicated recent-auth routes:
 Recent auth refreshes the current browser session only. It does not create,
 rotate, switch, provision, or link accounts.
 
-OAuth recent-auth redirects back to settings with `recent_auth=oauth` on
-success or `recent_auth_error=<code>` on failure. Magic-link recent-auth uses a
-browser-bound login attempt: start with `POST /api/v1/auth/recent/magic-link`,
-poll the recent-auth login-attempt status endpoint, open
-`/auth/recent/magic-link/{token}` from the email to approve the attempt, then
-complete the recent-auth login attempt from the original browser. The callback
-redirects to settings with `recent_auth=magic_link` on success or
-`recent_auth_error=invalid_magic_link` on failure.
+Recent-auth OAuth redirects to `/auth/recent/complete?recent_auth=oauth` on
+success or `/auth/recent/complete?recent_auth_error=<code>` on failure.
+Magic-link recent-auth uses a browser-bound login attempt: start with
+`POST /api/v1/auth/recent/magic-link`, poll the generic login-attempt status
+endpoint, open `/auth/recent/magic-link/{token}` from the email to approve the
+attempt, then complete the login attempt from the original browser. The
+callback redirects to `/auth/recent/complete?recent_auth=magic_link` on success
+or `/auth/recent/complete?recent_auth_error=invalid_magic_link` on failure.
 
 ## Magic-Link Handoff Flow
 

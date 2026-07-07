@@ -40,6 +40,24 @@ const (
 	oauthModeSignIn         = "sign_in"
 	oauthModeConnect        = "connect"
 	oauthModeRecentAuth     = "recent_auth"
+
+	frontendAuthCompletePath       = "/auth/complete"
+	frontendRecentAuthCompletePath = "/auth/recent/complete"
+
+	authCompleteQueryKey       = "auth"
+	authErrorQueryKey          = "auth_error"
+	recentAuthCompleteQueryKey = "recent_auth"
+	recentAuthErrorQueryKey    = "recent_auth_error"
+
+	authCompleteMagicLink    = "magic_link"
+	authCompleteOAuth        = "oauth"
+	authCompleteOAuthConnect = "oauth_connect"
+	authCompleteEmailChange  = "email_change"
+
+	authErrorInvalidMagicLink   = "invalid_magic_link"
+	authErrorInvalidResetToken  = "invalid_reset_token"
+	authErrorInvalidEmailChange = "invalid_email_change"
+	authErrorSessionFailed      = "session_failed"
 )
 
 var (
@@ -251,7 +269,7 @@ func (v oauthCallbackStateValidation) Validate() error {
 //	@Produce		plain
 //	@Param			token	path	string	true	"Forgot password token"
 //	@Success		303		"Redirect to frontend"
-//	@Failure		303		"Redirect to frontend auth error"
+//	@Failure		303		"Redirect to frontend auth handoff error"
 //	@Router			/auth/forgot-password/{token} [get]
 func (h *authHandler) VerifyForgotPassword(w http.ResponseWriter, r *http.Request) {
 	token := r.PathValue("token")
@@ -260,7 +278,7 @@ func (h *authHandler) VerifyForgotPassword(w http.ResponseWriter, r *http.Reques
 	start, err := h.authService.VerifyForgotPassword(r.Context(), token)
 	if err != nil {
 		slog.WarnContext(r.Context(), "forgot password verification failed", "error", err)
-		http.Redirect(w, r, cfg.FrontendURLFor(cfg.FrontendAuthErrorPath), http.StatusSeeOther)
+		http.Redirect(w, r, authErrorRedirectURL(cfg, authErrorInvalidResetToken), http.StatusSeeOther)
 
 		return
 	}
@@ -272,12 +290,12 @@ func (h *authHandler) VerifyForgotPassword(w http.ResponseWriter, r *http.Reques
 // VerifyEmailChange verifies an email-change token.
 //
 //	@Summary		Verify email change token
-//	@Description	Consumes an email-change token, starts a session, and redirects to the configured frontend settings path.
+//	@Description	Consumes an email-change token, starts a session, and redirects to the frontend auth handoff route.
 //	@Tags			auth
 //	@Produce		plain
 //	@Param			token	path	string	true	"Email change token"
-//	@Success		303		"Redirect to frontend"
-//	@Failure		303		"Redirect to frontend auth error"
+//	@Success		303		"Redirect to frontend auth handoff"
+//	@Failure		303		"Redirect to frontend auth handoff error"
 //	@Router			/auth/verify-email-change/{token} [get]
 func (h *authHandler) VerifyEmailChange(w http.ResponseWriter, r *http.Request) {
 	token := r.PathValue("token")
@@ -286,30 +304,30 @@ func (h *authHandler) VerifyEmailChange(w http.ResponseWriter, r *http.Request) 
 	user, err := h.authService.VerifyEmailChange(r.Context(), token)
 	if err != nil {
 		slog.WarnContext(r.Context(), "email change verification failed", "error", err)
-		http.Redirect(w, r, cfg.FrontendURLFor(cfg.FrontendAuthErrorPath), http.StatusSeeOther)
+		http.Redirect(w, r, authErrorRedirectURL(cfg, authErrorInvalidEmailChange), http.StatusSeeOther)
 
 		return
 	}
 
 	if !h.startSession(w, r, user.ID, "email change") {
-		http.Redirect(w, r, cfg.FrontendURLFor(cfg.FrontendAuthErrorPath), http.StatusSeeOther)
+		http.Redirect(w, r, authErrorRedirectURL(cfg, authErrorSessionFailed), http.StatusSeeOther)
 
 		return
 	}
 
 	slog.InfoContext(r.Context(), "email changed", "user_id", user.ID, "new_email", user.Email)
-	http.Redirect(w, r, redirectWithQuery(cfg.FrontendURLFor(cfg.FrontendSettingsPath), "email_changed", "1"), http.StatusSeeOther)
+	http.Redirect(w, r, authSuccessRedirectURL(cfg, authCompleteEmailChange), http.StatusSeeOther)
 }
 
 // VerifyMagicLink verifies a magic-link token.
 //
 //	@Summary		Verify magic link token
-//	@Description	Consumes a magic-link token, starts a session, and redirects to the configured frontend app or onboarding path.
+//	@Description	Consumes a magic-link token, starts a session, and redirects to the frontend auth handoff route.
 //	@Tags			auth
 //	@Produce		plain
 //	@Param			token	path	string	true	"Magic link token"
-//	@Success		303		"Redirect to frontend"
-//	@Failure		303		"Redirect to frontend auth error"
+//	@Success		303		"Redirect to frontend auth handoff"
+//	@Failure		303		"Redirect to frontend auth handoff error"
 //	@Router			/auth/magic-link/{token} [get]
 func (h *authHandler) VerifyMagicLink(w http.ResponseWriter, r *http.Request) {
 	token := r.PathValue("token")
@@ -318,37 +336,35 @@ func (h *authHandler) VerifyMagicLink(w http.ResponseWriter, r *http.Request) {
 	user, err := h.authService.VerifyMagicLink(r.Context(), token)
 	if err != nil {
 		slog.WarnContext(r.Context(), "magic link verification failed", "error", err)
-		http.Redirect(w, r, cfg.FrontendURLFor(cfg.FrontendAuthErrorPath), http.StatusSeeOther)
+		http.Redirect(w, r, authErrorRedirectURL(cfg, authErrorInvalidMagicLink), http.StatusSeeOther)
 
 		return
 	}
 
 	if !h.startSession(w, r, user.ID, "magic link") {
-		http.Redirect(w, r, cfg.FrontendURLFor(cfg.FrontendAuthErrorPath), http.StatusSeeOther)
+		http.Redirect(w, r, authErrorRedirectURL(cfg, authErrorSessionFailed), http.StatusSeeOther)
 
 		return
 	}
 
 	if user.RequiresOnboarding() {
 		slog.InfoContext(r.Context(), "new user needs onboarding", "user_id", user.ID, "email", user.Email)
-		http.Redirect(w, r, cfg.FrontendURLFor(cfg.FrontendOnboardingPath), http.StatusSeeOther)
-
-		return
+	} else {
+		slog.InfoContext(r.Context(), "user logged in via magic link", "user_id", user.ID, "email", user.Email)
 	}
 
-	slog.InfoContext(r.Context(), "user logged in via magic link", "user_id", user.ID, "email", user.Email)
-	http.Redirect(w, r, cfg.FrontendURLFor(cfg.FrontendAppPath), http.StatusSeeOther)
+	http.Redirect(w, r, authSuccessRedirectURL(cfg, authCompleteMagicLink), http.StatusSeeOther)
 }
 
 // VerifyRecentAuthMagicLink verifies a session-bound recent-auth magic-link token.
 //
 //	@Summary		Verify recent-auth magic link
-//	@Description	Consumes a session-bound recent-auth magic-link token and redirects to settings.
+//	@Description	Consumes a session-bound recent-auth magic-link token and redirects to the frontend recent-auth handoff route.
 //	@Tags			auth
 //	@Produce		plain
 //	@Param			token	path	string	true	"Recent-auth magic link token"
-//	@Success		303		"Redirect to frontend settings"
-//	@Failure		303		"Redirect to frontend settings recent-auth error"
+//	@Success		303		"Redirect to frontend recent-auth handoff"
+//	@Failure		303		"Redirect to frontend recent-auth handoff error"
 //	@Router			/auth/recent/magic-link/{token} [get]
 func (h *authHandler) VerifyRecentAuthMagicLink(w http.ResponseWriter, r *http.Request) {
 	token := r.PathValue("token")
@@ -356,12 +372,12 @@ func (h *authHandler) VerifyRecentAuthMagicLink(w http.ResponseWriter, r *http.R
 
 	if err := h.authService.CompleteRecentAuthMagicLink(r.Context(), token); err != nil {
 		slog.WarnContext(r.Context(), "recent auth magic link verification failed", "error", err)
-		http.Redirect(w, r, redirectWithQuery(cfg.FrontendURLFor(cfg.FrontendSettingsPath), "recent_auth_error", "invalid_magic_link"), http.StatusSeeOther)
+		http.Redirect(w, r, recentAuthErrorRedirectURL(cfg, authErrorInvalidMagicLink), http.StatusSeeOther)
 
 		return
 	}
 
-	http.Redirect(w, r, redirectWithQuery(cfg.FrontendURLFor(cfg.FrontendSettingsPath), "recent_auth", "magic_link"), http.StatusSeeOther)
+	http.Redirect(w, r, recentAuthSuccessRedirectURL(cfg, authCompleteMagicLink), http.StatusSeeOther)
 }
 
 // GoogleAuth starts Google OAuth sign-in.
@@ -379,7 +395,7 @@ func (h *authHandler) GoogleAuth(w http.ResponseWriter, r *http.Request) {
 	authorizationURL, err := h.startOAuth(w, r, model.OAuthProviderGoogle, oauthModeSignIn, "", "")
 	if err != nil {
 		slog.ErrorContext(r.Context(), "start google oauth failed", "error", err)
-		http.Redirect(w, r, redirectWithQuery(cfg.FrontendURLFor(cfg.FrontendAuthErrorPath), "code", "oauth_start_failed"), http.StatusSeeOther)
+		http.Redirect(w, r, authErrorRedirectURL(cfg, "oauth_start_failed"), http.StatusSeeOther)
 
 		return
 	}
@@ -390,13 +406,13 @@ func (h *authHandler) GoogleAuth(w http.ResponseWriter, r *http.Request) {
 // GoogleCallback handles the OAuth callback from Google.
 //
 //	@Summary		Handle Google OAuth callback
-//	@Description	Validates OAuth state, exchanges the provider code, starts a session, and redirects to the configured frontend path.
+//	@Description	Validates OAuth state, exchanges the provider code, and redirects to the appropriate frontend handoff route.
 //	@Tags			auth
 //	@Produce		plain
 //	@Param			state	query	string	true	"OAuth state"
 //	@Param			code	query	string	true	"OAuth code"
-//	@Success		303		"Redirect to frontend"
-//	@Failure		303		"Redirect to frontend auth error"
+//	@Success		303		"Redirect to frontend handoff"
+//	@Failure		303		"Redirect to frontend handoff error"
 //	@Failure		429		{string}	string	"Too many requests"
 //	@Router			/auth/google/callback [get]
 func (h *authHandler) GoogleCallback(w http.ResponseWriter, r *http.Request) {
@@ -452,7 +468,7 @@ func (h *authHandler) GitHubAuth(w http.ResponseWriter, r *http.Request) {
 	authorizationURL, err := h.startOAuth(w, r, model.OAuthProviderGitHub, oauthModeSignIn, "", "")
 	if err != nil {
 		slog.ErrorContext(r.Context(), "start github oauth failed", "error", err)
-		http.Redirect(w, r, redirectWithQuery(cfg.FrontendURLFor(cfg.FrontendAuthErrorPath), "code", "oauth_start_failed"), http.StatusSeeOther)
+		http.Redirect(w, r, authErrorRedirectURL(cfg, "oauth_start_failed"), http.StatusSeeOther)
 
 		return
 	}
@@ -463,13 +479,13 @@ func (h *authHandler) GitHubAuth(w http.ResponseWriter, r *http.Request) {
 // GitHubCallback handles the OAuth callback from GitHub.
 //
 //	@Summary		Handle GitHub OAuth callback
-//	@Description	Validates OAuth state, exchanges the provider code, starts a session, and redirects to the configured frontend path.
+//	@Description	Validates OAuth state, exchanges the provider code, and redirects to the appropriate frontend handoff route.
 //	@Tags			auth
 //	@Produce		plain
 //	@Param			state	query	string	true	"OAuth state"
 //	@Param			code	query	string	true	"OAuth code"
-//	@Success		303		"Redirect to frontend"
-//	@Failure		303		"Redirect to frontend auth error"
+//	@Success		303		"Redirect to frontend handoff"
+//	@Failure		303		"Redirect to frontend handoff error"
 //	@Failure		429		{string}	string	"Too many requests"
 //	@Router			/auth/github/callback [get]
 func (h *authHandler) GitHubCallback(w http.ResponseWriter, r *http.Request) {
@@ -615,7 +631,7 @@ func (h *authHandler) oauthCallback(
 
 	callback, envelope, ok := h.validateOAuthCallback(w, r, provider)
 	if !ok {
-		http.Redirect(w, r, redirectWithQuery(cfg.FrontendURLFor(cfg.FrontendAuthErrorPath), "code", "oauth_state_invalid"), http.StatusSeeOther)
+		http.Redirect(w, r, authErrorRedirectURL(cfg, "oauth_state_invalid"), http.StatusSeeOther)
 
 		return
 	}
@@ -623,7 +639,7 @@ func (h *authHandler) oauthCallback(
 	token, err := oauthConfig.Exchange(r.Context(), callback.Code)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "oauth token exchange failed", "error", err, "provider", provider)
-		http.Redirect(w, r, redirectWithQuery(cfg.FrontendURLFor(cfg.FrontendAuthErrorPath), "code", "oauth_exchange_failed"), http.StatusSeeOther)
+		http.Redirect(w, r, oauthCallbackErrorRedirectURL(cfg, envelope, "oauth_exchange_failed"), http.StatusSeeOther)
 
 		return
 	}
@@ -631,7 +647,7 @@ func (h *authHandler) oauthCallback(
 	input, err := fetchIdentity(r.Context(), oauthConfig.Client(r.Context(), token))
 	if err != nil {
 		slog.WarnContext(r.Context(), "oauth provider identity unavailable", "error", err, "provider", provider)
-		http.Redirect(w, r, redirectWithQuery(cfg.FrontendURLFor(cfg.FrontendAuthErrorPath), "code", "oauth_identity_unavailable"), http.StatusSeeOther)
+		http.Redirect(w, r, oauthCallbackErrorRedirectURL(cfg, envelope, "oauth_identity_unavailable"), http.StatusSeeOther)
 
 		return
 	}
@@ -644,7 +660,7 @@ func (h *authHandler) oauthCallback(
 	case oauthModeRecentAuth:
 		h.completeOAuthRecentAuth(w, r, envelope, input)
 	default:
-		http.Redirect(w, r, redirectWithQuery(cfg.FrontendURLFor(cfg.FrontendAuthErrorPath), "code", "oauth_state_invalid"), http.StatusSeeOther)
+		http.Redirect(w, r, authErrorRedirectURL(cfg, "oauth_state_invalid"), http.StatusSeeOther)
 	}
 }
 
@@ -708,24 +724,22 @@ func (h *authHandler) completeOAuthSignIn(w http.ResponseWriter, r *http.Request
 	user, err := h.authService.AuthenticateOAuth(r.Context(), input)
 	if err != nil {
 		slog.WarnContext(r.Context(), "oauth authentication failed", "error", err, "provider", input.Provider)
-		http.Redirect(w, r, redirectWithQuery(cfg.FrontendURLFor(cfg.FrontendAuthErrorPath), "code", oauthErrorCode(err)), http.StatusSeeOther)
+		http.Redirect(w, r, authErrorRedirectURL(cfg, oauthErrorCode(err)), http.StatusSeeOther)
 
 		return
 	}
 
 	if !h.startSession(w, r, user.ID, string(input.Provider)+" oauth") {
-		http.Redirect(w, r, redirectWithQuery(cfg.FrontendURLFor(cfg.FrontendAuthErrorPath), "code", "oauth_session_failed"), http.StatusSeeOther)
+		http.Redirect(w, r, authErrorRedirectURL(cfg, "oauth_session_failed"), http.StatusSeeOther)
 
 		return
 	}
 
 	if user.RequiresOnboarding() {
-		http.Redirect(w, r, cfg.FrontendURLFor(cfg.FrontendOnboardingPath), http.StatusSeeOther)
-
-		return
+		slog.InfoContext(r.Context(), "new user needs onboarding after oauth", "user_id", user.ID, "provider", input.Provider)
 	}
 
-	http.Redirect(w, r, cfg.FrontendURLFor(cfg.FrontendAppPath), http.StatusSeeOther)
+	http.Redirect(w, r, authSuccessRedirectURL(cfg, authCompleteOAuth), http.StatusSeeOther)
 }
 
 //nolint:funcorder // OAuth helpers stay beside provider callbacks so the state flow is readable.
@@ -733,12 +747,12 @@ func (h *authHandler) completeOAuthConnect(w http.ResponseWriter, r *http.Reques
 	cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
 	if err := h.authService.ConnectOAuthIdentity(r.Context(), envelope.UserID, envelope.SessionID, input); err != nil {
 		slog.WarnContext(r.Context(), "oauth connect failed", "error", err, "user_id", envelope.UserID, "provider", input.Provider)
-		http.Redirect(w, r, redirectWithQuery(cfg.FrontendURLFor(cfg.FrontendSettingsPath), "oauth_error", oauthErrorCode(err)), http.StatusSeeOther)
+		http.Redirect(w, r, authErrorRedirectURL(cfg, oauthErrorCode(err)), http.StatusSeeOther)
 
 		return
 	}
 
-	http.Redirect(w, r, redirectWithQuery(cfg.FrontendURLFor(cfg.FrontendSettingsPath), "oauth_connected", string(input.Provider)), http.StatusSeeOther)
+	http.Redirect(w, r, authSuccessRedirectURL(cfg, authCompleteOAuthConnect), http.StatusSeeOther)
 }
 
 //nolint:funcorder // OAuth helpers stay beside provider callbacks so the state flow is readable.
@@ -746,12 +760,36 @@ func (h *authHandler) completeOAuthRecentAuth(w http.ResponseWriter, r *http.Req
 	cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
 	if err := h.authService.CompleteRecentAuthOAuth(r.Context(), envelope.UserID, envelope.SessionID, input); err != nil {
 		slog.WarnContext(r.Context(), "oauth recent auth failed", "error", err, "user_id", envelope.UserID, "provider", input.Provider)
-		http.Redirect(w, r, redirectWithQuery(cfg.FrontendURLFor(cfg.FrontendSettingsPath), "recent_auth_error", oauthErrorCode(err)), http.StatusSeeOther)
+		http.Redirect(w, r, recentAuthErrorRedirectURL(cfg, oauthErrorCode(err)), http.StatusSeeOther)
 
 		return
 	}
 
-	http.Redirect(w, r, redirectWithQuery(cfg.FrontendURLFor(cfg.FrontendSettingsPath), "recent_auth", "oauth"), http.StatusSeeOther)
+	http.Redirect(w, r, recentAuthSuccessRedirectURL(cfg, authCompleteOAuth), http.StatusSeeOther)
+}
+
+func authSuccessRedirectURL(cfg *config.Config, value string) string {
+	return redirectWithQuery(cfg.FrontendURLFor(frontendAuthCompletePath), authCompleteQueryKey, value)
+}
+
+func authErrorRedirectURL(cfg *config.Config, code string) string {
+	return redirectWithQuery(cfg.FrontendURLFor(frontendAuthCompletePath), authErrorQueryKey, code)
+}
+
+func recentAuthSuccessRedirectURL(cfg *config.Config, value string) string {
+	return redirectWithQuery(cfg.FrontendURLFor(frontendRecentAuthCompletePath), recentAuthCompleteQueryKey, value)
+}
+
+func recentAuthErrorRedirectURL(cfg *config.Config, code string) string {
+	return redirectWithQuery(cfg.FrontendURLFor(frontendRecentAuthCompletePath), recentAuthErrorQueryKey, code)
+}
+
+func oauthCallbackErrorRedirectURL(cfg *config.Config, envelope oauthStateEnvelope, code string) string {
+	if envelope.Mode == oauthModeRecentAuth {
+		return recentAuthErrorRedirectURL(cfg, code)
+	}
+
+	return authErrorRedirectURL(cfg, code)
 }
 
 func redirectWithQuery(path, key, value string) string {

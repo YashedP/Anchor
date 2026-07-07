@@ -84,7 +84,7 @@ The forgot-password link creates a short-lived HttpOnly reset grant and redirect
 to `FRONTEND_URL + FRONTEND_RESET_PASSWORD_PATH`. The reset API replaces the
 password, revokes all old sessions, and creates one new session. Other routes
 verify tokens or OAuth callbacks, set or clear sessions when needed, then
-redirect to configured `FRONTEND_URL + FRONTEND_*` paths.
+redirect to stable frontend handoff routes under `FRONTEND_URL`.
 
 Internally, reset grants are stored as `auth_grants` with
 `type = "password_reset"`. This keeps email-link tokens separate from
