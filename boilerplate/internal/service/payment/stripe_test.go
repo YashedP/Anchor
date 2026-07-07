@@ -114,7 +114,7 @@ func (s *stripeSubscriptionFake) ByID(_ context.Context, userID, subscriptionID 
 	return nil, errStripeSubscriptionNotFound
 }
 
-func (s *stripeSubscriptionFake) ByProviderSubscriptionID(_ context.Context, provider, providerSubID string) (*model.Subscription, error) {
+func (s *stripeSubscriptionFake) ByProviderSubscriptionID(_ context.Context, provider model.SubscriptionProvider, providerSubID string) (*model.Subscription, error) {
 	if s.byProviderSubErr != nil {
 		return nil, s.byProviderSubErr
 	}
@@ -128,7 +128,7 @@ func (s *stripeSubscriptionFake) ByProviderSubscriptionID(_ context.Context, pro
 	return nil, errStripeSubscriptionNotFound
 }
 
-func (s *stripeSubscriptionFake) ByProviderCustomerID(_ context.Context, provider, providerCustomerID string) (*model.Subscription, error) {
+func (s *stripeSubscriptionFake) ByProviderCustomerID(_ context.Context, provider model.SubscriptionProvider, providerCustomerID string) (*model.Subscription, error) {
 	if s.byProviderCustErr != nil {
 		return nil, s.byProviderCustErr
 	}
@@ -189,8 +189,8 @@ func (s *stripeSubscriptionFake) ApplyProviderEvent(
 func TestStripeCreateCheckoutURLUsesConfiguredPricesAndMetadata(t *testing.T) {
 	tests := []struct {
 		name      string
-		planID    string
-		interval  string
+		planID    model.SubscriptionPlanID
+		interval  model.SubscriptionInterval
 		wantPrice string
 	}{
 		{name: "pro monthly", planID: model.SubscriptionPlanPro, interval: model.SubscriptionIntervalMonthly, wantPrice: "price_pro_monthly"},
@@ -245,10 +245,10 @@ func TestStripeCreateCheckoutURLUsesConfiguredPricesAndMetadata(t *testing.T) {
 			assertFormValue(t, requestForm, "customer_email", "ada@example.com")
 			assertFormValue(t, requestForm, "metadata[user_id]", stripeTestUserID)
 			assertFormValue(t, requestForm, "metadata[subscription_id]", stripeTestSubscriptionID)
-			assertFormValue(t, requestForm, "metadata[plan_id]", tt.planID)
+			assertFormValue(t, requestForm, "metadata[plan_id]", string(tt.planID))
 			assertFormValue(t, requestForm, "subscription_data[metadata][user_id]", stripeTestUserID)
 			assertFormValue(t, requestForm, "subscription_data[metadata][subscription_id]", stripeTestSubscriptionID)
-			assertFormValue(t, requestForm, "subscription_data[metadata][plan_id]", tt.planID)
+			assertFormValue(t, requestForm, "subscription_data[metadata][plan_id]", string(tt.planID))
 		})
 	}
 }
@@ -453,12 +453,12 @@ func TestStripeHandleSubscriptionCreated(t *testing.T) {
 		}
 
 		update := service.lastApplySubscriptionData
-		assertStringPtr(t, update.PlanID, model.SubscriptionPlanPro)
-		assertStringPtr(t, update.Status, model.SubscriptionStatusActive)
-		assertStringPtr(t, update.ProviderCustomerID, stripeTestCustomerID)
-		assertStringPtr(t, update.ProviderSubscriptionID, stripeTestProviderSubID)
-		assertStringPtr(t, update.Currency, "usd")
-		assertStringPtr(t, update.Interval, model.SubscriptionIntervalMonthly)
+		assertPtr(t, update.PlanID, model.SubscriptionPlanPro)
+		assertPtr(t, update.Status, model.SubscriptionStatusActive)
+		assertPtr(t, update.ProviderCustomerID, stripeTestCustomerID)
+		assertPtr(t, update.ProviderSubscriptionID, stripeTestProviderSubID)
+		assertPtr(t, update.Currency, "usd")
+		assertPtr(t, update.Interval, model.SubscriptionIntervalMonthly)
 		assertIntPtr(t, update.Amount, 2900)
 		assertTimePtr(t, update.CurrentPeriodEnd, time.Unix(stripeTestCreatedAt+3600, 0))
 	})
@@ -480,6 +480,48 @@ func TestStripeHandleSubscriptionCreated(t *testing.T) {
 		err := provider.HandleWebhook(context.Background(), payload, headers)
 		if !errors.Is(err, ErrInvalidWebhook) || !errors.Is(err, ErrStripeSubscriptionItemsMissing) {
 			t.Fatalf("HandleWebhook() error = %v, want ErrInvalidWebhook and ErrStripeSubscriptionItemsMissing", err)
+		}
+	})
+
+	t.Run("unknown status is invalid webhook", func(t *testing.T) {
+		service := newStripeSubscriptionFake()
+		provider := newStripeProviderForTest(service)
+		payload, headers := signedStripeEvent(t, "evt_created_unknown_status", "customer.subscription.created", stripeSubscriptionObject(
+			stripeTestProviderSubID,
+			stripeTestCustomerID,
+			"paused",
+			"price_pro_monthly",
+			"month",
+			2900,
+			map[string]string{"user_id": stripeTestUserID, "subscription_id": stripeTestSubscriptionID},
+		))
+
+		if err := provider.HandleWebhook(context.Background(), payload, headers); !errors.Is(err, ErrInvalidWebhook) {
+			t.Fatalf("HandleWebhook() error = %v, want ErrInvalidWebhook", err)
+		}
+		if service.applyCalls != 0 {
+			t.Fatalf("ApplyProviderEvent() calls = %d, want 0", service.applyCalls)
+		}
+	})
+
+	t.Run("unknown interval is invalid webhook", func(t *testing.T) {
+		service := newStripeSubscriptionFake()
+		provider := newStripeProviderForTest(service)
+		payload, headers := signedStripeEvent(t, "evt_created_unknown_interval", "customer.subscription.created", stripeSubscriptionObject(
+			stripeTestProviderSubID,
+			stripeTestCustomerID,
+			"active",
+			"price_pro_monthly",
+			"week",
+			2900,
+			map[string]string{"user_id": stripeTestUserID, "subscription_id": stripeTestSubscriptionID},
+		))
+
+		if err := provider.HandleWebhook(context.Background(), payload, headers); !errors.Is(err, ErrInvalidWebhook) {
+			t.Fatalf("HandleWebhook() error = %v, want ErrInvalidWebhook", err)
+		}
+		if service.applyCalls != 0 {
+			t.Fatalf("ApplyProviderEvent() calls = %d, want 0", service.applyCalls)
 		}
 	})
 
@@ -532,9 +574,9 @@ func TestStripeHandleSubscriptionUpdatedAndDeleted(t *testing.T) {
 			t.Fatalf("ApplyProviderEvent() rank = %d, want %d", service.lastApplyRank, stripeEventRankSubscriptionUpdated)
 		}
 		update := service.lastApplySubscriptionData
-		assertStringPtr(t, update.PlanID, model.SubscriptionPlanEnterprise)
-		assertStringPtr(t, update.Status, model.SubscriptionStatusCancelled)
-		assertStringPtr(t, update.Interval, model.SubscriptionIntervalYearly)
+		assertPtr(t, update.PlanID, model.SubscriptionPlanEnterprise)
+		assertPtr(t, update.Status, model.SubscriptionStatusCancelled)
+		assertPtr(t, update.Interval, model.SubscriptionIntervalYearly)
 		assertIntPtr(t, update.Amount, 19900)
 	})
 
@@ -575,7 +617,7 @@ func TestStripeHandleInvoiceEvents(t *testing.T) {
 		if service.lastApplyRank != stripeEventRankInvoiceSucceeded {
 			t.Fatalf("ApplyProviderEvent() rank = %d, want %d", service.lastApplyRank, stripeEventRankInvoiceSucceeded)
 		}
-		assertStringPtr(t, service.lastApplySubscriptionData.Status, model.SubscriptionStatusActive)
+		assertPtr(t, service.lastApplySubscriptionData.Status, model.SubscriptionStatusActive)
 	})
 
 	t.Run("failure records only provider event", func(t *testing.T) {
@@ -775,11 +817,11 @@ func assertFormValue(t *testing.T, form url.Values, key, want string) {
 	}
 }
 
-func assertStringPtr(t *testing.T, got *string, want string) {
+func assertPtr[T comparable](t *testing.T, got *T, want T) {
 	t.Helper()
 
 	if got == nil || *got != want {
-		t.Fatalf("string pointer = %v, want %q", got, want)
+		t.Fatalf("pointer = %v, want %v", got, want)
 	}
 }
 

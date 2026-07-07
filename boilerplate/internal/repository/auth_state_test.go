@@ -484,10 +484,10 @@ func TestAuthRepositoryTransactionsAndStateTransitions(t *testing.T) {
 	}
 }
 
-func loginAttemptStatus(t *testing.T, database repositoryGetter, id string) string {
+func loginAttemptStatus(t *testing.T, database repositoryGetter, id string) model.LoginAttemptStatus {
 	t.Helper()
 
-	var status string
+	var status model.LoginAttemptStatus
 	if err := database.GetContext(context.Background(), &status, `SELECT status FROM login_attempts WHERE id = $1`, id); err != nil {
 		t.Fatalf("load login attempt status: %v", err)
 	}

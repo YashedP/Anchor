@@ -25,7 +25,7 @@ type BillingHandler struct {
 
 type billingPaymentService interface {
 	DefaultName() string
-	CreateCheckoutURL(ctx context.Context, providerName, userID, planID, interval, customerEmail, customerName string) (string, error)
+	CreateCheckoutURL(ctx context.Context, providerName, userID string, planID model.SubscriptionPlanID, interval model.SubscriptionInterval, customerEmail, customerName string) (string, error)
 	CustomerPortalURL(ctx context.Context, providerName, userID string) (string, error)
 	HandleWebhook(ctx context.Context, providerName string, payload []byte, headers http.Header) error
 }
@@ -109,7 +109,7 @@ func (h *BillingHandler) APICreateCheckout(w http.ResponseWriter, r *http.Reques
 
 	interval := body.Interval
 	if interval == "" {
-		interval = model.SubscriptionIntervalMonthly
+		interval = string(model.SubscriptionIntervalMonthly)
 		body.Interval = interval
 	}
 
@@ -132,7 +132,7 @@ func (h *BillingHandler) APICreateCheckout(w http.ResponseWriter, r *http.Reques
 		providerName = h.paymentService.DefaultName()
 	}
 
-	checkoutURL, err := h.paymentService.CreateCheckoutURL(r.Context(), providerName, userID, body.PlanID, interval, user.Email, profile.Name)
+	checkoutURL, err := h.paymentService.CreateCheckoutURL(r.Context(), providerName, userID, model.SubscriptionPlanID(body.PlanID), model.SubscriptionInterval(interval), user.Email, profile.Name)
 	if err != nil {
 		switch {
 		case errors.Is(err, payment.ErrProviderNotFound):
@@ -183,7 +183,7 @@ func (h *BillingHandler) APICustomerPortal(w http.ResponseWriter, r *http.Reques
 		)
 	}
 
-	portalURL, err := h.paymentService.CustomerPortalURL(r.Context(), subscription.Provider, userID)
+	portalURL, err := h.paymentService.CustomerPortalURL(r.Context(), string(subscription.Provider), userID)
 	if err != nil {
 		switch {
 		case errors.Is(err, payment.ErrCustomerPortalUnavailable):

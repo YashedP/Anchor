@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+
+	"github.com/YashedP/go-boilerplate/internal/model"
 )
 
 var ErrProviderNotConfigured = errors.New("payment provider not configured")
@@ -18,7 +20,7 @@ func NewDisabledProvider() *disabledProvider {
 	return &disabledProvider{}
 }
 
-func (p *disabledProvider) CreateCheckoutURL(_ context.Context, _, _, _, _, _ string) (string, error) {
+func (p *disabledProvider) CreateCheckoutURL(_ context.Context, _ string, _ model.SubscriptionPlanID, _ model.SubscriptionInterval, _, _ string) (string, error) {
 	return "", ErrProviderNotConfigured
 }
 

@@ -26,9 +26,9 @@ const tokenColumns = "id, user_id, session_id, type, token_hash, expires_at, use
 // consumeriface:ignore
 type TokenRepository interface {
 	Create(ctx context.Context, token *model.Token) error
-	ConsumeToken(ctx context.Context, tokenHash, expectedType string) (*model.Token, error)
-	ConsumeTokenForSession(ctx context.Context, tokenHash, expectedType, userID, sessionID string) (*model.Token, error)
-	DeleteByUserAndType(ctx context.Context, userID, tokenType string) error
+	ConsumeToken(ctx context.Context, tokenHash string, expectedType model.TokenType) (*model.Token, error)
+	ConsumeTokenForSession(ctx context.Context, tokenHash string, expectedType model.TokenType, userID, sessionID string) (*model.Token, error)
+	DeleteByUserAndType(ctx context.Context, userID string, tokenType model.TokenType) error
 }
 
 type tokenRepository struct {
@@ -74,7 +74,7 @@ func (r *tokenRepository) Create(ctx context.Context, token *model.Token) error 
 // ConsumeToken atomically marks token as used and returns it
 // This prevents race conditions where two requests could use the same token
 // Only the first request will succeed, the second will get ErrTokenNotFound
-func (r *tokenRepository) ConsumeToken(ctx context.Context, tokenHash, expectedType string) (*model.Token, error) {
+func (r *tokenRepository) ConsumeToken(ctx context.Context, tokenHash string, expectedType model.TokenType) (*model.Token, error) {
 	var t model.Token
 
 	now := timestamp.Now()
@@ -102,7 +102,7 @@ func (r *tokenRepository) ConsumeToken(ctx context.Context, tokenHash, expectedT
 	return &t, nil
 }
 
-func (r *tokenRepository) ConsumeTokenForSession(ctx context.Context, tokenHash, expectedType, userID, sessionID string) (*model.Token, error) {
+func (r *tokenRepository) ConsumeTokenForSession(ctx context.Context, tokenHash string, expectedType model.TokenType, userID, sessionID string) (*model.Token, error) {
 	var t model.Token
 
 	now := timestamp.Now()
@@ -129,7 +129,7 @@ func (r *tokenRepository) ConsumeTokenForSession(ctx context.Context, tokenHash,
 	return &t, nil
 }
 
-func (r *tokenRepository) DeleteByUserAndType(ctx context.Context, userID, tokenType string) error {
+func (r *tokenRepository) DeleteByUserAndType(ctx context.Context, userID string, tokenType model.TokenType) error {
 	query := `DELETE FROM tokens WHERE user_id = $1 AND type = $2 AND used_at IS NULL`
 
 	_, err := r.db.ExecContext(ctx, query, userID, tokenType)

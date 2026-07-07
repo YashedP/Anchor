@@ -613,7 +613,7 @@ func TestAuthServicePasswordAndOAuthManagement(t *testing.T) {
 		}
 
 		fixture.sessionRepo.sessionsByID[serviceTestSessionID] = &model.Session{ID: serviceTestSessionID, UserID: serviceTestUserID, CreatedAt: timestamp.Now(), ExpiresAt: timestamp.From(time.Now().Add(time.Hour)), RecentAuthVerifiedAt: timestamp.Now()}
-		if err := fixture.service.ConnectOAuthIdentity(context.Background(), serviceTestUserID, serviceTestSessionID, service.OAuthIdentityInput{Provider: "gitlab", ProviderEmailVerified: true}); !errors.Is(err, service.ErrUnsupportedOAuthProvider) {
+		if err := fixture.service.ConnectOAuthIdentity(context.Background(), serviceTestUserID, serviceTestSessionID, service.OAuthIdentityInput{Provider: model.OAuthProvider("gitlab"), ProviderEmailVerified: true}); !errors.Is(err, service.ErrUnsupportedOAuthProvider) {
 			t.Fatalf("ConnectOAuthIdentity() unsupported provider error = %v, want ErrUnsupportedOAuthProvider", err)
 		}
 

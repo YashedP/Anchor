@@ -44,7 +44,7 @@ func (s *SubscriptionService) ByID(ctx context.Context, userID, subscriptionID s
 	return sub, nil
 }
 
-func (s *SubscriptionService) ByProviderSubscriptionID(ctx context.Context, provider, providerSubID string) (*model.Subscription, error) {
+func (s *SubscriptionService) ByProviderSubscriptionID(ctx context.Context, provider model.SubscriptionProvider, providerSubID string) (*model.Subscription, error) {
 	sub, err := s.repo.ByProviderSubscriptionID(ctx, provider, providerSubID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get subscription by provider ID: %w", err)
@@ -53,7 +53,7 @@ func (s *SubscriptionService) ByProviderSubscriptionID(ctx context.Context, prov
 	return sub, nil
 }
 
-func (s *SubscriptionService) ByProviderCustomerID(ctx context.Context, provider, providerCustomerID string) (*model.Subscription, error) {
+func (s *SubscriptionService) ByProviderCustomerID(ctx context.Context, provider model.SubscriptionProvider, providerCustomerID string) (*model.Subscription, error) {
 	sub, err := s.repo.ByProviderCustomerID(ctx, provider, providerCustomerID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get subscription by provider customer ID: %w", err)

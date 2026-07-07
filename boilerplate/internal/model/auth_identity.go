@@ -2,15 +2,17 @@ package model
 
 import "github.com/YashedP/go-boilerplate/internal/timestamp"
 
+type OAuthProvider string
+
 const (
-	OAuthProviderGoogle = "google"
-	OAuthProviderGitHub = "github"
+	OAuthProviderGoogle OAuthProvider = "google"
+	OAuthProviderGitHub OAuthProvider = "github"
 )
 
 type AuthIdentity struct {
 	ID                    string          `db:"id"                      json:"id"`
 	UserID                string          `db:"user_id"                 json:"-"`
-	Provider              string          `db:"provider"                json:"provider"`
+	Provider              OAuthProvider   `db:"provider"                json:"provider"`
 	ProviderSubject       string          `db:"provider_subject"        json:"-"`
 	ProviderEmail         string          `db:"provider_email"          json:"provider_email"`
 	ProviderEmailVerified bool            `db:"provider_email_verified" json:"provider_email_verified"`
@@ -19,7 +21,7 @@ type AuthIdentity struct {
 	LastUsedAt            *timestamp.Time `db:"last_used_at"            json:"last_used_at,omitempty"`
 }
 
-func IsOAuthProvider(provider string) bool {
+func IsOAuthProvider(provider OAuthProvider) bool {
 	switch provider {
 	case OAuthProviderGoogle, OAuthProviderGitHub:
 		return true

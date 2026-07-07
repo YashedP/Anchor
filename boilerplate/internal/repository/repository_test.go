@@ -184,7 +184,7 @@ func seedSession(t *testing.T, database *sqlx.DB, id, userID, tokenHash string) 
 	)
 }
 
-func seedToken(t *testing.T, database *sqlx.DB, id, userID, tokenType, tokenHash string, expiresAt time.Time) *model.Token {
+func seedToken(t *testing.T, database *sqlx.DB, id, userID string, tokenType model.TokenType, tokenHash string, expiresAt time.Time) *model.Token {
 	t.Helper()
 
 	token := &model.Token{
@@ -240,7 +240,7 @@ func seedAuthGrant(t *testing.T, database *sqlx.DB, id, userID, tokenHash string
 	return grant
 }
 
-func seedAuthIdentity(t *testing.T, database *sqlx.DB, id, userID, provider, subject string) {
+func seedAuthIdentity(t *testing.T, database *sqlx.DB, id, userID string, provider model.OAuthProvider, subject string) {
 	t.Helper()
 
 	now := repositoryTestNow()
@@ -311,7 +311,7 @@ func seedLoginAttempt(t *testing.T, database *sqlx.DB, id, userID, secretHash, m
 	return attempt
 }
 
-func seedGoal(t *testing.T, database *sqlx.DB, id, userID, title string, currentStep int, status string) {
+func seedGoal(t *testing.T, database *sqlx.DB, id, userID, title string, currentStep int, status model.GoalStatus) {
 	t.Helper()
 
 	now := repositoryTestNow().Add(time.Duration(currentStep) * time.Minute)
@@ -340,7 +340,7 @@ func seedGoal(t *testing.T, database *sqlx.DB, id, userID, title string, current
 	)
 }
 
-func seedFile(t *testing.T, database *sqlx.DB, id, userID, ownerType, ownerID, fileType string, createdAt time.Time) *model.File {
+func seedFile(t *testing.T, database *sqlx.DB, id, userID, ownerType, ownerID string, fileType model.FileType, createdAt time.Time) *model.File {
 	t.Helper()
 
 	file := &model.File{

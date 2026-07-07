@@ -166,7 +166,7 @@ func TestAPIKeyRepositoryListByUserIDFiltersAndPaginates(t *testing.T) {
 		}
 	}
 
-	active, err := repo.ListByUserID(context.Background(), "user-1", model.APIKeyStatusActive, 10, 0)
+	active, err := repo.ListByUserID(context.Background(), "user-1", string(model.APIKeyStatusActive), 10, 0)
 	if err != nil {
 		t.Fatalf("ListByUserID(active) error = %v", err)
 	}
@@ -174,7 +174,7 @@ func TestAPIKeyRepositoryListByUserIDFiltersAndPaginates(t *testing.T) {
 		t.Fatalf("active IDs = %#v, want active-new,active-old", got)
 	}
 
-	revoked, err := repo.ListByUserID(context.Background(), "user-1", model.APIKeyStatusRevoked, 10, 0)
+	revoked, err := repo.ListByUserID(context.Background(), "user-1", string(model.APIKeyStatusRevoked), 10, 0)
 	if err != nil {
 		t.Fatalf("ListByUserID(revoked) error = %v", err)
 	}
@@ -273,7 +273,7 @@ func TestAPIKeyRepositoryUniqueConstraintsUseRealMigration(t *testing.T) {
 	}
 }
 
-func apiKeyRepositoryFixture(id, keyID, userID, status string, createdAt timestamp.Time) *model.APIKey {
+func apiKeyRepositoryFixture(id, keyID, userID string, status model.APIKeyStatus, createdAt timestamp.Time) *model.APIKey {
 	return &model.APIKey{
 		ID:          id,
 		KeyID:       keyID,

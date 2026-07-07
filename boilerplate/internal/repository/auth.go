@@ -22,7 +22,7 @@ var (
 type AuthRepository interface {
 	ProvisionAccount(ctx context.Context, user *model.User, profile *model.Profile, subscription *model.Subscription) error
 	ProvisionOAuthAccount(ctx context.Context, user *model.User, profile *model.Profile, subscription *model.Subscription, identity *model.AuthIdentity) error
-	ConsumeTokenAndCreateAuthGrant(ctx context.Context, tokenHash, expectedType string, grant *model.AuthGrant, now timestamp.Time) error
+	ConsumeTokenAndCreateAuthGrant(ctx context.Context, tokenHash string, expectedType model.TokenType, grant *model.AuthGrant, now timestamp.Time) error
 	CompleteOnboarding(ctx context.Context, userID, name string, now timestamp.Time) (*model.User, *model.Profile, error)
 	UpdatePasswordAndRevokeOtherSessions(ctx context.Context, userID, currentSessionID, expectedPasswordHash, newPasswordHash string, now timestamp.Time) error
 	CompletePasswordReset(ctx context.Context, grantHash, passwordHash string, session *model.Session, now timestamp.Time) (string, error)
@@ -41,7 +41,8 @@ func NewAuthRepository(db *sqlx.DB) *authRepository {
 
 func (r *authRepository) ConsumeTokenAndCreateAuthGrant(
 	ctx context.Context,
-	tokenHash, expectedType string,
+	tokenHash string,
+	expectedType model.TokenType,
 	grant *model.AuthGrant,
 	now timestamp.Time,
 ) error {

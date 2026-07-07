@@ -12,16 +12,20 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
-const (
-	AuthKindSession = "session"
-	AuthKindAPIKey  = "api_key"
-)
+type AuthKind string
 
 const (
-	APIKeyStatusActive    = "active"
-	APIKeyStatusRevoked   = "revoked"
-	APIKeyStatusExpired   = "expired"
-	APIKeyStatusSuspended = "suspended"
+	AuthKindSession AuthKind = "session"
+	AuthKindAPIKey  AuthKind = "api_key"
+)
+
+type APIKeyStatus string
+
+const (
+	APIKeyStatusActive    APIKeyStatus = "active"
+	APIKeyStatusRevoked   APIKeyStatus = "revoked"
+	APIKeyStatusExpired   APIKeyStatus = "expired"
+	APIKeyStatusSuspended APIKeyStatus = "suspended"
 )
 
 const (
@@ -64,7 +68,7 @@ type APIKey struct {
 	KeyHash           string            `db:"key_hash"             json:"-"`
 	HashVersion       int               `db:"hash_version"         json:"-"`
 	Actions           APIKeyActions     `db:"actions"              json:"actions"`
-	Status            string            `db:"status"               json:"status"`
+	Status            APIKeyStatus      `db:"status"               json:"status"`
 	NotBefore         *timestamp.Time   `db:"not_before"           json:"not_before,omitempty"`
 	ExpiresAt         *timestamp.Time   `db:"expires_at"           json:"expires_at,omitempty"`
 	RevokedAt         *timestamp.Time   `db:"revoked_at"           json:"revoked_at,omitempty"`

@@ -22,13 +22,13 @@ const loginAttemptColumns = "id, user_id, session_id, email, purpose, secret_has
 type LoginAttemptRepository interface {
 	Create(ctx context.Context, attempt *model.LoginAttempt) error
 	ByIDAndSecretHash(ctx context.Context, id, secretHash string) (*model.LoginAttempt, error)
-	ByIDAndSecretHashForSession(ctx context.Context, id, secretHash, purpose, userID, sessionID string) (*model.LoginAttempt, error)
-	ApproveByMagicTokenHash(ctx context.Context, magicTokenHash, purpose string, approvedAt timestamp.Time) (*model.LoginAttempt, error)
-	ApproveByMagicTokenHashForSession(ctx context.Context, magicTokenHash, purpose, userID, sessionID string, approvedAt timestamp.Time) (*model.LoginAttempt, error)
-	Complete(ctx context.Context, id, secretHash, purpose string, completedAt timestamp.Time) (*model.LoginAttempt, error)
-	CompleteForSession(ctx context.Context, id, secretHash, purpose, userID, sessionID string, completedAt timestamp.Time) (*model.LoginAttempt, error)
-	CompleteForSessionAndRefreshRecentAuth(ctx context.Context, id, secretHash, purpose, userID, sessionID string, completedAt timestamp.Time) (*model.LoginAttempt, error)
-	ExpirePendingForUser(ctx context.Context, userID, purpose string) error
+	ByIDAndSecretHashForSession(ctx context.Context, id, secretHash string, purpose model.LoginAttemptPurpose, userID, sessionID string) (*model.LoginAttempt, error)
+	ApproveByMagicTokenHash(ctx context.Context, magicTokenHash string, purpose model.LoginAttemptPurpose, approvedAt timestamp.Time) (*model.LoginAttempt, error)
+	ApproveByMagicTokenHashForSession(ctx context.Context, magicTokenHash string, purpose model.LoginAttemptPurpose, userID, sessionID string, approvedAt timestamp.Time) (*model.LoginAttempt, error)
+	Complete(ctx context.Context, id, secretHash string, purpose model.LoginAttemptPurpose, completedAt timestamp.Time) (*model.LoginAttempt, error)
+	CompleteForSession(ctx context.Context, id, secretHash string, purpose model.LoginAttemptPurpose, userID, sessionID string, completedAt timestamp.Time) (*model.LoginAttempt, error)
+	CompleteForSessionAndRefreshRecentAuth(ctx context.Context, id, secretHash string, purpose model.LoginAttemptPurpose, userID, sessionID string, completedAt timestamp.Time) (*model.LoginAttempt, error)
+	ExpirePendingForUser(ctx context.Context, userID string, purpose model.LoginAttemptPurpose) error
 }
 
 type loginAttemptRepository struct {
@@ -103,7 +103,7 @@ func (r *loginAttemptRepository) ByIDAndSecretHash(ctx context.Context, id, secr
 	return &attempt, nil
 }
 
-func (r *loginAttemptRepository) ByIDAndSecretHashForSession(ctx context.Context, id, secretHash, purpose, userID, sessionID string) (*model.LoginAttempt, error) {
+func (r *loginAttemptRepository) ByIDAndSecretHashForSession(ctx context.Context, id, secretHash string, purpose model.LoginAttemptPurpose, userID, sessionID string) (*model.LoginAttempt, error) {
 	var attempt model.LoginAttempt
 
 	query := `SELECT ` + loginAttemptColumns + ` FROM login_attempts WHERE id = $1 AND secret_hash = $2 AND purpose = $3 AND user_id = $4 AND session_id = $5`
@@ -119,7 +119,7 @@ func (r *loginAttemptRepository) ByIDAndSecretHashForSession(ctx context.Context
 	return &attempt, nil
 }
 
-func (r *loginAttemptRepository) ApproveByMagicTokenHash(ctx context.Context, magicTokenHash, purpose string, approvedAt timestamp.Time) (*model.LoginAttempt, error) {
+func (r *loginAttemptRepository) ApproveByMagicTokenHash(ctx context.Context, magicTokenHash string, purpose model.LoginAttemptPurpose, approvedAt timestamp.Time) (*model.LoginAttempt, error) {
 	var attempt model.LoginAttempt
 
 	query := `
@@ -143,7 +143,7 @@ func (r *loginAttemptRepository) ApproveByMagicTokenHash(ctx context.Context, ma
 	return &attempt, nil
 }
 
-func (r *loginAttemptRepository) ApproveByMagicTokenHashForSession(ctx context.Context, magicTokenHash, purpose, userID, sessionID string, approvedAt timestamp.Time) (*model.LoginAttempt, error) {
+func (r *loginAttemptRepository) ApproveByMagicTokenHashForSession(ctx context.Context, magicTokenHash string, purpose model.LoginAttemptPurpose, userID, sessionID string, approvedAt timestamp.Time) (*model.LoginAttempt, error) {
 	var attempt model.LoginAttempt
 
 	query := `
@@ -169,7 +169,7 @@ func (r *loginAttemptRepository) ApproveByMagicTokenHashForSession(ctx context.C
 	return &attempt, nil
 }
 
-func (r *loginAttemptRepository) Complete(ctx context.Context, id, secretHash, purpose string, completedAt timestamp.Time) (*model.LoginAttempt, error) {
+func (r *loginAttemptRepository) Complete(ctx context.Context, id, secretHash string, purpose model.LoginAttemptPurpose, completedAt timestamp.Time) (*model.LoginAttempt, error) {
 	var attempt model.LoginAttempt
 
 	query := `
@@ -194,7 +194,7 @@ func (r *loginAttemptRepository) Complete(ctx context.Context, id, secretHash, p
 	return &attempt, nil
 }
 
-func (r *loginAttemptRepository) CompleteForSession(ctx context.Context, id, secretHash, purpose, userID, sessionID string, completedAt timestamp.Time) (*model.LoginAttempt, error) {
+func (r *loginAttemptRepository) CompleteForSession(ctx context.Context, id, secretHash string, purpose model.LoginAttemptPurpose, userID, sessionID string, completedAt timestamp.Time) (*model.LoginAttempt, error) {
 	var attempt model.LoginAttempt
 
 	query := `
@@ -221,7 +221,7 @@ func (r *loginAttemptRepository) CompleteForSession(ctx context.Context, id, sec
 	return &attempt, nil
 }
 
-func (r *loginAttemptRepository) CompleteForSessionAndRefreshRecentAuth(ctx context.Context, id, secretHash, purpose, userID, sessionID string, completedAt timestamp.Time) (*model.LoginAttempt, error) {
+func (r *loginAttemptRepository) CompleteForSessionAndRefreshRecentAuth(ctx context.Context, id, secretHash string, purpose model.LoginAttemptPurpose, userID, sessionID string, completedAt timestamp.Time) (*model.LoginAttempt, error) {
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("begin recent auth login attempt transaction: %w", err)
@@ -271,7 +271,7 @@ func (r *loginAttemptRepository) CompleteForSessionAndRefreshRecentAuth(ctx cont
 	return &attempt, nil
 }
 
-func (r *loginAttemptRepository) ExpirePendingForUser(ctx context.Context, userID, purpose string) error {
+func (r *loginAttemptRepository) ExpirePendingForUser(ctx context.Context, userID string, purpose model.LoginAttemptPurpose) error {
 	query := `
 		UPDATE login_attempts
 		SET status = $1

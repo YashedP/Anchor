@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+
+	"github.com/YashedP/go-boilerplate/internal/model"
 )
 
 var (
@@ -48,7 +50,10 @@ func (r *Registry) DefaultName() string {
 
 func (r *Registry) CreateCheckoutURL(
 	ctx context.Context,
-	providerName, userID, planID, interval, customerEmail, customerName string,
+	providerName, userID string,
+	planID model.SubscriptionPlanID,
+	interval model.SubscriptionInterval,
+	customerEmail, customerName string,
 ) (string, error) {
 	provider, err := r.provider(providerName)
 	if err != nil {

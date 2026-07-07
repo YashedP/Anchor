@@ -61,7 +61,7 @@ type MagicLinkStart struct {
 }
 
 type LoginAttemptCompletion struct {
-	Purpose string
+	Purpose model.LoginAttemptPurpose
 	UserID  string
 }
 
@@ -91,7 +91,7 @@ type OnboardingCompletion struct {
 }
 
 type OAuthIdentityInput struct {
-	Provider              string
+	Provider              model.OAuthProvider
 	ProviderSubject       string
 	ProviderEmail         string
 	ProviderEmailVerified bool
@@ -760,7 +760,7 @@ func (s *AuthService) CompleteRecentAuthMagicLink(ctx context.Context, token str
 	return nil
 }
 
-func (s *AuthService) LoginAttemptStatus(ctx context.Context, id, secret string) (string, error) {
+func (s *AuthService) LoginAttemptStatus(ctx context.Context, id, secret string) (model.LoginAttemptStatus, error) {
 	if id == "" || secret == "" {
 		return "", ErrLoginAttemptMissing
 	}
@@ -986,7 +986,7 @@ func (s *AuthService) ConnectOAuthIdentity(ctx context.Context, userID, sessionI
 	return nil
 }
 
-func (s *AuthService) DisconnectOAuthIdentity(ctx context.Context, userID, sessionID, provider string) error {
+func (s *AuthService) DisconnectOAuthIdentity(ctx context.Context, userID, sessionID string, provider model.OAuthProvider) error {
 	if !model.IsOAuthProvider(provider) {
 		return ErrUnsupportedOAuthProvider
 	}
@@ -1022,7 +1022,7 @@ func (s *AuthService) DisconnectOAuthIdentity(ctx context.Context, userID, sessi
 	return nil
 }
 
-func (s *AuthService) StartRecentAuthOAuth(ctx context.Context, userID, provider string) error {
+func (s *AuthService) StartRecentAuthOAuth(ctx context.Context, userID string, provider model.OAuthProvider) error {
 	if !model.IsOAuthProvider(provider) {
 		return ErrUnsupportedOAuthProvider
 	}
@@ -1190,7 +1190,7 @@ func (s *AuthService) ensureCanRemovePassword(ctx context.Context, user *model.U
 }
 
 //nolint:funcorder // Auth-method guards stay beside the OAuth workflows they support.
-func (s *AuthService) ensureCanRemoveSignInMethod(ctx context.Context, userID, removedProvider string) error {
+func (s *AuthService) ensureCanRemoveSignInMethod(ctx context.Context, userID string, removedProvider model.OAuthProvider) error {
 	user, err := s.userRepository.ByID(ctx, userID)
 	if err != nil {
 		return fmt.Errorf("load user for sign-in method removal: %w", err)
@@ -1215,25 +1215,25 @@ func (s *AuthService) ensureCanRemoveSignInMethod(ctx context.Context, userID, r
 }
 
 //nolint:funcorder // Notification helpers stay beside auth-method guards.
-func (s *AuthService) notifyOAuthIdentityConnected(ctx context.Context, userID, provider, providerEmail string) {
+func (s *AuthService) notifyOAuthIdentityConnected(ctx context.Context, userID string, provider model.OAuthProvider, providerEmail string) {
 	user, displayName, ok := s.notificationUser(ctx, userID)
 	if !ok {
 		return
 	}
 
-	if err := s.emailService.SendOAuthIdentityConnectedEmail(ctx, user.Email, provider, providerEmail, displayName); err != nil {
+	if err := s.emailService.SendOAuthIdentityConnectedEmail(ctx, user.Email, string(provider), providerEmail, displayName); err != nil {
 		slog.WarnContext(ctx, "failed to send oauth identity connected notification", "error", err, "user_id", userID, "provider", provider)
 	}
 }
 
 //nolint:funcorder // Notification helpers stay beside auth-method guards.
-func (s *AuthService) notifyOAuthIdentityDisconnected(ctx context.Context, userID, provider, providerEmail string) {
+func (s *AuthService) notifyOAuthIdentityDisconnected(ctx context.Context, userID string, provider model.OAuthProvider, providerEmail string) {
 	user, displayName, ok := s.notificationUser(ctx, userID)
 	if !ok {
 		return
 	}
 
-	if err := s.emailService.SendOAuthIdentityDisconnectedEmail(ctx, user.Email, provider, providerEmail, displayName); err != nil {
+	if err := s.emailService.SendOAuthIdentityDisconnectedEmail(ctx, user.Email, string(provider), providerEmail, displayName); err != nil {
 		slog.WarnContext(ctx, "failed to send oauth identity disconnected notification", "error", err, "user_id", userID, "provider", provider)
 	}
 }

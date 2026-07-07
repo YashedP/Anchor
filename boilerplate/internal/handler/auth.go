@@ -73,12 +73,12 @@ type authAuthService interface {
 	ResetPassword(ctx context.Context, grantSecret, newPassword string, info service.SessionRequestInfo) (*service.PasswordResetCompletion, error)
 	ConfirmRecentAuthPassword(ctx context.Context, userID, sessionID, password string) error
 	AuthenticateOAuth(ctx context.Context, input service.OAuthIdentityInput) (*model.User, error)
-	StartRecentAuthOAuth(ctx context.Context, userID, provider string) error
+	StartRecentAuthOAuth(ctx context.Context, userID string, provider model.OAuthProvider) error
 	CompleteRecentAuthOAuth(ctx context.Context, userID, sessionID string, input service.OAuthIdentityInput) error
 	ConnectOAuthIdentity(ctx context.Context, userID, sessionID string, input service.OAuthIdentityInput) error
-	DisconnectOAuthIdentity(ctx context.Context, userID, sessionID, provider string) error
+	DisconnectOAuthIdentity(ctx context.Context, userID, sessionID string, provider model.OAuthProvider) error
 	SignInMethods(ctx context.Context, userID string) (*model.SignInMethods, error)
-	LoginAttemptStatus(ctx context.Context, id, secret string) (string, error)
+	LoginAttemptStatus(ctx context.Context, id, secret string) (model.LoginAttemptStatus, error)
 	CompleteLoginAttempt(ctx context.Context, id, secret, currentUserID, currentSessionID string) (*service.LoginAttemptCompletion, error)
 	CreateSession(ctx context.Context, userID string, info service.SessionRequestInfo) (*service.SessionStart, error)
 	RecentAuthState(ctx context.Context, sessionID string) (*model.RecentAuthState, error)
@@ -400,7 +400,7 @@ func (h *authHandler) GoogleAuth(w http.ResponseWriter, r *http.Request) {
 //	@Failure		429		{string}	string	"Too many requests"
 //	@Router			/auth/google/callback [get]
 func (h *authHandler) GoogleCallback(w http.ResponseWriter, r *http.Request) {
-	h.oauthCallback(w, r, model.OAuthProviderGoogle, h.googleOAuthConfig, h.fetchGoogleIdentity)
+	h.oauthCallback(w, r, string(model.OAuthProviderGoogle), h.googleOAuthConfig, h.fetchGoogleIdentity)
 }
 
 func parseGoogleIdentity(reader io.Reader) (service.OAuthIdentityInput, error) {
@@ -473,7 +473,7 @@ func (h *authHandler) GitHubAuth(w http.ResponseWriter, r *http.Request) {
 //	@Failure		429		{string}	string	"Too many requests"
 //	@Router			/auth/github/callback [get]
 func (h *authHandler) GitHubCallback(w http.ResponseWriter, r *http.Request) {
-	h.oauthCallback(w, r, model.OAuthProviderGitHub, h.githubOAuthConfig, h.fetchGitHubIdentity)
+	h.oauthCallback(w, r, string(model.OAuthProviderGitHub), h.githubOAuthConfig, h.fetchGitHubIdentity)
 }
 
 // generateOAuthState creates cryptographically secure random state token for OAuth CSRF protection
@@ -489,7 +489,7 @@ func generateOAuthState() string {
 }
 
 //nolint:funcorder // OAuth helpers stay beside provider callbacks so the state flow is readable.
-func (h *authHandler) startOAuth(w http.ResponseWriter, r *http.Request, provider, mode, userID, sessionID string) (string, error) {
+func (h *authHandler) startOAuth(w http.ResponseWriter, r *http.Request, provider model.OAuthProvider, mode, userID, sessionID string) (string, error) {
 	oauthConfig, err := h.oauthConfig(provider)
 	if err != nil {
 		return "", err
@@ -498,7 +498,7 @@ func (h *authHandler) startOAuth(w http.ResponseWriter, r *http.Request, provide
 	state := generateOAuthState()
 	envelope := oauthStateEnvelope{
 		State:     state,
-		Provider:  provider,
+		Provider:  string(provider),
 		Mode:      mode,
 		CSRFToken: ctxkeys.Get(r.Context(), ctxkeys.CSRFToken),
 		UserID:    userID,
@@ -517,7 +517,7 @@ func (h *authHandler) startOAuth(w http.ResponseWriter, r *http.Request, provide
 }
 
 //nolint:funcorder // OAuth helpers stay beside provider callbacks so the state flow is readable.
-func (h *authHandler) oauthConfig(provider string) (*oauth2.Config, error) {
+func (h *authHandler) oauthConfig(provider model.OAuthProvider) (*oauth2.Config, error) {
 	switch provider {
 	case model.OAuthProviderGoogle:
 		return h.googleOAuthConfig, nil
@@ -713,7 +713,7 @@ func (h *authHandler) completeOAuthSignIn(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if !h.startSession(w, r, user.ID, input.Provider+" oauth") {
+	if !h.startSession(w, r, user.ID, string(input.Provider)+" oauth") {
 		http.Redirect(w, r, redirectWithQuery(cfg.FrontendURLFor(cfg.FrontendAuthErrorPath), "code", "oauth_session_failed"), http.StatusSeeOther)
 
 		return
@@ -738,7 +738,7 @@ func (h *authHandler) completeOAuthConnect(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	http.Redirect(w, r, redirectWithQuery(cfg.FrontendURLFor(cfg.FrontendSettingsPath), "oauth_connected", input.Provider), http.StatusSeeOther)
+	http.Redirect(w, r, redirectWithQuery(cfg.FrontendURLFor(cfg.FrontendSettingsPath), "oauth_connected", string(input.Provider)), http.StatusSeeOther)
 }
 
 //nolint:funcorder // OAuth helpers stay beside provider callbacks so the state flow is readable.
@@ -1022,11 +1022,12 @@ func (h *authHandler) APIStartRecentAuthOAuth(w http.ResponseWriter, r *http.Req
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
 
-	if err := h.authService.StartRecentAuthOAuth(r.Context(), userID, path.Provider); err != nil {
+	provider := model.OAuthProvider(path.Provider)
+	if err := h.authService.StartRecentAuthOAuth(r.Context(), userID, provider); err != nil {
 		return mapRecentAuthError(err)
 	}
 
-	authorizationURL, err := h.startOAuth(w, r, path.Provider, oauthModeRecentAuth, userID, sessionID)
+	authorizationURL, err := h.startOAuth(w, r, provider, oauthModeRecentAuth, userID, sessionID)
 	if err != nil {
 		return fmt.Errorf("start recent auth oauth: %w", err)
 	}
@@ -1059,7 +1060,7 @@ func (h *authHandler) APIStartOAuthConnect(w http.ResponseWriter, r *http.Reques
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
 
-	authorizationURL, err := h.startOAuth(w, r, path.Provider, oauthModeConnect, userID, sessionID)
+	authorizationURL, err := h.startOAuth(w, r, model.OAuthProvider(path.Provider), oauthModeConnect, userID, sessionID)
 	if err != nil {
 		return fmt.Errorf("start oauth connect: %w", err)
 	}
@@ -1092,7 +1093,7 @@ func (h *authHandler) APIDisconnectOAuth(w http.ResponseWriter, r *http.Request)
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
 
-	if err := h.authService.DisconnectOAuthIdentity(r.Context(), userID, sessionID, path.Provider); err != nil {
+	if err := h.authService.DisconnectOAuthIdentity(r.Context(), userID, sessionID, model.OAuthProvider(path.Provider)); err != nil {
 		return mapAuthMethodMutationError(err)
 	}
 
@@ -1178,7 +1179,7 @@ func (h *authHandler) APILoginAttempt(w http.ResponseWriter, r *http.Request) er
 		return fmt.Errorf("load login attempt status: %w", err)
 	}
 
-	api.WriteJSON(r.Context(), w, http.StatusOK, api.StatusResponse{Status: status})
+	api.WriteJSON(r.Context(), w, http.StatusOK, api.StatusResponse{Status: string(status)})
 
 	return nil
 }

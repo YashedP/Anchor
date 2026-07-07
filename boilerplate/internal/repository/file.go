@@ -19,7 +19,7 @@ const fileColumns = "id, user_id, owner_type, owner_id, type, filename, original
 // consumeriface:ignore
 type FileRepository interface {
 	ByID(ctx context.Context, userID, id string) (*model.File, error)
-	FileByType(ctx context.Context, userID, ownerType, ownerID, fileType string) (*model.File, error)
+	FileByType(ctx context.Context, userID, ownerType, ownerID string, fileType model.FileType) (*model.File, error)
 	AllUserFiles(ctx context.Context, userID string) ([]*model.File, error)
 	Delete(ctx context.Context, userID, id string) error
 	ReplaceAvatar(ctx context.Context, file *model.File) error
@@ -50,7 +50,7 @@ func (r *fileRepository) ByID(ctx context.Context, userID, id string) (*model.Fi
 	return file, nil
 }
 
-func (r *fileRepository) FileByType(ctx context.Context, userID, ownerType, ownerID, fileType string) (*model.File, error) {
+func (r *fileRepository) FileByType(ctx context.Context, userID, ownerType, ownerID string, fileType model.FileType) (*model.File, error) {
 	file := &model.File{}
 	query := `SELECT ` + fileColumns + ` FROM files WHERE user_id = $1 AND owner_type = $2 AND owner_id = $3 AND type = $4 ORDER BY created_at DESC LIMIT 1`
 

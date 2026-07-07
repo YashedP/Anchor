@@ -117,7 +117,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	)
 	if cfg.IsProduction() {
 		paymentProvider = payment.NewStripeProvider(cfg, subscriptionService)
-		defaultPaymentProvider = model.ProviderStripe
+		defaultPaymentProvider = string(model.ProviderStripe)
 	} else {
 		paymentProvider = payment.NewDisabledProvider()
 		defaultPaymentProvider = paymentProvider.Name()

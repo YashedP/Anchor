@@ -25,12 +25,12 @@ const authIdentityColumns = "id, user_id, provider, provider_subject, provider_e
 // consumeriface:ignore
 type AuthIdentityRepository interface {
 	Create(ctx context.Context, identity *model.AuthIdentity) error
-	ByProviderSubject(ctx context.Context, provider, providerSubject string) (*model.AuthIdentity, error)
-	ByUserProvider(ctx context.Context, userID, provider string) (*model.AuthIdentity, error)
+	ByProviderSubject(ctx context.Context, provider model.OAuthProvider, providerSubject string) (*model.AuthIdentity, error)
+	ByUserProvider(ctx context.Context, userID string, provider model.OAuthProvider) (*model.AuthIdentity, error)
 	ListByUser(ctx context.Context, userID string) ([]*model.AuthIdentity, error)
 	CountByUser(ctx context.Context, userID string) (int, error)
 	MarkUsed(ctx context.Context, id, providerEmail string, providerEmailVerified bool, now timestamp.Time) error
-	DeleteByUserProvider(ctx context.Context, userID, provider string) error
+	DeleteByUserProvider(ctx context.Context, userID string, provider model.OAuthProvider) error
 }
 
 type authIdentityRepository struct {
@@ -83,7 +83,7 @@ func (r *authIdentityRepository) Create(ctx context.Context, identity *model.Aut
 	return nil
 }
 
-func (r *authIdentityRepository) ByProviderSubject(ctx context.Context, provider, providerSubject string) (*model.AuthIdentity, error) {
+func (r *authIdentityRepository) ByProviderSubject(ctx context.Context, provider model.OAuthProvider, providerSubject string) (*model.AuthIdentity, error) {
 	identity := &model.AuthIdentity{}
 	query := `SELECT ` + authIdentityColumns + ` FROM auth_identities WHERE provider = $1 AND provider_subject = $2`
 
@@ -98,7 +98,7 @@ func (r *authIdentityRepository) ByProviderSubject(ctx context.Context, provider
 	return identity, nil
 }
 
-func (r *authIdentityRepository) ByUserProvider(ctx context.Context, userID, provider string) (*model.AuthIdentity, error) {
+func (r *authIdentityRepository) ByUserProvider(ctx context.Context, userID string, provider model.OAuthProvider) (*model.AuthIdentity, error) {
 	identity := &model.AuthIdentity{}
 	query := `SELECT ` + authIdentityColumns + ` FROM auth_identities WHERE user_id = $1 AND provider = $2`
 
@@ -154,7 +154,7 @@ func (r *authIdentityRepository) MarkUsed(
 	return requireAffectedRows(result, ErrAuthIdentityNotFound)
 }
 
-func (r *authIdentityRepository) DeleteByUserProvider(ctx context.Context, userID, provider string) error {
+func (r *authIdentityRepository) DeleteByUserProvider(ctx context.Context, userID string, provider model.OAuthProvider) error {
 	result, err := r.db.ExecContext(ctx, `DELETE FROM auth_identities WHERE user_id = $1 AND provider = $2`, userID, provider)
 	if err != nil {
 		return fmt.Errorf("delete auth identity by user provider: %w", err)

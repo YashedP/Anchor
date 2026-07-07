@@ -385,7 +385,7 @@ func TestAccountHandlerContracts(t *testing.T) {
 		response := serveAPI(request, authHandler.APIDisconnectOAuth)
 
 		assertStatus(t, response, http.StatusNoContent)
-		if authService.disconnectOAuthUserID != contractUserID || authService.disconnectOAuthSessionID != contractSessionID || authService.disconnectOAuthProvider != "google" {
+		if authService.disconnectOAuthUserID != contractUserID || authService.disconnectOAuthSessionID != contractSessionID || authService.disconnectOAuthProvider != model.OAuthProviderGoogle {
 			t.Fatalf("DisconnectOAuth input = userID %q sessionID %q provider %q", authService.disconnectOAuthUserID, authService.disconnectOAuthSessionID, authService.disconnectOAuthProvider)
 		}
 	})
@@ -1020,14 +1020,14 @@ type contractAuthService struct {
 	recentAuthMagicLinkUserID     string
 	recentAuthMagicLinkSessionID  string
 	recentAuthOAuthUserID         string
-	recentAuthOAuthProvider       string
+	recentAuthOAuthProvider       model.OAuthProvider
 	loginAttemptID                string
 	loginAttemptSecret            string
 	completeLoginAttemptID        string
 	completeLoginAttemptSecret    string
 	completeLoginAttemptUserID    string
 	completeLoginAttemptSessionID string
-	completeLoginAttemptPurpose   string
+	completeLoginAttemptPurpose   model.LoginAttemptPurpose
 	sendForgotPasswordErr         error
 	forgotPasswordEmail           string
 	resetPasswordCalls            int
@@ -1049,7 +1049,7 @@ type contractAuthService struct {
 
 	disconnectOAuthUserID    string
 	disconnectOAuthSessionID string
-	disconnectOAuthProvider  string
+	disconnectOAuthProvider  model.OAuthProvider
 	disconnectOAuthErr       error
 
 	signInMethodsUserID string
@@ -1115,7 +1115,7 @@ func (s *contractAuthService) AuthenticateOAuth(context.Context, service.OAuthId
 	return contractUser(), nil
 }
 
-func (s *contractAuthService) StartRecentAuthOAuth(_ context.Context, userID, provider string) error {
+func (s *contractAuthService) StartRecentAuthOAuth(_ context.Context, userID string, provider model.OAuthProvider) error {
 	s.recentAuthOAuthUserID = userID
 	s.recentAuthOAuthProvider = provider
 
@@ -1130,7 +1130,7 @@ func (s *contractAuthService) ConnectOAuthIdentity(context.Context, string, stri
 	return nil
 }
 
-func (s *contractAuthService) DisconnectOAuthIdentity(_ context.Context, userID, sessionID, provider string) error {
+func (s *contractAuthService) DisconnectOAuthIdentity(_ context.Context, userID, sessionID string, provider model.OAuthProvider) error {
 	s.disconnectOAuthUserID = userID
 	s.disconnectOAuthSessionID = sessionID
 	s.disconnectOAuthProvider = provider
@@ -1150,11 +1150,11 @@ func (s *contractAuthService) SignInMethods(_ context.Context, userID string) (*
 	}, nil
 }
 
-func (s *contractAuthService) LoginAttemptStatus(_ context.Context, id, secret string) (string, error) {
+func (s *contractAuthService) LoginAttemptStatus(_ context.Context, id, secret string) (model.LoginAttemptStatus, error) {
 	s.loginAttemptID = id
 	s.loginAttemptSecret = secret
 
-	return "approved", nil
+	return model.LoginAttemptStatusApproved, nil
 }
 
 func (s *contractAuthService) CompleteLoginAttempt(_ context.Context, id, secret, userID, sessionID string) (*service.LoginAttemptCompletion, error) {
@@ -1446,8 +1446,8 @@ func (s *contractGoalService) UncompleteEntry(context.Context, string, string, i
 type contractPaymentService struct {
 	checkoutProvider string
 	checkoutUserID   string
-	checkoutPlanID   string
-	checkoutInterval string
+	checkoutPlanID   model.SubscriptionPlanID
+	checkoutInterval model.SubscriptionInterval
 	checkoutEmail    string
 	checkoutName     string
 	checkoutErr      error
@@ -1467,10 +1467,10 @@ func newContractPaymentService() *contractPaymentService {
 }
 
 func (s *contractPaymentService) DefaultName() string {
-	return model.ProviderStripe
+	return string(model.ProviderStripe)
 }
 
-func (s *contractPaymentService) CreateCheckoutURL(_ context.Context, providerName, userID, planID, interval, customerEmail, customerName string) (string, error) {
+func (s *contractPaymentService) CreateCheckoutURL(_ context.Context, providerName, userID string, planID model.SubscriptionPlanID, interval model.SubscriptionInterval, customerEmail, customerName string) (string, error) {
 	s.checkoutProvider = providerName
 	s.checkoutUserID = userID
 	s.checkoutPlanID = planID

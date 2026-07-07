@@ -48,7 +48,7 @@ type fileModelSpec struct {
 	UserID             string
 	OwnerType          string
 	OwnerID            string
-	Type               string
+	Type               model.FileType
 	Filename           string
 	OriginalName       string
 	MimeType           string
@@ -65,7 +65,7 @@ func newFileModel(spec fileModelSpec) *model.File {
 
 	storagePath := spec.StoragePath
 	if storagePath == "" {
-		storagePath = path.Join(spec.Type+"s", filename)
+		storagePath = path.Join(string(spec.Type)+"s", filename)
 	}
 
 	return &model.File{
