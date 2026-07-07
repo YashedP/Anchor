@@ -315,6 +315,136 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 	})
 }
 
+func TestAccountSessionHandlerContracts(t *testing.T) {
+	t.Parallel()
+
+	t.Run("list sessions marks current session and hides secret material", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		now := timestamp.Now()
+		expiredAt := timestamp.From(time.Now().Add(-time.Hour))
+		revokedAt := timestamp.From(time.Now().Add(-30 * time.Minute))
+		authService.sessions = []*model.Session{
+			{
+				ID:                   contractSessionID,
+				UserID:               contractUserID,
+				TokenHash:            "current-session-digest",
+				UserAgent:            "current-agent",
+				IPAddress:            "203.0.113.10",
+				CreatedAt:            now,
+				LastSeenAt:           now,
+				ExpiresAt:            timestamp.From(time.Now().Add(time.Hour)),
+				RecentAuthVerifiedAt: now,
+			},
+			{
+				ID:                   "550e8400-e29b-41d4-a716-446655440001",
+				UserID:               contractUserID,
+				TokenHash:            "other-session-digest",
+				UserAgent:            "expired-agent",
+				IPAddress:            "203.0.113.11",
+				CreatedAt:            timestamp.From(time.Now().Add(-2 * time.Hour)),
+				LastSeenAt:           timestamp.From(time.Now().Add(-90 * time.Minute)),
+				ExpiresAt:            expiredAt,
+				RecentAuthVerifiedAt: now,
+			},
+			{
+				ID:                   "550e8400-e29b-41d4-a716-446655440002",
+				UserID:               contractUserID,
+				TokenHash:            "revoked-session-digest",
+				UserAgent:            "revoked-agent",
+				IPAddress:            "203.0.113.12",
+				CreatedAt:            timestamp.From(time.Now().Add(-3 * time.Hour)),
+				LastSeenAt:           timestamp.From(time.Now().Add(-2 * time.Hour)),
+				ExpiresAt:            timestamp.From(time.Now().Add(time.Hour)),
+				RevokedAt:            &revokedAt,
+				RecentAuthVerifiedAt: now,
+			},
+		}
+		accountHandler := handler.NewAccountHandler(authService, newContractUserReader(), &contractFileService{}, contractAuthCookies())
+		request := newAPIRequest(contractCtx(), http.MethodGet, "/api/v1/account/sessions", "", "")
+		response := serveAPI(request, accountHandler.APIAccountSessions)
+
+		assertStatus(t, response, http.StatusOK)
+		if authService.listSessionsUserID != contractUserID {
+			t.Fatalf("ListUserSessions userID = %q, want authenticated user", authService.listSessionsUserID)
+		}
+		var body struct {
+			Items []struct {
+				ID      string `json:"id"`
+				Current bool   `json:"current"`
+				Status  string `json:"status"`
+			} `json:"items"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode sessions response: %v; body = %s", err, response.Body.String())
+		}
+		if len(body.Items) != 3 {
+			t.Fatalf("items count = %d, want 3", len(body.Items))
+		}
+		if body.Items[0].ID != contractSessionID || !body.Items[0].Current || body.Items[0].Status != "active" {
+			t.Fatalf("current item = %#v, want current active session", body.Items[0])
+		}
+		if body.Items[1].Status != "expired" || body.Items[2].Status != "revoked" {
+			t.Fatalf("item statuses = %#v, want expired then revoked", body.Items)
+		}
+		assertBodyNotContains(t, response, "token_hash", "current-session-digest", "recent_auth_verified_at")
+	})
+
+	t.Run("revoke session uses authenticated ownership and clears current session cookie", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		accountHandler := handler.NewAccountHandler(authService, newContractUserReader(), &contractFileService{}, contractAuthCookies())
+		currentSessionID := "550e8400-e29b-41d4-a716-446655440000"
+		ctx := ctxkeys.Set(ctxkeys.Set(context.Background(), ctxkeys.UserID, contractUserID), ctxkeys.SessionID, currentSessionID)
+		request := newAPIRequest(ctx, http.MethodDelete, "/api/v1/account/sessions/"+currentSessionID, "", "")
+		request.SetPathValue("id", currentSessionID)
+		response := serveAPI(request, accountHandler.APIRevokeAccountSession)
+
+		assertStatus(t, response, http.StatusNoContent)
+		if authService.revokeUserSessionUserID != contractUserID || authService.revokeUserSessionID != currentSessionID {
+			t.Fatalf("RevokeUserSession input = userID %q sessionID %q", authService.revokeUserSessionUserID, authService.revokeUserSessionID)
+		}
+		if got := countSetCookies(response, "session_id"); got != 1 {
+			t.Fatalf("session clear cookie count = %d, want 1", got)
+		}
+	})
+
+	t.Run("revoke other session does not clear current session cookie", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		accountHandler := handler.NewAccountHandler(authService, newContractUserReader(), &contractFileService{}, contractAuthCookies())
+		otherSessionID := "550e8400-e29b-41d4-a716-446655440001"
+		request := newAPIRequest(contractCtx(), http.MethodDelete, "/api/v1/account/sessions/"+otherSessionID, "", "")
+		request.SetPathValue("id", otherSessionID)
+		response := serveAPI(request, accountHandler.APIRevokeAccountSession)
+
+		assertStatus(t, response, http.StatusNoContent)
+		if authService.revokeUserSessionUserID != contractUserID || authService.revokeUserSessionID != otherSessionID {
+			t.Fatalf("RevokeUserSession input = userID %q sessionID %q", authService.revokeUserSessionUserID, authService.revokeUserSessionID)
+		}
+		if got := countSetCookies(response, "session_id"); got != 0 {
+			t.Fatalf("session clear cookie count = %d, want 0", got)
+		}
+	})
+
+	t.Run("revoke missing session maps to not found", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authService.revokeUserSessionErr = repository.ErrSessionNotFound
+		accountHandler := handler.NewAccountHandler(authService, newContractUserReader(), &contractFileService{}, contractAuthCookies())
+		sessionID := "550e8400-e29b-41d4-a716-446655440003"
+		request := newAPIRequest(contractCtx(), http.MethodDelete, "/api/v1/account/sessions/"+sessionID, "", "")
+		request.SetPathValue("id", sessionID)
+		response := serveAPI(request, accountHandler.APIRevokeAccountSession)
+
+		assertProblemResponse(t, response, http.StatusNotFound, "session_not_found")
+	})
+}
+
 func TestAccountHandlerContracts(t *testing.T) {
 	t.Parallel()
 
@@ -1039,6 +1169,11 @@ type contractAuthService struct {
 	recentAuthSessionID           string
 	recentAuthState               *model.RecentAuthState
 	revokedSessionToken           string
+	sessions                      []*model.Session
+	listSessionsUserID            string
+	revokeUserSessionUserID       string
+	revokeUserSessionID           string
+	revokeUserSessionErr          error
 
 	completeOnboardingUserID string
 	completeOnboardingName   string
@@ -1195,6 +1330,19 @@ func (s *contractAuthService) RevokeSession(_ context.Context, rawSessionToken s
 	s.revokedSessionToken = rawSessionToken
 
 	return nil
+}
+
+func (s *contractAuthService) ListUserSessions(_ context.Context, userID string) ([]*model.Session, error) {
+	s.listSessionsUserID = userID
+
+	return s.sessions, nil
+}
+
+func (s *contractAuthService) RevokeUserSession(_ context.Context, userID, sessionID string) error {
+	s.revokeUserSessionUserID = userID
+	s.revokeUserSessionID = sessionID
+
+	return s.revokeUserSessionErr
 }
 
 func (s *contractAuthService) Login(_ context.Context, email, password string) (*model.User, error) {

@@ -175,7 +175,9 @@ type fakeSessionRepo struct {
 	updateStaleOK        bool
 	revokeErr            error
 	created              *model.Session
+	listUserID           string
 	lastTokenHash        string
+	lastRevokedUserID    string
 	lastRevokedHash      string
 	lastRevokedID        string
 	lastSeenSessionID    string
@@ -232,6 +234,19 @@ func (r *fakeSessionRepo) ByTokenHash(_ context.Context, tokenHash string) (*mod
 	return cloneSession(session), nil
 }
 
+func (r *fakeSessionRepo) ListByUser(_ context.Context, userID string) ([]*model.Session, error) {
+	r.listUserID = userID
+
+	sessions := []*model.Session{}
+	for _, session := range r.sessionsByID {
+		if session.UserID == userID {
+			sessions = append(sessions, cloneSession(session))
+		}
+	}
+
+	return sessions, nil
+}
+
 func (r *fakeSessionRepo) UpdateLastSeenIfStale(_ context.Context, id string, lastSeenAt, staleBefore timestamp.Time) (bool, error) {
 	r.lastSeenSessionID = id
 	r.lastSeenAt = lastSeenAt
@@ -279,6 +294,25 @@ func (r *fakeSessionRepo) Revoke(_ context.Context, id string, revokedAt timesta
 
 	session.RevokedAt = &revokedAt
 	r.lastRevokedID = id
+
+	return nil
+}
+
+func (r *fakeSessionRepo) RevokeByIDAndUser(_ context.Context, id, userID string, revokedAt timestamp.Time) error {
+	r.lastRevokedID = id
+	r.lastRevokedUserID = userID
+	if r.revokeErr != nil {
+		return r.revokeErr
+	}
+
+	session, ok := r.sessionsByID[id]
+	if !ok || session.UserID != userID {
+		return repository.ErrSessionNotFound
+	}
+
+	if session.RevokedAt == nil {
+		session.RevokedAt = &revokedAt
+	}
 
 	return nil
 }

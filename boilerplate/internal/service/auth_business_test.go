@@ -152,6 +152,52 @@ func TestAuthServiceSessionLifecycle(t *testing.T) {
 	}
 }
 
+func TestAuthServiceUserSessionManagement(t *testing.T) {
+	t.Parallel()
+
+	fixture := newAuthServiceFixture(t)
+	now := timestamp.Now()
+	fixture.sessionRepo.sessionsByID["session-owned"] = &model.Session{
+		ID:                   "session-owned",
+		UserID:               serviceTestUserID,
+		TokenHash:            "hash-owned",
+		CreatedAt:            now,
+		LastSeenAt:           now,
+		ExpiresAt:            timestamp.From(time.Now().Add(time.Hour)),
+		RecentAuthVerifiedAt: now,
+	}
+	fixture.sessionRepo.sessionsByID["session-other"] = &model.Session{
+		ID:                   "session-other",
+		UserID:               "user-2",
+		TokenHash:            "hash-other",
+		CreatedAt:            now,
+		LastSeenAt:           now,
+		ExpiresAt:            timestamp.From(time.Now().Add(time.Hour)),
+		RecentAuthVerifiedAt: now,
+	}
+
+	sessions, err := fixture.service.ListUserSessions(context.Background(), serviceTestUserID)
+	if err != nil {
+		t.Fatalf("ListUserSessions() error = %v", err)
+	}
+	if fixture.sessionRepo.listUserID != serviceTestUserID {
+		t.Fatalf("ListByUser userID = %q, want %q", fixture.sessionRepo.listUserID, serviceTestUserID)
+	}
+	if len(sessions) != 1 || sessions[0].ID != "session-owned" {
+		t.Fatalf("ListUserSessions() = %#v, want owned session only", sessions)
+	}
+
+	if err := fixture.service.RevokeUserSession(context.Background(), serviceTestUserID, "session-other"); !errors.Is(err, repository.ErrSessionNotFound) {
+		t.Fatalf("RevokeUserSession() wrong user error = %v, want ErrSessionNotFound", err)
+	}
+	if err := fixture.service.RevokeUserSession(context.Background(), serviceTestUserID, "session-owned"); err != nil {
+		t.Fatalf("RevokeUserSession() error = %v", err)
+	}
+	if fixture.sessionRepo.lastRevokedID != "session-owned" || fixture.sessionRepo.lastRevokedUserID != serviceTestUserID {
+		t.Fatalf("RevokeByIDAndUser call = id:%q user:%q, want owned session", fixture.sessionRepo.lastRevokedID, fixture.sessionRepo.lastRevokedUserID)
+	}
+}
+
 func TestAuthServiceVerifySessionRejectsInvalidExpiredAndRevoked(t *testing.T) {
 	t.Parallel()
 

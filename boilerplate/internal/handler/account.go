@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
@@ -19,6 +20,7 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/service"
 	"github.com/YashedP/go-boilerplate/internal/storage"
+	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
 const bytesPerMegabyte = 1 << 20
@@ -84,6 +86,32 @@ type apiDeleteAccountRequest struct {
 	DeleteConfirmation string `json:"delete_confirmation" validate:"required,eq=DELETE"`
 }
 
+type apiAccountSessionPathRequest struct {
+	ID string `json:"id" validate:"required,uuid4"`
+}
+
+type apiAccountSessionListResponse struct {
+	Items []apiAccountSessionResponse `json:"items"`
+}
+
+type apiAccountSessionResponse struct {
+	ID         string          `json:"id"`
+	Current    bool            `json:"current"`
+	Status     string          `enums:"active,expired,revoked" json:"status"`
+	UserAgent  string          `json:"user_agent"`
+	IPAddress  string          `json:"ip_address"`
+	CreatedAt  timestamp.Time  `json:"created_at"`
+	LastSeenAt timestamp.Time  `json:"last_seen_at"`
+	ExpiresAt  timestamp.Time  `json:"expires_at"`
+	RevokedAt  *timestamp.Time `json:"revoked_at"`
+}
+
+const (
+	accountSessionStatusActive  = "active"
+	accountSessionStatusExpired = "expired"
+	accountSessionStatusRevoked = "revoked"
+)
+
 type AccountHandler struct {
 	authService accountAuthService
 	userService accountUserService
@@ -96,6 +124,8 @@ type accountAuthService interface {
 	SetPassword(ctx context.Context, userID, newPassword string) (*model.User, error)
 	RemovePassword(ctx context.Context, userID, sessionID string) (*model.User, error)
 	RevokeSession(ctx context.Context, rawSessionToken string) error
+	ListUserSessions(ctx context.Context, userID string) ([]*model.Session, error)
+	RevokeUserSession(ctx context.Context, userID, sessionID string) error
 }
 
 type accountUserService interface {
@@ -129,6 +159,105 @@ func NewAccountHandler(
 		fileService: fileService,
 		authCookies: authCookies,
 	}
+}
+
+// APIAccountSessions lists stored sessions for the current account.
+//
+//	@Summary		List account sessions
+//	@Description	Lists active, expired, and revoked browser sessions owned by the authenticated user.
+//	@Tags			account
+//	@Produce		json
+//	@Security		SessionCookie
+//	@Success		200	{object}	apiAccountSessionListResponse
+//	@Failure		401	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
+//	@Router			/api/v1/account/sessions [get]
+func (h *AccountHandler) APIAccountSessions(w http.ResponseWriter, r *http.Request) error {
+	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	currentSessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
+
+	sessions, err := h.authService.ListUserSessions(r.Context(), userID)
+	if err != nil {
+		return fmt.Errorf("list account sessions: %w", err)
+	}
+
+	items := make([]apiAccountSessionResponse, 0, len(sessions))
+
+	now := time.Now()
+	for _, session := range sessions {
+		items = append(items, newAPIAccountSessionResponse(session, currentSessionID, now))
+	}
+
+	api.WriteJSON(r.Context(), w, http.StatusOK, apiAccountSessionListResponse{Items: items})
+
+	return nil
+}
+
+// APIRevokeAccountSession revokes one stored session for the current account.
+//
+//	@Summary		Revoke account session
+//	@Description	Soft-revokes one browser session owned by the authenticated user.
+//	@Tags			account
+//	@Produce		json
+//	@Param			id	path	string	true	"Session ID"
+//	@Security		SessionCookie && CSRFToken
+//	@Success		204
+//	@Failure		401	{object}	api.Problem
+//	@Failure		403	{object}	api.Problem
+//	@Failure		404	{object}	api.Problem
+//	@Failure		422	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
+//	@Router			/api/v1/account/sessions/{id} [delete]
+func (h *AccountHandler) APIRevokeAccountSession(w http.ResponseWriter, r *http.Request) error {
+	path := apiAccountSessionPathRequest{ID: r.PathValue("id")}
+	if err := api.Validate(path); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	currentSessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
+
+	if err := h.authService.RevokeUserSession(r.Context(), userID, path.ID); err != nil {
+		if errors.Is(err, repository.ErrSessionNotFound) {
+			return api.Error(http.StatusNotFound, "session_not_found", "Session not found", "The requested session was not found.") //nolint:wrapcheck
+		}
+
+		return fmt.Errorf("revoke account session: %w", err)
+	}
+
+	if path.ID == currentSessionID {
+		h.authCookies.ClearSession(w)
+	}
+
+	api.WriteNoContent(w)
+
+	return nil
+}
+
+func newAPIAccountSessionResponse(session *model.Session, currentSessionID string, now time.Time) apiAccountSessionResponse {
+	return apiAccountSessionResponse{
+		ID:         session.ID,
+		Current:    session.ID == currentSessionID,
+		Status:     accountSessionStatus(session, now),
+		UserAgent:  session.UserAgent,
+		IPAddress:  session.IPAddress,
+		CreatedAt:  session.CreatedAt,
+		LastSeenAt: session.LastSeenAt,
+		ExpiresAt:  session.ExpiresAt,
+		RevokedAt:  session.RevokedAt,
+	}
+}
+
+func accountSessionStatus(session *model.Session, now time.Time) string {
+	if session.RevokedAt != nil {
+		return accountSessionStatusRevoked
+	}
+
+	if !session.ExpiresAt.After(now) {
+		return accountSessionStatusExpired
+	}
+
+	return accountSessionStatusActive
 }
 
 // APIChangeEmail requests an email address change.
@@ -409,7 +538,8 @@ func etagMatches(headerValue, current string) bool {
 	}
 
 	current = normalizeETag(current)
-	for _, candidate := range strings.Split(headerValue, ",") {
+
+	for candidate := range strings.SplitSeq(headerValue, ",") {
 		candidate = strings.TrimSpace(candidate)
 		if candidate == "*" || normalizeETag(candidate) == current {
 			return true

@@ -60,6 +60,8 @@ func SetupRoutes(app *app.App) http.Handler {
 	router.HandleAPI("POST /api/v1/auth/onboarding", auth.APICompleteOnboarding, middleware.RequireAPIAuth)
 	router.HandleFunc("POST /api/v1/auth/forgot-password", rateLimiter(api.Handle(auth.APIForgotPassword)))
 	router.HandleFunc("POST /api/v1/auth/reset-password", rateLimiter(api.Handle(auth.APIResetPassword)))
+	router.HandleAPI("GET /api/v1/account/sessions", account.APIAccountSessions, middleware.RequireAPISessionAuth)
+	router.HandleAPI("DELETE /api/v1/account/sessions/{id}", account.APIRevokeAccountSession, requireRecentAuth)
 	router.HandleAPI("PATCH /api/v1/profile/name", profile.APIUpdateName, middleware.RequireAPIAuth)
 	router.HandleAPI("PATCH /api/v1/account/email", account.APIChangeEmail, requireRecentAuth)
 	router.HandleAPI("POST /api/v1/account/password", account.APIChangePassword, middleware.RequireAPIAuth)

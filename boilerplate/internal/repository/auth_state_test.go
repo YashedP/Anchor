@@ -111,6 +111,85 @@ func TestSessionRepositoryLifecycle(t *testing.T) {
 	}
 }
 
+func TestSessionRepositoryListAndOwnerScopedRevoke(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	seedUser(t, database, "user-1")
+	seedUser(t, database, "user-2")
+	repo := repository.NewSessionRepository(database)
+	now := time.Now().UTC()
+	nowTs := timestamp.From(now)
+
+	current := &model.Session{
+		ID:                   "session-current",
+		UserID:               "user-1",
+		TokenHash:            "session-token-hash-current",
+		UserAgent:            "repository-test-agent",
+		IPAddress:            "203.0.113.10",
+		ExpiresAt:            timestamp.From(now.Add(24 * time.Hour)),
+		CreatedAt:            nowTs,
+		LastSeenAt:           nowTs,
+		RecentAuthVerifiedAt: nowTs,
+	}
+	if err := repo.Create(context.Background(), current); err != nil {
+		t.Fatalf("Create() current error = %v", err)
+	}
+
+	older := *current
+	older.ID = "session-older"
+	older.TokenHash = "session-token-hash-older"
+	older.CreatedAt = timestamp.From(now.Add(-4 * time.Hour))
+	older.LastSeenAt = timestamp.From(now.Add(-3 * time.Hour))
+	older.ExpiresAt = timestamp.From(now.Add(-time.Hour))
+	if err := repo.Create(context.Background(), &older); err != nil {
+		t.Fatalf("Create() older error = %v", err)
+	}
+
+	revokedAt := timestamp.From(now.Add(-time.Hour))
+	revoked := *current
+	revoked.ID = "session-revoked"
+	revoked.TokenHash = "session-token-hash-revoked"
+	revoked.CreatedAt = timestamp.From(now.Add(-2 * time.Hour))
+	revoked.LastSeenAt = timestamp.From(now.Add(-30 * time.Minute))
+	revoked.RevokedAt = &revokedAt
+	if err := repo.Create(context.Background(), &revoked); err != nil {
+		t.Fatalf("Create() revoked error = %v", err)
+	}
+
+	otherUser := *current
+	otherUser.ID = "session-other-user"
+	otherUser.UserID = "user-2"
+	otherUser.TokenHash = "session-token-hash-other-user"
+	if err := repo.Create(context.Background(), &otherUser); err != nil {
+		t.Fatalf("Create() other user error = %v", err)
+	}
+
+	listed, err := repo.ListByUser(context.Background(), "user-1")
+	if err != nil {
+		t.Fatalf("ListByUser() error = %v", err)
+	}
+	if len(listed) != 3 {
+		t.Fatalf("ListByUser() count = %d, want 3", len(listed))
+	}
+	if listed[0].ID != current.ID || listed[1].ID != revoked.ID || listed[2].ID != older.ID {
+		t.Fatalf("ListByUser() order = [%s, %s, %s], want current, revoked, older", listed[0].ID, listed[1].ID, listed[2].ID)
+	}
+	for _, session := range listed {
+		if session.UserID != "user-1" {
+			t.Fatalf("ListByUser() returned session for user %q", session.UserID)
+		}
+	}
+
+	if err := repo.RevokeByIDAndUser(context.Background(), otherUser.ID, "user-1", timestamp.From(now)); !errors.Is(err, repository.ErrSessionNotFound) {
+		t.Fatalf("RevokeByIDAndUser() wrong user error = %v, want ErrSessionNotFound", err)
+	}
+	if err := repo.RevokeByIDAndUser(context.Background(), revoked.ID, "user-1", timestamp.From(now)); err != nil {
+		t.Fatalf("RevokeByIDAndUser() already revoked error = %v", err)
+	}
+	if err := repo.RevokeByIDAndUser(context.Background(), current.ID, "user-1", timestamp.From(now)); err != nil {
+		t.Fatalf("RevokeByIDAndUser() current error = %v", err)
+	}
+}
+
 func TestTokenRepositoryOneTimeConsumptionAndCleanup(t *testing.T) {
 	database := newRepositoryTestDB(t)
 	seedUser(t, database, "user-1")

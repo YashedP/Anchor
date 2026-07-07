@@ -502,6 +502,13 @@ func TestParseBrunoRequests(t *testing.T) {
 			wantPath:   "/api/v1/account/api-keys/{id}",
 		},
 		{
+			name:       "account session id alias",
+			method:     "delete",
+			path:       "/api/v1/account/sessions/{{account_session_id}}",
+			wantMethod: "DELETE",
+			wantPath:   "/api/v1/account/sessions/{id}",
+		},
+		{
 			name:       "payment provider alias",
 			method:     "post",
 			path:       "/webhooks/payment/{{payment_provider}}",
@@ -625,6 +632,8 @@ func newContractFixture(t *testing.T) *contractFixture {
 	routes := []operationKey{
 		{Method: "PATCH", Path: "/api/v1/account/profile"},
 		{Method: "PATCH", Path: "/api/v1/account/email"},
+		{Method: "GET", Path: "/api/v1/account/sessions"},
+		{Method: "DELETE", Path: "/api/v1/account/sessions/{id}"},
 		{Method: "POST", Path: "/api/v1/account/avatar"},
 		{Method: "POST", Path: "/api/v1/account/api-keys"},
 		{Method: "DELETE", Path: "/api/v1/account/avatar"},
@@ -784,6 +793,10 @@ func addSharedVerifiedOperations(spec map[string]any) {
 		"requestBody": jsonRequestBody("Email change request", "handler.apiChangeEmailRequest"),
 		"responses":   map[string]any{"200": response("OK")},
 	})
+	putOperation(spec, operationKey{Method: "GET", Path: "/api/v1/account/sessions"}, map[string]any{
+		"responses": map[string]any{"200": response("OK")},
+	})
+	putOperation(spec, operationKey{Method: "DELETE", Path: "/api/v1/account/sessions/{id}"}, basicOperation("204"))
 	putOperation(spec, operationKey{Method: "POST", Path: "/api/v1/account/avatar"}, map[string]any{
 		"requestBody": map[string]any{"content": map[string]any{"multipart/form-data": fileUploadMedia("avatar")}},
 		"responses":   map[string]any{"200": response("OK")},
@@ -1181,6 +1194,8 @@ func writeBrunoFixture(t *testing.T, root string) {
 		"account/change-email.bru":       {"patch", "/api/v1/account/email"},
 		"account/upload-avatar.bru":      {"post", "/api/v1/account/avatar"},
 		"account/create-api-key.bru":     {"post", "/api/v1/account/api-keys"},
+		"account/list-sessions.bru":      {"get", "/api/v1/account/sessions"},
+		"account/revoke-session.bru":     {"delete", "/api/v1/account/sessions/{{account_session_id}}"},
 		"account/delete-avatar.bru":      {"delete", "/api/v1/account/avatar"},
 		"account/delete-password.bru":    {"delete", "/api/v1/account/password"},
 		"account/get-me.bru":             {"get", "/api/v1/me"},
@@ -1235,6 +1250,7 @@ func brunoEnvironment(extraVars string) string {
   email_change_token: 
   api_key: 
   api_key_id: 
+  account_session_id:
   goal_id: 
 ` + extraVars + `
 }

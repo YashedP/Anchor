@@ -63,9 +63,9 @@ func AuthMiddleware(
 				return
 			}
 
-			ctx := ctxkeys.Set(r.Context(), ctxkeys.SessionID, session.ID)
+			ctx := ctxkeys.Set(r.Context(), ctxkeys.AuthKind, model.AuthKindSession)
+			ctx = ctxkeys.Set(ctx, ctxkeys.SessionID, session.ID)
 			ctx = ctxkeys.Set(ctx, ctxkeys.UserID, session.UserID)
-			ctx = ctxkeys.Set(ctx, ctxkeys.AuthKind, model.AuthKindSession)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}

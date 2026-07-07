@@ -1479,6 +1479,7 @@ func parseBrunoRequest(data []byte) (string, string, bool) {
 	rawURL = brunoURLVar.ReplaceAllStringFunc(rawURL, func(value string) string {
 		name := strings.TrimSuffix(strings.TrimPrefix(value, "{{"), "}}")
 		aliases := map[string]string{
+			"account_session_id":           "id",
 			"blog_slug":                    "slug",
 			"blog_tag":                     "tag",
 			"docs_page":                    "path",
@@ -1523,6 +1524,7 @@ func verifyBrunoEnvironments(root string) error {
 		"email_change_token",
 		"api_key",
 		"api_key_id",
+		"account_session_id",
 		"goal_id",
 	}
 
