@@ -10,6 +10,83 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/middleware"
 )
 
+type authRateLimitScenario struct {
+	name     string
+	status   int
+	location string
+	path     string
+	limited  bool
+}
+
+func TestAuthRateLimiterCountsOnlyAuthFailures(t *testing.T) {
+	t.Parallel()
+
+	tests := []authRateLimitScenario{
+		{name: "success", status: http.StatusAccepted, path: "/api/v1/auth/magic-link"},
+		{name: "validation", status: http.StatusUnprocessableEntity, path: "/api/v1/auth/password"},
+		{name: "oauth success redirect", status: http.StatusSeeOther, location: "https://app.example.test/auth/complete?auth=oauth", path: "/auth/google/callback"},
+		{name: "unauthorized failure", status: http.StatusUnauthorized, path: "/api/v1/auth/password", limited: true},
+		{name: "forbidden failure", status: http.StatusForbidden, path: "/api/v1/auth/password", limited: true},
+		{name: "oauth error redirect", status: http.StatusSeeOther, location: "https://app.example.test/auth/complete?auth_error=email_not_verified", path: "/auth/google/callback", limited: true},
+		{name: "recent auth oauth error redirect", status: http.StatusSeeOther, location: "https://app.example.test/auth/recent/complete?recent_auth_error=oauth_failed", path: "/auth/google/callback", limited: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			assertAuthRateLimitScenario(t, test)
+		})
+	}
+}
+
+func assertAuthRateLimitScenario(t *testing.T, test authRateLimitScenario) {
+	t.Helper()
+
+	calls := 0
+	handler := middleware.RateLimitAuth(fakeClientIPResolver{ip: middlewareTestDeniedIP})(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+
+		if test.location != "" {
+			w.Header().Set("Location", test.location)
+		}
+
+		w.WriteHeader(test.status)
+	})
+
+	for range 5 {
+		response := httptest.NewRecorder()
+		handler(response, httptest.NewRequestWithContext(context.Background(), http.MethodPost, test.path, nil))
+		if response.Code != test.status {
+			t.Fatalf("pre-limit status = %d, want %d; body = %s", response.Code, test.status, response.Body.String())
+		}
+	}
+
+	response := httptest.NewRecorder()
+	handler(response, httptest.NewRequestWithContext(context.Background(), http.MethodPost, test.path, nil))
+
+	if test.limited {
+		if response.Code != http.StatusTooManyRequests {
+			t.Fatalf("sixth status = %d, want %d; body = %s", response.Code, http.StatusTooManyRequests, response.Body.String())
+		}
+		if got := response.Header().Get("Retry-After"); got == "" {
+			t.Fatal("sixth response missing Retry-After")
+		}
+		if calls != 5 {
+			t.Fatalf("handler calls = %d, want 5", calls)
+		}
+
+		return
+	}
+
+	if response.Code != test.status {
+		t.Fatalf("sixth status = %d, want %d; body = %s", response.Code, test.status, response.Body.String())
+	}
+	if calls != 6 {
+		t.Fatalf("handler calls = %d, want 6", calls)
+	}
+}
+
 func TestRecentAuthRateLimitersDenySixthRequest(t *testing.T) {
 	t.Parallel()
 

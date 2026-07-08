@@ -29,7 +29,26 @@ func TestEmailTemplatesRenderRequiredValues(t *testing.T) {
 			render: func() (string, string) {
 				return magicLinkEmailTemplate("https://app.example.com/auth/magic-link/token-1", "Acme")
 			},
-			contains: []string{"Sign in to Acme", "https://app.example.com/auth/magic-link/token-1", "The Acme Team"},
+			contains: []string{
+				"Sign in to Acme",
+				"https://app.example.com/auth/magic-link/token-1",
+				"Opening it can approve sign-in for the browser or device that requested the email.",
+				"If you didn't request this, do not open the link.",
+				"The Acme Team",
+			},
+		},
+		{
+			name: "recent auth magic link",
+			render: func() (string, string) {
+				return recentAuthMagicLinkEmailTemplate("https://app.example.com/auth/recent/magic-link/token-1", "Acme")
+			},
+			contains: []string{
+				"Confirm your identity for Acme",
+				"https://app.example.com/auth/recent/magic-link/token-1",
+				"Opening it can approve the browser session that requested it to continue sensitive account actions.",
+				"If you didn't request this, do not open the link.",
+				"The Acme Team",
+			},
 		},
 		{
 			name: "welcome",

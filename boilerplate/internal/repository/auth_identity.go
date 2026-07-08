@@ -19,17 +19,17 @@ var (
 	ErrDuplicateAuthIdentityUserProvider    = errors.New("auth identity user provider already exists")
 )
 
-const authIdentityColumns = "id, user_id, provider, provider_subject, provider_email, provider_email_verified, created_at, updated_at, last_used_at"
+const authIdentityColumns = "id, user_id, provider, provider_subject, provider_email, created_at, updated_at, last_used_at"
 
 // AuthIdentityRepository defines persistence operations for connected OAuth identities.
 // consumeriface:ignore
 type AuthIdentityRepository interface {
-	Create(ctx context.Context, identity *model.AuthIdentity) error
 	ByProviderSubject(ctx context.Context, provider model.OAuthProvider, providerSubject string) (*model.AuthIdentity, error)
 	ByUserProvider(ctx context.Context, userID string, provider model.OAuthProvider) (*model.AuthIdentity, error)
 	ListByUser(ctx context.Context, userID string) ([]*model.AuthIdentity, error)
 	CountByUser(ctx context.Context, userID string) (int, error)
-	MarkUsed(ctx context.Context, id, providerEmail string, providerEmailVerified bool, now timestamp.Time) error
+	MarkUsed(ctx context.Context, id string, now timestamp.Time) error
+	MarkUsedWithProviderEmail(ctx context.Context, id, providerEmail string, now timestamp.Time) error
 	DeleteByUserProvider(ctx context.Context, userID string, provider model.OAuthProvider) error
 }
 
@@ -47,8 +47,8 @@ func insertAuthIdentity(ctx context.Context, executor sqlExecutor, identity *mod
 	query := `
 		INSERT INTO auth_identities (
 			id, user_id, provider, provider_subject, provider_email,
-			provider_email_verified, created_at, updated_at, last_used_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			created_at, updated_at, last_used_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 	`
 
 	if _, err := executor.ExecContext(ctx, query,
@@ -57,7 +57,6 @@ func insertAuthIdentity(ctx context.Context, executor sqlExecutor, identity *mod
 		identity.Provider,
 		identity.ProviderSubject,
 		identity.ProviderEmail,
-		identity.ProviderEmailVerified,
 		identity.CreatedAt,
 		identity.UpdatedAt,
 		identity.LastUsedAt,
@@ -70,14 +69,6 @@ func insertAuthIdentity(ctx context.Context, executor sqlExecutor, identity *mod
 		default:
 			return fmt.Errorf("insert auth identity: %w", err)
 		}
-	}
-
-	return nil
-}
-
-func (r *authIdentityRepository) Create(ctx context.Context, identity *model.AuthIdentity) error {
-	if err := insertAuthIdentity(ctx, r.db, identity); err != nil {
-		return err
 	}
 
 	return nil
@@ -135,20 +126,36 @@ func (r *authIdentityRepository) CountByUser(ctx context.Context, userID string)
 
 func (r *authIdentityRepository) MarkUsed(
 	ctx context.Context,
+	id string,
+	now timestamp.Time,
+) error {
+	result, err := r.db.ExecContext(ctx, `
+		UPDATE auth_identities
+		SET updated_at = $1,
+		    last_used_at = $1
+		WHERE id = $2
+	`, now, id)
+	if err != nil {
+		return fmt.Errorf("mark auth identity used: %w", err)
+	}
+
+	return requireAffectedRows(result, ErrAuthIdentityNotFound)
+}
+
+func (r *authIdentityRepository) MarkUsedWithProviderEmail(
+	ctx context.Context,
 	id, providerEmail string,
-	providerEmailVerified bool,
 	now timestamp.Time,
 ) error {
 	result, err := r.db.ExecContext(ctx, `
 		UPDATE auth_identities
 		SET provider_email = $1,
-		    provider_email_verified = $2,
-		    updated_at = $3,
-		    last_used_at = $3
-		WHERE id = $4
-	`, providerEmail, providerEmailVerified, now, id)
+		    updated_at = $2,
+		    last_used_at = $2
+		WHERE id = $3
+	`, providerEmail, now, id)
 	if err != nil {
-		return fmt.Errorf("mark auth identity used: %w", err)
+		return fmt.Errorf("mark auth identity used with provider email: %w", err)
 	}
 
 	return requireAffectedRows(result, ErrAuthIdentityNotFound)

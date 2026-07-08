@@ -108,6 +108,23 @@ func TestSetupRoutesRejectsBearerOnKnownPublicRoute(t *testing.T) {
 	}
 }
 
+func TestSetupRoutesEmailChangeCallbackRequiresBrowserSession(t *testing.T) {
+	t.Parallel()
+
+	handler := routes.SetupRoutes(newSecurityRouteTestApp(t))
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/auth/verify-email-change/not-a-token", nil)
+	response := httptest.NewRecorder()
+
+	handler.ServeHTTP(response, request)
+
+	if response.Code != http.StatusSeeOther {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusSeeOther)
+	}
+	if location := response.Header().Get("Location"); location != "https://app.example.com/auth/complete?auth_error=invalid_email_change" {
+		t.Fatalf("Location = %q, want invalid email change handoff", location)
+	}
+}
+
 func TestSetupRoutesUnknownBearerRouteReturnsNotFound(t *testing.T) {
 	t.Parallel()
 
@@ -213,7 +230,7 @@ func TestSetupRoutesFreshRecentAuthReachesSensitiveAccountHandlers(t *testing.T)
 			method:     http.MethodPatch,
 			path:       "/api/v1/account/email",
 			body:       `{"email":"new-route@example.com"}`,
-			wantStatus: http.StatusOK,
+			wantStatus: http.StatusAccepted,
 			assert: func(t *testing.T, fixture *authenticatedSecurityRouteFixture) {
 				t.Helper()
 
@@ -326,6 +343,68 @@ func TestSetupRoutesRateLimitsRecentAuthMagicLink(t *testing.T) {
 	}
 	if body := response.Body.String(); !strings.Contains(body, `"code":"rate_limited"`) {
 		t.Fatalf("body = %s, want rate_limited problem", body)
+	}
+}
+
+//nolint:paralleltest // Uses real goose migrations; goose keeps package-level migration state.
+func TestSetupRoutesSuccessfulAuthRequestsDoNotConsumeGeneralRateLimit(t *testing.T) {
+	fixture := newAuthenticatedSecurityRouteFixture(t)
+
+	for range 6 {
+		response := httptest.NewRecorder()
+		fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(
+			http.MethodPost,
+			"/api/v1/auth/magic-link",
+			`{"email":"route@example.com"}`,
+		))
+
+		if response.Code != http.StatusAccepted {
+			t.Fatalf("status = %d, want %d; body = %s", response.Code, http.StatusAccepted, response.Body.String())
+		}
+	}
+}
+
+//nolint:paralleltest // Uses real goose migrations; goose keeps package-level migration state.
+func TestSetupRoutesFailedPasswordAuthConsumesGeneralRateLimit(t *testing.T) {
+	fixture := newAuthenticatedSecurityRouteFixture(t)
+	authService := fixture.authService
+	hash, err := authService.HashPassword("correct-password")
+	if err != nil {
+		t.Fatalf("HashPassword() error = %v", err)
+	}
+
+	user, err := fixture.userRepo.ByID(context.Background(), fixture.userID)
+	if err != nil {
+		t.Fatalf("ByID() error = %v", err)
+	}
+
+	user.PasswordHash = &hash
+	if err := fixture.userRepo.Update(context.Background(), user); err != nil {
+		t.Fatalf("Update() error = %v", err)
+	}
+
+	for range 5 {
+		response := httptest.NewRecorder()
+		fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(
+			http.MethodPost,
+			"/api/v1/auth/password",
+			`{"email":"route@example.com","password":"wrong-password"}`,
+		))
+
+		if response.Code != http.StatusUnauthorized {
+			t.Fatalf("pre-limit status = %d, want %d; body = %s", response.Code, http.StatusUnauthorized, response.Body.String())
+		}
+	}
+
+	response := httptest.NewRecorder()
+	fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(
+		http.MethodPost,
+		"/api/v1/auth/password",
+		`{"email":"route@example.com","password":"wrong-password"}`,
+	))
+
+	if response.Code != http.StatusTooManyRequests {
+		t.Fatalf("sixth status = %d, want %d; body = %s", response.Code, http.StatusTooManyRequests, response.Body.String())
 	}
 }
 
@@ -463,6 +542,7 @@ type authenticatedSecurityRouteFixture struct {
 	}
 	sessionStart *service.SessionStart
 	userRepo     repository.UserRepository
+	authService  *service.AuthService
 	userID       string
 }
 
@@ -496,6 +576,7 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 
 	authRepo := repository.NewAuthRepository(database)
 	userRepo := repository.NewUserRepository(database)
+	userEmailRepo := repository.NewUserEmailRepository(database)
 	authIdentityRepo := repository.NewAuthIdentityRepository(database)
 	profileRepo := repository.NewProfileRepository(database)
 	tokenRepo := repository.NewTokenRepository(database)
@@ -509,6 +590,7 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 	authService := service.NewAuthService(
 		authRepo,
 		userRepo,
+		userEmailRepo,
 		authIdentityRepo,
 		profileRepo,
 		tokenRepo,
@@ -528,19 +610,26 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 
 	now := timestamp.Now()
 	user := &model.User{
-		ID:              "route-user",
-		Email:           "route@example.com",
-		EmailVerifiedAt: &now,
-		OnboardedAt:     &now,
-		CreatedAt:       now,
+		ID:           "route-user",
+		PrimaryEmail: "route@example.com",
+		OnboardedAt:  &now,
+		CreatedAt:    now,
 	}
-	if err := userRepo.Create(ctx, user); err != nil {
-		t.Fatalf("create user: %v", err)
+	primaryEmail := &model.UserEmail{
+		ID:        "route-user-email",
+		UserID:    user.ID,
+		Email:     user.PrimaryEmail,
+		CreatedAt: now,
+		UpdatedAt: now,
 	}
-	if err := profileRepo.Create(ctx, &model.Profile{UserID: user.ID, Name: "Route User"}); err != nil {
-		t.Fatalf("create profile: %v", err)
+	profile := &model.Profile{
+		ID:        "route-profile",
+		UserID:    user.ID,
+		Name:      "Route User",
+		CreatedAt: now,
+		UpdatedAt: now,
 	}
-	if err := subscriptionRepo.Create(ctx, &model.Subscription{
+	subscription := &model.Subscription{
 		ID:        "route-subscription",
 		UserID:    user.ID,
 		PlanID:    model.SubscriptionPlanFree,
@@ -548,8 +637,18 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 		Provider:  model.ProviderNone,
 		CreatedAt: now,
 		UpdatedAt: now,
-	}); err != nil {
-		t.Fatalf("create subscription: %v", err)
+	}
+	identity := &model.AuthIdentity{
+		ID:              "route-identity",
+		UserID:          user.ID,
+		Provider:        model.OAuthProviderGoogle,
+		ProviderSubject: "route-subject",
+		ProviderEmail:   user.PrimaryEmail,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	if err := authRepo.ProvisionOAuthAccount(ctx, user, primaryEmail, profile, subscription, identity); err != nil {
+		t.Fatalf("provision route user: %v", err)
 	}
 
 	sessionStart, err := authService.CreateSession(ctx, user.ID, service.SessionRequestInfo{
@@ -589,6 +688,7 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 		sessionRepo:  sessionRepo,
 		sessionStart: sessionStart,
 		userRepo:     userRepo,
+		authService:  authService,
 		userID:       user.ID,
 	}
 }

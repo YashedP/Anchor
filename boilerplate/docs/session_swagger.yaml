@@ -369,8 +369,6 @@ components:
           $ref: '#/components/schemas/model.OAuthProvider'
         provider_email:
           type: string
-        provider_email_verified:
-          type: boolean
       type: object
     model.BillingSubscriptionResponse:
       properties:
@@ -498,8 +496,6 @@ components:
       type: object
     model.MagicLinkSignInMethod:
       properties:
-        available:
-          type: boolean
         email:
           type: string
       type: object
@@ -672,8 +668,6 @@ components:
         created_at:
           type: string
         email:
-          type: string
-        email_verified_at:
           type: string
         has_password:
           type: boolean
@@ -1118,12 +1112,8 @@ paths:
         description: Email change request
         required: true
       responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/model.UserResponse'
-          description: OK
+        "202":
+          description: Accepted
         "400":
           content:
             application/json:
@@ -1306,12 +1296,8 @@ paths:
         description: Password change request
         required: true
       responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/model.UserResponse'
-          description: OK
+        "204":
+          description: No Content
         "400":
           content:
             application/json:
@@ -1355,12 +1341,8 @@ paths:
         description: Password set request
         required: true
       responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/model.UserResponse'
-          description: OK
+        "204":
+          description: No Content
         "400":
           content:
             application/json:
@@ -1637,8 +1619,7 @@ paths:
       - auth
   /api/v1/auth/onboarding:
     post:
-      description: Sets the current user's display name and returns updated session
-        boot state.
+      description: Sets the current user's display name and onboarding state.
       requestBody:
         content:
           application/json:
@@ -1649,12 +1630,8 @@ paths:
         description: Onboarding request
         required: true
       responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/model.SessionResponse'
-          description: OK
+        "204":
+          description: No Content
         "400":
           content:
             application/json:
@@ -3075,8 +3052,8 @@ paths:
       - auth
   /auth/verify-email-change/{token}:
     get:
-      description: Consumes an email-change token, starts a session, and redirects
-        to the frontend auth handoff route.
+      description: Consumes an email-change token from the same browser session that
+        requested the change and redirects to the frontend auth handoff route.
       parameters:
       - description: 64-character lowercase hex email change token
         in: path

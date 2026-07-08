@@ -29,6 +29,21 @@ route unauthenticated users to `/auth`, users requiring onboarding to
 `/auth/onboarding`, and fully ready users to `/app/dashboard`. If `auth_error`
 is present, show the regular auth error UI with a back-to-sign-in recovery path.
 
+Email-change completion is same-session bound: the verification link must be
+opened with the browser session that requested the change, and it does not create
+or rotate a session.
+
+Stable regular auth error codes include:
+
+| Code | Frontend copy |
+| --- | --- |
+| `email_not_verified` | Your provider email must be verified before you can continue. Verify it with Google/GitHub, then try again. |
+
+Use `email_not_verified` when Google/GitHub completes the OAuth browser flow
+but cannot provide a verified provider email for a new account or provider
+connection. Keep provider token, network, signature, and parse failures generic,
+such as `oauth_identity_unavailable`.
+
 ## Recent Auth Redirects
 
 Successful recent-auth callbacks redirect to:
@@ -43,6 +58,10 @@ Recent-auth callback failures redirect to:
 ```text
 /auth/recent/complete?recent_auth_error=<code>
 ```
+
+Recent-auth OAuth uses the same safe error-code split: `email_not_verified`
+means the provider-email verification policy blocked the callback, while
+provider transport/token/parse failures stay generic.
 
 The `/auth/recent/complete` frontend route should read short-lived
 `sessionStorage` return intent, validate the expected user, return path, surface,
@@ -86,6 +105,12 @@ POST /api/v1/auth/login-attempts/{id}/complete
 ```
 
 Sign-in completion returns `200` with `SessionResponse`.
+
+Verified OAuth provider emails are account login identifiers. If a user links
+Google/GitHub with a verified email that differs from their primary account
+email, magic-link sign-in to that provider email signs into the same account.
+The backend rejects attempts to attach an email that is already owned by another
+account.
 
 Recent-auth magic link:
 

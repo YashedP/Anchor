@@ -23,8 +23,10 @@ const (
 )
 
 type LoginAttempt struct {
-	ID             string              `db:"id"`
-	UserID         string              `db:"user_id"`
+	ID string `db:"id"`
+	// UserID is nil for first-time magic-link attempts until the emailed link
+	// proves mailbox ownership and provisions the account.
+	UserID         *string             `db:"user_id"`
 	SessionID      *string             `db:"session_id"`
 	Email          string              `db:"email"`
 	Purpose        LoginAttemptPurpose `db:"purpose"`

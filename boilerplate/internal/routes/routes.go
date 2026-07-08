@@ -5,6 +5,7 @@ import (
 
 	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/app"
+	"github.com/YashedP/go-boilerplate/internal/authredirect"
 	"github.com/YashedP/go-boilerplate/internal/handler"
 	"github.com/YashedP/go-boilerplate/internal/middleware"
 	"github.com/YashedP/go-boilerplate/internal/model"
@@ -106,7 +107,7 @@ func SetupRoutes(app *app.App) http.Handler {
 	router.HandleFunc("GET /auth/magic-link/{token}", auth.VerifyMagicLink)
 	router.HandleFunc("GET /auth/recent/magic-link/{token}", auth.VerifyRecentAuthMagicLink)
 	router.HandleFunc("GET /auth/forgot-password/{token}", auth.VerifyForgotPassword)
-	router.HandleFunc("GET /auth/verify-email-change/{token}", auth.VerifyEmailChange)
+	router.HandleFunc("GET /auth/verify-email-change/{token}", middleware.RequireBrowserSessionAuth(authredirect.ErrorInvalidEmailChange, auth.VerifyEmailChange))
 
 	// ============================================================================
 	// WEBHOOKS

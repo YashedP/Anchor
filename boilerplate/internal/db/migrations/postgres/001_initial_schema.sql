@@ -8,16 +8,30 @@
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
-    email TEXT UNIQUE NOT NULL,
+    primary_email TEXT UNIQUE NOT NULL,
     password_hash TEXT NULL,  -- Explicitly nullable for passwordless authentication
     pending_email TEXT NULL,
-    email_verified_at TIMESTAMPTZ(0) NULL,
     onboarded_at TIMESTAMPTZ(0) NULL,
     created_at TIMESTAMPTZ(0) NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
+CREATE INDEX IF NOT EXISTS idx_users_primary_email ON users(primary_email);
 CREATE INDEX IF NOT EXISTS idx_users_passwordless ON users(id) WHERE password_hash IS NULL;
+
+-- ============================================================================
+-- USER EMAILS TABLE
+-- Primary and alias email identifiers for account sign-in
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS user_emails (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    email TEXT UNIQUE NOT NULL,
+    created_at TIMESTAMPTZ(0) NOT NULL,
+    updated_at TIMESTAMPTZ(0) NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_emails_user_id ON user_emails(user_id);
 
 -- ============================================================================
 -- AUTH IDENTITIES TABLE
@@ -29,7 +43,6 @@ CREATE TABLE IF NOT EXISTS auth_identities (
     provider TEXT NOT NULL,
     provider_subject TEXT NOT NULL,
     provider_email TEXT NOT NULL,
-    provider_email_verified BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMPTZ(0) NOT NULL,
     updated_at TIMESTAMPTZ(0) NOT NULL,
     last_used_at TIMESTAMPTZ(0) NULL,
@@ -86,17 +99,13 @@ CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_token_hash ON sessions(token_hash);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
 
-ALTER TABLE tokens
-ADD CONSTRAINT fk_tokens_session_id
-FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE;
-
 -- ============================================================================
 -- LOGIN ATTEMPTS TABLE
 -- Browser-bound login attempts for cross-device magic-link handoff
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS login_attempts (
     id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
+    user_id TEXT NULL,
     session_id TEXT NULL,
     email TEXT NOT NULL,
     purpose TEXT NOT NULL DEFAULT 'sign_in',
@@ -116,6 +125,8 @@ CREATE INDEX IF NOT EXISTS idx_login_attempts_session_id ON login_attempts(sessi
 CREATE INDEX IF NOT EXISTS idx_login_attempts_secret_hash ON login_attempts(secret_hash);
 CREATE INDEX IF NOT EXISTS idx_login_attempts_magic_token_hash ON login_attempts(magic_token_hash);
 CREATE INDEX IF NOT EXISTS idx_login_attempts_status_expires_at ON login_attempts(status, expires_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_login_attempts_email_purpose
+ON login_attempts(email, purpose);
 
 -- ============================================================================
 -- AUTH GRANTS TABLE
@@ -299,14 +310,15 @@ DROP INDEX IF EXISTS idx_auth_grants_user_id;
 DROP TABLE IF EXISTS auth_grants;
 
 DROP INDEX IF EXISTS idx_login_attempts_status_expires_at;
+DROP INDEX IF EXISTS idx_login_attempts_email_purpose;
 DROP INDEX IF EXISTS idx_login_attempts_magic_token_hash;
 DROP INDEX IF EXISTS idx_login_attempts_secret_hash;
 DROP INDEX IF EXISTS idx_login_attempts_session_id;
 DROP INDEX IF EXISTS idx_login_attempts_user_id;
 DROP TABLE IF EXISTS login_attempts;
 
-DROP INDEX IF EXISTS idx_tokens_session_id;
 DROP INDEX IF EXISTS idx_tokens_user_id;
+DROP INDEX IF EXISTS idx_tokens_session_id;
 DROP INDEX IF EXISTS idx_tokens_expires_at;
 DROP INDEX IF EXISTS idx_tokens_token_hash;
 DROP TABLE IF EXISTS tokens;
@@ -317,9 +329,11 @@ DROP INDEX IF EXISTS idx_sessions_user_id;
 DROP TABLE IF EXISTS sessions;
 
 DROP INDEX IF EXISTS idx_users_passwordless;
-DROP INDEX IF EXISTS idx_users_email;
+DROP INDEX IF EXISTS idx_users_primary_email;
 DROP INDEX IF EXISTS idx_auth_identities_user_id;
 DROP INDEX IF EXISTS idx_auth_identities_user_provider;
 DROP INDEX IF EXISTS idx_auth_identities_provider_subject;
 DROP TABLE IF EXISTS auth_identities;
+DROP INDEX IF EXISTS idx_user_emails_user_id;
+DROP TABLE IF EXISTS user_emails;
 DROP TABLE IF EXISTS users;

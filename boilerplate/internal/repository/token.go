@@ -27,8 +27,8 @@ const tokenColumns = "id, user_id, session_id, type, token_hash, expires_at, use
 type TokenRepository interface {
 	Create(ctx context.Context, token *model.Token) error
 	ConsumeToken(ctx context.Context, tokenHash string, expectedType model.TokenType) (*model.Token, error)
-	ConsumeTokenForSession(ctx context.Context, tokenHash string, expectedType model.TokenType, userID, sessionID string) (*model.Token, error)
 	DeleteByUserAndType(ctx context.Context, userID string, tokenType model.TokenType) error
+	ReplaceByUserAndType(ctx context.Context, token *model.Token) error
 }
 
 type tokenRepository struct {
@@ -42,6 +42,10 @@ func NewTokenRepository(db *sqlx.DB) *tokenRepository {
 }
 
 func (r *tokenRepository) Create(ctx context.Context, token *model.Token) error {
+	return insertToken(ctx, r.db, token)
+}
+
+func insertToken(ctx context.Context, executor sqlExecutor, token *model.Token) error {
 	if token.ID == "" {
 		token.ID = uuid.New().String()
 	}
@@ -55,7 +59,7 @@ func (r *tokenRepository) Create(ctx context.Context, token *model.Token) error 
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 	`
 
-	_, err := r.db.ExecContext(ctx, query,
+	_, err := executor.ExecContext(ctx, query,
 		token.ID,
 		token.UserID,
 		token.SessionID,
@@ -102,39 +106,35 @@ func (r *tokenRepository) ConsumeToken(ctx context.Context, tokenHash string, ex
 	return &t, nil
 }
 
-func (r *tokenRepository) ConsumeTokenForSession(ctx context.Context, tokenHash string, expectedType model.TokenType, userID, sessionID string) (*model.Token, error) {
-	var t model.Token
-
-	now := timestamp.Now()
-	query := `
-		UPDATE tokens
-		SET used_at = $1
-		WHERE token_hash = $2
-		AND type = $3
-		AND user_id = $4
-		AND session_id = $5
-		AND used_at IS NULL
-		AND expires_at > $6
-		RETURNING ` + tokenColumns + `
-	`
-
-	err := r.db.GetContext(ctx, &t, query, now, tokenHash, expectedType, userID, sessionID, now)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return nil, ErrTokenNotFound
-	case err != nil:
-		return nil, fmt.Errorf("consume session-bound token: %w", err)
-	}
-
-	return &t, nil
-}
-
 func (r *tokenRepository) DeleteByUserAndType(ctx context.Context, userID string, tokenType model.TokenType) error {
 	query := `DELETE FROM tokens WHERE user_id = $1 AND type = $2 AND used_at IS NULL`
 
 	_, err := r.db.ExecContext(ctx, query, userID, tokenType)
 	if err != nil {
 		return fmt.Errorf("delete tokens by user and type: %w", err)
+	}
+
+	return nil
+}
+
+func (r *tokenRepository) ReplaceByUserAndType(ctx context.Context, token *model.Token) error {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin token replacement transaction: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM tokens WHERE user_id = $1 AND type = $2 AND used_at IS NULL`, token.UserID, token.Type); err != nil {
+		return fmt.Errorf("delete previous tokens: %w", err)
+	}
+
+	if err := insertToken(ctx, tx, token); err != nil {
+		return err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit token replacement transaction: %w", err)
 	}
 
 	return nil

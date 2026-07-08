@@ -12,7 +12,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -20,8 +19,10 @@ import (
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/github"
 	"golang.org/x/oauth2/google"
+	"google.golang.org/api/idtoken"
 
 	"github.com/YashedP/go-boilerplate/internal/api"
+	"github.com/YashedP/go-boilerplate/internal/authredirect"
 	"github.com/YashedP/go-boilerplate/internal/clientip"
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
@@ -40,28 +41,11 @@ const (
 	oauthModeSignIn         = "sign_in"
 	oauthModeConnect        = "connect"
 	oauthModeRecentAuth     = "recent_auth"
-
-	frontendAuthCompletePath       = "/auth/complete"
-	frontendRecentAuthCompletePath = "/auth/recent/complete"
-
-	authCompleteQueryKey       = "auth"
-	authErrorQueryKey          = "auth_error"
-	recentAuthCompleteQueryKey = "recent_auth"
-	recentAuthErrorQueryKey    = "recent_auth_error"
-
-	authCompleteMagicLink    = "magic_link"
-	authCompleteOAuth        = "oauth"
-	authCompleteOAuthConnect = "oauth_connect"
-	authCompleteEmailChange  = "email_change"
-
-	authErrorInvalidMagicLink   = "invalid_magic_link"
-	authErrorInvalidResetToken  = "invalid_reset_token"
-	authErrorInvalidEmailChange = "invalid_email_change"
-	authErrorSessionFailed      = "session_failed"
 )
 
 var (
 	ErrProviderEmailRequestFailed   = errors.New("provider email request failed")
+	ErrProviderIdentityUnavailable  = errors.New("provider identity unavailable")
 	ErrProviderVerifiedEmailMissing = errors.New("provider verified email missing")
 	errInvalidOAuthStateFormat      = errors.New("invalid oauth state cookie format")
 	errInvalidOAuthStateNonceSize   = errors.New("invalid oauth state nonce size")
@@ -86,7 +70,7 @@ type authAuthService interface {
 	VerifyForgotPassword(ctx context.Context, token string) (*service.PasswordResetStart, error)
 	SendMagicLink(ctx context.Context, email string) (*service.MagicLinkStart, error)
 	SendRecentAuthMagicLink(ctx context.Context, userID, sessionID string) (*service.MagicLinkStart, error)
-	VerifyEmailChange(ctx context.Context, token string) (*model.User, error)
+	VerifyEmailChange(ctx context.Context, userID, sessionID, token string) (*model.User, error)
 	SendForgotPasswordLink(ctx context.Context, email string) error
 	ResetPassword(ctx context.Context, grantSecret, newPassword string, info service.SessionRequestInfo) (*service.PasswordResetCompletion, error)
 	ConfirmRecentAuthPassword(ctx context.Context, userID, sessionID, password string) error
@@ -94,7 +78,7 @@ type authAuthService interface {
 	StartRecentAuthOAuth(ctx context.Context, userID string, provider model.OAuthProvider) error
 	CompleteRecentAuthOAuth(ctx context.Context, userID, sessionID string, input service.OAuthIdentityInput) error
 	ConnectOAuthIdentity(ctx context.Context, userID, sessionID string, input service.OAuthIdentityInput) error
-	DisconnectOAuthIdentity(ctx context.Context, userID, sessionID string, provider model.OAuthProvider) error
+	DisconnectOAuthIdentity(ctx context.Context, userID string, provider model.OAuthProvider) error
 	SignInMethods(ctx context.Context, userID string) (*model.SignInMethods, error)
 	LoginAttemptStatus(ctx context.Context, id, secret string) (model.LoginAttemptStatus, error)
 	CompleteLoginAttempt(ctx context.Context, id, secret, currentUserID, currentSessionID string) (*service.LoginAttemptCompletion, error)
@@ -102,7 +86,7 @@ type authAuthService interface {
 	RecentAuthState(ctx context.Context, sessionID string) (*model.RecentAuthState, error)
 	RevokeSession(ctx context.Context, rawSessionToken string) error
 	Login(ctx context.Context, email, password string) (*model.User, error)
-	CompleteOnboarding(ctx context.Context, userID, name string) (*service.OnboardingCompletion, error)
+	CompleteOnboarding(ctx context.Context, userID, name string) error
 }
 
 type authClientIPResolver interface {
@@ -150,7 +134,7 @@ func NewAuthHandler(
 			ClientID:     cfg.GoogleClientID,
 			ClientSecret: cfg.GoogleClientSecret,
 			RedirectURL:  cfg.AppURL + "/auth/google/callback",
-			Scopes:       []string{"openid", "https://www.googleapis.com/auth/userinfo.email"},
+			Scopes:       []string{"openid", "email", "profile"},
 			Endpoint:     google.Endpoint,
 		},
 		githubOAuthConfig: &oauth2.Config{
@@ -289,7 +273,7 @@ func (h *authHandler) VerifyForgotPassword(w http.ResponseWriter, r *http.Reques
 	path := authTokenPathRequest{Token: r.PathValue("token")}
 	if err := api.Validate(path); err != nil {
 		slog.WarnContext(r.Context(), "forgot password verification token rejected", "error", err)
-		http.Redirect(w, r, authErrorRedirectURL(cfg, authErrorInvalidResetToken), http.StatusSeeOther)
+		http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorInvalidResetToken), http.StatusSeeOther)
 
 		return
 	}
@@ -297,7 +281,7 @@ func (h *authHandler) VerifyForgotPassword(w http.ResponseWriter, r *http.Reques
 	start, err := h.authService.VerifyForgotPassword(r.Context(), path.Token)
 	if err != nil {
 		slog.WarnContext(r.Context(), "forgot password verification failed", "error", err)
-		http.Redirect(w, r, authErrorRedirectURL(cfg, authErrorInvalidResetToken), http.StatusSeeOther)
+		http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorInvalidResetToken), http.StatusSeeOther)
 
 		return
 	}
@@ -309,7 +293,7 @@ func (h *authHandler) VerifyForgotPassword(w http.ResponseWriter, r *http.Reques
 // VerifyEmailChange verifies an email-change token.
 //
 //	@Summary		Verify email change token
-//	@Description	Consumes an email-change token, starts a session, and redirects to the frontend auth handoff route.
+//	@Description	Consumes an email-change token from the same browser session that requested the change and redirects to the frontend auth handoff route.
 //	@Tags			auth
 //	@Produce		plain
 //	@Param			token	path	string	true	"64-character lowercase hex email change token"
@@ -322,27 +306,24 @@ func (h *authHandler) VerifyEmailChange(w http.ResponseWriter, r *http.Request) 
 	path := authTokenPathRequest{Token: r.PathValue("token")}
 	if err := api.Validate(path); err != nil {
 		slog.WarnContext(r.Context(), "email change verification token rejected", "error", err)
-		http.Redirect(w, r, authErrorRedirectURL(cfg, authErrorInvalidEmailChange), http.StatusSeeOther)
+		http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorInvalidEmailChange), http.StatusSeeOther)
 
 		return
 	}
 
-	user, err := h.authService.VerifyEmailChange(r.Context(), path.Token)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
+
+	user, err := h.authService.VerifyEmailChange(r.Context(), userID, sessionID, path.Token)
 	if err != nil {
 		slog.WarnContext(r.Context(), "email change verification failed", "error", err)
-		http.Redirect(w, r, authErrorRedirectURL(cfg, authErrorInvalidEmailChange), http.StatusSeeOther)
+		http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorInvalidEmailChange), http.StatusSeeOther)
 
 		return
 	}
 
-	if !h.startSession(w, r, user.ID, "email change") {
-		http.Redirect(w, r, authErrorRedirectURL(cfg, authErrorSessionFailed), http.StatusSeeOther)
-
-		return
-	}
-
-	slog.InfoContext(r.Context(), "email changed", "user_id", user.ID, "new_email", user.Email)
-	http.Redirect(w, r, authSuccessRedirectURL(cfg, authCompleteEmailChange), http.StatusSeeOther)
+	slog.InfoContext(r.Context(), "email changed", "user_id", user.ID, "new_email", user.PrimaryEmail)
+	http.Redirect(w, r, authSuccessRedirectURL(cfg, authredirect.ResultEmailChange), http.StatusSeeOther)
 }
 
 // VerifyMagicLink verifies a magic-link token.
@@ -361,7 +342,7 @@ func (h *authHandler) VerifyMagicLink(w http.ResponseWriter, r *http.Request) {
 	path := authTokenPathRequest{Token: r.PathValue("token")}
 	if err := api.Validate(path); err != nil {
 		slog.WarnContext(r.Context(), "magic link verification token rejected", "error", err)
-		http.Redirect(w, r, authErrorRedirectURL(cfg, authErrorInvalidMagicLink), http.StatusSeeOther)
+		http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorInvalidMagicLink), http.StatusSeeOther)
 
 		return
 	}
@@ -369,24 +350,24 @@ func (h *authHandler) VerifyMagicLink(w http.ResponseWriter, r *http.Request) {
 	user, err := h.authService.VerifyMagicLink(r.Context(), path.Token)
 	if err != nil {
 		slog.WarnContext(r.Context(), "magic link verification failed", "error", err)
-		http.Redirect(w, r, authErrorRedirectURL(cfg, authErrorInvalidMagicLink), http.StatusSeeOther)
+		http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorInvalidMagicLink), http.StatusSeeOther)
 
 		return
 	}
 
 	if !h.startSession(w, r, user.ID, "magic link") {
-		http.Redirect(w, r, authErrorRedirectURL(cfg, authErrorSessionFailed), http.StatusSeeOther)
+		http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorSessionFailed), http.StatusSeeOther)
 
 		return
 	}
 
 	if user.RequiresOnboarding() {
-		slog.InfoContext(r.Context(), "new user needs onboarding", "user_id", user.ID, "email", user.Email)
+		slog.InfoContext(r.Context(), "new user needs onboarding", "user_id", user.ID, "email", user.PrimaryEmail)
 	} else {
-		slog.InfoContext(r.Context(), "user logged in via magic link", "user_id", user.ID, "email", user.Email)
+		slog.InfoContext(r.Context(), "user logged in via magic link", "user_id", user.ID, "email", user.PrimaryEmail)
 	}
 
-	http.Redirect(w, r, authSuccessRedirectURL(cfg, authCompleteMagicLink), http.StatusSeeOther)
+	http.Redirect(w, r, authSuccessRedirectURL(cfg, authredirect.ResultMagicLink), http.StatusSeeOther)
 }
 
 // VerifyRecentAuthMagicLink verifies a session-bound recent-auth magic-link token.
@@ -405,19 +386,19 @@ func (h *authHandler) VerifyRecentAuthMagicLink(w http.ResponseWriter, r *http.R
 	path := authTokenPathRequest{Token: r.PathValue("token")}
 	if err := api.Validate(path); err != nil {
 		slog.WarnContext(r.Context(), "recent auth magic link verification token rejected", "error", err)
-		http.Redirect(w, r, recentAuthErrorRedirectURL(cfg, authErrorInvalidMagicLink), http.StatusSeeOther)
+		http.Redirect(w, r, recentAuthErrorRedirectURL(cfg, authredirect.ErrorInvalidMagicLink), http.StatusSeeOther)
 
 		return
 	}
 
 	if err := h.authService.CompleteRecentAuthMagicLink(r.Context(), path.Token); err != nil {
 		slog.WarnContext(r.Context(), "recent auth magic link verification failed", "error", err)
-		http.Redirect(w, r, recentAuthErrorRedirectURL(cfg, authErrorInvalidMagicLink), http.StatusSeeOther)
+		http.Redirect(w, r, recentAuthErrorRedirectURL(cfg, authredirect.ErrorInvalidMagicLink), http.StatusSeeOther)
 
 		return
 	}
 
-	http.Redirect(w, r, recentAuthSuccessRedirectURL(cfg, authCompleteMagicLink), http.StatusSeeOther)
+	http.Redirect(w, r, recentAuthSuccessRedirectURL(cfg, authredirect.ResultMagicLink), http.StatusSeeOther)
 }
 
 // GoogleAuth starts Google OAuth sign-in.
@@ -435,7 +416,7 @@ func (h *authHandler) GoogleAuth(w http.ResponseWriter, r *http.Request) {
 	authorizationURL, err := h.startOAuth(w, r, model.OAuthProviderGoogle, oauthModeSignIn, "", "")
 	if err != nil {
 		slog.ErrorContext(r.Context(), "start google oauth failed", "error", err)
-		http.Redirect(w, r, authErrorRedirectURL(cfg, "oauth_start_failed"), http.StatusSeeOther)
+		http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorOAuthStartFailed), http.StatusSeeOther)
 
 		return
 	}
@@ -459,40 +440,6 @@ func (h *authHandler) GoogleCallback(w http.ResponseWriter, r *http.Request) {
 	h.oauthCallback(w, r, string(model.OAuthProviderGoogle), h.googleOAuthConfig, h.fetchGoogleIdentity)
 }
 
-func parseGoogleIdentity(reader io.Reader) (service.OAuthIdentityInput, error) {
-	var userInfo struct {
-		Subject       string `json:"sub"`
-		Email         string `json:"email"`
-		VerifiedEmail bool   `json:"email_verified"`
-	}
-
-	if err := json.NewDecoder(reader).Decode(&userInfo); err != nil {
-		return service.OAuthIdentityInput{}, fmt.Errorf("decode google user info: %w", err)
-	}
-
-	if !userInfo.VerifiedEmail {
-		return service.OAuthIdentityInput{}, ErrProviderVerifiedEmailMissing
-	}
-
-	normalized := strings.TrimSpace(strings.ToLower(userInfo.Email))
-	if err := validation.Validate(struct {
-		Email string `validate:"required,email,max=254"`
-	}{Email: normalized}); err != nil {
-		return service.OAuthIdentityInput{}, fmt.Errorf("validate google email: %w", err)
-	}
-
-	if strings.TrimSpace(userInfo.Subject) == "" {
-		return service.OAuthIdentityInput{}, ErrProviderVerifiedEmailMissing
-	}
-
-	return service.OAuthIdentityInput{
-		Provider:              model.OAuthProviderGoogle,
-		ProviderSubject:       strings.TrimSpace(userInfo.Subject),
-		ProviderEmail:         normalized,
-		ProviderEmailVerified: true,
-	}, nil
-}
-
 // GitHubAuth starts GitHub OAuth sign-in.
 //
 //	@Summary		Start GitHub OAuth sign-in
@@ -508,7 +455,7 @@ func (h *authHandler) GitHubAuth(w http.ResponseWriter, r *http.Request) {
 	authorizationURL, err := h.startOAuth(w, r, model.OAuthProviderGitHub, oauthModeSignIn, "", "")
 	if err != nil {
 		slog.ErrorContext(r.Context(), "start github oauth failed", "error", err)
-		http.Redirect(w, r, authErrorRedirectURL(cfg, "oauth_start_failed"), http.StatusSeeOther)
+		http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorOAuthStartFailed), http.StatusSeeOther)
 
 		return
 	}
@@ -665,13 +612,13 @@ func (h *authHandler) oauthCallback(
 	r *http.Request,
 	provider string,
 	oauthConfig *oauth2.Config,
-	fetchIdentity func(context.Context, *http.Client) (service.OAuthIdentityInput, error),
+	fetchIdentity func(context.Context, *oauth2.Token, *http.Client) (service.OAuthIdentityInput, error),
 ) {
 	cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
 
 	callback, envelope, ok := h.validateOAuthCallback(w, r, provider)
 	if !ok {
-		http.Redirect(w, r, authErrorRedirectURL(cfg, "oauth_state_invalid"), http.StatusSeeOther)
+		http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorOAuthStateInvalid), http.StatusSeeOther)
 
 		return
 	}
@@ -679,15 +626,15 @@ func (h *authHandler) oauthCallback(
 	token, err := oauthConfig.Exchange(r.Context(), callback.Code)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "oauth token exchange failed", "error", err, "provider", provider)
-		http.Redirect(w, r, oauthCallbackErrorRedirectURL(cfg, envelope, "oauth_exchange_failed"), http.StatusSeeOther)
+		http.Redirect(w, r, oauthCallbackErrorRedirectURL(cfg, envelope, authredirect.ErrorOAuthExchangeFailed), http.StatusSeeOther)
 
 		return
 	}
 
-	input, err := fetchIdentity(r.Context(), oauthConfig.Client(r.Context(), token))
+	input, err := fetchIdentity(r.Context(), token, oauthConfig.Client(r.Context(), token))
 	if err != nil {
 		slog.WarnContext(r.Context(), "oauth provider identity unavailable", "error", err, "provider", provider)
-		http.Redirect(w, r, oauthCallbackErrorRedirectURL(cfg, envelope, "oauth_identity_unavailable"), http.StatusSeeOther)
+		http.Redirect(w, r, oauthCallbackErrorRedirectURL(cfg, envelope, oauthIdentityErrorCode(err)), http.StatusSeeOther)
 
 		return
 	}
@@ -700,7 +647,7 @@ func (h *authHandler) oauthCallback(
 	case oauthModeRecentAuth:
 		h.completeOAuthRecentAuth(w, r, envelope, input)
 	default:
-		http.Redirect(w, r, authErrorRedirectURL(cfg, "oauth_state_invalid"), http.StatusSeeOther)
+		http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorOAuthStateInvalid), http.StatusSeeOther)
 	}
 }
 
@@ -770,7 +717,7 @@ func (h *authHandler) completeOAuthSignIn(w http.ResponseWriter, r *http.Request
 	}
 
 	if !h.startSession(w, r, user.ID, string(input.Provider)+" oauth") {
-		http.Redirect(w, r, authErrorRedirectURL(cfg, "oauth_session_failed"), http.StatusSeeOther)
+		http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorOAuthSessionFailed), http.StatusSeeOther)
 
 		return
 	}
@@ -779,7 +726,7 @@ func (h *authHandler) completeOAuthSignIn(w http.ResponseWriter, r *http.Request
 		slog.InfoContext(r.Context(), "new user needs onboarding after oauth", "user_id", user.ID, "provider", input.Provider)
 	}
 
-	http.Redirect(w, r, authSuccessRedirectURL(cfg, authCompleteOAuth), http.StatusSeeOther)
+	http.Redirect(w, r, authSuccessRedirectURL(cfg, authredirect.ResultOAuth), http.StatusSeeOther)
 }
 
 //nolint:funcorder // OAuth helpers stay beside provider callbacks so the state flow is readable.
@@ -792,7 +739,7 @@ func (h *authHandler) completeOAuthConnect(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	http.Redirect(w, r, authSuccessRedirectURL(cfg, authCompleteOAuthConnect), http.StatusSeeOther)
+	http.Redirect(w, r, authSuccessRedirectURL(cfg, authredirect.ResultOAuthConnect), http.StatusSeeOther)
 }
 
 //nolint:funcorder // OAuth helpers stay beside provider callbacks so the state flow is readable.
@@ -805,26 +752,26 @@ func (h *authHandler) completeOAuthRecentAuth(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	http.Redirect(w, r, recentAuthSuccessRedirectURL(cfg, authCompleteOAuth), http.StatusSeeOther)
+	http.Redirect(w, r, recentAuthSuccessRedirectURL(cfg, authredirect.ResultOAuth), http.StatusSeeOther)
 }
 
-func authSuccessRedirectURL(cfg *config.Config, value string) string {
-	return redirectWithQuery(cfg.FrontendURLFor(frontendAuthCompletePath), authCompleteQueryKey, value)
+func authSuccessRedirectURL(cfg *config.Config, value authredirect.AuthResult) string {
+	return authredirect.Success(cfg, value)
 }
 
-func authErrorRedirectURL(cfg *config.Config, code string) string {
-	return redirectWithQuery(cfg.FrontendURLFor(frontendAuthCompletePath), authErrorQueryKey, code)
+func authErrorRedirectURL(cfg *config.Config, code authredirect.ErrorCode) string {
+	return authredirect.Error(cfg, code)
 }
 
-func recentAuthSuccessRedirectURL(cfg *config.Config, value string) string {
-	return redirectWithQuery(cfg.FrontendURLFor(frontendRecentAuthCompletePath), recentAuthCompleteQueryKey, value)
+func recentAuthSuccessRedirectURL(cfg *config.Config, value authredirect.AuthResult) string {
+	return authredirect.RecentSuccess(cfg, value)
 }
 
-func recentAuthErrorRedirectURL(cfg *config.Config, code string) string {
-	return redirectWithQuery(cfg.FrontendURLFor(frontendRecentAuthCompletePath), recentAuthErrorQueryKey, code)
+func recentAuthErrorRedirectURL(cfg *config.Config, code authredirect.ErrorCode) string {
+	return authredirect.RecentError(cfg, code)
 }
 
-func oauthCallbackErrorRedirectURL(cfg *config.Config, envelope oauthStateEnvelope, code string) string {
+func oauthCallbackErrorRedirectURL(cfg *config.Config, envelope oauthStateEnvelope, code authredirect.ErrorCode) string {
 	if envelope.Mode == oauthModeRecentAuth {
 		return recentAuthErrorRedirectURL(cfg, code)
 	}
@@ -832,57 +779,110 @@ func oauthCallbackErrorRedirectURL(cfg *config.Config, envelope oauthStateEnvelo
 	return authErrorRedirectURL(cfg, code)
 }
 
-func redirectWithQuery(path, key, value string) string {
-	values := url.Values{}
-	values.Set(key, value)
-
-	return path + "?" + values.Encode()
-}
-
-func oauthErrorCode(err error) string {
+func oauthErrorCode(err error) authredirect.ErrorCode {
 	switch {
-	case errors.Is(err, service.ErrOAuthIdentityNotLinked):
-		return "oauth_identity_not_linked"
+	case errors.Is(err, service.ErrOAuthIdentityNotLinked),
+		errors.Is(err, service.ErrEmailAlreadyLinked):
+		return authredirect.ErrorOAuthIdentityNotLinked
 	case errors.Is(err, service.ErrOAuthIdentityAlreadyLinked):
-		return "oauth_identity_already_linked"
+		return authredirect.ErrorOAuthIdentityAlreadyLinked
 	case errors.Is(err, service.ErrOAuthProviderAlreadyConnected):
-		return "oauth_provider_already_connected"
-	case errors.Is(err, service.ErrLastSignInMethod):
-		return "last_sign_in_method"
+		return authredirect.ErrorOAuthProviderConnected
 	case errors.Is(err, service.ErrRecentAuthRequired):
-		return "recent_auth_required"
+		return authredirect.ErrorRecentAuthRequired
+	case errors.Is(err, service.ErrEmailNotVerified):
+		return authredirect.ErrorEmailNotVerified
 	default:
-		return "oauth_failed"
+		return authredirect.ErrorOAuthFailed
 	}
 }
 
+func oauthIdentityErrorCode(err error) authredirect.ErrorCode {
+	if errors.Is(err, ErrProviderVerifiedEmailMissing) {
+		return authredirect.ErrorEmailNotVerified
+	}
+
+	return authredirect.ErrorOAuthIdentityUnavailable
+}
+
 //nolint:funcorder // OAuth helpers stay beside provider callbacks so the state flow is readable.
-func (h *authHandler) fetchGoogleIdentity(ctx context.Context, client *http.Client) (service.OAuthIdentityInput, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://openidconnect.googleapis.com/v1/userinfo", nil)
-	if err != nil {
-		return service.OAuthIdentityInput{}, fmt.Errorf("build google user info request: %w", err)
+func (h *authHandler) fetchGoogleIdentity(ctx context.Context, token *oauth2.Token, _ *http.Client) (service.OAuthIdentityInput, error) {
+	rawIDToken, ok := token.Extra("id_token").(string)
+	if !ok || strings.TrimSpace(rawIDToken) == "" {
+		return service.OAuthIdentityInput{}, ErrProviderIdentityUnavailable
 	}
 
-	resp, err := client.Do(req)
+	payload, err := idtoken.Validate(ctx, rawIDToken, h.googleOAuthConfig.ClientID)
 	if err != nil {
-		return service.OAuthIdentityInput{}, fmt.Errorf("get google user info: %w", err)
+		return service.OAuthIdentityInput{}, fmt.Errorf("validate google id token: %w", err)
 	}
 
-	defer func() {
-		if closeErr := resp.Body.Close(); closeErr != nil {
-			slog.ErrorContext(ctx, "failed to close google user info response body", "error", closeErr)
+	return googleIdentityFromIDTokenPayload(payload)
+}
+
+func googleIdentityFromIDTokenPayload(payload *idtoken.Payload) (service.OAuthIdentityInput, error) {
+	subject := strings.TrimSpace(payload.Subject)
+	if subject == "" {
+		return service.OAuthIdentityInput{}, ErrProviderIdentityUnavailable
+	}
+
+	verified, err := googleIDTokenClaimBool(payload, "email_verified")
+	if err != nil {
+		return service.OAuthIdentityInput{}, err
+	}
+
+	normalizedEmail := ""
+
+	if verified {
+		email, err := googleIDTokenClaimString(payload, "email")
+		if err != nil {
+			return service.OAuthIdentityInput{}, err
 		}
-	}()
 
-	if resp.StatusCode != http.StatusOK {
-		return service.OAuthIdentityInput{}, fmt.Errorf("%w: status %d", ErrProviderEmailRequestFailed, resp.StatusCode)
+		normalizedEmail = strings.TrimSpace(strings.ToLower(email))
+		if err := validateProviderEmail(normalizedEmail); err != nil {
+			return service.OAuthIdentityInput{}, err
+		}
 	}
 
-	return parseGoogleIdentity(resp.Body)
+	return service.OAuthIdentityInput{
+		Provider:              model.OAuthProviderGoogle,
+		ProviderSubject:       subject,
+		ProviderEmail:         normalizedEmail,
+		ProviderEmailVerified: verified,
+	}, nil
+}
+
+func googleIDTokenClaimString(payload *idtoken.Payload, key string) (string, error) {
+	value, ok := payload.Claims[key]
+	if !ok || value == nil {
+		return "", nil
+	}
+
+	str, ok := value.(string)
+	if !ok {
+		return "", ErrProviderIdentityUnavailable
+	}
+
+	return str, nil
+}
+
+func googleIDTokenClaimBool(payload *idtoken.Payload, key string) (bool, error) {
+	value, ok := payload.Claims[key]
+	if !ok || value == nil {
+		return false, nil
+	}
+
+	verified, ok := value.(bool)
+	if !ok {
+		return false, ErrProviderIdentityUnavailable
+	}
+
+	return verified, nil
 }
 
 //nolint:funcorder // OAuth helpers stay beside provider callbacks so the state flow is readable.
-func (h *authHandler) fetchGitHubIdentity(ctx context.Context, client *http.Client) (service.OAuthIdentityInput, error) {
+func (h *authHandler) fetchGitHubIdentity(ctx context.Context, _ *oauth2.Token, client *http.Client) (service.OAuthIdentityInput, error) {
 	subject, err := fetchGitHubSubject(ctx, client)
 	if err != nil {
 		return service.OAuthIdentityInput{}, err
@@ -890,6 +890,13 @@ func (h *authHandler) fetchGitHubIdentity(ctx context.Context, client *http.Clie
 
 	email, err := fetchGitHubPrimaryEmail(ctx, client)
 	if err != nil {
+		if errors.Is(err, ErrProviderVerifiedEmailMissing) {
+			return service.OAuthIdentityInput{
+				Provider:        model.OAuthProviderGitHub,
+				ProviderSubject: subject,
+			}, nil
+		}
+
 		return service.OAuthIdentityInput{}, err
 	}
 
@@ -930,7 +937,7 @@ func fetchGitHubSubject(ctx context.Context, client *http.Client) (string, error
 	}
 
 	if user.ID <= 0 {
-		return "", ErrProviderVerifiedEmailMissing
+		return "", ErrProviderIdentityUnavailable
 	}
 
 	return strconv.FormatInt(user.ID, 10), nil
@@ -972,10 +979,8 @@ func fetchGitHubPrimaryEmail(ctx context.Context, client *http.Client) (string, 
 	for _, email := range emails {
 		if email.Primary && email.Verified {
 			normalized := strings.TrimSpace(strings.ToLower(email.Email))
-			if err := validation.Validate(struct {
-				Email string `validate:"required,email,max=254"`
-			}{Email: normalized}); err != nil {
-				return "", fmt.Errorf("validate github primary email: %w", err)
+			if err := validateProviderEmail(normalized); err != nil {
+				return "", err
 			}
 
 			return normalized, nil
@@ -983,6 +988,16 @@ func fetchGitHubPrimaryEmail(ctx context.Context, client *http.Client) (string, 
 	}
 
 	return "", ErrProviderVerifiedEmailMissing
+}
+
+func validateProviderEmail(email string) error {
+	if err := validation.Validate(struct {
+		Email string `validate:"required,email,max=254"`
+	}{Email: email}); err != nil {
+		return fmt.Errorf("validate provider email: %w", err)
+	}
+
+	return nil
 }
 
 // APISignInMethods returns the current account's configured sign-in methods.
@@ -1169,9 +1184,8 @@ func (h *authHandler) APIDisconnectOAuth(w http.ResponseWriter, r *http.Request)
 	}
 
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
-	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
 
-	if err := h.authService.DisconnectOAuthIdentity(r.Context(), userID, sessionID, model.OAuthProvider(path.Provider)); err != nil {
+	if err := h.authService.DisconnectOAuthIdentity(r.Context(), userID, model.OAuthProvider(path.Provider)); err != nil {
 		return mapAuthMethodMutationError(err)
 	}
 
@@ -1305,6 +1319,8 @@ func (h *authHandler) APICompleteLoginAttempt(w http.ResponseWriter, r *http.Req
 	h.authCookies.ClearLoginAttempt(w)
 
 	if completion.Purpose == model.LoginAttemptPurposeRecentAuth {
+		// The same endpoint completes both magic-link sign-in and recent-auth
+		// handoff. Recent-auth has already refreshed the current session.
 		api.WriteNoContent(w)
 
 		return nil
@@ -1399,10 +1415,10 @@ func mapAuthMethodMutationError(err error) error {
 	switch {
 	case errors.Is(err, service.ErrRecentAuthRequired):
 		return api.Error(http.StatusForbidden, "recent_auth_required", "Recent authentication required", "Sign in again before changing sign-in methods.") //nolint:wrapcheck
-	case errors.Is(err, service.ErrLastSignInMethod):
-		return api.Error(http.StatusUnprocessableEntity, "last_sign_in_method", "Last sign-in method", "Add another sign-in method before removing this one.") //nolint:wrapcheck
 	case errors.Is(err, service.ErrOAuthIdentityAlreadyLinked):
 		return api.Error(http.StatusUnprocessableEntity, "oauth_identity_already_linked", "OAuth identity already linked", "This provider account is already connected to another user.") //nolint:wrapcheck
+	case errors.Is(err, service.ErrEmailAlreadyLinked):
+		return api.Error(http.StatusUnprocessableEntity, "email_already_linked", "Email already linked", "This provider email is already linked to another account.") //nolint:wrapcheck
 	case errors.Is(err, service.ErrOAuthProviderAlreadyConnected):
 		return api.Error(http.StatusUnprocessableEntity, "oauth_provider_already_connected", "OAuth provider already connected", "This account already has an identity for that provider.") //nolint:wrapcheck
 	default:
@@ -1435,12 +1451,11 @@ func (h *authHandler) APILogout(w http.ResponseWriter, r *http.Request) error {
 // APICompleteOnboarding completes onboarding for the current user.
 //
 //	@Summary		Complete onboarding
-//	@Description	Sets the current user's display name and returns updated session boot state.
+//	@Description	Sets the current user's display name and onboarding state.
 //	@Tags			auth
-//	@Produce		json
 //	@Param			request	body	apiOnboardingRequest	true	"Onboarding request"
 //	@Security		SessionCookie && CSRFToken
-//	@Success		200	{object}	model.SessionResponse
+//	@Success		204
 //	@Failure		400	{object}	api.Problem
 //	@Failure		401	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
@@ -1459,14 +1474,15 @@ func (h *authHandler) APICompleteOnboarding(w http.ResponseWriter, r *http.Reque
 		return err //nolint:wrapcheck
 	}
 
-	completion, err := h.authService.CompleteOnboarding(r.Context(), userID, body.Name)
-	if err != nil {
+	if err := h.authService.CompleteOnboarding(r.Context(), userID, body.Name); err != nil {
 		slog.WarnContext(r.Context(), "api onboarding failed", "error", err, "user_id", userID)
 
 		return fmt.Errorf("complete onboarding: %w", err)
 	}
 
-	return h.apiSessionForKnownUserAndProfile(w, r, http.StatusOK, completion.User, completion.Profile, ctxkeys.Get(r.Context(), ctxkeys.SessionID))
+	api.WriteNoContent(w)
+
+	return nil
 }
 
 // APIForgotPassword sends a password reset link.

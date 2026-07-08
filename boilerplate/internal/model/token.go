@@ -16,10 +16,8 @@ type Token struct {
 type TokenType string
 
 const (
-	TokenTypeEmailChange         TokenType = "email_change"
-	TokenTypeForgotPassword      TokenType = "forgot_password"
-	TokenTypeMagicLink           TokenType = "magic_link"
-	TokenTypeRecentAuthMagicLink TokenType = "recent_auth_magic_link" //nolint:gosec // Token type identifier, not credential material.
+	TokenTypeEmailChange    TokenType = "email_change"
+	TokenTypeForgotPassword TokenType = "forgot_password"
 )
 
 func (t *Token) IsExpired() bool {

@@ -30,3 +30,7 @@ func WriteJSON(ctx context.Context, w http.ResponseWriter, status int, value any
 func WriteNoContent(w http.ResponseWriter) {
 	w.WriteHeader(http.StatusNoContent)
 }
+
+func WriteAccepted(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusAccepted)
+}

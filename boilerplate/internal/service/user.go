@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"time"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -31,7 +30,6 @@ type UserService struct {
 }
 
 type userFileService interface {
-	AllUserFiles(ctx context.Context, userID string) ([]*model.File, error)
 	DeleteFilesFromStorage(ctx context.Context, files []*model.File) error
 }
 
@@ -74,24 +72,24 @@ func (s *UserService) ByID(ctx context.Context, id string) (*model.User, error) 
 func (s *UserService) UpdatePassword(
 	ctx context.Context,
 	userID, currentSessionID, currentPassword, newPassword string,
-) (*model.User, error) {
+) error {
 	user, err := s.userRepository.ByID(ctx, userID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get user: %w", err)
+		return fmt.Errorf("failed to get user: %w", err)
 	}
 
 	if !user.HasPasswordConfigured() {
-		return nil, ErrPasswordlessPasswordUpdate
+		return ErrPasswordlessPasswordUpdate
 	}
 
 	err = bcrypt.CompareHashAndPassword([]byte(*user.PasswordHash), []byte(currentPassword))
 	if err != nil {
-		return nil, ErrInvalidCurrentPassword
+		return ErrInvalidCurrentPassword
 	}
 
 	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
 	if err != nil {
-		return nil, fmt.Errorf("failed to hash password: %w", err)
+		return fmt.Errorf("failed to hash password: %w", err)
 	}
 
 	hashStr := string(hashedPassword)
@@ -104,65 +102,34 @@ func (s *UserService) UpdatePassword(
 		timestamp.Now(),
 	); err != nil {
 		if errors.Is(err, repository.ErrPasswordStateChanged) {
-			return nil, ErrInvalidCurrentPassword
+			return ErrInvalidCurrentPassword
 		}
 
-		return nil, fmt.Errorf("failed to update password: %w", err)
+		return fmt.Errorf("failed to update password: %w", err)
 	}
 
-	user.PasswordHash = &hashStr
-
-	return user, nil
+	return nil
 }
 
 func (s *UserService) DeleteAccount(ctx context.Context, userID string) error {
-	subscription, err := s.subscriptionService.Subscription(ctx, userID)
-	if err != nil {
-		return fmt.Errorf("failed to check subscription: %w", err)
-	}
-
-	if subscription.BlocksAccountDeletionAt(time.Now()) {
-		return ErrActiveSubscription
-	}
-
-	user, err := s.userRepository.ByID(ctx, userID)
-	if err != nil {
-		return fmt.Errorf("failed to get user: %w", err)
-	}
-
-	profile, err := s.profileRepository.ByUserID(ctx, userID)
-	if err != nil && !errors.Is(err, repository.ErrProfileNotFound) {
-		return fmt.Errorf("failed to preload profile for account deletion: %w", err)
-	}
-
-	if errors.Is(err, repository.ErrProfileNotFound) {
-		slog.WarnContext(ctx, "failed to get profile for deletion email", "user_id", userID, "error", err)
-	}
-
-	name := "User"
-	if profile != nil {
-		name = profile.Name
-	}
-
-	files, err := s.fileService.AllUserFiles(ctx, userID)
-	if err != nil {
-		return fmt.Errorf("failed to preload user files: %w", err)
-	}
-
 	// Delete authoritative database state before external side effects.
-	err = s.userRepository.Delete(ctx, userID)
+	deleted, err := s.userRepository.DeleteAccountIfAllowed(ctx, userID, timestamp.Now())
 	if err != nil {
+		if errors.Is(err, repository.ErrAccountDeletionBlocked) {
+			return ErrActiveSubscription
+		}
+
 		return fmt.Errorf("failed to delete user: %w", err)
 	}
 
-	err = s.fileService.DeleteFilesFromStorage(ctx, files)
+	err = s.fileService.DeleteFilesFromStorage(ctx, deleted.Files)
 	if err != nil {
 		slog.WarnContext(ctx, "failed to delete user files from storage", "user_id", userID, "error", err)
 	}
 
-	err = s.emailService.SendAccountDeletedEmail(ctx, user.Email, name)
+	err = s.emailService.SendAccountDeletedEmail(ctx, deleted.Email, deleted.DisplayName)
 	if err != nil {
-		slog.WarnContext(ctx, "failed to send account deleted email", "user_id", userID, "email", user.Email, "error", err)
+		slog.WarnContext(ctx, "failed to send account deleted email", "user_id", userID, "email", deleted.Email, "error", err)
 	}
 
 	return nil

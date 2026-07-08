@@ -210,8 +210,6 @@ components:
           type: string
         email:
           type: string
-        email_verified_at:
-          type: string
         has_password:
           type: boolean
         id:
