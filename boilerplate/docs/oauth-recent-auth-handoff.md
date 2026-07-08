@@ -59,18 +59,18 @@ Callback behavior:
 - Does not switch accounts.
 - Does not provision a new account.
 - Refreshes the session recent-auth window on success.
-- Redirects back to the configured frontend settings path.
+- Redirects back to the backend-owned frontend recent-auth handoff path.
 
 Suggested success redirect:
 
 ```text
-FRONTEND_SETTINGS_PATH?recent_auth=oauth
+/auth/recent/complete?recent_auth=oauth
 ```
 
 Suggested failure redirect:
 
 ```text
-FRONTEND_SETTINGS_PATH?recent_auth_error=<code>
+/auth/recent/complete?recent_auth_error=<code>
 ```
 
 ## Security Requirements
@@ -100,13 +100,13 @@ The frontend should not persist passwords, form payloads, API key secrets, CSRF 
 OAuth recent-auth success redirects to:
 
 ```text
-FRONTEND_SETTINGS_PATH?recent_auth=oauth
+/auth/recent/complete?recent_auth=oauth
 ```
 
 OAuth recent-auth failure redirects to:
 
 ```text
-FRONTEND_SETTINGS_PATH?recent_auth_error=<code>
+/auth/recent/complete?recent_auth_error=<code>
 ```
 
 Normal sign-in OAuth and OAuth provider connection remain separate flows.

@@ -2,9 +2,11 @@ package model
 
 import "github.com/YashedP/go-boilerplate/internal/timestamp"
 
+type GoalStatus string
+
 const (
-	GoalStatusActive    = "active"
-	GoalStatusCompleted = "completed"
+	GoalStatusActive    GoalStatus = "active"
+	GoalStatusCompleted GoalStatus = "completed"
 )
 
 type Goal struct {
@@ -12,7 +14,7 @@ type Goal struct {
 	UserID      string         `db:"user_id"      json:"user_id"`
 	Title       string         `db:"title"        json:"title"`
 	Description string         `db:"description"  json:"description"`
-	Status      string         `db:"status"       json:"status"`
+	Status      GoalStatus     `db:"status"       json:"status"`
 	CurrentStep int            `db:"current_step" json:"current_step"`
 	CreatedAt   timestamp.Time `db:"created_at"   json:"created_at"`
 	UpdatedAt   timestamp.Time `db:"updated_at"   json:"updated_at"`

@@ -30,8 +30,8 @@ var _ Provider = (*StripeProvider)(nil)
 type subscriptionService interface {
 	Subscription(ctx context.Context, userID string) (*model.Subscription, error)
 	ByID(ctx context.Context, userID, subscriptionID string) (*model.Subscription, error)
-	ByProviderSubscriptionID(ctx context.Context, provider, providerSubID string) (*model.Subscription, error)
-	ByProviderCustomerID(ctx context.Context, provider, providerCustomerID string) (*model.Subscription, error)
+	ByProviderSubscriptionID(ctx context.Context, provider model.SubscriptionProvider, providerSubID string) (*model.Subscription, error)
+	ByProviderCustomerID(ctx context.Context, provider model.SubscriptionProvider, providerCustomerID string) (*model.Subscription, error)
 	IsNotFound(err error) bool
 	RecordProviderEvent(ctx context.Context, event model.ProviderEvent, subscriptionID string) (bool, error)
 	ReconcileProviderIdentifiers(ctx context.Context, event model.ProviderEvent, subscriptionID, providerCustomerID, providerSubscriptionID string) (bool, error)
@@ -44,6 +44,9 @@ var (
 	ErrStripePriceNotConfigured       = errors.New("stripe price not configured")
 	ErrStripeSubscriptionItemsMissing = errors.New("stripe subscription has no items")
 	ErrStripeSubscriptionUnresolved   = errors.New("stripe subscription could not be resolved")
+
+	errUnsupportedStripeSubscriptionStatus = errors.New("unsupported stripe subscription status")
+	errUnsupportedStripePriceInterval      = errors.New("unsupported stripe price interval")
 )
 
 const (
@@ -51,6 +54,17 @@ const (
 	stripeEventRankSubscriptionUpdated = 200
 	stripeEventRankSubscriptionCreated = 300
 	stripeEventRankInvoiceSucceeded    = 400
+)
+
+const (
+	stripeSubscriptionStatusActive            = "active"
+	stripeSubscriptionStatusTrialing          = "trialing"
+	stripeSubscriptionStatusCanceled          = "canceled"
+	stripeSubscriptionStatusIncompleteExpired = "incomplete_expired"
+	stripeSubscriptionStatusUnpaid            = "unpaid"
+
+	stripePriceIntervalMonth = "month"
+	stripePriceIntervalYear  = "year"
 )
 
 func NewStripeProvider(cfg *config.Config, subscriptionService subscriptionService) *StripeProvider {
@@ -66,14 +80,14 @@ func NewStripeProvider(cfg *config.Config, subscriptionService subscriptionServi
 }
 
 func (s *StripeProvider) Name() string {
-	return model.ProviderStripe
+	return string(model.ProviderStripe)
 }
 
 func (s *StripeProvider) WebhookEnabled() bool {
 	return true
 }
 
-func (s *StripeProvider) CreateCheckoutURL(ctx context.Context, userID, planID, interval, customerEmail, customerName string) (string, error) {
+func (s *StripeProvider) CreateCheckoutURL(ctx context.Context, userID string, planID model.SubscriptionPlanID, interval model.SubscriptionInterval, customerEmail, customerName string) (string, error) {
 	sub, err := s.subscriptionService.Subscription(ctx, userID)
 	if err != nil {
 		return "", fmt.Errorf("failed to get subscription: %w", err)
@@ -84,7 +98,7 @@ func (s *StripeProvider) CreateCheckoutURL(ctx context.Context, userID, planID, 
 		return "", fmt.Errorf("%w: %s (%s)", ErrStripePriceNotConfigured, planID, interval)
 	}
 
-	successURL := fmt.Sprintf("%s?session_id={CHECKOUT_SESSION_ID}", s.cfg.FrontendURLFor(s.cfg.FrontendBillingPath))
+	successURL := s.cfg.FrontendURLFor(s.cfg.FrontendBillingPath) + "?session_id={CHECKOUT_SESSION_ID}"
 	cancelURL := s.cfg.FrontendURLFor(s.cfg.FrontendBillingPath)
 
 	params := &stripe.CheckoutSessionParams{
@@ -101,13 +115,13 @@ func (s *StripeProvider) CreateCheckoutURL(ctx context.Context, userID, planID, 
 		Metadata: map[string]string{
 			"user_id":         userID,
 			"subscription_id": sub.ID,
-			"plan_id":         planID,
+			"plan_id":         string(planID),
 		},
 		SubscriptionData: &stripe.CheckoutSessionSubscriptionDataParams{
 			Metadata: map[string]string{
 				"user_id":         userID,
 				"subscription_id": sub.ID,
-				"plan_id":         planID,
+				"plan_id":         string(planID),
 			},
 		},
 		AllowPromotionCodes: stripe.Bool(true),
@@ -285,10 +299,18 @@ func (s *StripeProvider) handleSubscriptionCreated(ctx context.Context, event st
 	}
 
 	planID := s.getLocalPlanID(subscription.Items.Data[0].Price.ID)
-	status := s.mapStripeStatus(subscription.Status)
+	status, err := s.mapStripeStatus(subscription.Status)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidWebhook, err)
+	}
+
 	amount := int(subscription.Items.Data[0].Price.UnitAmount)
 	currency := subscription.Items.Data[0].Price.Currency
-	interval := s.mapStripeInterval(subscription.Items.Data[0].Price.Recurring.Interval)
+	interval, err := s.mapStripeInterval(subscription.Items.Data[0].Price.Recurring.Interval)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidWebhook, err)
+	}
+
 	periodEnd := timestamp.From(time.Unix(subscription.CurrentPeriodEnd, 0))
 
 	update := model.ProviderSubscriptionUpdate{
@@ -378,11 +400,18 @@ func (s *StripeProvider) handleSubscriptionUpdated(ctx context.Context, event st
 		currency := subscription.Items.Data[0].Price.Currency
 		update.Currency = &currency
 
-		interval := s.mapStripeInterval(subscription.Items.Data[0].Price.Recurring.Interval)
+		interval, err := s.mapStripeInterval(subscription.Items.Data[0].Price.Recurring.Interval)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrInvalidWebhook, err)
+		}
+
 		update.Interval = &interval
 	}
 
-	status := s.mapStripeStatus(subscription.Status)
+	status, err := s.mapStripeStatus(subscription.Status)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidWebhook, err)
+	}
 
 	// If subscription is set to cancel at period end, mark as cancelled
 	if subscription.CancelAtPeriodEnd {
@@ -601,7 +630,7 @@ func stripeProviderEvent(event stripe.Event) model.ProviderEvent {
 	}
 }
 
-func (s *StripeProvider) getStripePriceID(planID, interval string) string {
+func (s *StripeProvider) getStripePriceID(planID model.SubscriptionPlanID, interval model.SubscriptionInterval) string {
 	switch {
 	case planID == model.SubscriptionPlanPro && interval == model.SubscriptionIntervalMonthly:
 		return s.cfg.StripePriceIDProMonthly
@@ -616,7 +645,7 @@ func (s *StripeProvider) getStripePriceID(planID, interval string) string {
 	}
 }
 
-func (s *StripeProvider) getLocalPlanID(priceID string) string {
+func (s *StripeProvider) getLocalPlanID(priceID string) model.SubscriptionPlanID {
 	switch priceID {
 	case s.cfg.StripePriceIDProMonthly, s.cfg.StripePriceIDProYearly:
 		return model.SubscriptionPlanPro
@@ -627,24 +656,24 @@ func (s *StripeProvider) getLocalPlanID(priceID string) string {
 	}
 }
 
-func (s *StripeProvider) mapStripeStatus(status string) string {
+func (s *StripeProvider) mapStripeStatus(status string) (model.SubscriptionStatus, error) {
 	switch status {
-	case "active", "trialing":
-		return model.SubscriptionStatusActive
-	case "canceled", "incomplete_expired", "unpaid":
-		return model.SubscriptionStatusCancelled
+	case stripeSubscriptionStatusActive, stripeSubscriptionStatusTrialing:
+		return model.SubscriptionStatusActive, nil
+	case stripeSubscriptionStatusCanceled, stripeSubscriptionStatusIncompleteExpired, stripeSubscriptionStatusUnpaid:
+		return model.SubscriptionStatusCancelled, nil
 	default:
-		return status
+		return "", fmt.Errorf("%w: %s", errUnsupportedStripeSubscriptionStatus, status)
 	}
 }
 
-func (s *StripeProvider) mapStripeInterval(interval string) string {
+func (s *StripeProvider) mapStripeInterval(interval string) (model.SubscriptionInterval, error) {
 	switch interval {
-	case "month":
-		return model.SubscriptionIntervalMonthly
-	case "year":
-		return model.SubscriptionIntervalYearly
+	case stripePriceIntervalMonth:
+		return model.SubscriptionIntervalMonthly, nil
+	case stripePriceIntervalYear:
+		return model.SubscriptionIntervalYearly, nil
 	default:
-		return interval
+		return "", fmt.Errorf("%w: %s", errUnsupportedStripePriceInterval, interval)
 	}
 }

@@ -140,8 +140,8 @@ sign-in only and continues to create a new session.
 Suggested redirects:
 
 ```text
-FRONTEND_SETTINGS_PATH?recent_auth=magic_link
-FRONTEND_SETTINGS_PATH?recent_auth_error=<code>
+/auth/recent/complete?recent_auth=magic_link
+/auth/recent/complete?recent_auth_error=<code>
 ```
 
 ### Start OAuth Recent Auth
@@ -194,13 +194,13 @@ The callback already branches by encrypted OAuth state mode. Add
 - do not provision users;
 - do not switch accounts;
 - update current session `recent_auth_verified_at`;
-- redirect to settings.
+- redirect to the backend-owned frontend recent-auth handoff path.
 
 Suggested redirects:
 
 ```text
-FRONTEND_SETTINGS_PATH?recent_auth=oauth
-FRONTEND_SETTINGS_PATH?recent_auth_error=<code>
+/auth/recent/complete?recent_auth=oauth
+/auth/recent/complete?recent_auth_error=<code>
 ```
 
 ## Existing Routes That Stay Separate
@@ -278,7 +278,7 @@ OAuth connect and disconnect continue to require recent auth.
   - state binds provider, user, session, CSRF, and expiry;
   - callback rejects account mismatch;
   - callback does not link, provision, or switch users;
-  - success updates current session and redirects to settings.
+  - success updates current session and redirects to the recent-auth handoff route.
 - Existing sign-in and OAuth connect tests remain unchanged except for session
   model field expectations.
 

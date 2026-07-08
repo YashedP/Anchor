@@ -22,8 +22,8 @@ type SubscriptionRepository interface {
 	Create(ctx context.Context, sub *model.Subscription) error
 	ByID(ctx context.Context, userID, subscriptionID string) (*model.Subscription, error)
 	ByUserID(ctx context.Context, userID string) (*model.Subscription, error)
-	ByProviderSubscriptionID(ctx context.Context, provider, providerSubID string) (*model.Subscription, error)
-	ByProviderCustomerID(ctx context.Context, provider, providerCustomerID string) (*model.Subscription, error)
+	ByProviderSubscriptionID(ctx context.Context, provider model.SubscriptionProvider, providerSubID string) (*model.Subscription, error)
+	ByProviderCustomerID(ctx context.Context, provider model.SubscriptionProvider, providerCustomerID string) (*model.Subscription, error)
 	Update(ctx context.Context, sub *model.Subscription) error
 	RecordProviderEvent(ctx context.Context, event model.ProviderEvent, subscriptionID string) (bool, error)
 	ReconcileProviderIdentifiers(ctx context.Context, event model.ProviderEvent, subscriptionID, providerCustomerID, providerSubscriptionID string) (bool, error)
@@ -103,7 +103,7 @@ func (r *subscriptionRepository) ByUserID(ctx context.Context, userID string) (*
 	return sub, nil
 }
 
-func (r *subscriptionRepository) ByProviderSubscriptionID(ctx context.Context, provider, providerSubID string) (*model.Subscription, error) {
+func (r *subscriptionRepository) ByProviderSubscriptionID(ctx context.Context, provider model.SubscriptionProvider, providerSubID string) (*model.Subscription, error) {
 	sub := &model.Subscription{}
 	query := `SELECT ` + subscriptionColumns + ` FROM subscriptions WHERE provider = $1 AND provider_subscription_id = $2`
 
@@ -118,7 +118,7 @@ func (r *subscriptionRepository) ByProviderSubscriptionID(ctx context.Context, p
 	return sub, nil
 }
 
-func (r *subscriptionRepository) ByProviderCustomerID(ctx context.Context, provider, providerCustomerID string) (*model.Subscription, error) {
+func (r *subscriptionRepository) ByProviderCustomerID(ctx context.Context, provider model.SubscriptionProvider, providerCustomerID string) (*model.Subscription, error) {
 	sub := &model.Subscription{}
 	query := `SELECT ` + subscriptionColumns + ` FROM subscriptions WHERE provider = $1 AND provider_customer_id = $2`
 
@@ -387,10 +387,10 @@ func requireSubscription(ctx context.Context, tx *sqlx.Tx, subscriptionID string
 
 type providerUpdate struct {
 	planSet         bool
-	planID          string
+	planID          model.SubscriptionPlanID
 	statusSet       bool
-	status          string
-	provider        string
+	status          model.SubscriptionStatus
+	provider        model.SubscriptionProvider
 	customerSet     bool
 	customerID      any
 	subscriptionSet bool
@@ -405,7 +405,7 @@ type providerUpdate struct {
 	interval        any
 }
 
-func providerUpdateValues(provider string, update model.ProviderSubscriptionUpdate) providerUpdate {
+func providerUpdateValues(provider model.SubscriptionProvider, update model.ProviderSubscriptionUpdate) providerUpdate {
 	if update.ClearProviderData {
 		return providerUpdate{
 			planSet:         true,

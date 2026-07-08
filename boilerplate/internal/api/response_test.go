@@ -51,6 +51,22 @@ func TestWriteNoContentContract(t *testing.T) {
 	}
 }
 
+func TestWriteAcceptedContract(t *testing.T) {
+	t.Parallel()
+
+	response := httptest.NewRecorder()
+
+	WriteAccepted(response)
+
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusAccepted)
+	}
+
+	if response.Body.Len() != 0 {
+		t.Fatalf("body length = %d, want 0", response.Body.Len())
+	}
+}
+
 func TestWriteErrorContract(t *testing.T) {
 	t.Parallel()
 

@@ -39,18 +39,16 @@ COOKIE_PREFIX=law100_
 
 ```env
 FRONTEND_APP_PATH=/app/dashboard
-FRONTEND_ONBOARDING_PATH=/auth/onboarding
-FRONTEND_SETTINGS_PATH=/app/settings
 FRONTEND_BILLING_PATH=/app/billing
 FRONTEND_AUTH_PATH=/auth
-FRONTEND_AUTH_ERROR_PATH=/auth/error
 FRONTEND_RESET_PASSWORD_PATH=/auth/reset-password
 FRONTEND_HOME_PATH=/
 ```
 
-The backend redirects to `FRONTEND_URL + FRONTEND_*_PATH` after OAuth, magic
-link, password reset, and email-change flows. Backend-owned verification links
-and OAuth callback URLs continue to use `APP_URL`.
+Backend auth callbacks redirect to stable handoff routes under `FRONTEND_URL`;
+the handoff path suffixes are backend/frontend contract constants, not
+environment configuration. Backend-owned verification links and OAuth callback
+URLs continue to use `APP_URL`.
 
 ## Cross-Origin Browser Auth
 

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+
+	"github.com/YashedP/go-boilerplate/internal/model"
 )
 
 var errPaymentProviderFailure = errors.New("payment provider failure")
@@ -20,8 +22,8 @@ type registryTestProvider struct {
 	webhookEnabled bool
 
 	checkoutUserID        string
-	checkoutPlanID        string
-	checkoutInterval      string
+	checkoutPlanID        model.SubscriptionPlanID
+	checkoutInterval      model.SubscriptionInterval
 	checkoutCustomerEmail string
 	checkoutCustomerName  string
 	portalUserID          string
@@ -31,11 +33,10 @@ type registryTestProvider struct {
 
 func (p *registryTestProvider) CreateCheckoutURL(
 	_ context.Context,
-	userID,
-	planID,
-	interval,
-	customerEmail,
-	customerName string,
+	userID string,
+	planID model.SubscriptionPlanID,
+	interval model.SubscriptionInterval,
+	customerEmail, customerName string,
 ) (string, error) {
 	p.checkoutUserID = userID
 	p.checkoutPlanID = planID
@@ -133,8 +134,8 @@ func TestRegistryDelegatesToSelectedProvider(t *testing.T) {
 		context.Background(),
 		"",
 		"user-1",
-		"pro",
-		"monthly",
+		model.SubscriptionPlanPro,
+		model.SubscriptionIntervalMonthly,
 		"ada@example.com",
 		"Ada",
 	)
@@ -142,7 +143,7 @@ func TestRegistryDelegatesToSelectedProvider(t *testing.T) {
 		t.Fatalf("CreateCheckoutURL() error = %v", err)
 	}
 	if checkoutURL != stripeProvider.checkoutURL || stripeProvider.checkoutUserID != "user-1" ||
-		stripeProvider.checkoutPlanID != "pro" || stripeProvider.checkoutInterval != "monthly" ||
+		stripeProvider.checkoutPlanID != model.SubscriptionPlanPro || stripeProvider.checkoutInterval != model.SubscriptionIntervalMonthly ||
 		stripeProvider.checkoutCustomerEmail != "ada@example.com" || stripeProvider.checkoutCustomerName != "Ada" {
 		t.Fatalf("CreateCheckoutURL() delegated incorrectly, url=%q provider=%#v", checkoutURL, stripeProvider)
 	}
@@ -177,7 +178,7 @@ func TestRegistryWrapsProviderErrors(t *testing.T) {
 		t.Fatalf("NewRegistry() error = %v", err)
 	}
 
-	if _, err := registry.CreateCheckoutURL(context.Background(), "stripe", "user-1", "pro", "monthly", "", ""); !errors.Is(err, errPaymentProviderFailure) {
+	if _, err := registry.CreateCheckoutURL(context.Background(), "stripe", "user-1", model.SubscriptionPlanPro, model.SubscriptionIntervalMonthly, "", ""); !errors.Is(err, errPaymentProviderFailure) {
 		t.Fatalf("CreateCheckoutURL() error = %v, want provider sentinel", err)
 	}
 	if _, err := registry.CustomerPortalURL(context.Background(), "stripe", "user-1"); !errors.Is(err, errPaymentProviderFailure) {
@@ -194,7 +195,7 @@ func TestRegistryUnknownProvider(t *testing.T) {
 		t.Fatalf("NewRegistry() error = %v", err)
 	}
 
-	if _, err := registry.CreateCheckoutURL(context.Background(), "missing", "user-1", "pro", "monthly", "", ""); !errors.Is(err, ErrProviderNotFound) {
+	if _, err := registry.CreateCheckoutURL(context.Background(), "missing", "user-1", model.SubscriptionPlanPro, model.SubscriptionIntervalMonthly, "", ""); !errors.Is(err, ErrProviderNotFound) {
 		t.Fatalf("CreateCheckoutURL() error = %v, want ErrProviderNotFound", err)
 	}
 }

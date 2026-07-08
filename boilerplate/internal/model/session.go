@@ -39,8 +39,7 @@ type PasswordSignInMethod struct {
 }
 
 type MagicLinkSignInMethod struct {
-	Available bool   `json:"available"`
-	Email     string `json:"email"`
+	Email string `json:"email"`
 }
 
 type SessionResponse struct {

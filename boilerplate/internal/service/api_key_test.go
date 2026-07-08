@@ -385,7 +385,7 @@ func (r *memoryAPIKeyRepo) ByKeyID(_ context.Context, keyID string) (*model.APIK
 func (r *memoryAPIKeyRepo) ListByUserID(_ context.Context, userID, status string, limit, offset int) ([]*model.APIKey, error) {
 	var keys []*model.APIKey
 	for _, key := range r.keys {
-		if key.UserID == userID && (status == service.APIKeyListStatusAll || key.Status == status) {
+		if key.UserID == userID && (status == service.APIKeyListStatusAll || string(key.Status) == status) {
 			keyCopy := *key
 			keys = append(keys, &keyCopy)
 		}

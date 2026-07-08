@@ -734,7 +734,6 @@ Proposed `GET /api/v1/me` response:
   "user": {
     "id": "uuid",
     "email": "user@example.com",
-    "email_verified_at": "2026-07-05T15:19:23Z",
     "created_at": "2026-07-05T15:19:23Z"
   },
   "profile": {

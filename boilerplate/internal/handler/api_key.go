@@ -78,7 +78,7 @@ func (h *APIKeyHandler) APIKeys(w http.ResponseWriter, r *http.Request) error {
 
 	request := apiKeyListRequest{
 		Limit:  api.DefaultLimit,
-		Status: model.APIKeyStatusActive,
+		Status: string(model.APIKeyStatusActive),
 	}
 	if err := api.ParseQuery(r, &request); err != nil {
 		return err //nolint:wrapcheck

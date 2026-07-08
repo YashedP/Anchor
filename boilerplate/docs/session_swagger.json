@@ -525,7 +525,7 @@
                         "type": "string"
                     },
                     "status": {
-                        "type": "string"
+                        "$ref": "#/components/schemas/model.APIKeyStatus"
                     },
                     "updated_at": {
                         "type": "string"
@@ -562,6 +562,21 @@
                 },
                 "type": "object"
             },
+            "model.APIKeyStatus": {
+                "enum": [
+                    "active",
+                    "revoked",
+                    "expired",
+                    "suspended"
+                ],
+                "type": "string",
+                "x-enum-varnames": [
+                    "APIKeyStatusActive",
+                    "APIKeyStatusRevoked",
+                    "APIKeyStatusExpired",
+                    "APIKeyStatusSuspended"
+                ]
+            },
             "model.AuthIdentity": {
                 "properties": {
                     "connected_at": {
@@ -574,13 +589,10 @@
                         "type": "string"
                     },
                     "provider": {
-                        "type": "string"
+                        "$ref": "#/components/schemas/model.OAuthProvider"
                     },
                     "provider_email": {
                         "type": "string"
-                    },
-                    "provider_email_verified": {
-                        "type": "boolean"
                     }
                 },
                 "type": "object"
@@ -704,7 +716,7 @@
                         "type": "string"
                     },
                     "status": {
-                        "type": "string"
+                        "$ref": "#/components/schemas/model.GoalStatus"
                     },
                     "title": {
                         "type": "string"
@@ -744,6 +756,17 @@
                 },
                 "type": "object"
             },
+            "model.GoalStatus": {
+                "enum": [
+                    "active",
+                    "completed"
+                ],
+                "type": "string",
+                "x-enum-varnames": [
+                    "GoalStatusActive",
+                    "GoalStatusCompleted"
+                ]
+            },
             "model.LegalPage": {
                 "properties": {
                     "html_content": {
@@ -763,9 +786,6 @@
             },
             "model.MagicLinkSignInMethod": {
                 "properties": {
-                    "available": {
-                        "type": "boolean"
-                    },
                     "email": {
                         "type": "string"
                     }
@@ -788,6 +808,17 @@
                     }
                 },
                 "type": "object"
+            },
+            "model.OAuthProvider": {
+                "enum": [
+                    "google",
+                    "github"
+                ],
+                "type": "string",
+                "x-enum-varnames": [
+                    "OAuthProviderGoogle",
+                    "OAuthProviderGitHub"
+                ]
             },
             "model.PasswordSignInMethod": {
                 "properties": {
@@ -933,13 +964,13 @@
                         "type": "string"
                     },
                     "interval": {
-                        "type": "string"
+                        "$ref": "#/components/schemas/model.SubscriptionInterval"
                     },
                     "plan_id": {
-                        "type": "string"
+                        "$ref": "#/components/schemas/model.SubscriptionPlanID"
                     },
                     "provider": {
-                        "type": "string"
+                        "$ref": "#/components/schemas/model.SubscriptionProvider"
                     },
                     "provider_customer_id": {
                         "type": "string"
@@ -948,7 +979,7 @@
                         "type": "string"
                     },
                     "status": {
-                        "type": "string"
+                        "$ref": "#/components/schemas/model.SubscriptionStatus"
                     },
                     "updated_at": {
                         "type": "string"
@@ -959,15 +990,58 @@
                 },
                 "type": "object"
             },
+            "model.SubscriptionInterval": {
+                "enum": [
+                    "monthly",
+                    "yearly"
+                ],
+                "type": "string",
+                "x-enum-varnames": [
+                    "SubscriptionIntervalMonthly",
+                    "SubscriptionIntervalYearly"
+                ]
+            },
+            "model.SubscriptionPlanID": {
+                "enum": [
+                    "free",
+                    "pro",
+                    "enterprise"
+                ],
+                "type": "string",
+                "x-enum-varnames": [
+                    "SubscriptionPlanFree",
+                    "SubscriptionPlanPro",
+                    "SubscriptionPlanEnterprise"
+                ]
+            },
+            "model.SubscriptionProvider": {
+                "enum": [
+                    "none",
+                    "stripe"
+                ],
+                "type": "string",
+                "x-enum-varnames": [
+                    "ProviderNone",
+                    "ProviderStripe"
+                ]
+            },
+            "model.SubscriptionStatus": {
+                "enum": [
+                    "active",
+                    "cancelled"
+                ],
+                "type": "string",
+                "x-enum-varnames": [
+                    "SubscriptionStatusActive",
+                    "SubscriptionStatusCancelled"
+                ]
+            },
             "model.UserResponse": {
                 "properties": {
                     "created_at": {
                         "type": "string"
                     },
                     "email": {
-                        "type": "string"
-                    },
-                    "email_verified_at": {
                         "type": "string"
                     },
                     "has_password": {
@@ -1672,15 +1746,8 @@
                     "required": true
                 },
                 "responses": {
-                    "200": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/model.UserResponse"
-                                }
-                            }
-                        },
-                        "description": "OK"
+                    "202": {
+                        "description": "Accepted"
                     },
                     "400": {
                         "content": {
@@ -1977,15 +2044,8 @@
                     "required": true
                 },
                 "responses": {
-                    "200": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/model.UserResponse"
-                                }
-                            }
-                        },
-                        "description": "OK"
+                    "204": {
+                        "description": "No Content"
                     },
                     "400": {
                         "content": {
@@ -2057,15 +2117,8 @@
                     "required": true
                 },
                 "responses": {
-                    "200": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/model.UserResponse"
-                                }
-                            }
-                        },
-                        "description": "OK"
+                    "204": {
+                        "description": "No Content"
                     },
                     "400": {
                         "content": {
@@ -2645,7 +2698,7 @@
         },
         "/api/v1/auth/onboarding": {
             "post": {
-                "description": "Sets the current user's display name and returns updated session boot state.",
+                "description": "Sets the current user's display name and onboarding state.",
                 "requestBody": {
                     "content": {
                         "application/json": {
@@ -2660,15 +2713,8 @@
                     "required": true
                 },
                 "responses": {
-                    "200": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/model.SessionResponse"
-                                }
-                            }
-                        },
-                        "description": "OK"
+                    "204": {
+                        "description": "No Content"
                     },
                     "400": {
                         "content": {
@@ -4751,7 +4797,7 @@
                 "description": "Consumes a forgot-password token, creates a short-lived reset grant, and redirects to the frontend reset form.",
                 "parameters": [
                     {
-                        "description": "Forgot password token",
+                        "description": "64-character lowercase hex forgot password token",
                         "in": "path",
                         "name": "token",
                         "required": true,
@@ -4762,7 +4808,7 @@
                 ],
                 "responses": {
                     "303": {
-                        "description": "Redirect to frontend auth error"
+                        "description": "Redirect to frontend auth handoff error"
                     }
                 },
                 "summary": "Verify forgot password token",
@@ -4797,7 +4843,7 @@
         },
         "/auth/github/callback": {
             "get": {
-                "description": "Validates OAuth state, exchanges the provider code, starts a session, and redirects to the configured frontend path.",
+                "description": "Validates OAuth state, exchanges the provider code, and redirects to the appropriate frontend handoff route.",
                 "parameters": [
                     {
                         "description": "OAuth state",
@@ -4820,7 +4866,7 @@
                 ],
                 "responses": {
                     "303": {
-                        "description": "Redirect to frontend auth error"
+                        "description": "Redirect to frontend handoff error"
                     },
                     "429": {
                         "content": {
@@ -4865,7 +4911,7 @@
         },
         "/auth/google/callback": {
             "get": {
-                "description": "Validates OAuth state, exchanges the provider code, starts a session, and redirects to the configured frontend path.",
+                "description": "Validates OAuth state, exchanges the provider code, and redirects to the appropriate frontend handoff route.",
                 "parameters": [
                     {
                         "description": "OAuth state",
@@ -4888,7 +4934,7 @@
                 ],
                 "responses": {
                     "303": {
-                        "description": "Redirect to frontend auth error"
+                        "description": "Redirect to frontend handoff error"
                     },
                     "429": {
                         "content": {
@@ -4909,10 +4955,10 @@
         },
         "/auth/magic-link/{token}": {
             "get": {
-                "description": "Consumes a magic-link token, starts a session, and redirects to the configured frontend app or onboarding path.",
+                "description": "Consumes a magic-link token, starts a session, and redirects to the frontend auth handoff route.",
                 "parameters": [
                     {
-                        "description": "Magic link token",
+                        "description": "64-character lowercase hex magic link token",
                         "in": "path",
                         "name": "token",
                         "required": true,
@@ -4923,7 +4969,7 @@
                 ],
                 "responses": {
                     "303": {
-                        "description": "Redirect to frontend auth error"
+                        "description": "Redirect to frontend auth handoff error"
                     }
                 },
                 "summary": "Verify magic link token",
@@ -4934,10 +4980,10 @@
         },
         "/auth/recent/magic-link/{token}": {
             "get": {
-                "description": "Consumes a session-bound recent-auth magic-link token and redirects to settings.",
+                "description": "Consumes a session-bound recent-auth magic-link token and redirects to the frontend recent-auth handoff route.",
                 "parameters": [
                     {
-                        "description": "Recent-auth magic link token",
+                        "description": "64-character lowercase hex recent-auth magic link token",
                         "in": "path",
                         "name": "token",
                         "required": true,
@@ -4948,7 +4994,7 @@
                 ],
                 "responses": {
                     "303": {
-                        "description": "Redirect to frontend settings recent-auth error"
+                        "description": "Redirect to frontend recent-auth handoff error"
                     }
                 },
                 "summary": "Verify recent-auth magic link",
@@ -4959,10 +5005,10 @@
         },
         "/auth/verify-email-change/{token}": {
             "get": {
-                "description": "Consumes an email-change token, starts a session, and redirects to the configured frontend settings path.",
+                "description": "Consumes an email-change token from the same browser session that requested the change and redirects to the frontend auth handoff route.",
                 "parameters": [
                     {
-                        "description": "Email change token",
+                        "description": "64-character lowercase hex email change token",
                         "in": "path",
                         "name": "token",
                         "required": true,
@@ -4973,7 +5019,7 @@
                 ],
                 "responses": {
                     "303": {
-                        "description": "Redirect to frontend auth error"
+                        "description": "Redirect to frontend auth handoff error"
                     }
                 },
                 "summary": "Verify email change token",

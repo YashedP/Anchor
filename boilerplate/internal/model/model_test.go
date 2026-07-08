@@ -81,7 +81,7 @@ func TestSubscriptionEntitlements(t *testing.T) {
 		{
 			name: "unknown active plan is conservative",
 			subscription: model.Subscription{
-				PlanID: "custom",
+				PlanID: model.SubscriptionPlanID("custom"),
 				Status: model.SubscriptionStatusActive,
 			},
 			active:    true,
@@ -449,7 +449,7 @@ func TestLoginAttemptEffectiveStatus(t *testing.T) {
 	tests := []struct {
 		name    string
 		attempt model.LoginAttempt
-		want    string
+		want    model.LoginAttemptStatus
 	}{
 		{
 			name:    "pending before expiry",
@@ -551,17 +551,17 @@ func TestIsOAuthProvider(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		provider string
+		provider model.OAuthProvider
 		want     bool
 	}{
 		{provider: model.OAuthProviderGoogle, want: true},
 		{provider: model.OAuthProviderGitHub, want: true},
-		{provider: "gitlab"},
+		{provider: model.OAuthProvider("gitlab")},
 		{provider: ""},
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.provider, func(t *testing.T) {
+		t.Run(string(tt.provider), func(t *testing.T) {
 			t.Parallel()
 
 			if got := model.IsOAuthProvider(tt.provider); got != tt.want {

@@ -2,8 +2,10 @@ package model
 
 import "github.com/YashedP/go-boilerplate/internal/timestamp"
 
+type FileType string
+
 const (
-	FileTypeAvatar = "avatar"
+	FileTypeAvatar FileType = "avatar"
 )
 
 type File struct {
@@ -11,7 +13,7 @@ type File struct {
 	UserID       string         `db:"user_id"`    // Who owns/created this file
 	OwnerType    string         `db:"owner_type"` // "user", "goal", etc.
 	OwnerID      string         `db:"owner_id"`   // Polymorphic FK
-	Type         string         `db:"type"`
+	Type         FileType       `db:"type"`
 	Filename     string         `db:"filename"`
 	OriginalName string         `db:"original_name"`
 	MimeType     string         `db:"mime_type"`

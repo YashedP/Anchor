@@ -217,9 +217,9 @@ func TestFileRepositoryOwnershipAndAvatarReplacement(t *testing.T) {
 	repo := repository.NewFileRepository(database)
 	now := repositoryTestNow()
 
-	oldAvatar := seedFile(t, database, "file-old-avatar", "user-1", "user", "user-1", model.FileTypeAvatar, now)
-	latestAvatar := seedFile(t, database, "file-latest-avatar", "user-1", "user", "user-1", "document", now.Add(time.Minute))
-	otherUserAvatar := seedFile(t, database, "file-other-avatar", "user-2", "user", "user-2", model.FileTypeAvatar, now.Add(2*time.Minute))
+	oldAvatar := seedFile(t, database, "file-old-avatar", "user-1", "user-1", model.FileTypeAvatar, now)
+	latestAvatar := seedFile(t, database, "file-latest-avatar", "user-1", "user-1", "document", now.Add(time.Minute))
+	otherUserAvatar := seedFile(t, database, "file-other-avatar", "user-2", "user-2", model.FileTypeAvatar, now.Add(2*time.Minute))
 
 	loaded, err := repo.ByID(context.Background(), "user-1", oldAvatar.ID)
 	if err != nil {

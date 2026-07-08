@@ -99,11 +99,10 @@ func seedUserWithEmail(t *testing.T, database *sqlx.DB, id, email string) {
 	mustExec(
 		t,
 		database,
-		`INSERT INTO users (id, email, password_hash, email_verified_at, created_at) VALUES ($1, $2, $3, $4, $5)`,
+		`INSERT INTO users (id, primary_email, password_hash, created_at) VALUES ($1, $2, $3, $4)`,
 		id,
 		email,
 		&passwordHash,
-		nil,
 		timestamp.From(now),
 	)
 }
@@ -184,12 +183,24 @@ func seedSession(t *testing.T, database *sqlx.DB, id, userID, tokenHash string) 
 	)
 }
 
-func seedToken(t *testing.T, database *sqlx.DB, id, userID, tokenType, tokenHash string, expiresAt time.Time) *model.Token {
+func seedToken(t *testing.T, database *sqlx.DB, id, userID string, tokenType model.TokenType, tokenHash string, expiresAt time.Time) *model.Token {
 	t.Helper()
+
+	return seedTokenWithSession(t, database, id, userID, "", tokenType, tokenHash, expiresAt)
+}
+
+func seedTokenWithSession(t *testing.T, database *sqlx.DB, id, userID, sessionID string, tokenType model.TokenType, tokenHash string, expiresAt time.Time) *model.Token {
+	t.Helper()
+
+	var tokenSessionID *string
+	if sessionID != "" {
+		tokenSessionID = &sessionID
+	}
 
 	token := &model.Token{
 		ID:        id,
 		UserID:    userID,
+		SessionID: tokenSessionID,
 		Type:      tokenType,
 		TokenHash: tokenHash,
 		ExpiresAt: timestamp.From(expiresAt),
@@ -240,33 +251,31 @@ func seedAuthGrant(t *testing.T, database *sqlx.DB, id, userID, tokenHash string
 	return grant
 }
 
-func seedAuthIdentity(t *testing.T, database *sqlx.DB, id, userID, provider, subject string) {
+func seedAuthIdentity(t *testing.T, database *sqlx.DB, id, userID string, provider model.OAuthProvider, subject string) {
 	t.Helper()
 
 	now := repositoryTestNow()
 	identity := &model.AuthIdentity{
-		ID:                    id,
-		UserID:                userID,
-		Provider:              provider,
-		ProviderSubject:       subject,
-		ProviderEmail:         fmt.Sprintf("%s-%s@example.com", userID, provider),
-		ProviderEmailVerified: true,
-		CreatedAt:             timestamp.From(now),
-		UpdatedAt:             timestamp.From(now),
+		ID:              id,
+		UserID:          userID,
+		Provider:        provider,
+		ProviderSubject: subject,
+		ProviderEmail:   fmt.Sprintf("%s-%s@example.com", userID, provider),
+		CreatedAt:       timestamp.From(now),
+		UpdatedAt:       timestamp.From(now),
 	}
 	mustExec(
 		t,
 		database,
 		`INSERT INTO auth_identities (
 			id, user_id, provider, provider_subject, provider_email,
-			provider_email_verified, created_at, updated_at, last_used_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+			created_at, updated_at, last_used_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
 		identity.ID,
 		identity.UserID,
 		identity.Provider,
 		identity.ProviderSubject,
 		identity.ProviderEmail,
-		identity.ProviderEmailVerified,
 		identity.CreatedAt,
 		identity.UpdatedAt,
 		identity.LastUsedAt,
@@ -278,8 +287,8 @@ func seedLoginAttempt(t *testing.T, database *sqlx.DB, id, userID, secretHash, m
 
 	attempt := &model.LoginAttempt{
 		ID:             id,
-		UserID:         userID,
-		Email:          userID + "@example.com",
+		UserID:         stringPtr(userID),
+		Email:          id + "@example.com",
 		Purpose:        model.LoginAttemptPurposeSignIn,
 		SecretHash:     secretHash,
 		MagicTokenHash: magicTokenHash,
@@ -311,7 +320,7 @@ func seedLoginAttempt(t *testing.T, database *sqlx.DB, id, userID, secretHash, m
 	return attempt
 }
 
-func seedGoal(t *testing.T, database *sqlx.DB, id, userID, title string, currentStep int, status string) {
+func seedGoal(t *testing.T, database *sqlx.DB, id, userID, title string, currentStep int, status model.GoalStatus) {
 	t.Helper()
 
 	now := repositoryTestNow().Add(time.Duration(currentStep) * time.Minute)
@@ -340,13 +349,13 @@ func seedGoal(t *testing.T, database *sqlx.DB, id, userID, title string, current
 	)
 }
 
-func seedFile(t *testing.T, database *sqlx.DB, id, userID, ownerType, ownerID, fileType string, createdAt time.Time) *model.File {
+func seedFile(t *testing.T, database *sqlx.DB, id, userID, ownerID string, fileType model.FileType, createdAt time.Time) *model.File {
 	t.Helper()
 
 	file := &model.File{
 		ID:           id,
 		UserID:       userID,
-		OwnerType:    ownerType,
+		OwnerType:    "user",
 		OwnerID:      ownerID,
 		Type:         fileType,
 		Filename:     id + ".png",

@@ -27,7 +27,8 @@ For first-time auth in development:
 
 For email-change testing, run `account/change-email`, copy the token from the
 dev-mode email URL printed in the server logs, paste it into
-`email_change_token`, then run `auth/verify-email-change`.
+`email_change_token`, then run `auth/verify-email-change` in the same Bruno
+cookie jar/session.
 
 For password recovery, run `auth/forgot-password`, copy the token from the
 dev-mode email URL into `forgot_password_token`, run

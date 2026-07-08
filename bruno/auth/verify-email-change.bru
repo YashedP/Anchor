@@ -13,7 +13,8 @@ get {
 docs {
   # Verify Email Change
 
-  Verifies an email-change token and redirects to the configured frontend
-  settings path. In local development, copy the token from the logged
-  `/auth/verify-email-change/{token}` URL into `email_change_token`.
+  Verifies an email-change token in the same browser session that requested the
+  change and redirects to the frontend auth handoff route. In local development,
+  copy the token from the logged `/auth/verify-email-change/{token}` URL into
+  `email_change_token`.
 }
