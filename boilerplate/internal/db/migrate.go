@@ -35,6 +35,7 @@ func getDialect(driver string) string {
 func setupGoose(driver string) error {
 	// Set dialect based on driver
 	dialect := getDialect(driver)
+
 	err := goose.SetDialect(dialect)
 	if err != nil {
 		return fmt.Errorf("failed to set dialect: %w", err)

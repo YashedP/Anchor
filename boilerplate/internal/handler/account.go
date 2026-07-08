@@ -393,7 +393,8 @@ func etagMatches(headerValue, current string) bool {
 	}
 
 	current = normalizeETag(current)
-	for _, candidate := range strings.Split(headerValue, ",") {
+
+	for candidate := range strings.SplitSeq(headerValue, ",") {
 		candidate = strings.TrimSpace(candidate)
 		if candidate == "*" || normalizeETag(candidate) == current {
 			return true

@@ -57,6 +57,7 @@ func assertAuthRateLimitScenario(t *testing.T, test authRateLimitScenario) {
 	for range 5 {
 		response := httptest.NewRecorder()
 		handler(response, httptest.NewRequestWithContext(context.Background(), http.MethodPost, test.path, nil))
+
 		if response.Code != test.status {
 			t.Fatalf("pre-limit status = %d, want %d; body = %s", response.Code, test.status, response.Body.String())
 		}
@@ -69,9 +70,11 @@ func assertAuthRateLimitScenario(t *testing.T, test authRateLimitScenario) {
 		if response.Code != http.StatusTooManyRequests {
 			t.Fatalf("sixth status = %d, want %d; body = %s", response.Code, http.StatusTooManyRequests, response.Body.String())
 		}
+
 		if got := response.Header().Get("Retry-After"); got == "" {
 			t.Fatal("sixth response missing Retry-After")
 		}
+
 		if calls != 5 {
 			t.Fatalf("handler calls = %d, want 5", calls)
 		}
@@ -82,6 +85,7 @@ func assertAuthRateLimitScenario(t *testing.T, test authRateLimitScenario) {
 	if response.Code != test.status {
 		t.Fatalf("sixth status = %d, want %d; body = %s", response.Code, test.status, response.Body.String())
 	}
+
 	if calls != 6 {
 		t.Fatalf("handler calls = %d, want 6", calls)
 	}
@@ -137,12 +141,15 @@ func TestRecentAuthRateLimitersDenySixthRequest(t *testing.T) {
 			if response.Code != http.StatusTooManyRequests {
 				t.Fatalf("sixth status = %d, want %d", response.Code, http.StatusTooManyRequests)
 			}
+
 			if got := response.Header().Get("Retry-After"); got == "" {
 				t.Fatal("sixth response missing Retry-After")
 			}
+
 			if body := response.Body.String(); !strings.Contains(body, `"code":"rate_limited"`) {
 				t.Fatalf("sixth body = %s, want rate_limited problem", body)
 			}
+
 			if calls != 5 {
 				t.Fatalf("handler calls = %d, want 5", calls)
 			}
@@ -170,6 +177,7 @@ func TestRecentAuthRateLimitersUseIndependentBuckets(t *testing.T) {
 	for range 5 {
 		response := httptest.NewRecorder()
 		passwordHandler(response, httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/auth/recent/password", nil))
+
 		if response.Code != http.StatusNoContent {
 			t.Fatalf("password status = %d, want %d", response.Code, http.StatusNoContent)
 		}
@@ -177,12 +185,14 @@ func TestRecentAuthRateLimitersUseIndependentBuckets(t *testing.T) {
 
 	magicResponse := httptest.NewRecorder()
 	magicLinkHandler(magicResponse, httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/auth/recent/magic-link", nil))
+
 	if magicResponse.Code != http.StatusNoContent {
 		t.Fatalf("magic link status = %d, want %d", magicResponse.Code, http.StatusNoContent)
 	}
 
 	passwordResponse := httptest.NewRecorder()
 	passwordHandler(passwordResponse, httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/auth/recent/password", nil))
+
 	if passwordResponse.Code != http.StatusTooManyRequests {
 		t.Fatalf("sixth password status = %d, want %d", passwordResponse.Code, http.StatusTooManyRequests)
 	}

@@ -80,15 +80,19 @@ func requireAPIKeyAuthDependencies(
 	if apiKeyService == nil {
 		panic("api key auth middleware requires api key service")
 	}
+
 	if strings.TrimSpace(apiKeyPrefix) == "" {
 		panic("api key auth middleware requires api key prefix")
 	}
+
 	if resolver == nil {
 		panic("api key auth middleware requires client IP resolver")
 	}
+
 	if apiKeyPolicy == nil {
 		panic("api key auth middleware requires route policy")
 	}
+
 	if limiters.PerKey == nil || limiters.PerUser == nil || limiters.FailedIP == nil || limiters.FailedKey == nil {
 		panic("api key auth middleware requires all API-key rate limiters")
 	}

@@ -73,22 +73,25 @@ func TestRouterHandleAPIAppliesWrappers(t *testing.T) {
 	}
 	router.HandleAPI("GET /api/v1/session", func(w http.ResponseWriter, _ *http.Request) error {
 		handlerCalled = true
+
 		w.WriteHeader(http.StatusNoContent)
 
 		return nil
 	}, wrapper)
 
 	response := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/session", nil)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/session", nil)
 
 	router.Handler().ServeHTTP(response, request)
 
 	if response.Code != http.StatusNoContent {
 		t.Fatalf("status = %d, want %d", response.Code, http.StatusNoContent)
 	}
+
 	if !wrapperCalled || !handlerCalled {
 		t.Fatalf("wrapper called = %t handler called = %t, want both true", wrapperCalled, handlerCalled)
 	}
+
 	if router.AllowsAPIKey(http.MethodGet, "/api/v1/session") {
 		t.Fatal("HandleAPI route is API-key-capable")
 	}
@@ -101,7 +104,7 @@ func TestRouterFallbackDoesNotMakeUnknownPathsKnown(t *testing.T) {
 	router.HandleFallback("/{path...}", http.NotFound)
 
 	response := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/missing", nil)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/missing", nil)
 
 	router.Handler().ServeHTTP(response, request)
 
@@ -133,6 +136,7 @@ func TestRouterHandleAPIKeyRequiresAccessBeforeRouteWrappers(t *testing.T) {
 		model.APIActionGoalsWrite,
 		func(w http.ResponseWriter, _ *http.Request) error {
 			handlerCalled = true
+
 			w.WriteHeader(http.StatusNoContent)
 
 			return nil
@@ -166,11 +170,13 @@ func TestRouterHandleAPIKeyAllowsAuthorizedAPIKeyThroughAuthWrapper(t *testing.T
 
 	router := routes.NewRouter()
 	handlerCalled := false
+
 	router.HandleAPIKey(
 		"GET /api/v1/goals",
 		model.APIActionGoalsWrite,
 		func(w http.ResponseWriter, _ *http.Request) error {
 			handlerCalled = true
+
 			w.WriteHeader(http.StatusNoContent)
 
 			return nil
@@ -200,11 +206,13 @@ func TestRouterHandleAPIKeyRequiresBrowserAuthWithoutOnboardingGate(t *testing.T
 
 	router := routes.NewRouter()
 	handlerCalled := false
+
 	router.HandleAPIKey(
 		"GET /api/v1/goals",
 		model.APIActionGoalsWrite,
 		func(w http.ResponseWriter, _ *http.Request) error {
 			handlerCalled = true
+
 			w.WriteHeader(http.StatusNoContent)
 
 			return nil
@@ -212,7 +220,7 @@ func TestRouterHandleAPIKeyRequiresBrowserAuthWithoutOnboardingGate(t *testing.T
 		middleware.RequireAPIAuth,
 	)
 
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/goals", nil)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/goals", nil)
 	response := httptest.NewRecorder()
 
 	router.Handler().ServeHTTP(response, request)

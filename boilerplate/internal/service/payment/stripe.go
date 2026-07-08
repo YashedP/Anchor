@@ -299,6 +299,7 @@ func (s *StripeProvider) handleSubscriptionCreated(ctx context.Context, event st
 	}
 
 	planID := s.getLocalPlanID(subscription.Items.Data[0].Price.ID)
+
 	status, err := s.mapStripeStatus(subscription.Status)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidWebhook, err)
@@ -306,6 +307,7 @@ func (s *StripeProvider) handleSubscriptionCreated(ctx context.Context, event st
 
 	amount := int(subscription.Items.Data[0].Price.UnitAmount)
 	currency := subscription.Items.Data[0].Price.Currency
+
 	interval, err := s.mapStripeInterval(subscription.Items.Data[0].Price.Recurring.Interval)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidWebhook, err)

@@ -261,6 +261,7 @@ func TestRequireBrowserSessionAuth(t *testing.T) {
 			called := false
 			handler := middleware.RequireBrowserSessionAuth(authredirect.ErrorInvalidEmailChange, func(w http.ResponseWriter, _ *http.Request) {
 				called = true
+
 				w.WriteHeader(http.StatusNoContent)
 			})
 			ctx := ctxkeys.Set(test.ctx(), ctxkeys.Config, &config.Config{FrontendURL: "https://app.example.test"})
@@ -272,9 +273,11 @@ func TestRequireBrowserSessionAuth(t *testing.T) {
 			if response.Code != test.wantStatus {
 				t.Fatalf("status = %d, want %d", response.Code, test.wantStatus)
 			}
+
 			if location := response.Header().Get("Location"); location != test.wantLocation {
 				t.Fatalf("Location = %q, want %q", location, test.wantLocation)
 			}
+
 			if called != test.wantCalled {
 				t.Fatalf("handler called = %t, want %t", called, test.wantCalled)
 			}

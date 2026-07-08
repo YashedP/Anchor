@@ -44,6 +44,7 @@ func TestTimeSQLValueAndScan(t *testing.T) {
 
 	location := time.FixedZone("EDT", -4*60*60)
 	value := timestamp.From(time.Date(2026, 7, 5, 11, 19, 23, 999999999, location))
+
 	driverValue, err := value.Value()
 	if err != nil {
 		t.Fatalf("Value() error = %v", err)

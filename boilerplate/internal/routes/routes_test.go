@@ -81,6 +81,7 @@ func TestSetupRoutesRejectsBearerOnRecentAuthRoutes(t *testing.T) {
 			if response.Code != http.StatusForbidden {
 				t.Fatalf("status = %d, want %d", response.Code, http.StatusForbidden)
 			}
+
 			if body := response.Body.String(); !strings.Contains(body, `"code":"api_key_not_allowed"`) {
 				t.Fatalf("body = %s, want api_key_not_allowed problem", body)
 			}
@@ -120,6 +121,7 @@ func TestSetupRoutesEmailChangeCallbackRequiresBrowserSession(t *testing.T) {
 	if response.Code != http.StatusSeeOther {
 		t.Fatalf("status = %d, want %d", response.Code, http.StatusSeeOther)
 	}
+
 	if location := response.Header().Get("Location"); location != "https://app.example.com/auth/complete?auth_error=invalid_email_change" {
 		t.Fatalf("Location = %q, want invalid email change handoff", location)
 	}
@@ -184,6 +186,7 @@ func TestSetupRoutesRequiresRecentAuthForSensitiveAccountMutations(t *testing.T)
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newAuthenticatedSecurityRouteFixture(t)
+
 			staleVerifiedAt := timestamp.Now().Add(-time.Hour)
 			if err := fixture.sessionRepo.UpdateRecentAuthVerifiedAt(
 				context.Background(),
@@ -200,6 +203,7 @@ func TestSetupRoutesRequiresRecentAuthForSensitiveAccountMutations(t *testing.T)
 			if response.Code != http.StatusForbidden {
 				t.Fatalf("status = %d, want %d", response.Code, http.StatusForbidden)
 			}
+
 			if body := response.Body.String(); !strings.Contains(body, `"code":"recent_auth_required"`) {
 				t.Fatalf("body = %s, want recent_auth_required problem", body)
 			}
@@ -208,6 +212,7 @@ func TestSetupRoutesRequiresRecentAuthForSensitiveAccountMutations(t *testing.T)
 			if err != nil {
 				t.Fatalf("user lookup after blocked request error = %v", err)
 			}
+
 			if user.PendingEmail != nil {
 				t.Fatalf("pending email = %q, want nil because handler should be blocked", *user.PendingEmail)
 			}
@@ -238,6 +243,7 @@ func TestSetupRoutesFreshRecentAuthReachesSensitiveAccountHandlers(t *testing.T)
 				if err != nil {
 					t.Fatalf("user lookup error = %v", err)
 				}
+
 				if user.PendingEmail == nil || *user.PendingEmail != "new-route@example.com" {
 					t.Fatalf("pending email = %v, want new-route@example.com", user.PendingEmail)
 				}
@@ -303,9 +309,11 @@ func TestSetupRoutesRateLimitsRecentAuthPassword(t *testing.T) {
 	if response.Code != http.StatusTooManyRequests {
 		t.Fatalf("sixth status = %d, want %d; body = %s", response.Code, http.StatusTooManyRequests, response.Body.String())
 	}
+
 	if got := response.Header().Get("Retry-After"); got == "" {
 		t.Fatal("sixth response missing Retry-After")
 	}
+
 	if body := response.Body.String(); !strings.Contains(body, `"code":"rate_limited"`) {
 		t.Fatalf("body = %s, want rate_limited problem", body)
 	}
@@ -338,9 +346,11 @@ func TestSetupRoutesRateLimitsRecentAuthMagicLink(t *testing.T) {
 	if response.Code != http.StatusTooManyRequests {
 		t.Fatalf("sixth status = %d, want %d; body = %s", response.Code, http.StatusTooManyRequests, response.Body.String())
 	}
+
 	if got := response.Header().Get("Retry-After"); got == "" {
 		t.Fatal("sixth response missing Retry-After")
 	}
+
 	if body := response.Body.String(); !strings.Contains(body, `"code":"rate_limited"`) {
 		t.Fatalf("body = %s, want rate_limited problem", body)
 	}
@@ -368,6 +378,7 @@ func TestSetupRoutesSuccessfulAuthRequestsDoNotConsumeGeneralRateLimit(t *testin
 func TestSetupRoutesFailedPasswordAuthConsumesGeneralRateLimit(t *testing.T) {
 	fixture := newAuthenticatedSecurityRouteFixture(t)
 	authService := fixture.authService
+
 	hash, err := authService.HashPassword("correct-password")
 	if err != nil {
 		t.Fatalf("HashPassword() error = %v", err)
@@ -422,6 +433,7 @@ func TestSetupRoutesRecentAuthCSRFRejectionDoesNotConsumeRateLimit(t *testing.T)
 		if response.Code != http.StatusForbidden {
 			t.Fatalf("csrf status = %d, want %d; body = %s", response.Code, http.StatusForbidden, response.Body.String())
 		}
+
 		if body := response.Body.String(); !strings.Contains(body, `"code":"invalid_csrf_token"`) {
 			t.Fatalf("body = %s, want invalid_csrf_token problem", body)
 		}
@@ -437,6 +449,7 @@ func TestSetupRoutesRecentAuthCSRFRejectionDoesNotConsumeRateLimit(t *testing.T)
 	if response.Code == http.StatusTooManyRequests {
 		t.Fatalf("valid request after csrf failures was rate limited: body = %s", response.Body.String())
 	}
+
 	if response.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("valid request status = %d, want passwordless validation; body = %s", response.Code, response.Body.String())
 	}
@@ -570,6 +583,7 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 	t.Cleanup(func() {
 		_ = database.Close()
 	})
+
 	if err := db.RunMigrations(database.DB, "sqlite"); err != nil {
 		t.Fatalf("RunMigrations() error = %v", err)
 	}
@@ -603,6 +617,7 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 	userService := service.NewUserService(authRepo, userRepo, profileRepo, fileService, emailService, subscriptionService)
 	profileService := service.NewProfileService(profileRepo)
 	authCookies := httpcookie.NewAuthCookies(cfg)
+
 	resolver, err := clientip.NewResolver(clientip.Options{})
 	if err != nil {
 		t.Fatalf("NewResolver() error = %v", err)
@@ -638,6 +653,7 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
+
 	identity := &model.AuthIdentity{
 		ID:              "route-identity",
 		UserID:          user.ID,
@@ -696,6 +712,7 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 func (f *authenticatedSecurityRouteFixture) authenticatedJSONRequest(method, path, body string) *http.Request {
 	request := httptest.NewRequestWithContext(context.Background(), method, path, strings.NewReader(body))
 	csrfToken := strings.Repeat("A", 43)
+
 	request.Header.Set("Content-Type", api.JSONContentType)
 	request.Header.Set("X-Csrf-Token", csrfToken)
 	request.AddCookie(&http.Cookie{Name: f.authCookies.CSRFCookieName(), Value: csrfToken})
