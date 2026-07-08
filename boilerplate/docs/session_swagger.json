@@ -88,9 +88,7 @@
                     },
                     "status": {
                         "enum": [
-                            "active",
-                            "expired",
-                            "revoked"
+                            "active"
                         ],
                         "type": "string"
                     },
@@ -2185,7 +2183,7 @@
         },
         "/api/v1/account/sessions": {
             "get": {
-                "description": "Lists active, expired, and revoked browser sessions owned by the authenticated user.",
+                "description": "Lists active browser sessions owned by the authenticated user.",
                 "responses": {
                     "200": {
                         "content": {
@@ -2231,7 +2229,7 @@
         },
         "/api/v1/account/sessions/{id}": {
             "delete": {
-                "description": "Soft-revokes one browser session owned by the authenticated user.",
+                "description": "Deletes one active browser session owned by the authenticated user.",
                 "parameters": [
                     {
                         "description": "Session ID",
@@ -2304,7 +2302,7 @@
                         "SessionCookie": []
                     }
                 ],
-                "summary": "Revoke account session",
+                "summary": "Delete account session",
                 "tags": [
                     "account"
                 ]
@@ -2579,7 +2577,7 @@
         },
         "/api/v1/auth/logout": {
             "post": {
-                "description": "Revokes the active server-side session and clears the session cookie.",
+                "description": "Deletes the active server-side session and clears the session cookie.",
                 "responses": {
                     "204": {
                         "description": "No Content"

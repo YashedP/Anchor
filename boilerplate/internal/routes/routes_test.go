@@ -98,7 +98,7 @@ func TestSetupRoutesRejectsBearerOnAccountSessionsRoutes(t *testing.T) {
 		path   string
 	}{
 		{name: "list sessions", method: http.MethodGet, path: "/api/v1/account/sessions"},
-		{name: "revoke session", method: http.MethodDelete, path: "/api/v1/account/sessions/550e8400-e29b-41d4-a716-446655440000"},
+		{name: "delete session", method: http.MethodDelete, path: "/api/v1/account/sessions/550e8400-e29b-41d4-a716-446655440000"},
 	}
 
 	for _, test := range tests {
@@ -379,7 +379,7 @@ func TestSetupRoutesFreshRecentAuthReachesSensitiveAccountHandlers(t *testing.T)
 			},
 		},
 		{
-			name:       "session revocation",
+			name:       "session deletion",
 			method:     http.MethodDelete,
 			path:       "",
 			body:       "",
@@ -387,13 +387,8 @@ func TestSetupRoutesFreshRecentAuthReachesSensitiveAccountHandlers(t *testing.T)
 			assert: func(t *testing.T, fixture *authenticatedSecurityRouteFixture) {
 				t.Helper()
 
-				revoked, err := fixture.sessionRepo.ByID(context.Background(), fixture.sessionStart.Session.ID)
-				if err != nil {
-					t.Fatalf("ByID() after revoke error = %v", err)
-				}
-
-				if revoked.RevokedAt == nil {
-					t.Fatal("RevokedAt = nil, want current session revoked")
+				if _, err := fixture.sessionRepo.ByID(context.Background(), fixture.sessionStart.Session.ID); !errors.Is(err, repository.ErrSessionNotFound) {
+					t.Fatalf("ByID() after delete error = %v, want ErrSessionNotFound", err)
 				}
 			},
 		},
