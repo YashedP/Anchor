@@ -1254,6 +1254,7 @@ func newContractAuthHandler(authService *contractAuthService, userReader *contra
 		},
 		contractClientIPResolver{},
 		contractAuthCookies(),
+		nil,
 	)
 }
 

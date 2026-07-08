@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -16,6 +17,171 @@ type authRateLimitScenario struct {
 	location string
 	path     string
 	limited  bool
+}
+
+func TestAuthRateLimiterPasswordLoginUsesIPAndIdentityBuckets(t *testing.T) {
+	t.Parallel()
+
+	t.Run("same IP with rotating emails is limited", func(t *testing.T) {
+		t.Parallel()
+
+		limiter := middleware.NewAuthRateLimiter(requestIPResolver{})
+
+		for i := range 5 {
+			request := authRateLimitRequest("203.0.113.10")
+			email := "user" + strconv.Itoa(i) + "@example.com"
+
+			if err := limiter.CheckPasswordLogin(request, email); err != nil {
+				t.Fatalf("CheckPasswordLogin(%d) error = %v", i, err)
+			}
+
+			limiter.RecordPasswordLoginFailure(request, email)
+		}
+
+		request := authRateLimitRequest("203.0.113.10")
+		err := limiter.CheckPasswordLogin(request, "fresh@example.com")
+		assertAuthRateLimited(t, limiter, request, err)
+	})
+
+	t.Run("same email with rotating IPs is limited", func(t *testing.T) {
+		t.Parallel()
+
+		limiter := middleware.NewAuthRateLimiter(requestIPResolver{})
+
+		for i := range 5 {
+			request := authRateLimitRequest("203.0.113." + strconv.Itoa(20+i))
+
+			if err := limiter.CheckPasswordLogin(request, "target@example.com"); err != nil {
+				t.Fatalf("CheckPasswordLogin(%d) error = %v", i, err)
+			}
+
+			limiter.RecordPasswordLoginFailure(request, "target@example.com")
+		}
+
+		request := authRateLimitRequest("203.0.113.99")
+		err := limiter.CheckPasswordLogin(request, "target@example.com")
+		assertAuthRateLimited(t, limiter, request, err)
+	})
+}
+
+func TestAuthRateLimiterPasswordResetClearsOnlyPasswordLoginBuckets(t *testing.T) {
+	t.Parallel()
+
+	limiter := middleware.NewAuthRateLimiter(requestIPResolver{})
+	request := authRateLimitRequest("203.0.113.10")
+
+	for range 5 {
+		if err := limiter.CheckPasswordLogin(request, "user@example.com"); err != nil {
+			t.Fatalf("CheckPasswordLogin() setup error = %v", err)
+		}
+
+		limiter.RecordPasswordLoginFailure(request, "user@example.com")
+	}
+
+	assertAuthRateLimited(t, limiter, request, limiter.CheckPasswordLogin(request, "user@example.com"))
+
+	if err := limiter.CheckMagicLinkSend(request, "user@example.com"); err != nil {
+		t.Fatalf("CheckMagicLinkSend() was affected by password bucket: %v", err)
+	}
+
+	limiter.ResetPasswordLogin(request, "user@example.com")
+
+	if err := limiter.CheckPasswordLogin(request, "user@example.com"); err != nil {
+		t.Fatalf("CheckPasswordLogin() after reset error = %v", err)
+	}
+}
+
+func TestAuthRateLimiterMagicLinkSendIsRequestCountedByIPAndIdentity(t *testing.T) {
+	t.Parallel()
+
+	t.Run("same IP is limited after successful sends", func(t *testing.T) {
+		t.Parallel()
+
+		limiter := middleware.NewAuthRateLimiter(requestIPResolver{})
+		request := authRateLimitRequest("203.0.113.10")
+
+		for i := range 5 {
+			email := "user" + strconv.Itoa(i) + "@example.com"
+
+			if err := limiter.CheckMagicLinkSend(request, email); err != nil {
+				t.Fatalf("CheckMagicLinkSend(%d) error = %v", i, err)
+			}
+		}
+
+		err := limiter.CheckMagicLinkSend(request, "fresh@example.com")
+		assertAuthRateLimited(t, limiter, request, err)
+	})
+
+	t.Run("same email is limited across IPs", func(t *testing.T) {
+		t.Parallel()
+
+		limiter := middleware.NewAuthRateLimiter(requestIPResolver{})
+
+		for i := range 5 {
+			request := authRateLimitRequest("203.0.113." + strconv.Itoa(30+i))
+
+			if err := limiter.CheckMagicLinkSend(request, "target@example.com"); err != nil {
+				t.Fatalf("CheckMagicLinkSend(%d) error = %v", i, err)
+			}
+		}
+
+		request := authRateLimitRequest("203.0.113.99")
+		err := limiter.CheckMagicLinkSend(request, "target@example.com")
+		assertAuthRateLimited(t, limiter, request, err)
+	})
+}
+
+func TestAuthRateLimiterLoginAttemptCompletionDoesNotLimitStatusPolling(t *testing.T) {
+	t.Parallel()
+
+	limiter := middleware.NewAuthRateLimiter(requestIPResolver{})
+	request := authRateLimitRequest("203.0.113.10")
+
+	for range 5 {
+		if err := limiter.CheckLoginAttemptCompletion(request, "00000000-0000-4000-8000-000000000001"); err != nil {
+			t.Fatalf("CheckLoginAttemptCompletion() setup error = %v", err)
+		}
+
+		limiter.RecordLoginAttemptCompletionFailure(request, "00000000-0000-4000-8000-000000000001")
+	}
+
+	assertAuthRateLimited(t, limiter, request, limiter.CheckLoginAttemptCompletion(request, "00000000-0000-4000-8000-000000000001"))
+	// There is intentionally no status-polling limiter method; this test locks
+	// the completion-only surface while status remains unmetered by this controller.
+}
+
+type requestIPResolver struct{}
+
+func (requestIPResolver) Resolve(r *http.Request) string {
+	return r.Header.Get("X-Test-Ip")
+}
+
+func authRateLimitRequest(ip string) *http.Request {
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/auth/password", nil)
+	request.Header.Set("X-Test-Ip", ip)
+
+	return request
+}
+
+func assertAuthRateLimited(t *testing.T, limiter *middleware.AuthRateLimiter, request *http.Request, err error) {
+	t.Helper()
+
+	if err == nil {
+		t.Fatal("rate limit error = nil, want limit exceeded")
+	}
+
+	response := httptest.NewRecorder()
+	if !limiter.WriteExceeded(response, request, err) {
+		t.Fatalf("WriteExceeded() = false for error %v", err)
+	}
+
+	if response.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want %d; body = %s", response.Code, http.StatusTooManyRequests, response.Body.String())
+	}
+
+	if got := response.Header().Get("Retry-After"); got == "" {
+		t.Fatal("missing Retry-After header")
+	}
 }
 
 func TestAuthRateLimiterCountsOnlyAuthFailures(t *testing.T) {

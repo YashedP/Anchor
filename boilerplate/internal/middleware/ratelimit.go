@@ -1,6 +1,9 @@
 package middleware
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"log/slog"
 	"math"
 	"net/http"
@@ -99,6 +102,13 @@ func (rl *RateLimiter) Record(ip string) {
 	rl.requests[ip] = validRequests
 }
 
+func (rl *RateLimiter) Reset(key string) {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+
+	delete(rl.requests, key)
+}
+
 func (rl *RateLimiter) validRequestsLocked(ip string, now time.Time) []time.Time {
 	cutoff := now.Add(-rl.window)
 	requests := rl.requests[ip]
@@ -150,29 +160,131 @@ func (rl *RateLimiter) cleanup() {
 	}
 }
 
-// RateLimitAuth creates middleware for auth endpoints
-// Limits: 5 failed authentication attempts inside any rolling 15-minute window
+type AuthRateLimiter struct {
+	resolver clientIPResolver
+
+	passwordLogin    *RateLimiter
+	recentPassword   *RateLimiter
+	magicLink        *RateLimiter
+	recentMagicLink  *RateLimiter
+	forgotPassword   *RateLimiter
+	resetPassword    *RateLimiter
+	loginAttempt     *RateLimiter
+	oauthStart       *RateLimiter
+	oauthCallback    *RateLimiter
+	recentOAuthStart *RateLimiter
+}
+
+func NewAuthRateLimiter(resolver clientIPResolver) *AuthRateLimiter {
+	return &AuthRateLimiter{
+		resolver:         resolver,
+		passwordLogin:    NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		recentPassword:   NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		magicLink:        NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		recentMagicLink:  NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		forgotPassword:   NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		resetPassword:    NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		loginAttempt:     NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		oauthStart:       NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		oauthCallback:    NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		recentOAuthStart: NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+	}
+}
+
+// RateLimitAuth creates middleware for legacy auth endpoints.
+// Limits: 5 failed authentication attempts inside any rolling 15-minute window.
 func RateLimitAuth(resolver clientIPResolver) func(http.HandlerFunc) http.HandlerFunc {
-	return newFailureAuthRateLimiter(resolver, NewRateLimiter(authRateLimitRequests, authRateLimitWindow))
+	return NewAuthRateLimiter(resolver).FailureMiddleware("auth", NewRateLimiter(authRateLimitRequests, authRateLimitWindow))
 }
 
 func RateLimitRecentAuthPassword(resolver clientIPResolver) func(http.HandlerFunc) http.HandlerFunc {
-	return newAuthRateLimiter(resolver, NewRateLimiter(authRateLimitRequests, authRateLimitWindow))
+	return NewAuthRateLimiter(resolver).RequestMiddleware("recent_password", NewRateLimiter(authRateLimitRequests, authRateLimitWindow))
 }
 
 func RateLimitRecentAuthMagicLink(resolver clientIPResolver) func(http.HandlerFunc) http.HandlerFunc {
-	return newAuthRateLimiter(resolver, NewRateLimiter(authRateLimitRequests, authRateLimitWindow))
+	return NewAuthRateLimiter(resolver).RequestMiddleware("recent_magic_link", NewRateLimiter(authRateLimitRequests, authRateLimitWindow))
 }
 
-func newAuthRateLimiter(resolver clientIPResolver, limiter *RateLimiter) func(http.HandlerFunc) http.HandlerFunc {
+func (l *AuthRateLimiter) CheckPasswordLogin(r *http.Request, email string) error {
+	return l.checkFailure(r, l.passwordLogin, l.keys(r, "password", identityKey("email", email))...)
+}
+
+func (l *AuthRateLimiter) RecordPasswordLoginFailure(r *http.Request, email string) {
+	l.recordFailure(r, l.passwordLogin, l.keys(r, "password", identityKey("email", email))...)
+}
+
+func (l *AuthRateLimiter) ResetPasswordLogin(r *http.Request, email string) {
+	l.reset(l.passwordLogin, l.keys(r, "password", identityKey("email", email))...)
+}
+
+func (l *AuthRateLimiter) CheckRecentAuthPassword(r *http.Request, userID string) error {
+	return l.checkFailure(r, l.recentPassword, l.keys(r, "recent_password", identityKey("user", userID))...)
+}
+
+func (l *AuthRateLimiter) RecordRecentAuthPasswordFailure(r *http.Request, userID string) {
+	l.recordFailure(r, l.recentPassword, l.keys(r, "recent_password", identityKey("user", userID))...)
+}
+
+func (l *AuthRateLimiter) ResetRecentAuthPassword(r *http.Request, userID string) {
+	l.reset(l.recentPassword, l.keys(r, "recent_password", identityKey("user", userID))...)
+}
+
+func (l *AuthRateLimiter) CheckMagicLinkSend(r *http.Request, email string) error {
+	return l.checkRequest(r, l.magicLink, l.keys(r, "magic_link", identityKey("email", email))...)
+}
+
+func (l *AuthRateLimiter) CheckRecentAuthMagicLinkSend(r *http.Request, userID string) error {
+	return l.checkRequest(r, l.recentMagicLink, l.keys(r, "recent_magic_link", identityKey("user", userID))...)
+}
+
+func (l *AuthRateLimiter) CheckForgotPasswordSend(r *http.Request, email string) error {
+	return l.checkRequest(r, l.forgotPassword, l.keys(r, "forgot_password", identityKey("email", email))...)
+}
+
+func (l *AuthRateLimiter) CheckResetPassword(r *http.Request, grantSecret string) error {
+	return l.checkFailure(r, l.resetPassword, l.keys(r, "reset_password", identityKey("grant", grantSecret))...)
+}
+
+func (l *AuthRateLimiter) RecordResetPasswordFailure(r *http.Request, grantSecret string) {
+	l.recordFailure(r, l.resetPassword, l.keys(r, "reset_password", identityKey("grant", grantSecret))...)
+}
+
+func (l *AuthRateLimiter) ResetResetPassword(r *http.Request, grantSecret string) {
+	l.reset(l.resetPassword, l.keys(r, "reset_password", identityKey("grant", grantSecret))...)
+}
+
+func (l *AuthRateLimiter) CheckLoginAttemptCompletion(r *http.Request, attemptID string) error {
+	return l.checkFailure(r, l.loginAttempt, l.keys(r, "login_attempt", identityKey("attempt", attemptID))...)
+}
+
+func (l *AuthRateLimiter) RecordLoginAttemptCompletionFailure(r *http.Request, attemptID string) {
+	l.recordFailure(r, l.loginAttempt, l.keys(r, "login_attempt", identityKey("attempt", attemptID))...)
+}
+
+func (l *AuthRateLimiter) ResetLoginAttemptCompletion(r *http.Request, attemptID string) {
+	l.reset(l.loginAttempt, l.keys(r, "login_attempt", identityKey("attempt", attemptID))...)
+}
+
+func (l *AuthRateLimiter) CheckRecentAuthOAuthStart(r *http.Request, userID string) error {
+	return l.checkRequest(r, l.recentOAuthStart, l.keys(r, "recent_oauth_start", identityKey("user", userID))...)
+}
+
+func (l *AuthRateLimiter) OAuthStartMiddleware(next http.HandlerFunc) http.HandlerFunc {
+	return l.RequestMiddleware("oauth_start", l.oauthStart)(next)
+}
+
+func (l *AuthRateLimiter) OAuthCallbackMiddleware(next http.HandlerFunc) http.HandlerFunc {
+	return l.FailureMiddleware("oauth_callback", l.oauthCallback)(next)
+}
+
+func (l *AuthRateLimiter) RequestMiddleware(purpose string, limiter *RateLimiter) func(http.HandlerFunc) http.HandlerFunc {
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			ip := resolver.Resolve(r)
+			key := l.ipKey(r, purpose)
 
-			// Check rate limit
-			allowed, retryAfter := limiter.Allow(ip)
+			allowed, retryAfter := limiter.Allow(key)
 			if !allowed {
-				writeRateLimitExceeded(w, r, ip, retryAfter)
+				writeRateLimitExceeded(w, r, l.resolver.Resolve(r), retryAfter)
 
 				return
 			}
@@ -182,14 +294,14 @@ func newAuthRateLimiter(resolver clientIPResolver, limiter *RateLimiter) func(ht
 	}
 }
 
-func newFailureAuthRateLimiter(resolver clientIPResolver, limiter *RateLimiter) func(http.HandlerFunc) http.HandlerFunc {
+func (l *AuthRateLimiter) FailureMiddleware(purpose string, limiter *RateLimiter) func(http.HandlerFunc) http.HandlerFunc {
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			ip := resolver.Resolve(r)
+			key := l.ipKey(r, purpose)
 
-			allowed, retryAfter := limiter.Peek(ip)
+			allowed, retryAfter := limiter.Peek(key)
 			if !allowed {
-				writeRateLimitExceeded(w, r, ip, retryAfter)
+				writeRateLimitExceeded(w, r, l.resolver.Resolve(r), retryAfter)
 
 				return
 			}
@@ -198,10 +310,90 @@ func newFailureAuthRateLimiter(resolver clientIPResolver, limiter *RateLimiter) 
 			next(recorder, r)
 
 			if isFailedAuthOutcome(recorder.status, recorder.Header().Get("Location")) {
-				limiter.Record(ip)
+				limiter.Record(key)
 			}
 		}
 	}
+}
+
+func (l *AuthRateLimiter) WriteExceeded(w http.ResponseWriter, r *http.Request, err error) bool {
+	var limitErr rateLimitExceededError
+	if !errors.As(err, &limitErr) {
+		return false
+	}
+
+	writeRateLimitExceeded(w, r, l.resolver.Resolve(r), limitErr.retryAfter)
+
+	return true
+}
+
+func (l *AuthRateLimiter) checkRequest(_ *http.Request, limiter *RateLimiter, keys ...string) error {
+	for _, key := range keys {
+		allowed, retryAfter := limiter.Peek(key)
+		if !allowed {
+			return rateLimitExceededError{retryAfter: retryAfter}
+		}
+	}
+
+	for _, key := range keys {
+		limiter.Record(key)
+	}
+
+	return nil
+}
+
+func (l *AuthRateLimiter) checkFailure(_ *http.Request, limiter *RateLimiter, keys ...string) error {
+	for _, key := range keys {
+		allowed, retryAfter := limiter.Peek(key)
+		if !allowed {
+			return rateLimitExceededError{retryAfter: retryAfter}
+		}
+	}
+
+	return nil
+}
+
+func (l *AuthRateLimiter) recordFailure(_ *http.Request, limiter *RateLimiter, keys ...string) {
+	for _, key := range keys {
+		limiter.Record(key)
+	}
+}
+
+func (l *AuthRateLimiter) reset(limiter *RateLimiter, keys ...string) {
+	for _, key := range keys {
+		limiter.Reset(key)
+	}
+}
+
+func (l *AuthRateLimiter) keys(r *http.Request, purpose, identity string) []string {
+	keys := []string{l.ipKey(r, purpose)}
+	if identity != "" {
+		keys = append(keys, purpose+":"+identity)
+	}
+
+	return keys
+}
+
+func (l *AuthRateLimiter) ipKey(r *http.Request, purpose string) string {
+	return purpose + ":ip:" + l.resolver.Resolve(r)
+}
+
+func identityKey(kind, value string) string {
+	if value == "" {
+		return ""
+	}
+
+	sum := sha256.Sum256([]byte(kind + ":" + value))
+
+	return kind + ":" + hex.EncodeToString(sum[:])
+}
+
+type rateLimitExceededError struct {
+	retryAfter time.Duration
+}
+
+func (e rateLimitExceededError) Error() string {
+	return "rate limit exceeded"
 }
 
 type statusRecordingResponseWriter struct {

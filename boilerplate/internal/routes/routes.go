@@ -18,7 +18,8 @@ func SetupRoutes(app *app.App) http.Handler {
 	docs := handler.NewDocsHandler(app.DocsService)
 	legal := handler.NewLegalHandler(app.LegalService)
 	newsletter := handler.NewNewsletterHandler(app.EmailService)
-	auth := handler.NewAuthHandler(app.AuthService, app.UserService, app.ProfileService, app.SubscriptionService, app.Cfg, app.ClientIPResolver, app.AuthCookies)
+	authRateLimiter := middleware.NewAuthRateLimiter(app.ClientIPResolver)
+	auth := handler.NewAuthHandler(app.AuthService, app.UserService, app.ProfileService, app.SubscriptionService, app.Cfg, app.ClientIPResolver, app.AuthCookies, authRateLimiter)
 	account := handler.NewAccountHandler(app.AuthService, app.UserService, app.FileService, app.AuthCookies)
 	profile := handler.NewProfileHandler(app.ProfileService)
 	goal := handler.NewGoalHandler(app.GoalService)
@@ -36,11 +37,6 @@ func SetupRoutes(app *app.App) http.Handler {
 	// PUBLIC ROUTES
 	// ============================================================================
 
-	// Auth - Authentication flow (rate limited)
-	rateLimiter := middleware.RateLimitAuth(app.ClientIPResolver)
-	recentAuthPasswordLimiter := middleware.RateLimitRecentAuthPassword(app.ClientIPResolver)
-	recentAuthMagicLinkLimiter := middleware.RateLimitRecentAuthMagicLink(app.ClientIPResolver)
-
 	// SEO
 	router.HandleFunc("GET /robots.txt", seo.Robots)
 	router.HandleFunc("GET /sitemap.xml", seo.Sitemap)
@@ -50,17 +46,17 @@ func SetupRoutes(app *app.App) http.Handler {
 
 	// API
 	router.HandleAPI("GET /api/v1/session", apiSession.Session)
-	router.HandleFunc("POST /api/v1/auth/magic-link", rateLimiter(api.Handle(auth.APISendMagicLink)))
+	router.HandleAPI("POST /api/v1/auth/magic-link", auth.APISendMagicLink)
 	router.HandleAPI("GET /api/v1/auth/login-attempts/{id}", auth.APILoginAttempt)
 	router.HandleAPI("POST /api/v1/auth/login-attempts/{id}/complete", auth.APICompleteLoginAttempt)
-	router.HandleFunc("POST /api/v1/auth/password", rateLimiter(api.Handle(auth.APIPasswordAuth)))
-	router.HandleFunc("POST /api/v1/auth/recent/password", recentAuthPasswordLimiter(api.Handle(middleware.RequireAPISessionAuth(auth.APIConfirmRecentAuthPassword))))
-	router.HandleFunc("POST /api/v1/auth/recent/magic-link", recentAuthMagicLinkLimiter(api.Handle(middleware.RequireAPISessionAuth(auth.APISendRecentAuthMagicLink))))
+	router.HandleAPI("POST /api/v1/auth/password", auth.APIPasswordAuth)
+	router.HandleAPI("POST /api/v1/auth/recent/password", auth.APIConfirmRecentAuthPassword, middleware.RequireAPISessionAuth)
+	router.HandleAPI("POST /api/v1/auth/recent/magic-link", auth.APISendRecentAuthMagicLink, middleware.RequireAPISessionAuth)
 	router.HandleAPI("POST /api/v1/auth/recent/oauth/{provider}", auth.APIStartRecentAuthOAuth, middleware.RequireAPISessionAuth)
 	router.HandleAPI("POST /api/v1/auth/logout", auth.APILogout, middleware.RequireAPIAuth)
 	router.HandleAPI("POST /api/v1/auth/onboarding", auth.APICompleteOnboarding, middleware.RequireAPIAuth)
-	router.HandleFunc("POST /api/v1/auth/forgot-password", rateLimiter(api.Handle(auth.APIForgotPassword)))
-	router.HandleFunc("POST /api/v1/auth/reset-password", rateLimiter(api.Handle(auth.APIResetPassword)))
+	router.HandleAPI("POST /api/v1/auth/forgot-password", auth.APIForgotPassword)
+	router.HandleAPI("POST /api/v1/auth/reset-password", auth.APIResetPassword)
 	router.HandleAPI("GET /api/v1/account/sessions", account.APIAccountSessions, middleware.RequireAPISessionAuth)
 	router.HandleAPI("DELETE /api/v1/account/sessions/{id}", account.APIRevokeAccountSession, requireRecentAuth)
 	router.HandleAPI("PATCH /api/v1/profile/name", profile.APIUpdateName, middleware.RequireAPIAuth)
@@ -100,10 +96,10 @@ func SetupRoutes(app *app.App) http.Handler {
 	router.HandleAPI("POST /api/v1/newsletter/subscribe", newsletter.APISubscribe)
 
 	// OAuth
-	router.HandleFunc("GET /auth/google", rateLimiter(middleware.RequireGuest(auth.GoogleAuth)))
-	router.HandleFunc("GET /auth/google/callback", rateLimiter(auth.GoogleCallback))
-	router.HandleFunc("GET /auth/github", rateLimiter(middleware.RequireGuest(auth.GitHubAuth)))
-	router.HandleFunc("GET /auth/github/callback", rateLimiter(auth.GitHubCallback))
+	router.HandleFunc("GET /auth/google", authRateLimiter.OAuthStartMiddleware(middleware.RequireGuest(auth.GoogleAuth)))
+	router.HandleFunc("GET /auth/google/callback", authRateLimiter.OAuthCallbackMiddleware(auth.GoogleCallback))
+	router.HandleFunc("GET /auth/github", authRateLimiter.OAuthStartMiddleware(middleware.RequireGuest(auth.GitHubAuth)))
+	router.HandleFunc("GET /auth/github/callback", authRateLimiter.OAuthCallbackMiddleware(auth.GitHubCallback))
 
 	// Token Verifications
 	router.HandleFunc("GET /auth/magic-link/{token}", auth.VerifyMagicLink)

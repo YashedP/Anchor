@@ -1850,6 +1850,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/api.Problem'
           description: Forbidden
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Too Many Requests
         "500":
           content:
             application/json:
@@ -1901,6 +1907,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/api.Problem'
           description: Unprocessable Entity
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Too Many Requests
         "500":
           content:
             application/json:
@@ -1953,6 +1965,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/api.Problem'
           description: Unprocessable Entity
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Too Many Requests
         "500":
           content:
             application/json:

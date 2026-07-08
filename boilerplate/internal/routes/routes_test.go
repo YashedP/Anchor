@@ -424,6 +424,7 @@ func TestSetupRoutesFreshRecentAuthReachesSensitiveAccountHandlers(t *testing.T)
 //nolint:paralleltest // Uses real goose migrations; goose keeps package-level migration state.
 func TestSetupRoutesRateLimitsRecentAuthPassword(t *testing.T) {
 	fixture := newAuthenticatedSecurityRouteFixture(t)
+	setRouteUserPassword(t, fixture, "correct-password")
 
 	for range 5 {
 		response := httptest.NewRecorder()
@@ -433,8 +434,8 @@ func TestSetupRoutesRateLimitsRecentAuthPassword(t *testing.T) {
 			`{"password":"wrong-password"}`,
 		))
 
-		if response.Code != http.StatusUnprocessableEntity {
-			t.Fatalf("pre-limit status = %d, want passwordless validation; body = %s", response.Code, response.Body.String())
+		if response.Code != http.StatusUnauthorized {
+			t.Fatalf("pre-limit status = %d, want %d; body = %s", response.Code, http.StatusUnauthorized, response.Body.String())
 		}
 	}
 
@@ -496,10 +497,10 @@ func TestSetupRoutesRateLimitsRecentAuthMagicLink(t *testing.T) {
 }
 
 //nolint:paralleltest // Uses real goose migrations; goose keeps package-level migration state.
-func TestSetupRoutesSuccessfulAuthRequestsDoNotConsumeGeneralRateLimit(t *testing.T) {
+func TestSetupRoutesMagicLinkSendLimitDoesNotBlockPasswordLogin(t *testing.T) {
 	fixture := newAuthenticatedSecurityRouteFixture(t)
 
-	for range 6 {
+	for range 5 {
 		response := httptest.NewRecorder()
 		fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(
 			http.MethodPost,
@@ -511,27 +512,34 @@ func TestSetupRoutesSuccessfulAuthRequestsDoNotConsumeGeneralRateLimit(t *testin
 			t.Fatalf("status = %d, want %d; body = %s", response.Code, http.StatusAccepted, response.Body.String())
 		}
 	}
+
+	magicResponse := httptest.NewRecorder()
+	fixture.handler.ServeHTTP(magicResponse, fixture.authenticatedJSONRequest(
+		http.MethodPost,
+		"/api/v1/auth/magic-link",
+		`{"email":"route@example.com"}`,
+	))
+
+	if magicResponse.Code != http.StatusTooManyRequests {
+		t.Fatalf("sixth magic link status = %d, want %d; body = %s", magicResponse.Code, http.StatusTooManyRequests, magicResponse.Body.String())
+	}
+
+	passwordResponse := httptest.NewRecorder()
+	fixture.handler.ServeHTTP(passwordResponse, fixture.authenticatedJSONRequest(
+		http.MethodPost,
+		"/api/v1/auth/password",
+		`{"email":"route@example.com","password":"wrong-password"}`,
+	))
+
+	if passwordResponse.Code == http.StatusTooManyRequests {
+		t.Fatalf("password login was blocked by magic-link bucket: body = %s", passwordResponse.Body.String())
+	}
 }
 
 //nolint:paralleltest // Uses real goose migrations; goose keeps package-level migration state.
 func TestSetupRoutesFailedPasswordAuthConsumesGeneralRateLimit(t *testing.T) {
 	fixture := newAuthenticatedSecurityRouteFixture(t)
-	authService := fixture.authService
-
-	hash, err := authService.HashPassword("correct-password")
-	if err != nil {
-		t.Fatalf("HashPassword() error = %v", err)
-	}
-
-	user, err := fixture.userRepo.ByID(context.Background(), fixture.userID)
-	if err != nil {
-		t.Fatalf("ByID() error = %v", err)
-	}
-
-	user.PasswordHash = &hash
-	if err := fixture.userRepo.Update(context.Background(), user); err != nil {
-		t.Fatalf("Update() error = %v", err)
-	}
+	setRouteUserPassword(t, fixture, "correct-password")
 
 	for range 5 {
 		response := httptest.NewRecorder()
@@ -859,6 +867,25 @@ func (f *authenticatedSecurityRouteFixture) authenticatedJSONRequest(method, pat
 	request.AddCookie(&http.Cookie{Name: f.authCookies.SessionCookieName(), Value: f.sessionStart.Token})
 
 	return request
+}
+
+func setRouteUserPassword(t *testing.T, fixture *authenticatedSecurityRouteFixture, password string) {
+	t.Helper()
+
+	hash, err := fixture.authService.HashPassword(password)
+	if err != nil {
+		t.Fatalf("HashPassword() error = %v", err)
+	}
+
+	user, err := fixture.userRepo.ByID(context.Background(), fixture.userID)
+	if err != nil {
+		t.Fatalf("ByID() error = %v", err)
+	}
+
+	user.PasswordHash = &hash
+	if err := fixture.userRepo.Update(context.Background(), user); err != nil {
+		t.Fatalf("Update() error = %v", err)
+	}
 }
 
 type routeNoopStorage struct{}
