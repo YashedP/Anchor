@@ -40,15 +40,18 @@ var (
 	ErrOAuthIdentityNotLinked            = errors.New("oauth identity not linked")
 	ErrOAuthIdentityAlreadyLinked        = errors.New("oauth identity already linked")
 	ErrOAuthProviderAlreadyConnected     = errors.New("oauth provider already connected")
-	ErrLastSignInMethod                  = errors.New("last sign-in method")
 	ErrRecentAuthRequired                = errors.New("recent auth required")
 	ErrUnsupportedOAuthProvider          = errors.New("unsupported oauth provider")
+	ErrEmailAlreadyLinked                = errors.New("email already linked")
 	ErrForgotPasswordUserNotFound        = errors.New("forgot password user not found")
 	ErrForgotPasswordPasswordlessAccount = errors.New("forgot password account is passwordless")
+
+	errOAuthProviderEmailAliasAlreadyOwned = errors.New("oauth provider email alias already owned by user")
 )
 
 const (
 	sessionTokenBytes             = 32
+	authLinkTokenLength           = sessionTokenBytes * 2
 	passwordResetGrantExpiry      = 10 * time.Minute
 	recentAuthWindow              = 15 * time.Minute
 	sessionLastSeenUpdateInterval = time.Hour
@@ -58,6 +61,11 @@ type MagicLinkStart struct {
 	LoginAttemptID     string
 	LoginAttemptSecret string
 	ExpiresAt          timestamp.Time
+}
+
+type LoginAttemptCompletion struct {
+	Purpose model.LoginAttemptPurpose
+	UserID  string
 }
 
 type PasswordResetStart struct {
@@ -80,13 +88,8 @@ type PasswordResetCompletion struct {
 	SessionStart *SessionStart
 }
 
-type OnboardingCompletion struct {
-	User    *model.User
-	Profile *model.Profile
-}
-
 type OAuthIdentityInput struct {
-	Provider              string
+	Provider              model.OAuthProvider
 	ProviderSubject       string
 	ProviderEmail         string
 	ProviderEmailVerified bool
@@ -95,6 +98,7 @@ type OAuthIdentityInput struct {
 type AuthService struct {
 	authRepository         repository.AuthRepository
 	userRepository         repository.UserRepository
+	userEmailRepository    repository.UserEmailRepository
 	authIdentityRepository repository.AuthIdentityRepository
 	profileRepository      repository.ProfileRepository
 	tokenRepository        repository.TokenRepository
@@ -108,6 +112,7 @@ type AuthService struct {
 type authEmailService interface {
 	SendForgotPasswordEmail(ctx context.Context, email, token string) error
 	SendMagicLinkEmail(ctx context.Context, email, token string) error
+	SendRecentAuthMagicLinkEmail(ctx context.Context, email, token string) error
 	SendWelcomeEmail(ctx context.Context, email, name string) error
 	SendEmailChangeVerification(ctx context.Context, newEmail, token, userName string) error
 	SendEmailChangeNotification(ctx context.Context, oldEmail, newEmail, userName string) error
@@ -120,6 +125,7 @@ var _ authEmailService = email.EmailService(nil)
 func NewAuthService(
 	authRepository repository.AuthRepository,
 	userRepository repository.UserRepository,
+	userEmailRepository repository.UserEmailRepository,
 	authIdentityRepository repository.AuthIdentityRepository,
 	profileRepository repository.ProfileRepository,
 	tokenRepository repository.TokenRepository,
@@ -132,6 +138,7 @@ func NewAuthService(
 	return &AuthService{
 		authRepository:         authRepository,
 		userRepository:         userRepository,
+		userEmailRepository:    userEmailRepository,
 		authIdentityRepository: authIdentityRepository,
 		profileRepository:      profileRepository,
 		tokenRepository:        tokenRepository,
@@ -146,7 +153,7 @@ func NewAuthService(
 func (s *AuthService) Login(ctx context.Context, email, password string) (*model.User, error) {
 	email = strings.TrimSpace(strings.ToLower(email))
 
-	user, err := s.userRepository.ByEmail(ctx, email)
+	user, err := s.userRepository.ByLoginEmail(ctx, email)
 	if err != nil {
 		if errors.Is(err, repository.ErrUserNotFound) {
 			return nil, fmt.Errorf("invalid credentials: %w", ErrInvalidCredentials)
@@ -164,11 +171,24 @@ func (s *AuthService) Login(ctx context.Context, email, password string) (*model
 		return nil, fmt.Errorf("invalid credentials: %w", ErrInvalidCredentials)
 	}
 
-	if user.EmailVerifiedAt == nil {
-		return nil, fmt.Errorf("email not verified: %w", ErrEmailNotVerified)
+	return user, nil
+}
+
+func (s *AuthService) ConfirmRecentAuthPassword(ctx context.Context, userID, sessionID, password string) error {
+	user, err := s.userRepository.ByID(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("load recent auth password user: %w", err)
 	}
 
-	return user, nil
+	if !user.HasPasswordConfigured() {
+		return ErrPasswordlessAccount
+	}
+
+	if err := s.ComparePassword(password, *user.PasswordHash); err != nil {
+		return fmt.Errorf("invalid recent auth password: %w", ErrInvalidCredentials)
+	}
+
+	return s.refreshRecentAuth(ctx, userID, sessionID)
 }
 
 func (s *AuthService) HashPassword(password string) (string, error) {
@@ -199,6 +219,20 @@ func (s *AuthService) GenerateToken() (string, error) {
 	return hex.EncodeToString(bytes), nil
 }
 
+func IsAuthLinkTokenFormat(token string) bool {
+	if len(token) != authLinkTokenLength {
+		return false
+	}
+
+	for _, char := range token {
+		if (char < '0' || char > '9') && (char < 'a' || char > 'f') {
+			return false
+		}
+	}
+
+	return true
+}
+
 func (s *AuthService) CreateSession(ctx context.Context, userID string, info SessionRequestInfo) (*SessionStart, error) {
 	start, err := s.newSession(userID, info)
 	if err != nil {
@@ -222,14 +256,15 @@ func (s *AuthService) newSession(userID string, info SessionRequestInfo) (*Sessi
 	now := timestamp.Now()
 
 	session := &model.Session{
-		ID:         uuid.New().String(),
-		UserID:     userID,
-		TokenHash:  hashOpaqueToken(token),
-		UserAgent:  info.UserAgent,
-		IPAddress:  info.IPAddress,
-		ExpiresAt:  now.Add(s.sessionExpiry),
-		CreatedAt:  now,
-		LastSeenAt: now,
+		ID:                   uuid.New().String(),
+		UserID:               userID,
+		TokenHash:            hashOpaqueToken(token),
+		UserAgent:            info.UserAgent,
+		IPAddress:            info.IPAddress,
+		ExpiresAt:            now.Add(s.sessionExpiry),
+		CreatedAt:            now,
+		LastSeenAt:           now,
+		RecentAuthVerifiedAt: now,
 	}
 
 	return &SessionStart{Token: token, Session: session}, nil
@@ -303,149 +338,93 @@ func hashMagicToken(token string) string {
 	return hashOpaqueToken(token)
 }
 
-func (s *AuthService) RequestEmailChange(ctx context.Context, user *model.User, newEmail string) (*model.User, error) {
-	if user.Email == newEmail {
-		return nil, ErrEmailAlreadySet
-	}
-
-	existingUser, err := s.userRepository.ByEmail(ctx, newEmail)
-	if err != nil && !errors.Is(err, repository.ErrUserNotFound) {
-		return nil, fmt.Errorf("failed to check email: %w", err)
-	}
-
-	if existingUser != nil {
-		return nil, fmt.Errorf("email already in use: %w", ErrEmailAlreadyExists)
-	}
-
-	err = s.tokenRepository.DeleteByUserAndType(ctx, user.ID, model.TokenTypeEmailChange)
-	if err != nil {
-		slog.WarnContext(ctx, "failed to delete old email change tokens", "error", err, "user_id", user.ID)
-	}
-
-	user.PendingEmail = &newEmail
-
-	err = s.userRepository.Update(ctx, user)
-	if err != nil {
-		return nil, fmt.Errorf("failed to save pending email: %w", err)
-	}
-
+func (s *AuthService) RequestEmailChange(ctx context.Context, userID, sessionID, newEmail string) error {
 	verificationToken, err := s.GenerateToken()
 	if err != nil {
-		return nil, fmt.Errorf("generate email change token: %w", err)
+		return fmt.Errorf("generate email change token: %w", err)
 	}
 
-	token := &model.Token{
-		UserID:    user.ID,
-		Type:      model.TokenTypeEmailChange,
-		TokenHash: hashOpaqueToken(verificationToken),
-		ExpiresAt: timestamp.Now().Add(s.emailTokenExpiry),
+	now := timestamp.Now()
+
+	request, err := s.authRepository.RequestEmailChange(
+		ctx,
+		userID,
+		sessionID,
+		newEmail,
+		hashOpaqueToken(verificationToken),
+		now.Add(s.emailTokenExpiry),
+		now,
+	)
+	switch {
+	case err == nil:
+		// Continue to side effects after the DB state commits.
+	case errors.Is(err, repository.ErrEmailAlreadySet):
+		return ErrEmailAlreadySet
+	case errors.Is(err, repository.ErrDuplicateUserEmail),
+		errors.Is(err, repository.ErrDuplicateEmail):
+		return fmt.Errorf("email already in use: %w", ErrEmailAlreadyExists)
+	default:
+		return fmt.Errorf("request email change: %w", err)
 	}
 
-	err = s.tokenRepository.Create(ctx, token)
+	err = s.emailService.SendEmailChangeVerification(ctx, newEmail, verificationToken, request.DisplayName)
 	if err != nil {
-		return nil, fmt.Errorf("create email change token: %w", err)
+		return fmt.Errorf("failed to send verification email: %w", err)
 	}
 
-	profile, err := s.profileRepository.ByUserID(ctx, user.ID)
-
-	name := "User"
-	if err == nil {
-		name = profile.Name
-	}
-
-	err = s.emailService.SendEmailChangeVerification(ctx, newEmail, verificationToken, name)
-	if err != nil {
-		return nil, fmt.Errorf("failed to send verification email: %w", err)
-	}
-
-	err = s.emailService.SendEmailChangeNotification(ctx, user.Email, newEmail, name)
+	err = s.emailService.SendEmailChangeNotification(ctx, request.OldEmail, newEmail, request.DisplayName)
 	if err != nil {
 		// Log error but don't fail the request
-		slog.WarnContext(ctx, "failed to send email change notification", "error", err, "user_id", user.ID)
+		slog.WarnContext(ctx, "failed to send email change notification", "error", err, "user_id", userID)
 	}
 
-	return user, nil
+	return nil
 }
 
 // VerifyEmailChange completes the email change after verification
-func (s *AuthService) VerifyEmailChange(ctx context.Context, token string) (*model.User, error) {
-	// ConsumeToken atomically marks token as used (prevents race conditions)
-	tokenModel, err := s.tokenRepository.ConsumeToken(ctx, hashOpaqueToken(token), model.TokenTypeEmailChange)
-	if err != nil {
+func (s *AuthService) VerifyEmailChange(ctx context.Context, userID, sessionID, token string) (*model.User, error) {
+	user, err := s.authRepository.CompleteEmailChange(ctx, userID, sessionID, hashOpaqueToken(token), timestamp.Now())
+	switch {
+	case err == nil:
+		return user, nil
+	case errors.Is(err, repository.ErrTokenNotFound):
 		return nil, ErrInvalidVerifyToken
-	}
-
-	user, err := s.userRepository.ByID(ctx, tokenModel.UserID)
-	if err != nil {
-		return nil, fmt.Errorf("get email change user: %w", err)
-	}
-
-	// Check if pending email exists
-	if user.PendingEmail == nil || *user.PendingEmail == "" {
+	case errors.Is(err, repository.ErrPendingEmailMissing):
 		return nil, ErrPendingEmailMissing
+	case errors.Is(err, repository.ErrDuplicateUserEmail),
+		errors.Is(err, repository.ErrDuplicateEmail):
+		return nil, fmt.Errorf("email already in use: %w", ErrEmailAlreadyExists)
+	default:
+		return nil, fmt.Errorf("complete email change: %w", err)
 	}
-
-	// Move pending email to email
-	user.Email = *user.PendingEmail
-	user.PendingEmail = nil
-
-	err = s.userRepository.Update(ctx, user)
-	if err != nil {
-		return nil, fmt.Errorf("failed to update email: %w", err)
-	}
-
-	return user, nil
 }
 
-func (s *AuthService) SetPassword(ctx context.Context, userID, newPassword string) (*model.User, error) {
-	user, err := s.userRepository.ByID(ctx, userID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get user: %w", err)
-	}
-
-	if user.HasPasswordConfigured() {
-		return nil, ErrPasswordAlreadySet
-	}
-
+func (s *AuthService) SetPassword(ctx context.Context, userID, newPassword string) error {
 	hashedPassword, err := s.HashPassword(newPassword)
 	if err != nil {
-		return nil, fmt.Errorf("failed to hash password: %w", err)
+		return fmt.Errorf("failed to hash password: %w", err)
 	}
 
-	user.PasswordHash = &hashedPassword
+	if _, err := s.userRepository.SetPasswordIfUnset(ctx, userID, hashedPassword); err != nil {
+		if errors.Is(err, repository.ErrPasswordAlreadySet) {
+			return ErrPasswordAlreadySet
+		}
 
-	err = s.userRepository.Update(ctx, user)
-	if err != nil {
-		return nil, fmt.Errorf("failed to set password: %w", err)
+		return fmt.Errorf("failed to set password: %w", err)
 	}
 
 	slog.InfoContext(ctx, "password set for passwordless account", "user_id", userID)
 
-	return user, nil
+	return nil
 }
 
-func (s *AuthService) RemovePassword(ctx context.Context, userID, sessionID string) (*model.User, error) {
-	if err := s.RequireRecentAuth(ctx, sessionID); err != nil {
-		return nil, err
-	}
-
-	user, err := s.userRepository.ByID(ctx, userID)
+func (s *AuthService) RemovePassword(ctx context.Context, userID string) (*model.User, error) {
+	user, err := s.userRepository.RemovePasswordIfSet(ctx, userID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get user: %w", err)
-	}
+		if errors.Is(err, repository.ErrPasswordNotSet) {
+			return nil, ErrAlreadyPasswordless
+		}
 
-	if !user.HasPasswordConfigured() {
-		return nil, ErrAlreadyPasswordless
-	}
-
-	if err := s.ensureCanRemovePassword(ctx, user); err != nil {
-		return nil, err
-	}
-
-	user.PasswordHash = nil
-
-	err = s.userRepository.Update(ctx, user)
-	if err != nil {
 		return nil, fmt.Errorf("failed to remove password: %w", err)
 	}
 
@@ -454,72 +433,28 @@ func (s *AuthService) RemovePassword(ctx context.Context, userID, sessionID stri
 	return user, nil
 }
 
-// SendMagicLink generates a magic link and sends it to the user's email
-// SendMagicLink handles the combined login/signup flow
-// If user exists → sends magic link for login
-// If user is new → creates account and sends magic link for verification + first login
+// SendMagicLink creates a browser-bound attempt without provisioning an
+// account. Unknown emails become users only after the link is verified.
 func (s *AuthService) SendMagicLink(ctx context.Context, email string) (*MagicLinkStart, error) {
-	// Check if user exists
-	user, err := s.userRepository.ByEmail(ctx, email)
-	if err != nil {
-		if !errors.Is(err, repository.ErrUserNotFound) {
-			return nil, fmt.Errorf("failed to lookup magic link user: %w", err)
-		}
+	var userID *string
 
-		// User doesn't exist - create new passwordless account
-		now := timestamp.Now()
-		userID := uuid.New().String()
-
-		user = &model.User{
-			ID:        userID,
-			Email:     email,
-			CreatedAt: now,
-			// password_hash is NULL for passwordless accounts
-		}
-
-		// Profile data is separate from onboarding state. users.onboarded_at stays
-		// nil until CompleteOnboarding succeeds.
-		profile := &model.Profile{
-			ID:        uuid.New().String(),
-			UserID:    userID,
-			Name:      "",
-			CreatedAt: now,
-			UpdatedAt: now,
-		}
-
-		subscription := newFreeSubscription(userID, now)
-		if err := s.authRepository.ProvisionAccount(ctx, user, profile, subscription); err != nil {
-			return nil, fmt.Errorf("provision magic link account: %w", err)
-		}
-
-		slog.InfoContext(ctx, "new passwordless user created", "email", email, "user_id", userID)
+	userEmail, err := s.userEmailRepository.ByEmail(ctx, email)
+	switch {
+	case err == nil:
+		userID = &userEmail.UserID
+	case errors.Is(err, repository.ErrUserEmailNotFound):
+		// Leave userID nil. The verified callback provisions a new account if
+		// the email is still unclaimed when the user opens the link.
+	default:
+		return nil, fmt.Errorf("lookup magic link email owner: %w", err)
 	}
 
-	err = s.tokenRepository.DeleteByUserAndType(ctx, user.ID, model.TokenTypeMagicLink)
-	if err != nil {
-		slog.WarnContext(ctx, "failed to delete old magic link tokens", "error", err, "user_id", user.ID)
-	}
-
-	// Generate magic link token
 	magicToken, err := s.GenerateToken()
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate token: %w", err)
 	}
 
 	expiresAt := timestamp.Now().Add(s.emailTokenExpiry)
-	token := &model.Token{
-		UserID:    user.ID,
-		Type:      model.TokenTypeMagicLink,
-		TokenHash: hashOpaqueToken(magicToken),
-		ExpiresAt: expiresAt,
-	}
-	if err := s.tokenRepository.Create(ctx, token); err != nil {
-		return nil, fmt.Errorf("failed to create token: %w", err)
-	}
-
-	if err := s.loginAttemptRepository.ExpirePendingForUser(ctx, user.ID); err != nil {
-		slog.WarnContext(ctx, "failed to expire old login attempts", "error", err, "user_id", user.ID)
-	}
 
 	loginAttemptSecret, err := generateSessionToken()
 	if err != nil {
@@ -527,24 +462,70 @@ func (s *AuthService) SendMagicLink(ctx context.Context, email string) (*MagicLi
 	}
 
 	loginAttempt := &model.LoginAttempt{
-		UserID:         user.ID,
-		Email:          user.Email,
+		UserID:         userID,
+		Email:          email,
+		Purpose:        model.LoginAttemptPurposeSignIn,
 		SecretHash:     hashLoginSecret(loginAttemptSecret),
 		MagicTokenHash: hashMagicToken(magicToken),
 		Status:         model.LoginAttemptStatusPending,
 		ExpiresAt:      expiresAt,
 	}
-	if err := s.loginAttemptRepository.Create(ctx, loginAttempt); err != nil {
-		return nil, fmt.Errorf("failed to create login attempt: %w", err)
+	if err := s.loginAttemptRepository.Replace(ctx, loginAttempt); err != nil {
+		return nil, fmt.Errorf("replace login attempt: %w", err)
 	}
 
-	if err := s.emailService.SendMagicLinkEmail(ctx, user.Email, magicToken); err != nil {
-		slog.ErrorContext(ctx, "failed to send magic link email", "error", err, "email", user.Email)
+	if err := s.emailService.SendMagicLinkEmail(ctx, email, magicToken); err != nil {
+		slog.ErrorContext(ctx, "failed to send magic link email", "error", err, "email", email)
 
 		return nil, fmt.Errorf("failed to send email: %w", err)
 	}
 
-	slog.InfoContext(ctx, "magic link sent", "email", user.Email, "login_attempt_id", loginAttempt.ID)
+	slog.InfoContext(ctx, "magic link sent", "email", email, "login_attempt_id", loginAttempt.ID)
+
+	return &MagicLinkStart{
+		LoginAttemptID:     loginAttempt.ID,
+		LoginAttemptSecret: loginAttemptSecret,
+		ExpiresAt:          expiresAt,
+	}, nil
+}
+
+func (s *AuthService) SendRecentAuthMagicLink(ctx context.Context, userID, sessionID string) (*MagicLinkStart, error) {
+	user, err := s.userRepository.ByID(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("load recent auth magic link user: %w", err)
+	}
+
+	magicToken, err := s.GenerateToken()
+	if err != nil {
+		return nil, fmt.Errorf("generate recent auth magic link token: %w", err)
+	}
+
+	expiresAt := timestamp.Now().Add(s.emailTokenExpiry)
+
+	loginAttemptSecret, err := generateSessionToken()
+	if err != nil {
+		return nil, fmt.Errorf("generate recent auth login attempt secret: %w", err)
+	}
+
+	loginAttempt := &model.LoginAttempt{
+		UserID:         &user.ID,
+		SessionID:      &sessionID,
+		Email:          user.PrimaryEmail,
+		Purpose:        model.LoginAttemptPurposeRecentAuth,
+		SecretHash:     hashLoginSecret(loginAttemptSecret),
+		MagicTokenHash: hashMagicToken(magicToken),
+		Status:         model.LoginAttemptStatusPending,
+		ExpiresAt:      expiresAt,
+	}
+	if err := s.loginAttemptRepository.Replace(ctx, loginAttempt); err != nil {
+		return nil, fmt.Errorf("replace recent auth login attempt: %w", err)
+	}
+
+	if err := s.emailService.SendRecentAuthMagicLinkEmail(ctx, user.PrimaryEmail, magicToken); err != nil {
+		return nil, fmt.Errorf("send recent auth magic link email: %w", err)
+	}
+
+	slog.InfoContext(ctx, "recent auth magic link sent", "user_id", user.ID, "login_attempt_id", loginAttempt.ID)
 
 	return &MagicLinkStart{
 		LoginAttemptID:     loginAttempt.ID,
@@ -555,7 +536,7 @@ func (s *AuthService) SendMagicLink(ctx context.Context, email string) (*MagicLi
 
 // SendForgotPasswordLink sends a purpose-bound password recovery link.
 func (s *AuthService) SendForgotPasswordLink(ctx context.Context, email string) error {
-	user, err := s.userRepository.ByEmail(ctx, email)
+	user, err := s.userRepository.ByLoginEmail(ctx, email)
 	if err != nil {
 		if errors.Is(err, repository.ErrUserNotFound) {
 			return fmt.Errorf("forgot password user not found: %w", ErrForgotPasswordUserNotFound)
@@ -567,11 +548,6 @@ func (s *AuthService) SendForgotPasswordLink(ctx context.Context, email string) 
 	// Only works if user has a password
 	if !user.HasPasswordConfigured() {
 		return fmt.Errorf("forgot password passwordless account: %w", ErrForgotPasswordPasswordlessAccount)
-	}
-
-	err = s.tokenRepository.DeleteByUserAndType(ctx, user.ID, model.TokenTypeForgotPassword)
-	if err != nil {
-		slog.WarnContext(ctx, "failed to delete old tokens", "error", err, "user_id", user.ID)
 	}
 
 	resetToken, err := s.GenerateToken()
@@ -587,60 +563,102 @@ func (s *AuthService) SendForgotPasswordLink(ctx context.Context, email string) 
 		ExpiresAt: timestamp.Now().Add(s.emailTokenExpiry),
 	}
 
-	err = s.tokenRepository.Create(ctx, token)
-	if err != nil {
-		return fmt.Errorf("failed to create token: %w", err)
+	if err := s.tokenRepository.ReplaceByUserAndType(ctx, token); err != nil {
+		return fmt.Errorf("replace forgot password token: %w", err)
 	}
 
 	// Send forgot password email (different template)
-	err = s.emailService.SendForgotPasswordEmail(ctx, user.Email, resetToken)
+	err = s.emailService.SendForgotPasswordEmail(ctx, email, resetToken)
 	if err != nil {
-		slog.ErrorContext(ctx, "failed to send forgot password email", "error", err, "email", user.Email)
+		slog.ErrorContext(ctx, "failed to send forgot password email", "error", err, "email", email)
 
 		return fmt.Errorf("failed to send email: %w", err)
 	}
 
-	slog.InfoContext(ctx, "forgot password link sent", "email", user.Email)
+	slog.InfoContext(ctx, "forgot password link sent", "email", email)
 
 	return nil
 }
 
-// VerifyMagicLink verifies the magic link token and returns the authenticated user
+// VerifyMagicLink verifies the magic link and provisions a new account only
+// after mailbox ownership has been proven.
 func (s *AuthService) VerifyMagicLink(ctx context.Context, token string) (*model.User, error) {
-	// ConsumeToken atomically marks token as used (prevents race conditions)
-	tokenModel, err := s.tokenRepository.ConsumeToken(ctx, hashOpaqueToken(token), model.TokenTypeMagicLink)
-	if err != nil {
-		return nil, ErrInvalidMagicLink
+	now := timestamp.Now()
+	userID := uuid.New().String()
+	// These are candidate rows. The auth repository uses them only when the
+	// approved magic-link attempt still belongs to a new, unclaimed email.
+	user := &model.User{
+		ID:        userID,
+		CreatedAt: now,
+	}
+	primaryEmail := newUserEmail(userID, "", now)
+	profile := &model.Profile{
+		ID:        uuid.New().String(),
+		UserID:    userID,
+		Name:      "",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	subscription := newFreeSubscription(userID, now)
+
+	approvedUserID, err := s.authRepository.ApproveMagicLinkAndProvisionAccount(
+		ctx,
+		hashMagicToken(token),
+		user,
+		primaryEmail,
+		profile,
+		subscription,
+		now,
+	)
+	if errors.Is(err, repository.ErrDuplicateEmail) || errors.Is(err, repository.ErrDuplicateUserEmail) {
+		// A concurrent request may have claimed the same email between lookup
+		// and insert. Retrying lets the repository rebind to the new owner.
+		approvedUserID, err = s.authRepository.ApproveMagicLinkAndProvisionAccount(
+			ctx,
+			hashMagicToken(token),
+			user,
+			primaryEmail,
+			profile,
+			subscription,
+			now,
+		)
 	}
 
-	// Get user
-	user, err := s.userRepository.ByID(ctx, tokenModel.UserID)
 	if err != nil {
-		return nil, fmt.Errorf("user not found: %w", err)
-	}
-
-	// Auto-verify email if not already verified (important for passwordless registration)
-	if user.EmailVerifiedAt == nil {
-		now := timestamp.Now()
-		user.EmailVerifiedAt = &now
-
-		err = s.userRepository.Update(ctx, user)
-		if err != nil {
-			slog.WarnContext(ctx, "failed to verify email", "error", err, "user_id", user.ID)
+		if errors.Is(err, repository.ErrLoginAttemptNotFound) {
+			return nil, ErrInvalidMagicLink
 		}
-		// Note: Welcome email is sent after onboarding (when we have the user's name)
+
+		return nil, fmt.Errorf("approve magic link and provision account: %w", err)
 	}
 
-	if _, err := s.loginAttemptRepository.ApproveByMagicTokenHash(ctx, hashMagicToken(token), timestamp.Now()); err != nil && !errors.Is(err, repository.ErrLoginAttemptNotFound) {
-		slog.WarnContext(ctx, "failed to approve login attempt", "error", err, "user_id", user.ID)
+	user, err = s.userRepository.ByID(ctx, approvedUserID)
+	if err != nil {
+		return nil, fmt.Errorf("load verified magic link user: %w", err)
 	}
 
-	slog.InfoContext(ctx, "user authenticated via magic link", "user_id", user.ID, "email", user.Email)
+	slog.InfoContext(ctx, "user authenticated via magic link", "user_id", user.ID, "email", user.PrimaryEmail)
 
 	return user, nil
 }
 
-func (s *AuthService) LoginAttemptStatus(ctx context.Context, id, secret string) (string, error) {
+func (s *AuthService) CompleteRecentAuthMagicLink(ctx context.Context, token string) error {
+	attempt, err := s.loginAttemptRepository.ApproveByMagicTokenHash(
+		ctx,
+		hashMagicToken(token),
+		model.LoginAttemptPurposeRecentAuth,
+		timestamp.Now(),
+	)
+	if err != nil || attempt.UserID == nil {
+		return ErrInvalidMagicLink
+	}
+
+	slog.InfoContext(ctx, "recent auth magic link approved", "user_id", *attempt.UserID)
+
+	return nil
+}
+
+func (s *AuthService) LoginAttemptStatus(ctx context.Context, id, secret string) (model.LoginAttemptStatus, error) {
 	if id == "" || secret == "" {
 		return "", ErrLoginAttemptMissing
 	}
@@ -657,42 +675,84 @@ func (s *AuthService) LoginAttemptStatus(ctx context.Context, id, secret string)
 	return attempt.EffectiveStatus(time.Now()), nil
 }
 
-func (s *AuthService) CompleteLoginAttempt(ctx context.Context, id, secret string) (string, error) {
+func (s *AuthService) CompleteLoginAttempt(ctx context.Context, id, secret, currentUserID, currentSessionID string) (*LoginAttemptCompletion, error) {
 	if id == "" || secret == "" {
-		return "", ErrLoginAttemptMissing
+		return nil, ErrLoginAttemptMissing
 	}
 
-	attempt, err := s.loginAttemptRepository.Complete(ctx, id, hashLoginSecret(secret), timestamp.Now())
+	secretHash := hashLoginSecret(secret)
+
+	attempt, err := s.loginAttemptRepository.ByIDAndSecretHash(ctx, id, secretHash)
 	if err != nil {
 		if errors.Is(err, repository.ErrLoginAttemptNotFound) {
-			return "", ErrLoginAttemptMissing
+			return nil, ErrLoginAttemptMissing
 		}
 
-		return "", fmt.Errorf("complete login attempt: %w", err)
+		return nil, fmt.Errorf("load login attempt for completion: %w", err)
 	}
 
-	return attempt.UserID, nil
+	switch attempt.Purpose {
+	case model.LoginAttemptPurposeSignIn:
+		// Sign-in attempts turn the approved browser handoff into a session.
+		completed, err := s.loginAttemptRepository.Complete(ctx, id, secretHash, model.LoginAttemptPurposeSignIn, timestamp.Now())
+		if err != nil {
+			if errors.Is(err, repository.ErrLoginAttemptNotFound) {
+				return nil, ErrLoginAttemptMissing
+			}
+
+			return nil, fmt.Errorf("complete login attempt: %w", err)
+		}
+
+		if completed.UserID == nil {
+			return nil, ErrLoginAttemptMissing
+		}
+
+		return &LoginAttemptCompletion{Purpose: completed.Purpose, UserID: *completed.UserID}, nil
+	case model.LoginAttemptPurposeRecentAuth:
+		// Recent-auth attempts are completed by an already-authenticated
+		// browser; they refresh that session instead of creating a new one.
+		if currentUserID == "" || currentSessionID == "" {
+			return nil, ErrLoginAttemptMissing
+		}
+
+		completed, err := s.loginAttemptRepository.CompleteForSessionAndRefreshRecentAuth(ctx, id, secretHash, model.LoginAttemptPurposeRecentAuth, currentUserID, currentSessionID, timestamp.Now())
+		if err != nil {
+			if errors.Is(err, repository.ErrLoginAttemptNotFound) {
+				return nil, ErrLoginAttemptMissing
+			}
+
+			return nil, fmt.Errorf("complete recent auth login attempt: %w", err)
+		}
+
+		if completed.UserID == nil {
+			return nil, ErrLoginAttemptMissing
+		}
+
+		return &LoginAttemptCompletion{Purpose: completed.Purpose, UserID: *completed.UserID}, nil
+	default:
+		return nil, ErrLoginAttemptMissing
+	}
 }
 
 // CompleteOnboarding sets onboarding account state and the user's display name atomically.
-func (s *AuthService) CompleteOnboarding(ctx context.Context, userID, name string) (*OnboardingCompletion, error) {
-	user, profile, err := s.authRepository.CompleteOnboarding(ctx, userID, name, timestamp.Now())
+func (s *AuthService) CompleteOnboarding(ctx context.Context, userID, name string) error {
+	primaryEmail, err := s.authRepository.CompleteOnboarding(ctx, userID, name, timestamp.Now())
 	if err != nil {
-		return nil, fmt.Errorf("complete onboarding: %w", err)
+		return fmt.Errorf("complete onboarding: %w", err)
 	}
 
-	err = s.emailService.SendWelcomeEmail(ctx, user.Email, name)
+	err = s.emailService.SendWelcomeEmail(ctx, primaryEmail, name)
 	if err != nil {
-		slog.WarnContext(ctx, "failed to send welcome email", "error", err, "email", user.Email)
+		slog.WarnContext(ctx, "failed to send welcome email", "error", err, "email", primaryEmail)
 	}
 
 	slog.InfoContext(ctx, "onboarding completed", "user_id", userID, "name", name)
 
-	return &OnboardingCompletion{User: user, Profile: profile}, nil
+	return nil
 }
 
 func (s *AuthService) AuthenticateOAuth(ctx context.Context, input OAuthIdentityInput) (*model.User, error) {
-	if err := validateOAuthIdentityInput(input); err != nil {
+	if err := validateOAuthIdentityForExistingUse(input); err != nil {
 		return nil, err
 	}
 
@@ -701,7 +761,7 @@ func (s *AuthService) AuthenticateOAuth(ctx context.Context, input OAuthIdentity
 	identity, err := s.authIdentityRepository.ByProviderSubject(ctx, input.Provider, input.ProviderSubject)
 	switch {
 	case err == nil:
-		if err := s.authIdentityRepository.MarkUsed(ctx, identity.ID, input.ProviderEmail, input.ProviderEmailVerified, now); err != nil {
+		if err := s.markOAuthIdentityUsed(ctx, identity, input, now); err != nil {
 			return nil, fmt.Errorf("update oauth identity use: %w", err)
 		}
 
@@ -719,11 +779,15 @@ func (s *AuthService) AuthenticateOAuth(ctx context.Context, input OAuthIdentity
 		return nil, fmt.Errorf("lookup oauth identity: %w", err)
 	}
 
-	_, err = s.userRepository.ByEmail(ctx, input.ProviderEmail)
+	if err := validateOAuthIdentityForCreateOrLink(input); err != nil {
+		return nil, err
+	}
+
+	_, err = s.userEmailRepository.ByEmail(ctx, input.ProviderEmail)
 	switch {
 	case err == nil:
 		return nil, ErrOAuthIdentityNotLinked
-	case errors.Is(err, repository.ErrUserNotFound):
+	case errors.Is(err, repository.ErrUserEmailNotFound):
 		// Continue; no existing account owns this email.
 	default:
 		return nil, fmt.Errorf("lookup oauth email user: %w", err)
@@ -731,11 +795,11 @@ func (s *AuthService) AuthenticateOAuth(ctx context.Context, input OAuthIdentity
 
 	userID := uuid.New().String()
 	user := &model.User{
-		ID:              userID,
-		Email:           input.ProviderEmail,
-		EmailVerifiedAt: &now,
-		CreatedAt:       now,
+		ID:           userID,
+		PrimaryEmail: input.ProviderEmail,
+		CreatedAt:    now,
 	}
+	primaryEmail := newUserEmail(userID, input.ProviderEmail, now)
 	profile := &model.Profile{
 		ID:        uuid.New().String(),
 		UserID:    userID,
@@ -745,20 +809,20 @@ func (s *AuthService) AuthenticateOAuth(ctx context.Context, input OAuthIdentity
 	}
 	subscription := newFreeSubscription(userID, now)
 	identity = &model.AuthIdentity{
-		ID:                    uuid.New().String(),
-		UserID:                userID,
-		Provider:              input.Provider,
-		ProviderSubject:       input.ProviderSubject,
-		ProviderEmail:         input.ProviderEmail,
-		ProviderEmailVerified: input.ProviderEmailVerified,
-		CreatedAt:             now,
-		UpdatedAt:             now,
-		LastUsedAt:            &now,
+		ID:              uuid.New().String(),
+		UserID:          userID,
+		Provider:        input.Provider,
+		ProviderSubject: input.ProviderSubject,
+		ProviderEmail:   input.ProviderEmail,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+		LastUsedAt:      &now,
 	}
 
-	if err := s.authRepository.ProvisionOAuthAccount(ctx, user, profile, subscription, identity); err != nil {
+	if err := s.authRepository.ProvisionOAuthAccount(ctx, user, primaryEmail, profile, subscription, identity); err != nil {
 		switch {
-		case errors.Is(err, repository.ErrDuplicateEmail):
+		case errors.Is(err, repository.ErrDuplicateEmail),
+			errors.Is(err, repository.ErrDuplicateUserEmail):
 			return nil, ErrOAuthIdentityNotLinked
 		case errors.Is(err, repository.ErrDuplicateAuthIdentityProviderSubject):
 			return nil, ErrOAuthIdentityAlreadyLinked
@@ -775,7 +839,7 @@ func (s *AuthService) AuthenticateOAuth(ctx context.Context, input OAuthIdentity
 }
 
 func (s *AuthService) ConnectOAuthIdentity(ctx context.Context, userID, sessionID string, input OAuthIdentityInput) error {
-	if err := validateOAuthIdentityInput(input); err != nil {
+	if err := validateOAuthIdentityForCreateOrLink(input); err != nil {
 		return err
 	}
 
@@ -806,24 +870,33 @@ func (s *AuthService) ConnectOAuthIdentity(ctx context.Context, userID, sessionI
 	}
 
 	now := timestamp.Now()
-	identity := &model.AuthIdentity{
-		ID:                    uuid.New().String(),
-		UserID:                userID,
-		Provider:              input.Provider,
-		ProviderSubject:       input.ProviderSubject,
-		ProviderEmail:         input.ProviderEmail,
-		ProviderEmailVerified: input.ProviderEmailVerified,
-		CreatedAt:             now,
-		UpdatedAt:             now,
-		LastUsedAt:            &now,
+
+	providerEmail, err := s.newOAuthProviderEmailAlias(ctx, userID, input, now)
+	if errors.Is(err, errOAuthProviderEmailAliasAlreadyOwned) {
+		providerEmail = nil
+	} else if err != nil {
+		return err
 	}
 
-	if err := s.authIdentityRepository.Create(ctx, identity); err != nil {
+	identity := &model.AuthIdentity{
+		ID:              uuid.New().String(),
+		UserID:          userID,
+		Provider:        input.Provider,
+		ProviderSubject: input.ProviderSubject,
+		ProviderEmail:   input.ProviderEmail,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+		LastUsedAt:      &now,
+	}
+
+	if err := s.authRepository.ConnectOAuthIdentity(ctx, identity, providerEmail); err != nil {
 		switch {
 		case errors.Is(err, repository.ErrDuplicateAuthIdentityProviderSubject):
 			return ErrOAuthIdentityAlreadyLinked
 		case errors.Is(err, repository.ErrDuplicateAuthIdentityUserProvider):
 			return ErrOAuthProviderAlreadyConnected
+		case errors.Is(err, repository.ErrDuplicateUserEmail):
+			return ErrEmailAlreadyLinked
 		default:
 			return fmt.Errorf("create oauth identity: %w", err)
 		}
@@ -835,15 +908,7 @@ func (s *AuthService) ConnectOAuthIdentity(ctx context.Context, userID, sessionI
 	return nil
 }
 
-func (s *AuthService) DisconnectOAuthIdentity(ctx context.Context, userID, sessionID, provider string) error {
-	if !model.IsOAuthProvider(provider) {
-		return ErrUnsupportedOAuthProvider
-	}
-
-	if err := s.RequireRecentAuth(ctx, sessionID); err != nil {
-		return err
-	}
-
+func (s *AuthService) DisconnectOAuthIdentity(ctx context.Context, userID string, provider model.OAuthProvider) error {
 	identity, err := s.authIdentityRepository.ByUserProvider(ctx, userID, provider)
 	if err != nil {
 		if errors.Is(err, repository.ErrAuthIdentityNotFound) {
@@ -851,10 +916,6 @@ func (s *AuthService) DisconnectOAuthIdentity(ctx context.Context, userID, sessi
 		}
 
 		return fmt.Errorf("load oauth identity for disconnect: %w", err)
-	}
-
-	if err := s.ensureCanRemoveSignInMethod(ctx, userID, provider); err != nil {
-		return err
 	}
 
 	if err := s.authIdentityRepository.DeleteByUserProvider(ctx, userID, provider); err != nil {
@@ -867,6 +928,47 @@ func (s *AuthService) DisconnectOAuthIdentity(ctx context.Context, userID, sessi
 
 	s.notifyOAuthIdentityDisconnected(ctx, userID, provider, identity.ProviderEmail)
 	slog.InfoContext(ctx, "oauth identity disconnected", "user_id", userID, "provider", provider)
+
+	return nil
+}
+
+func (s *AuthService) StartRecentAuthOAuth(ctx context.Context, userID string, provider model.OAuthProvider) error {
+	if _, err := s.authIdentityRepository.ByUserProvider(ctx, userID, provider); err != nil {
+		if errors.Is(err, repository.ErrAuthIdentityNotFound) {
+			return ErrOAuthIdentityNotLinked
+		}
+
+		return fmt.Errorf("load recent auth oauth identity: %w", err)
+	}
+
+	return nil
+}
+
+func (s *AuthService) CompleteRecentAuthOAuth(ctx context.Context, userID, sessionID string, input OAuthIdentityInput) error {
+	if err := validateOAuthIdentityForExistingUse(input); err != nil {
+		return err
+	}
+
+	identity, err := s.authIdentityRepository.ByProviderSubject(ctx, input.Provider, input.ProviderSubject)
+	switch {
+	case err == nil && identity.UserID != userID:
+		return ErrOAuthIdentityNotLinked
+	case errors.Is(err, repository.ErrAuthIdentityNotFound):
+		return ErrOAuthIdentityNotLinked
+	case err != nil:
+		return fmt.Errorf("load recent auth oauth identity by subject: %w", err)
+	}
+
+	now := timestamp.Now()
+	if err := s.markOAuthIdentityUsed(ctx, identity, input, now); err != nil {
+		return fmt.Errorf("mark recent auth oauth identity used: %w", err)
+	}
+
+	if err := s.refreshRecentAuth(ctx, userID, sessionID); err != nil {
+		return fmt.Errorf("refresh recent auth after oauth: %w", err)
+	}
+
+	slog.InfoContext(ctx, "recent auth confirmed via oauth", "user_id", userID, "provider", input.Provider)
 
 	return nil
 }
@@ -885,8 +987,7 @@ func (s *AuthService) SignInMethods(ctx context.Context, userID string) (*model.
 	return &model.SignInMethods{
 		Password: model.PasswordSignInMethod{Enabled: user.HasPasswordConfigured()},
 		MagicLink: model.MagicLinkSignInMethod{
-			Available: user.EmailVerifiedAt != nil,
-			Email:     user.Email,
+			Email: user.PrimaryEmail,
 		},
 		OAuthIdentities: identities,
 	}, nil
@@ -910,7 +1011,8 @@ func (s *AuthService) RequireRecentAuth(ctx context.Context, sessionID string) e
 		return fmt.Errorf("load recent auth session: %w", err)
 	}
 
-	if session.CreatedAt.Before(time.Now().Add(-recentAuthWindow)) {
+	expiresAt := session.RecentAuthVerifiedAt.Add(recentAuthWindow)
+	if !timestamp.Now().Before(expiresAt.Time) {
 		return ErrRecentAuthRequired
 	}
 
@@ -931,94 +1033,120 @@ func (s *AuthService) RecentAuthState(ctx context.Context, sessionID string) (*m
 		return nil, fmt.Errorf("load recent auth session: %w", err)
 	}
 
-	expiresAt := session.CreatedAt.Add(recentAuthWindow)
+	expiresAt := session.RecentAuthVerifiedAt.Add(recentAuthWindow)
 
 	return &model.RecentAuthState{
-		Verified:  !time.Now().After(expiresAt.Time),
+		Verified:  timestamp.Now().Before(expiresAt.Time),
 		ExpiresAt: &expiresAt,
 	}, nil
 }
 
-// Defense in-depth within the service layer
-func validateOAuthIdentityInput(input OAuthIdentityInput) error {
-	if !model.IsOAuthProvider(input.Provider) {
-		return ErrUnsupportedOAuthProvider
+//nolint:funcorder // Shared recent-auth mutation helper stays next to recent-auth readers.
+func (s *AuthService) refreshRecentAuth(ctx context.Context, userID, sessionID string) error {
+	now := timestamp.Now()
+	if err := s.sessionRepository.UpdateRecentAuthVerifiedAt(ctx, sessionID, userID, now); err != nil {
+		if errors.Is(err, repository.ErrSessionNotFound) {
+			return ErrRecentAuthRequired
+		}
+
+		return fmt.Errorf("update recent auth verified at: %w", err)
 	}
 
-	if strings.TrimSpace(input.ProviderSubject) == "" || strings.TrimSpace(input.ProviderEmail) == "" {
+	return nil
+}
+
+//nolint:funcorder // OAuth helpers stay beside the OAuth workflows they support.
+func (s *AuthService) markOAuthIdentityUsed(ctx context.Context, identity *model.AuthIdentity, input OAuthIdentityInput, now timestamp.Time) error {
+	verifiedProviderEmail := ""
+	if input.ProviderEmailVerified {
+		verifiedProviderEmail = input.ProviderEmail
+	}
+
+	usedProviderEmail, err := s.authRepository.MarkOAuthIdentityUsed(ctx, identity.ID, identity.UserID, verifiedProviderEmail, now)
+	if err != nil {
+		return fmt.Errorf("mark oauth identity used: %w", err)
+	}
+
+	if verifiedProviderEmail != "" && !usedProviderEmail {
+		slog.WarnContext(ctx, "oauth provider email already belongs to another account", "user_id", identity.UserID, "provider", input.Provider)
+	}
+
+	return nil
+}
+
+//nolint:funcorder // OAuth helpers stay beside the OAuth workflows they support.
+func (s *AuthService) newOAuthProviderEmailAlias(
+	ctx context.Context,
+	userID string,
+	input OAuthIdentityInput,
+	now timestamp.Time,
+) (*model.UserEmail, error) {
+	existing, err := s.userEmailRepository.ByEmail(ctx, input.ProviderEmail)
+	switch {
+	case err == nil && existing.UserID != userID:
+		return nil, ErrEmailAlreadyLinked
+	case err == nil:
+		return nil, errOAuthProviderEmailAliasAlreadyOwned
+	case errors.Is(err, repository.ErrUserEmailNotFound):
+		return newUserEmail(userID, input.ProviderEmail, now), nil
+	default:
+		return nil, fmt.Errorf("lookup oauth provider email alias: %w", err)
+	}
+}
+
+func newUserEmail(
+	userID, email string,
+	now timestamp.Time,
+) *model.UserEmail {
+	return &model.UserEmail{
+		ID:        uuid.New().String(),
+		UserID:    userID,
+		Email:     email,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+}
+
+func validateOAuthIdentityForExistingUse(input OAuthIdentityInput) error {
+	if input.ProviderSubject == "" {
 		return ErrOAuthIdentityNotLinked
 	}
 
-	if !input.ProviderEmailVerified {
+	return nil
+}
+
+func validateOAuthIdentityForCreateOrLink(input OAuthIdentityInput) error {
+	if err := validateOAuthIdentityForExistingUse(input); err != nil {
+		return err
+	}
+
+	if !input.ProviderEmailVerified || input.ProviderEmail == "" {
 		return ErrEmailNotVerified
 	}
 
 	return nil
 }
 
-//nolint:funcorder // Auth-method guards stay beside the OAuth workflows they support.
-func (s *AuthService) ensureCanRemovePassword(ctx context.Context, user *model.User) error {
-	if user.EmailVerifiedAt != nil {
-		return nil
-	}
-
-	count, err := s.authIdentityRepository.CountByUser(ctx, user.ID)
-	if err != nil {
-		return fmt.Errorf("count oauth identities for password removal: %w", err)
-	}
-
-	if count == 0 {
-		return ErrLastSignInMethod
-	}
-
-	return nil
-}
-
-//nolint:funcorder // Auth-method guards stay beside the OAuth workflows they support.
-func (s *AuthService) ensureCanRemoveSignInMethod(ctx context.Context, userID, removedProvider string) error {
-	user, err := s.userRepository.ByID(ctx, userID)
-	if err != nil {
-		return fmt.Errorf("load user for sign-in method removal: %w", err)
-	}
-
-	if user.HasPasswordConfigured() || user.EmailVerifiedAt != nil {
-		return nil
-	}
-
-	identities, err := s.authIdentityRepository.ListByUser(ctx, userID)
-	if err != nil {
-		return fmt.Errorf("list oauth identities for sign-in method removal: %w", err)
-	}
-
-	for _, identity := range identities {
-		if identity.Provider != removedProvider {
-			return nil
-		}
-	}
-
-	return ErrLastSignInMethod
-}
-
-//nolint:funcorder // Notification helpers stay beside auth-method guards.
-func (s *AuthService) notifyOAuthIdentityConnected(ctx context.Context, userID, provider, providerEmail string) {
+//nolint:funcorder // Notification helpers stay beside auth-method workflows.
+func (s *AuthService) notifyOAuthIdentityConnected(ctx context.Context, userID string, provider model.OAuthProvider, providerEmail string) {
 	user, displayName, ok := s.notificationUser(ctx, userID)
 	if !ok {
 		return
 	}
 
-	if err := s.emailService.SendOAuthIdentityConnectedEmail(ctx, user.Email, provider, providerEmail, displayName); err != nil {
+	if err := s.emailService.SendOAuthIdentityConnectedEmail(ctx, user.PrimaryEmail, string(provider), providerEmail, displayName); err != nil {
 		slog.WarnContext(ctx, "failed to send oauth identity connected notification", "error", err, "user_id", userID, "provider", provider)
 	}
 }
 
 //nolint:funcorder // Notification helpers stay beside auth-method guards.
-func (s *AuthService) notifyOAuthIdentityDisconnected(ctx context.Context, userID, provider, providerEmail string) {
+func (s *AuthService) notifyOAuthIdentityDisconnected(ctx context.Context, userID string, provider model.OAuthProvider, providerEmail string) {
 	user, displayName, ok := s.notificationUser(ctx, userID)
 	if !ok {
 		return
 	}
 
-	if err := s.emailService.SendOAuthIdentityDisconnectedEmail(ctx, user.Email, provider, providerEmail, displayName); err != nil {
+	if err := s.emailService.SendOAuthIdentityDisconnectedEmail(ctx, user.PrimaryEmail, string(provider), providerEmail, displayName); err != nil {
 		slog.WarnContext(ctx, "failed to send oauth identity disconnected notification", "error", err, "user_id", userID, "provider", provider)
 	}
 }

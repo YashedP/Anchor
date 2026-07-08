@@ -48,11 +48,14 @@ OAuth signup requires Google `email_verified=true` or a GitHub email marked both
 primary and verified.
 
 OAuth sign-in uses explicit connected identities. Google is keyed by the
-provider subject from userinfo; GitHub is keyed by the stable GitHub user ID.
+verified ID-token subject; GitHub is keyed by the stable GitHub user ID.
 Provider email is stored as identity metadata for display and notifications, not
 as the login lookup key. If a provider identity is unknown but its verified email
 matches an existing account, the backend does not auto-link it and redirects with
-`oauth_identity_not_linked`.
+`oauth_identity_not_linked`. If a new account or provider connection cannot
+continue because Google/GitHub did not provide a verified provider email, the
+callback redirects with `email_not_verified`. Provider token, signature, network,
+and parse failures use generic OAuth error codes.
 OAuth state cookies are encrypted and authenticated with AES-GCM using
 `OAUTH_STATE_ENCRYPTION_KEY`; OAuth attempts started before a key rotation or
 deployment with a new key may fail until retried.
@@ -84,7 +87,7 @@ The forgot-password link creates a short-lived HttpOnly reset grant and redirect
 to `FRONTEND_URL + FRONTEND_RESET_PASSWORD_PATH`. The reset API replaces the
 password, revokes all old sessions, and creates one new session. Other routes
 verify tokens or OAuth callbacks, set or clear sessions when needed, then
-redirect to configured `FRONTEND_URL + FRONTEND_*` paths.
+redirect to stable frontend handoff routes under `FRONTEND_URL`.
 
 Internally, reset grants are stored as `auth_grants` with
 `type = "password_reset"`. This keeps email-link tokens separate from
@@ -110,7 +113,15 @@ only hashed values at rest.
 
 `PATCH /api/v1/account/email` accepts ordinary `application/json`. It stores a
 pending email and sends a verification message; the authoritative account email
-changes only after `GET /auth/verify-email-change/{token}` succeeds.
+changes only after `GET /auth/verify-email-change/{token}` succeeds from the
+same authenticated browser session that requested the change. A successful
+request returns `202 Accepted` without a response body.
+
+Onboarding completion and password set/change requests return `204 No Content`.
+Clients should refresh `/api/v1/session` and
+`/api/v1/account/sign-in-methods` when they need updated account state.
+`PATCH /api/v1/profile/name` continues to return the updated profile so clients
+can update visible profile state immediately.
 
 `GET /api/v1/account/sign-in-methods` returns password state, magic-link
 availability for the current verified account email, and connected OAuth

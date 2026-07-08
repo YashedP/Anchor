@@ -15,16 +15,16 @@ import (
 
 var ErrLoginAttemptNotFound = errors.New("login attempt not found")
 
-const loginAttemptColumns = "id, user_id, email, secret_hash, magic_token_hash, status, expires_at, approved_at, completed_at, created_at"
+const loginAttemptColumns = "id, user_id, session_id, email, purpose, secret_hash, magic_token_hash, status, expires_at, approved_at, completed_at, created_at"
 
 // LoginAttemptRepository defines persistence operations for login attempts.
 // consumeriface:ignore
 type LoginAttemptRepository interface {
-	Create(ctx context.Context, attempt *model.LoginAttempt) error
+	Replace(ctx context.Context, attempt *model.LoginAttempt) error
 	ByIDAndSecretHash(ctx context.Context, id, secretHash string) (*model.LoginAttempt, error)
-	ApproveByMagicTokenHash(ctx context.Context, magicTokenHash string, approvedAt timestamp.Time) (*model.LoginAttempt, error)
-	Complete(ctx context.Context, id, secretHash string, completedAt timestamp.Time) (*model.LoginAttempt, error)
-	ExpirePendingForUser(ctx context.Context, userID string) error
+	ApproveByMagicTokenHash(ctx context.Context, magicTokenHash string, purpose model.LoginAttemptPurpose, approvedAt timestamp.Time) (*model.LoginAttempt, error)
+	Complete(ctx context.Context, id, secretHash string, purpose model.LoginAttemptPurpose, completedAt timestamp.Time) (*model.LoginAttempt, error)
+	CompleteForSessionAndRefreshRecentAuth(ctx context.Context, id, secretHash string, purpose model.LoginAttemptPurpose, userID, sessionID string, completedAt timestamp.Time) (*model.LoginAttempt, error)
 }
 
 type loginAttemptRepository struct {
@@ -37,7 +37,7 @@ func NewLoginAttemptRepository(db *sqlx.DB) *loginAttemptRepository {
 	return &loginAttemptRepository{db: db}
 }
 
-func (r *loginAttemptRepository) Create(ctx context.Context, attempt *model.LoginAttempt) error {
+func (r *loginAttemptRepository) Replace(ctx context.Context, attempt *model.LoginAttempt) error {
 	if attempt.ID == "" {
 		attempt.ID = uuid.New().String()
 	}
@@ -46,22 +46,41 @@ func (r *loginAttemptRepository) Create(ctx context.Context, attempt *model.Logi
 		attempt.Status = model.LoginAttemptStatusPending
 	}
 
+	if attempt.Purpose == "" {
+		attempt.Purpose = model.LoginAttemptPurposeSignIn
+	}
+
 	if attempt.CreatedAt.IsZero() {
 		attempt.CreatedAt = timestamp.Now()
 	}
 
+	// One email can have one current attempt per purpose. Replacing the row
+	// invalidates older emailed links and polling cookies for that flow.
 	query := `
 		INSERT INTO login_attempts (
-			id, user_id, email, secret_hash, magic_token_hash, status,
+			id, user_id, session_id, email, purpose, secret_hash, magic_token_hash, status,
 			expires_at, approved_at, completed_at, created_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		ON CONFLICT(email, purpose) DO UPDATE SET
+			id = excluded.id,
+			user_id = excluded.user_id,
+			session_id = excluded.session_id,
+			secret_hash = excluded.secret_hash,
+			magic_token_hash = excluded.magic_token_hash,
+			status = excluded.status,
+			expires_at = excluded.expires_at,
+			approved_at = excluded.approved_at,
+			completed_at = excluded.completed_at,
+			created_at = excluded.created_at
 	`
 
 	_, err := r.db.ExecContext(ctx,
 		query,
 		attempt.ID,
 		attempt.UserID,
+		attempt.SessionID,
 		attempt.Email,
+		attempt.Purpose,
 		attempt.SecretHash,
 		attempt.MagicTokenHash,
 		attempt.Status,
@@ -71,7 +90,7 @@ func (r *loginAttemptRepository) Create(ctx context.Context, attempt *model.Logi
 		attempt.CreatedAt,
 	)
 	if err != nil {
-		return fmt.Errorf("create login attempt: %w", err)
+		return fmt.Errorf("replace login attempt: %w", err)
 	}
 
 	return nil
@@ -93,19 +112,22 @@ func (r *loginAttemptRepository) ByIDAndSecretHash(ctx context.Context, id, secr
 	return &attempt, nil
 }
 
-func (r *loginAttemptRepository) ApproveByMagicTokenHash(ctx context.Context, magicTokenHash string, approvedAt timestamp.Time) (*model.LoginAttempt, error) {
+func (r *loginAttemptRepository) ApproveByMagicTokenHash(ctx context.Context, magicTokenHash string, purpose model.LoginAttemptPurpose, approvedAt timestamp.Time) (*model.LoginAttempt, error) {
 	var attempt model.LoginAttempt
 
+	// The emailed magic token only approves the attempt. The browser that
+	// requested the link still completes it with the separate cookie secret.
 	query := `
 		UPDATE login_attempts
 		SET status = $1, approved_at = $2
 		WHERE magic_token_hash = $3
-		AND status = $4
+		AND purpose = $4
+		AND status = $5
 		AND expires_at > $2
-		RETURNING *
+		RETURNING ` + loginAttemptColumns + `
 	`
 
-	err := r.db.GetContext(ctx, &attempt, query, model.LoginAttemptStatusApproved, approvedAt, magicTokenHash, model.LoginAttemptStatusPending)
+	err := r.db.GetContext(ctx, &attempt, query, model.LoginAttemptStatusApproved, approvedAt, magicTokenHash, purpose, model.LoginAttemptStatusPending)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrLoginAttemptNotFound
@@ -116,7 +138,7 @@ func (r *loginAttemptRepository) ApproveByMagicTokenHash(ctx context.Context, ma
 	return &attempt, nil
 }
 
-func (r *loginAttemptRepository) Complete(ctx context.Context, id, secretHash string, completedAt timestamp.Time) (*model.LoginAttempt, error) {
+func (r *loginAttemptRepository) Complete(ctx context.Context, id, secretHash string, purpose model.LoginAttemptPurpose, completedAt timestamp.Time) (*model.LoginAttempt, error) {
 	var attempt model.LoginAttempt
 
 	query := `
@@ -124,12 +146,13 @@ func (r *loginAttemptRepository) Complete(ctx context.Context, id, secretHash st
 		SET status = $1, completed_at = $2
 		WHERE id = $3
 		AND secret_hash = $4
-		AND status = $5
+		AND purpose = $5
+		AND status = $6
 		AND expires_at > $2
-		RETURNING *
+		RETURNING ` + loginAttemptColumns + `
 	`
 
-	err := r.db.GetContext(ctx, &attempt, query, model.LoginAttemptStatusCompleted, completedAt, id, secretHash, model.LoginAttemptStatusApproved)
+	err := r.db.GetContext(ctx, &attempt, query, model.LoginAttemptStatusCompleted, completedAt, id, secretHash, purpose, model.LoginAttemptStatusApproved)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrLoginAttemptNotFound
@@ -140,18 +163,54 @@ func (r *loginAttemptRepository) Complete(ctx context.Context, id, secretHash st
 	return &attempt, nil
 }
 
-func (r *loginAttemptRepository) ExpirePendingForUser(ctx context.Context, userID string) error {
-	query := `
-		UPDATE login_attempts
-		SET status = $1
-		WHERE user_id = $2
-		AND status = $3
-	`
-
-	_, err := r.db.ExecContext(ctx, query, model.LoginAttemptStatusExpired, userID, model.LoginAttemptStatusPending)
+func (r *loginAttemptRepository) CompleteForSessionAndRefreshRecentAuth(ctx context.Context, id, secretHash string, purpose model.LoginAttemptPurpose, userID, sessionID string, completedAt timestamp.Time) (*model.LoginAttempt, error) {
+	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("expire pending login attempts: %w", err)
+		return nil, fmt.Errorf("begin recent auth login attempt transaction: %w", err)
 	}
 
-	return nil
+	defer func() { _ = tx.Rollback() }()
+
+	var attempt model.LoginAttempt
+
+	// Recent-auth attempts are session-bound. Completing one must refresh only
+	// the same browser session that requested the recent-auth challenge.
+	err = tx.GetContext(ctx, &attempt, `
+		UPDATE login_attempts
+		SET status = $1, completed_at = $2
+		WHERE id = $3
+		AND secret_hash = $4
+		AND purpose = $5
+		AND user_id = $6
+		AND session_id = $7
+		AND status = $8
+		AND expires_at > $2
+		RETURNING `+loginAttemptColumns+`
+	`, model.LoginAttemptStatusCompleted, completedAt, id, secretHash, purpose, userID, sessionID, model.LoginAttemptStatusApproved)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, ErrLoginAttemptNotFound
+	case err != nil:
+		return nil, fmt.Errorf("complete recent auth login attempt: %w", err)
+	}
+
+	result, err := tx.ExecContext(ctx, `
+		UPDATE sessions
+		SET recent_auth_verified_at = $1
+		WHERE id = $2
+		AND user_id = $3
+	`, completedAt, sessionID, userID)
+	if err != nil {
+		return nil, fmt.Errorf("refresh recent auth session: %w", err)
+	}
+
+	if err := requireAffectedRows(result, ErrLoginAttemptNotFound); err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit recent auth login attempt transaction: %w", err)
+	}
+
+	return &attempt, nil
 }

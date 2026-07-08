@@ -26,7 +26,9 @@ func magicLinkEmailTemplate(magicURL, appName string) (string, string) {
 
 This link expires in 10 minutes and can only be used once.
 
-If you didn't request this, ignore this email.
+Only open this link if you requested it. Opening it can approve sign-in for the browser or device that requested the email.
+
+If you didn't request this, do not open the link. You can safely ignore this email.
 
 Best,
 The %s Team`, magicURL, appName)
@@ -41,7 +43,9 @@ func recentAuthMagicLinkEmailTemplate(magicURL, appName string) (string, string)
 
 This link expires in 10 minutes and can only be used once from the browser session that requested it.
 
-If you didn't request this, ignore this email.
+Only open this link if you are trying to confirm your identity. Opening it can approve the browser session that requested it to continue sensitive account actions.
+
+If you didn't request this, do not open the link. You can safely ignore this email.
 
 Best,
 The %s Team`, magicURL, appName)

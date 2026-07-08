@@ -70,6 +70,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 
 	// Repositories
 	userRepository := repository.NewUserRepository(database)
+	userEmailRepository := repository.NewUserEmailRepository(database)
 	authRepository := repository.NewAuthRepository(database)
 	authIdentityRepository := repository.NewAuthIdentityRepository(database)
 	profileRepository := repository.NewProfileRepository(database)
@@ -117,7 +118,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	)
 	if cfg.IsProduction() {
 		paymentProvider = payment.NewStripeProvider(cfg, subscriptionService)
-		defaultPaymentProvider = model.ProviderStripe
+		defaultPaymentProvider = string(model.ProviderStripe)
 	} else {
 		paymentProvider = payment.NewDisabledProvider()
 		defaultPaymentProvider = paymentProvider.Name()
@@ -140,6 +141,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	authService := service.NewAuthService(
 		authRepository,
 		userRepository,
+		userEmailRepository,
 		authIdentityRepository,
 		profileRepository,
 		tokenRepository,

@@ -15,7 +15,7 @@ const (
 	// SessionID identifies the server-side database session created during login.
 	SessionID          Key[string]              = "session_id"
 	UserID             Key[string]              = "user_id"
-	AuthKind           Key[string]              = "auth_kind"
+	AuthKind           Key[model.AuthKind]      = "auth_kind"
 	APIKeyID           Key[string]              = "api_key_id"
 	APIKeyActions      Key[model.APIKeyActions] = "api_key_actions"
 	RecentAuthVerified Key[bool]                = "recent_auth_verified"

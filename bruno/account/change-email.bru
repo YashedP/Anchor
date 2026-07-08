@@ -29,6 +29,7 @@ docs {
   # Change Email
   
   Stores `new_email` as the pending address, sends a verification message, and
-  returns the user with `pending_email`. The account email changes only after
-  `auth/verify-email-change` consumes the token.
+  returns `202 Accepted`. The account email changes only after
+  `auth/verify-email-change` consumes the token from the same browser session
+  that requested the change.
 }

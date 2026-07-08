@@ -128,7 +128,7 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 	}
 
 	for _, index := range []string{
-		"idx_users_email",
+		"idx_users_primary_email",
 		"idx_auth_identities_provider_subject",
 		"idx_auth_grants_active_user_type",
 		"idx_files_owner_type",
@@ -161,12 +161,49 @@ func TestMigrateDownSQLiteLatestMigrationAndBackUp(t *testing.T) {
 	if err := MigrateDown(database, "sqlite"); err != nil {
 		t.Fatalf("MigrateDown() error = %v", err)
 	}
-	assertSQLiteObjectMissing(t, database, "table", "api_keys")
+	assertSQLiteTableMissing(t, database, "api_keys")
 
 	if err := RunMigrations(database, "sqlite"); err != nil {
 		t.Fatalf("RunMigrations() after down error = %v", err)
 	}
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
+}
+
+func TestMigrateDownSQLiteInitialSchemaWithTokenAndSession(t *testing.T) {
+	database := openSQLiteMigrationDB(t)
+
+	if err := RunMigrations(database, "sqlite"); err != nil {
+		t.Fatalf("RunMigrations() error = %v", err)
+	}
+	_, err := database.ExecContext(context.Background(), `
+		INSERT INTO users (id, primary_email, created_at) VALUES ('down-user', 'down@example.com', '2026-07-05T15:19:23Z');
+		INSERT INTO sessions (
+			id, user_id, token_hash, expires_at, created_at, last_seen_at, recent_auth_verified_at
+		) VALUES (
+			'down-session', 'down-user', 'down-session-hash',
+			'2026-07-06T15:19:23Z', '2026-07-05T15:19:23Z',
+			'2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z'
+		);
+		INSERT INTO tokens (
+			id, user_id, type, token_hash, expires_at, created_at
+		) VALUES (
+			'down-token', 'down-user', 'recent_auth_magic_link',
+			'down-token-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:19:23Z'
+		);
+	`)
+	if err != nil {
+		t.Fatalf("seed token and session: %v", err)
+	}
+
+	for version := 3; version >= 1; version-- {
+		if err := MigrateDown(database, "sqlite"); err != nil {
+			t.Fatalf("MigrateDown() version %d error = %v", version, err)
+		}
+	}
+
+	assertSQLiteTableMissing(t, database, "users")
+	assertSQLiteTableMissing(t, database, "sessions")
+	assertSQLiteTableMissing(t, database, "tokens")
 }
 
 func TestRunMigrationsPostgresCompatibility(t *testing.T) {
@@ -245,21 +282,21 @@ func assertSQLiteObjectExists(t *testing.T, database *sql.DB, objectType, name s
 	}
 }
 
-func assertSQLiteObjectMissing(t *testing.T, database *sql.DB, objectType, name string) {
+func assertSQLiteTableMissing(t *testing.T, database *sql.DB, name string) {
 	t.Helper()
 
 	var count int
 	err := database.QueryRowContext(
 		context.Background(),
 		`SELECT COUNT(*) FROM sqlite_master WHERE type = ? AND name = ?`,
-		objectType,
+		"table",
 		name,
 	).Scan(&count)
 	if err != nil {
-		t.Fatalf("query sqlite_master for missing %s %s: %v", objectType, name, err)
+		t.Fatalf("query sqlite_master for missing table %s: %v", name, err)
 	}
 	if count != 0 {
-		t.Fatalf("sqlite %s %s count = %d, want 0", objectType, name, count)
+		t.Fatalf("sqlite table %s count = %d, want 0", name, count)
 	}
 }
 
@@ -341,7 +378,7 @@ func assertSQLiteTimestampTextOrdering(t *testing.T, database *sql.DB) {
 	t.Helper()
 
 	_, err := database.ExecContext(context.Background(), `
-		INSERT INTO users (id, email, created_at) VALUES ('ordering-user', 'ordering@example.com', '2026-07-05T15:19:23Z');
+		INSERT INTO users (id, primary_email, created_at) VALUES ('ordering-user', 'ordering@example.com', '2026-07-05T15:19:23Z');
 		INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at, last_seen_at, recent_auth_verified_at) VALUES
 			('ordering-session-late', 'ordering-user', 'ordering-session-hash-late', '2026-07-05T15:19:24Z', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z'),
 			('ordering-session-early', 'ordering-user', 'ordering-session-hash-early', '2026-07-05T15:19:22Z', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z');
@@ -379,7 +416,7 @@ func assertSQLiteForeignKeysCascadeOwnedRows(t *testing.T, database *sql.DB) {
 	t.Helper()
 
 	_, err := database.ExecContext(context.Background(), `
-		INSERT INTO users (id, email, created_at) VALUES ('cascade-user', 'cascade@example.com', '2026-07-05T15:19:23Z');
+		INSERT INTO users (id, primary_email, created_at) VALUES ('cascade-user', 'cascade@example.com', '2026-07-05T15:19:23Z');
 		INSERT INTO profiles (id, user_id, name, created_at, updated_at) VALUES ('cascade-profile', 'cascade-user', 'Cascade', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z');
 		INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at, last_seen_at, recent_auth_verified_at) VALUES ('cascade-session', 'cascade-user', 'cascade-session-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z');
 		INSERT INTO api_keys (

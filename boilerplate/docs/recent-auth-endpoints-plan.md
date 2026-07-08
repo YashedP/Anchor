@@ -104,7 +104,9 @@ Response `202`:
 
 ```json
 {
-  "status": "sent"
+  "status": "sent",
+  "login_attempt_id": "00000000-0000-4000-8000-000000000001",
+  "expires_at": "2026-07-05T15:19:23Z"
 }
 ```
 
@@ -112,6 +114,8 @@ Behavior:
 
 - Send a magic link to the current authenticated user's email.
 - Token must be tied to recent-auth intent, current user, and current session.
+- Create a browser-bound login attempt with purpose `recent_auth`.
+- Set the HttpOnly login-attempt secret cookie for the original browser.
 - Do not accept a request-controlled email address.
 - Do not create or switch accounts.
 
@@ -121,15 +125,23 @@ Callback behavior uses a dedicated recent-auth path:
 GET /auth/recent/magic-link/{token}
 ```
 
-On success, update `recent_auth_verified_at` for the matching current browser
-session and redirect to settings. The existing `/auth/magic-link/{token}` route
-stays sign-in only and continues to create a new session.
+On success, approve the matching recent-auth login attempt and redirect to
+settings. The original browser then completes:
+
+```http
+POST /api/v1/auth/login-attempts/{login_attempt_id}/complete
+X-CSRF-Token: <csrf_token>
+```
+
+The complete endpoint updates `recent_auth_verified_at` for the current browser
+session and returns `204`. The existing `/auth/magic-link/{token}` route stays
+sign-in only and continues to create a new session.
 
 Suggested redirects:
 
 ```text
-FRONTEND_SETTINGS_PATH?recent_auth=magic_link
-FRONTEND_SETTINGS_PATH?recent_auth_error=<code>
+/auth/recent/complete?recent_auth=magic_link
+/auth/recent/complete?recent_auth_error=<code>
 ```
 
 ### Start OAuth Recent Auth
@@ -182,13 +194,13 @@ The callback already branches by encrypted OAuth state mode. Add
 - do not provision users;
 - do not switch accounts;
 - update current session `recent_auth_verified_at`;
-- redirect to settings.
+- redirect to the backend-owned frontend recent-auth handoff path.
 
 Suggested redirects:
 
 ```text
-FRONTEND_SETTINGS_PATH?recent_auth=oauth
-FRONTEND_SETTINGS_PATH?recent_auth_error=<code>
+/auth/recent/complete?recent_auth=oauth
+/auth/recent/complete?recent_auth_error=<code>
 ```
 
 ## Existing Routes That Stay Separate
@@ -220,7 +232,9 @@ OAuth connect and disconnect continue to require recent auth.
 5. Add service methods:
    - `ConfirmRecentAuthPassword(ctx, userID, sessionID, password)`
    - `SendRecentAuthMagicLink(ctx, userID, sessionID)`
-   - `CompleteRecentAuthMagicLink(ctx, token, userID, sessionID)`
+   - `CompleteRecentAuthMagicLink(ctx, token)`
+   - `LoginAttemptStatus(ctx, id, secret)`
+   - `CompleteLoginAttempt(ctx, id, secret, currentUserID, currentSessionID)`
    - `StartRecentAuthOAuth(ctx, userID, provider)` or equivalent
    - `CompleteRecentAuthOAuth(ctx, userID, sessionID, input)`
 6. Add handler endpoints under `/api/v1/auth/recent/*`.
@@ -264,7 +278,7 @@ OAuth connect and disconnect continue to require recent auth.
   - state binds provider, user, session, CSRF, and expiry;
   - callback rejects account mismatch;
   - callback does not link, provision, or switch users;
-  - success updates current session and redirects to settings.
+  - success updates current session and redirects to the recent-auth handoff route.
 - Existing sign-in and OAuth connect tests remain unchanged except for session
   model field expectations.
 

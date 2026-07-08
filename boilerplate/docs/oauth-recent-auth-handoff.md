@@ -13,7 +13,7 @@ Those routes are correct for public sign-in/signup, but they are not correct for
 
 ## Current Problem
 
-Sensitive settings surfaces use recent-auth gates. Password and magic-link recent auth can complete inside the current session, but OAuth currently has no dedicated recent-auth start route.
+Sensitive settings surfaces use recent-auth gates. Password recent auth can refresh the current session directly; magic-link recent auth uses a browser-bound polling attempt before refreshing the current session. OAuth currently has no dedicated recent-auth start route.
 
 The frontend briefly attempted to use the normal provider start route from the recent-auth dialog. That is structurally wrong because:
 
@@ -59,18 +59,18 @@ Callback behavior:
 - Does not switch accounts.
 - Does not provision a new account.
 - Refreshes the session recent-auth window on success.
-- Redirects back to the configured frontend settings path.
+- Redirects back to the backend-owned frontend recent-auth handoff path.
 
 Suggested success redirect:
 
 ```text
-FRONTEND_SETTINGS_PATH?recent_auth=oauth
+/auth/recent/complete?recent_auth=oauth
 ```
 
 Suggested failure redirect:
 
 ```text
-FRONTEND_SETTINGS_PATH?recent_auth_error=<code>
+/auth/recent/complete?recent_auth_error=<code>
 ```
 
 ## Security Requirements
@@ -100,13 +100,13 @@ The frontend should not persist passwords, form payloads, API key secrets, CSRF 
 OAuth recent-auth success redirects to:
 
 ```text
-FRONTEND_SETTINGS_PATH?recent_auth=oauth
+/auth/recent/complete?recent_auth=oauth
 ```
 
 OAuth recent-auth failure redirects to:
 
 ```text
-FRONTEND_SETTINGS_PATH?recent_auth_error=<code>
+/auth/recent/complete?recent_auth_error=<code>
 ```
 
 Normal sign-in OAuth and OAuth provider connection remain separate flows.

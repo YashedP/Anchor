@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+
+	"github.com/YashedP/go-boilerplate/internal/model"
 )
 
 var (
@@ -15,7 +17,7 @@ var (
 // consumeriface:ignore
 type Provider interface {
 	// CreateCheckoutURL creates a checkout session and returns the URL
-	CreateCheckoutURL(ctx context.Context, userID, planID, interval, customerEmail, customerName string) (string, error)
+	CreateCheckoutURL(ctx context.Context, userID string, planID model.SubscriptionPlanID, interval model.SubscriptionInterval, customerEmail, customerName string) (string, error)
 
 	// CustomerPortalURL creates a customer portal session and returns the URL
 	CustomerPortalURL(ctx context.Context, userID string) (string, error)

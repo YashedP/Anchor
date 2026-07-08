@@ -92,15 +92,14 @@ type AccountHandler struct {
 }
 
 type accountAuthService interface {
-	RequestEmailChange(ctx context.Context, user *model.User, newEmail string) (*model.User, error)
-	SetPassword(ctx context.Context, userID, newPassword string) (*model.User, error)
-	RemovePassword(ctx context.Context, userID, sessionID string) (*model.User, error)
+	RequestEmailChange(ctx context.Context, userID, sessionID, newEmail string) error
+	SetPassword(ctx context.Context, userID, newPassword string) error
+	RemovePassword(ctx context.Context, userID string) (*model.User, error)
 	RevokeSession(ctx context.Context, rawSessionToken string) error
 }
 
 type accountUserService interface {
-	ByID(ctx context.Context, id string) (*model.User, error)
-	UpdatePassword(ctx context.Context, userID, currentSessionID, currentPassword, newPassword string) (*model.User, error)
+	UpdatePassword(ctx context.Context, userID, currentSessionID, currentPassword, newPassword string) error
 	DeleteAccount(ctx context.Context, userID string) error
 }
 
@@ -136,26 +135,22 @@ func NewAccountHandler(
 //	@Summary		Request email change
 //	@Description	Stores a pending email address and sends a verification message. The account email changes only after token verification.
 //	@Tags			account
-//	@Produce		json
 //	@Param			request	body	apiChangeEmailRequest	true	"Email change request"
 //	@Security		SessionCookie && CSRFToken
-//	@Success		200	{object}	model.UserResponse
+//	@Success		202
 //	@Failure		400	{object}	api.Problem
 //	@Failure		401	{object}	api.Problem
+//	@Failure		403	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/account/email [patch]
 func (h *AccountHandler) APIChangeEmail(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
-
-	user, err := h.userService.ByID(r.Context(), userID)
-	if err != nil {
-		return fmt.Errorf("load account user: %w", err)
-	}
+	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
 
 	var userEmail apiChangeEmailRequest
 
-	err = api.DecodeJSON(r, &userEmail)
+	err := api.DecodeJSON(r, &userEmail)
 	if err != nil {
 		return err //nolint:wrapcheck
 	}
@@ -165,7 +160,7 @@ func (h *AccountHandler) APIChangeEmail(w http.ResponseWriter, r *http.Request) 
 		return err //nolint:wrapcheck
 	}
 
-	user, err = h.authService.RequestEmailChange(r.Context(), user, userEmail.Email)
+	err = h.authService.RequestEmailChange(r.Context(), userID, sessionID, userEmail.Email)
 	if err != nil {
 		slog.WarnContext(r.Context(), "api email change failed", "error", err, "user_id", userID)
 
@@ -179,7 +174,7 @@ func (h *AccountHandler) APIChangeEmail(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	api.WriteJSON(r.Context(), w, http.StatusOK, model.NewUserResponse(user))
+	api.WriteAccepted(w)
 
 	return nil
 }
@@ -189,10 +184,9 @@ func (h *AccountHandler) APIChangeEmail(w http.ResponseWriter, r *http.Request) 
 //	@Summary		Change password
 //	@Description	Changes password for an authenticated password account.
 //	@Tags			account
-//	@Produce		json
 //	@Param			request	body	apiChangePasswordRequest	true	"Password change request"
 //	@Security		SessionCookie && CSRFToken
-//	@Success		200	{object}	model.UserResponse
+//	@Success		204
 //	@Failure		400	{object}	api.Problem
 //	@Failure		401	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
@@ -211,8 +205,7 @@ func (h *AccountHandler) APIChangePassword(w http.ResponseWriter, r *http.Reques
 		return err //nolint:wrapcheck
 	}
 
-	user, err := h.userService.UpdatePassword(r.Context(), userID, sessionID, body.CurrentPassword, body.NewPassword)
-	if err != nil {
+	if err := h.userService.UpdatePassword(r.Context(), userID, sessionID, body.CurrentPassword, body.NewPassword); err != nil {
 		slog.WarnContext(r.Context(), "api password change failed", "error", err, "user_id", userID)
 
 		switch {
@@ -225,7 +218,7 @@ func (h *AccountHandler) APIChangePassword(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	api.WriteJSON(r.Context(), w, http.StatusOK, model.NewUserResponse(user))
+	api.WriteNoContent(w)
 
 	return nil
 }
@@ -235,10 +228,9 @@ func (h *AccountHandler) APIChangePassword(w http.ResponseWriter, r *http.Reques
 //	@Summary		Set password
 //	@Description	Adds password authentication to the authenticated user's account.
 //	@Tags			account
-//	@Produce		json
 //	@Param			request	body	apiSetPasswordRequest	true	"Password set request"
 //	@Security		SessionCookie && CSRFToken
-//	@Success		200	{object}	model.UserResponse
+//	@Success		204
 //	@Failure		400	{object}	api.Problem
 //	@Failure		401	{object}	api.Problem
 //	@Failure		403	{object}	api.Problem
@@ -257,8 +249,7 @@ func (h *AccountHandler) APISetPassword(w http.ResponseWriter, r *http.Request) 
 		return err //nolint:wrapcheck
 	}
 
-	user, err := h.authService.SetPassword(r.Context(), userID, body.NewPassword)
-	if err != nil {
+	if err := h.authService.SetPassword(r.Context(), userID, body.NewPassword); err != nil {
 		slog.WarnContext(r.Context(), "api set password failed", "error", err, "user_id", userID)
 
 		switch {
@@ -269,7 +260,7 @@ func (h *AccountHandler) APISetPassword(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	api.WriteJSON(r.Context(), w, http.StatusOK, model.NewUserResponse(user))
+	api.WriteNoContent(w)
 
 	return nil
 }
@@ -289,18 +280,12 @@ func (h *AccountHandler) APISetPassword(w http.ResponseWriter, r *http.Request) 
 //	@Router			/api/v1/account/password [delete]
 func (h *AccountHandler) APIRemovePassword(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
-	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
 
-	if _, err := h.authService.RemovePassword(r.Context(), userID, sessionID); err != nil {
+	if _, err := h.authService.RemovePassword(r.Context(), userID); err != nil {
 		slog.WarnContext(r.Context(), "api remove password failed", "error", err, "user_id", userID)
 
-		switch {
-		case errors.Is(err, service.ErrAlreadyPasswordless):
+		if errors.Is(err, service.ErrAlreadyPasswordless) {
 			return api.Validation(map[string]string{"password": "account is already passwordless"}) //nolint:wrapcheck
-		case errors.Is(err, service.ErrLastSignInMethod):
-			return api.Error(http.StatusUnprocessableEntity, "last_sign_in_method", "Last sign-in method", "Add another sign-in method before removing this one.") //nolint:wrapcheck
-		case errors.Is(err, service.ErrRecentAuthRequired):
-			return api.Error(http.StatusForbidden, "recent_auth_required", "Recent authentication required", "Sign in again before changing sign-in methods.") //nolint:wrapcheck
 		}
 
 		return fmt.Errorf("remove password: %w", err)
@@ -561,6 +546,7 @@ func (h *AccountHandler) APIDeleteAvatar(w http.ResponseWriter, r *http.Request)
 //	@Success		204
 //	@Failure		400	{object}	api.Problem
 //	@Failure		401	{object}	api.Problem
+//	@Failure		403	{object}	api.Problem
 //	@Failure		409	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem

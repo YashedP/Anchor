@@ -11,6 +11,7 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
+	"github.com/YashedP/go-boilerplate/internal/model"
 )
 
 const (
@@ -41,7 +42,7 @@ func CSRFProtection(resolver clientIPResolver, authCookies *httpcookie.AuthCooki
 				return
 			}
 
-			if ctxkeys.Get(r.Context(), ctxkeys.AuthKind) == "api_key" {
+			if ctxkeys.Get(r.Context(), ctxkeys.AuthKind) == model.AuthKindAPIKey {
 				next.ServeHTTP(w, r)
 
 				return

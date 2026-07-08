@@ -43,14 +43,11 @@ const (
 )
 
 const (
-	defaultFrontendAppPath        = "/app/dashboard"
-	defaultFrontendOnboardingPath = "/auth/onboarding"
-	defaultFrontendSettingsPath   = "/app/settings"
-	defaultFrontendBillingPath    = "/app/billing"
-	defaultFrontendAuthPath       = "/auth"
-	defaultFrontendAuthErrorPath  = "/auth/error"
-	defaultFrontendResetPath      = "/auth/reset-password"
-	defaultFrontendHomePath       = "/"
+	defaultFrontendAppPath     = "/app/dashboard"
+	defaultFrontendBillingPath = "/app/billing"
+	defaultFrontendAuthPath    = "/auth"
+	defaultFrontendResetPath   = "/auth/reset-password"
+	defaultFrontendHomePath    = "/"
 )
 
 type Config struct {
@@ -65,14 +62,11 @@ type Config struct {
 	ContentPath  string
 
 	// Frontend redirects
-	FrontendAppPath        string
-	FrontendOnboardingPath string
-	FrontendSettingsPath   string
-	FrontendBillingPath    string
-	FrontendAuthPath       string
-	FrontendAuthErrorPath  string
-	FrontendResetPath      string
-	FrontendHomePath       string
+	FrontendAppPath     string
+	FrontendBillingPath string
+	FrontendAuthPath    string
+	FrontendResetPath   string
+	FrontendHomePath    string
 
 	// Database (optional driver switch via ENV, default: sqlite)
 	DBDriver     string
@@ -166,14 +160,11 @@ func Load() (*Config, error) {
 		SupportEmail: envString("SUPPORT_EMAIL", "hello@example.com"),
 		ContentPath:  envString("CONTENT_PATH", "content"),
 
-		FrontendAppPath:        envPath("FRONTEND_APP_PATH", defaultFrontendAppPath),
-		FrontendOnboardingPath: envPath("FRONTEND_ONBOARDING_PATH", defaultFrontendOnboardingPath),
-		FrontendSettingsPath:   envPath("FRONTEND_SETTINGS_PATH", defaultFrontendSettingsPath),
-		FrontendBillingPath:    envPath("FRONTEND_BILLING_PATH", defaultFrontendBillingPath),
-		FrontendAuthPath:       envPath("FRONTEND_AUTH_PATH", defaultFrontendAuthPath),
-		FrontendAuthErrorPath:  envPath("FRONTEND_AUTH_ERROR_PATH", defaultFrontendAuthErrorPath),
-		FrontendResetPath:      envPath("FRONTEND_RESET_PASSWORD_PATH", defaultFrontendResetPath),
-		FrontendHomePath:       envPath("FRONTEND_HOME_PATH", defaultFrontendHomePath),
+		FrontendAppPath:     envPath("FRONTEND_APP_PATH", defaultFrontendAppPath),
+		FrontendBillingPath: envPath("FRONTEND_BILLING_PATH", defaultFrontendBillingPath),
+		FrontendAuthPath:    envPath("FRONTEND_AUTH_PATH", defaultFrontendAuthPath),
+		FrontendResetPath:   envPath("FRONTEND_RESET_PASSWORD_PATH", defaultFrontendResetPath),
+		FrontendHomePath:    envPath("FRONTEND_HOME_PATH", defaultFrontendHomePath),
 
 		// Database
 		DBDriver:     envString("DB_DRIVER", "sqlite"),
@@ -533,17 +524,14 @@ func (c *Config) Sanitized() *Config {
 		SupportEmail: c.SupportEmail,
 		ContentPath:  c.ContentPath,
 
-		FrontendAppPath:        c.FrontendAppPath,
-		FrontendOnboardingPath: c.FrontendOnboardingPath,
-		FrontendSettingsPath:   c.FrontendSettingsPath,
-		FrontendBillingPath:    c.FrontendBillingPath,
-		FrontendAuthPath:       c.FrontendAuthPath,
-		FrontendAuthErrorPath:  c.FrontendAuthErrorPath,
-		FrontendResetPath:      c.FrontendResetPath,
-		FrontendHomePath:       c.FrontendHomePath,
-		CORSAllowedOrigins:     append([]string(nil), c.CORSAllowedOrigins...),
-		CookieDomain:           c.CookieDomain,
-		CookiePrefix:           c.CookiePrefix,
+		FrontendAppPath:     c.FrontendAppPath,
+		FrontendBillingPath: c.FrontendBillingPath,
+		FrontendAuthPath:    c.FrontendAuthPath,
+		FrontendResetPath:   c.FrontendResetPath,
+		FrontendHomePath:    c.FrontendHomePath,
+		CORSAllowedOrigins:  append([]string(nil), c.CORSAllowedOrigins...),
+		CookieDomain:        c.CookieDomain,
+		CookiePrefix:        c.CookiePrefix,
 
 		EmailFrom: c.EmailFrom,
 

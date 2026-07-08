@@ -13,18 +13,18 @@ Magic links are one-time bearer credentials, with an optional browser-bound
 handoff for the tab that requested the link:
 
 1. The user submits an email address.
-2. The backend finds or creates the user.
-3. The backend creates a one-time token row tied to that user.
-4. The backend creates a `login_attempts` row tied to that token.
-5. The backend sets an HttpOnly login-attempt cookie on the requesting browser
+2. The backend creates or replaces a browser-bound `login_attempts` row for
+   that email and purpose. Unknown emails do not create users yet.
+3. The login attempt stores hashed browser and magic-link secrets.
+4. The backend sets an HttpOnly login-attempt cookie on the requesting browser
    and returns `login_attempt_id`. Its default name is `login_attempt_secret`;
    deployments can prefix it with `COOKIE_PREFIX`.
-6. The email link points to `/auth/magic-link/{token}`.
-7. The first client that opens the link consumes the token.
-8. The backend creates a server-side session for the token's user on that
-   client.
-9. The backend marks the matching login attempt `approved`.
-10. The original browser can complete the approved attempt and receive its own
+5. The email link points to `/auth/magic-link/{token}`.
+6. The first client that opens the link approves the login attempt.
+7. If the email is not already owned, the backend creates the user, primary
+   email alias, profile, and free subscription atomically after mailbox proof.
+8. The backend creates a server-side session for the owning user on that client.
+9. The original browser can complete the approved attempt and receive its own
     session cookie. Its default name is `session_id`; deployments can prefix it
     with `COOKIE_PREFIX`.
 
@@ -32,10 +32,12 @@ Sessions are not global to an email address. Each client only becomes
 authenticated after receiving its own session `Set-Cookie` response.
 A desktop browser, phone browser, and Bruno client do not share cookies.
 
-OAuth sign-in is tied to explicit connected provider identities. Google uses the
-provider subject from userinfo; GitHub uses the stable GitHub user ID. Provider
+OAuth sign-in is tied to explicit connected provider identities. Google uses
+the verified ID-token subject; GitHub uses the stable GitHub user ID. Provider
 email is display metadata and can differ from the account email after an email
-change.
+change. Creating or linking an OAuth identity requires a provider-verified
+email. Existing linked identities can still sign in or complete recent-auth by
+provider subject if the provider later omits or marks the email unverified.
 
 ## Cross-Device Behavior
 
@@ -60,20 +62,22 @@ Today, the backend immediately verifies the token and redirects. If a frontend
 wants an explicit confirmation screen later, the backend verification endpoint
 should be adjusted so confirmation happens before token consumption.
 
-## Frontend-Owned Routes
+## Frontend-Owned Handoff Routes
 
-The backend redirects successful and failed auth outcomes to frontend-owned
-paths from config:
+The backend verifies callback credentials and redirects successful or failed
+auth outcomes to stable frontend handoff routes:
 
-- `/auth`
-- `/auth/onboarding`
-- `/auth/error`
+- `/auth/complete?auth=<result>`
+- `/auth/complete?auth_error=<code>`
+- `/auth/recent/complete?recent_auth=<result>`
+- `/auth/recent/complete?recent_auth_error=<code>`
 - `/auth/reset-password`
-- `/app/*`
 
 During backend-only local testing, these routes may return 404 because no
 frontend is attached. In the frontend boilerplate, these routes should exist and
-render the appropriate auth, error, onboarding, and app screens.
+render the appropriate completion, error, reset, onboarding, and app screens.
+The frontend owns final product navigation after refreshing
+`GET /api/v1/session`.
 
 ## Session Boot
 
@@ -97,6 +101,20 @@ Use the response for app boot:
 The frontend should route from this server state, not from locally stored auth
 tokens.
 
+Account mutation success responses are intentionally minimal:
+
+- onboarding completion and password set/change return `204 No Content`;
+- email-change initiation returns `202 Accepted` without a body;
+- profile-name updates return the updated profile.
+
+After onboarding or password changes, invalidate the session and sign-in-method
+queries that drive the affected UI. Email confirmation copy should use the
+address submitted by the frontend.
+
+Email-change verification links must be opened in the same authenticated browser
+session that requested the change. The link proves access to the new inbox; it
+does not create or rotate a session.
+
 ## Sign-In Methods
 
 Account settings should call:
@@ -115,8 +133,13 @@ To connect Google or GitHub:
 1. Fetch a fresh session/CSRF token.
 2. Call `POST /api/v1/account/oauth/{provider}/connect` with `X-CSRF-Token`.
 3. Navigate the browser to the returned `authorization_url`.
-4. The backend callback redirects to settings with `oauth_connected={provider}`
-   or `oauth_error={code}`.
+4. The backend callback redirects to `/auth/complete?auth=oauth_connect` or
+   `/auth/complete?auth_error=<code>`.
+
+If Google or GitHub cannot provide a verified provider email for a new account
+or provider connection, the callback uses
+`/auth/complete?auth_error=email_not_verified`. Provider token, network,
+signature, and parse failures stay generic as `oauth_identity_unavailable`.
 
 Connect, disconnect, and password removal require recent auth. If the backend
 returns `recent_auth_required`, show the confirm-identity UI and use one of the
@@ -124,16 +147,24 @@ dedicated recent-auth routes:
 
 - `POST /api/v1/auth/recent/password`
 - `POST /api/v1/auth/recent/magic-link`
+- `GET /api/v1/auth/login-attempts/{login_attempt_id}`
+- `POST /api/v1/auth/login-attempts/{login_attempt_id}/complete`
 - `POST /api/v1/auth/recent/oauth/{provider}`
 
 Recent auth refreshes the current browser session only. It does not create,
 rotate, switch, provision, or link accounts.
 
-OAuth recent-auth redirects back to settings with `recent_auth=oauth` on
-success or `recent_auth_error=<code>` on failure. Magic-link recent-auth uses
-`/auth/recent/magic-link/{token}` and redirects back to settings with
-`recent_auth=magic_link` on success or `recent_auth_error=invalid_magic_link`
-on failure.
+Recent-auth OAuth redirects to `/auth/recent/complete?recent_auth=oauth` on
+success or `/auth/recent/complete?recent_auth_error=<code>` on failure. If the
+provider-email verification policy blocks the callback, the failure code is
+`email_not_verified`; generic provider failures remain
+`oauth_identity_unavailable`.
+Magic-link recent-auth uses a browser-bound login attempt: start with
+`POST /api/v1/auth/recent/magic-link`, poll the generic login-attempt status
+endpoint, open `/auth/recent/magic-link/{token}` from the email to approve the
+attempt, then complete the login attempt from the original browser. The
+callback redirects to `/auth/recent/complete?recent_auth=magic_link` on success
+or `/auth/recent/complete?recent_auth_error=invalid_magic_link` on failure.
 
 ## Magic-Link Handoff Flow
 
@@ -151,6 +182,24 @@ The desktop/browser that starts login should:
 The polling endpoint is read-only. It returns the attempt status but does not
 create a session. The `complete` endpoint performs the session write and clears
 the login attempt cookie.
+
+## Recent-Auth Magic-Link Handoff Flow
+
+The browser that starts recent-auth confirmation should:
+
+1. Call `GET /api/v1/session` and keep the returned `csrf_token`.
+2. Call `POST /api/v1/auth/recent/magic-link` with the CSRF header.
+3. Store the returned `login_attempt_id` in memory for the waiting screen.
+4. Poll `GET /api/v1/auth/login-attempts/{login_attempt_id}` every 1-2 seconds.
+5. After the email link opens `/auth/recent/magic-link/{token}` and the status
+   becomes `approved`, call
+   `POST /api/v1/auth/login-attempts/{login_attempt_id}/complete` with
+   the CSRF header.
+6. Refresh `GET /api/v1/session` or rely on the next session response to read
+   the updated `recent_auth`.
+
+This flow refreshes only `recent_auth_verified_at` for the current browser
+session. It does not create, rotate, or switch sessions.
 
 ## CSRF
 

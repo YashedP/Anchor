@@ -9,39 +9,39 @@ import (
 )
 
 type Subscription struct {
-	ID                      string          `db:"id"                         json:"id"`
-	UserID                  string          `db:"user_id"                    json:"user_id"`
-	PlanID                  string          `db:"plan_id"                    json:"plan_id"`
-	Status                  string          `db:"status"                     json:"status"`
-	Provider                string          `db:"provider"                   json:"provider"`
-	ProviderCustomerID      *string         `db:"provider_customer_id"       json:"provider_customer_id,omitempty"`
-	ProviderSubscriptionID  *string         `db:"provider_subscription_id"   json:"provider_subscription_id,omitempty"`
-	CurrentPeriodEnd        *timestamp.Time `db:"current_period_end"         json:"current_period_end,omitempty"`
-	Amount                  *int            `db:"amount"                     json:"amount,omitempty"`
-	Currency                string          `db:"currency"                   json:"currency,omitempty"`
-	Interval                *string         `db:"interval"                   json:"interval,omitempty"`
-	LatestProviderEventAt   *timestamp.Time `db:"latest_provider_event_at"   json:"-"`
-	LatestProviderEventRank int             `db:"latest_provider_event_rank" json:"-"`
-	CreatedAt               timestamp.Time  `db:"created_at"                 json:"created_at"`
-	UpdatedAt               timestamp.Time  `db:"updated_at"                 json:"updated_at"`
+	ID                      string                `db:"id"                         json:"id"`
+	UserID                  string                `db:"user_id"                    json:"user_id"`
+	PlanID                  SubscriptionPlanID    `db:"plan_id"                    json:"plan_id"`
+	Status                  SubscriptionStatus    `db:"status"                     json:"status"`
+	Provider                SubscriptionProvider  `db:"provider"                   json:"provider"`
+	ProviderCustomerID      *string               `db:"provider_customer_id"       json:"provider_customer_id,omitempty"`
+	ProviderSubscriptionID  *string               `db:"provider_subscription_id"   json:"provider_subscription_id,omitempty"`
+	CurrentPeriodEnd        *timestamp.Time       `db:"current_period_end"         json:"current_period_end,omitempty"`
+	Amount                  *int                  `db:"amount"                     json:"amount,omitempty"`
+	Currency                string                `db:"currency"                   json:"currency,omitempty"`
+	Interval                *SubscriptionInterval `db:"interval"                   json:"interval,omitempty"`
+	LatestProviderEventAt   *timestamp.Time       `db:"latest_provider_event_at"   json:"-"`
+	LatestProviderEventRank int                   `db:"latest_provider_event_rank" json:"-"`
+	CreatedAt               timestamp.Time        `db:"created_at"                 json:"created_at"`
+	UpdatedAt               timestamp.Time        `db:"updated_at"                 json:"updated_at"`
 }
 
 type ProviderEvent struct {
-	Provider  string
+	Provider  SubscriptionProvider
 	ID        string
 	Type      string
 	CreatedAt timestamp.Time
 }
 
 type ProviderSubscriptionUpdate struct {
-	PlanID                 *string
-	Status                 *string
+	PlanID                 *SubscriptionPlanID
+	Status                 *SubscriptionStatus
 	ProviderCustomerID     *string
 	ProviderSubscriptionID *string
 	CurrentPeriodEnd       *timestamp.Time
 	Amount                 *int
 	Currency               *string
-	Interval               *string
+	Interval               *SubscriptionInterval
 	ClearProviderData      bool
 }
 
@@ -50,25 +50,33 @@ type BillingSubscriptionResponse struct {
 	Entitlements SessionEntitlements `json:"entitlements"`
 }
 
-const (
-	SubscriptionStatusActive    = "active"
-	SubscriptionStatusCancelled = "cancelled"
-)
+type SubscriptionStatus string
 
 const (
-	ProviderNone   = "none"
-	ProviderStripe = "stripe"
+	SubscriptionStatusActive    SubscriptionStatus = "active"
+	SubscriptionStatusCancelled SubscriptionStatus = "cancelled"
 )
 
-const (
-	SubscriptionPlanFree       = "free"
-	SubscriptionPlanPro        = "pro"
-	SubscriptionPlanEnterprise = "enterprise"
-)
+type SubscriptionProvider string
 
 const (
-	SubscriptionIntervalMonthly = "monthly"
-	SubscriptionIntervalYearly  = "yearly"
+	ProviderNone   SubscriptionProvider = "none"
+	ProviderStripe SubscriptionProvider = "stripe"
+)
+
+type SubscriptionPlanID string
+
+const (
+	SubscriptionPlanFree       SubscriptionPlanID = "free"
+	SubscriptionPlanPro        SubscriptionPlanID = "pro"
+	SubscriptionPlanEnterprise SubscriptionPlanID = "enterprise"
+)
+
+type SubscriptionInterval string
+
+const (
+	SubscriptionIntervalMonthly SubscriptionInterval = "monthly"
+	SubscriptionIntervalYearly  SubscriptionInterval = "yearly"
 )
 
 const (
@@ -152,7 +160,7 @@ func (s *Subscription) HasFeature(feature string) bool {
 	}
 
 	// Feature mapping by plan
-	features := map[string][]string{
+	features := map[SubscriptionPlanID][]string{
 		SubscriptionPlanFree: {},
 		SubscriptionPlanPro: {
 			FeatureExport,

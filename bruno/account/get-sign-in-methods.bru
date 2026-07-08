@@ -13,7 +13,7 @@ get {
 assert {
   res.status: eq 200
   res.body.password.enabled: isBoolean
-  res.body.magic_link.available: isBoolean
+  res.body.magic_link.email: isString
   res.body.oauth_identities: isArray
 }
 

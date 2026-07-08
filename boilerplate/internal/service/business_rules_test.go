@@ -27,12 +27,12 @@ func TestUserServiceUpdatePassword(t *testing.T) {
 		userRepo.users[serviceTestUserID] = testUser(t, serviceTestUserID, "user@example.com", "", true)
 		svc := service.NewUserService(authRepo, userRepo, newFakeProfileRepo(), &fakeUserFileService{}, &fakeEmailService{}, &fakeSubscriptionReader{})
 
-		if _, err := svc.UpdatePassword(context.Background(), serviceTestUserID, serviceTestSessionID, "old", "new"); !errors.Is(err, service.ErrPasswordlessPasswordUpdate) {
+		if err := svc.UpdatePassword(context.Background(), serviceTestUserID, serviceTestSessionID, "old", "new"); !errors.Is(err, service.ErrPasswordlessPasswordUpdate) {
 			t.Fatalf("UpdatePassword() passwordless error = %v, want ErrPasswordlessPasswordUpdate", err)
 		}
 
 		userRepo.users[serviceTestUserID] = testUser(t, serviceTestUserID, "user@example.com", "old-password", true)
-		if _, err := svc.UpdatePassword(context.Background(), serviceTestUserID, serviceTestSessionID, "wrong", "new"); !errors.Is(err, service.ErrInvalidCurrentPassword) {
+		if err := svc.UpdatePassword(context.Background(), serviceTestUserID, serviceTestSessionID, "wrong", "new"); !errors.Is(err, service.ErrInvalidCurrentPassword) {
 			t.Fatalf("UpdatePassword() wrong password error = %v, want ErrInvalidCurrentPassword", err)
 		}
 	})
@@ -46,13 +46,12 @@ func TestUserServiceUpdatePassword(t *testing.T) {
 		userRepo.users[serviceTestUserID] = testUser(t, serviceTestUserID, "user@example.com", "old-password", true)
 		svc := service.NewUserService(authRepo, userRepo, newFakeProfileRepo(), &fakeUserFileService{}, &fakeEmailService{}, &fakeSubscriptionReader{})
 
-		if _, err := svc.UpdatePassword(context.Background(), serviceTestUserID, serviceTestSessionID, "old-password", "new-password"); !errors.Is(err, service.ErrInvalidCurrentPassword) {
+		if err := svc.UpdatePassword(context.Background(), serviceTestUserID, serviceTestSessionID, "old-password", "new-password"); !errors.Is(err, service.ErrInvalidCurrentPassword) {
 			t.Fatalf("UpdatePassword() concurrent change error = %v, want ErrInvalidCurrentPassword", err)
 		}
 
 		authRepo.updatePasswordErr = nil
-		updated, err := svc.UpdatePassword(context.Background(), serviceTestUserID, serviceTestSessionID, "old-password", "new-password")
-		if err != nil {
+		if err := svc.UpdatePassword(context.Background(), serviceTestUserID, serviceTestSessionID, "old-password", "new-password"); err != nil {
 			t.Fatalf("UpdatePassword() error = %v", err)
 		}
 
@@ -67,10 +66,6 @@ func TestUserServiceUpdatePassword(t *testing.T) {
 				authRepo.updatePasswordExpectedHash,
 				authRepo.updatePasswordNewHash,
 			)
-		}
-
-		if !updated.HasPasswordConfigured() {
-			t.Fatal("UpdatePassword() returned user without password hash")
 		}
 	})
 }
@@ -99,6 +94,7 @@ func TestUserServiceDeleteAccount(t *testing.T) {
 				t.Parallel()
 
 				userRepo := newFakeUserRepo()
+				userRepo.deleteAccountErr = repository.ErrAccountDeletionBlocked
 				svc := service.NewUserService(newFakeAuthRepo(), userRepo, newFakeProfileRepo(), &fakeUserFileService{}, &fakeEmailService{}, &fakeSubscriptionReader{sub: tt.sub})
 
 				if err := svc.DeleteAccount(context.Background(), serviceTestUserID); !errors.Is(err, service.ErrActiveSubscription) {
@@ -117,19 +113,22 @@ func TestUserServiceDeleteAccount(t *testing.T) {
 
 		userRepo := newFakeUserRepo()
 		userRepo.users[serviceTestUserID] = testUser(t, serviceTestUserID, "user@example.com", "password", true)
-		profileRepo := newFakeProfileRepo()
-		profileRepo.profiles[serviceTestUserID] = &model.Profile{UserID: serviceTestUserID, Name: serviceTestDisplayName}
+		files := []*model.File{
+			{ID: "file-1", UserID: serviceTestUserID, StoragePath: "users/user-1/avatar.jpg"},
+		}
+		userRepo.accountDeletion = &repository.AccountDeletionData{
+			Email:       "user@example.com",
+			DisplayName: serviceTestDisplayName,
+			Files:       files,
+		}
 		fileService := &fakeUserFileService{
-			files: []*model.File{
-				{ID: "file-1", UserID: serviceTestUserID, StoragePath: "users/user-1/avatar.jpg"},
-			},
 			deleteErr: errStorageDown,
 		}
 		emailService := &fakeEmailService{err: errEmailDown}
 		svc := service.NewUserService(
 			newFakeAuthRepo(),
 			userRepo,
-			profileRepo,
+			newFakeProfileRepo(),
 			fileService,
 			emailService,
 			&fakeSubscriptionReader{sub: &model.Subscription{PlanID: model.SubscriptionPlanFree, Status: model.SubscriptionStatusActive}},

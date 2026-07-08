@@ -21,8 +21,7 @@ CREATE TABLE IF NOT EXISTS api_keys (
     ip_allowlist TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-    CHECK (status IN ('active', 'revoked', 'expired', 'suspended'))
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_api_keys_user_id ON api_keys(user_id);

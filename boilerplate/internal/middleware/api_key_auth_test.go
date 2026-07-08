@@ -40,8 +40,6 @@ func TestAPIKeyAuthMiddlewareRejectsBearerOnKnownNonAPIKeyRoute(t *testing.T) {
 		{name: "password auth", method: http.MethodPost, path: "/api/v1/auth/password"},
 		{name: "login attempt", method: http.MethodGet, path: "/api/v1/auth/login-attempts/login-1"},
 		{name: "login attempt complete", method: http.MethodPost, path: "/api/v1/auth/login-attempts/login-1/complete"},
-		{name: "recent auth login attempt", method: http.MethodGet, path: "/api/v1/auth/recent/login-attempts/login-1"},
-		{name: "recent auth login attempt complete", method: http.MethodPost, path: "/api/v1/auth/recent/login-attempts/login-1/complete"},
 		{name: "logout", method: http.MethodPost, path: "/api/v1/auth/logout"},
 		{name: "onboarding", method: http.MethodPost, path: "/api/v1/auth/onboarding"},
 		{name: "forgot password", method: http.MethodPost, path: "/api/v1/auth/forgot-password"},
@@ -917,8 +915,6 @@ func testAPIKeyRoutePolicy() *routes.Router {
 	router.HandleFunc("POST /api/v1/auth/magic-link", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("GET /api/v1/auth/login-attempts/{id}", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("POST /api/v1/auth/login-attempts/{id}/complete", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("GET /api/v1/auth/recent/login-attempts/{id}", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("POST /api/v1/auth/recent/login-attempts/{id}/complete", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("POST /api/v1/auth/password", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("POST /api/v1/auth/logout", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("POST /api/v1/auth/onboarding", func(http.ResponseWriter, *http.Request) {})
