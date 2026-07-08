@@ -48,6 +48,8 @@ const (
 	defaultFrontendAuthPath    = "/auth"
 	defaultFrontendResetPath   = "/auth/reset-password"
 	defaultFrontendHomePath    = "/"
+	appEnvDevelopment          = "development"
+	appEnvProduction           = "production"
 )
 
 type Config struct {
@@ -141,7 +143,7 @@ func Load() (*Config, error) {
 	var missing missingConfig
 
 	appEnv := envStringRequired(&missing, "APP_ENV")
-	isProduction := appEnv == "production"
+	isProduction := appEnv == appEnvProduction
 	appURL := envURLRequired(&missing, "APP_URL")
 	frontendURL := envURLStringRequiredIfProduction(&missing, isProduction, "FRONTEND_URL", appURL)
 	corsAllowedOrigins := envStringListRequiredIfProduction(&missing, isProduction, "CORS_ALLOWED_ORIGINS")
@@ -197,16 +199,16 @@ func Load() (*Config, error) {
 
 		// Email (RESEND_API_KEY optional in development, required in production)
 		EmailFrom:        envString("EMAIL_FROM", "noreply@example.com"),
-		ResendAPIKey:     envStringRequiredIfProduction(&missing, isProduction, "RESEND_API_KEY", ""),
+		ResendAPIKey:     envStringRequiredIfProduction(&missing, isProduction, "RESEND_API_KEY"),
 		ResendAudienceID: envString("RESEND_AUDIENCE_ID", ""),
 
 		// Payment
-		StripeSecretKey:                envStringRequiredIfProduction(&missing, isProduction, "STRIPE_SECRET_KEY", ""),
-		StripeWebhookSecret:            envStringRequiredIfProduction(&missing, isProduction, "STRIPE_WEBHOOK_SECRET", ""),
-		StripePriceIDProMonthly:        envStringRequiredIfProduction(&missing, isProduction, "STRIPE_PRICE_ID_PRO_MONTHLY", ""),
-		StripePriceIDProYearly:         envStringRequiredIfProduction(&missing, isProduction, "STRIPE_PRICE_ID_PRO_YEARLY", ""),
-		StripePriceIDEnterpriseMonthly: envStringRequiredIfProduction(&missing, isProduction, "STRIPE_PRICE_ID_ENTERPRISE_MONTHLY", ""),
-		StripePriceIDEnterpriseYearly:  envStringRequiredIfProduction(&missing, isProduction, "STRIPE_PRICE_ID_ENTERPRISE_YEARLY", ""),
+		StripeSecretKey:                envStringRequiredIfProduction(&missing, isProduction, "STRIPE_SECRET_KEY"),
+		StripeWebhookSecret:            envStringRequiredIfProduction(&missing, isProduction, "STRIPE_WEBHOOK_SECRET"),
+		StripePriceIDProMonthly:        envStringRequiredIfProduction(&missing, isProduction, "STRIPE_PRICE_ID_PRO_MONTHLY"),
+		StripePriceIDProYearly:         envStringRequiredIfProduction(&missing, isProduction, "STRIPE_PRICE_ID_PRO_YEARLY"),
+		StripePriceIDEnterpriseMonthly: envStringRequiredIfProduction(&missing, isProduction, "STRIPE_PRICE_ID_ENTERPRISE_MONTHLY"),
+		StripePriceIDEnterpriseYearly:  envStringRequiredIfProduction(&missing, isProduction, "STRIPE_PRICE_ID_ENTERPRISE_YEARLY"),
 
 		// Analytics
 		UmamiWebsiteID:    envString("UMAMI_WEBSITE_ID", ""),
@@ -248,16 +250,16 @@ func Load() (*Config, error) {
 
 type missingConfig []string
 
-func (m *missingConfig) add(key string) {
-	*m = append(*m, key)
-}
-
-func (m missingConfig) Err() error {
-	if len(m) == 0 {
+func (m *missingConfig) Err() error {
+	if len(*m) == 0 {
 		return nil
 	}
 
-	return fmt.Errorf("%w: %s", ErrProductionConfig, strings.Join(m, ", "))
+	return fmt.Errorf("%w: %s", ErrProductionConfig, strings.Join(*m, ", "))
+}
+
+func (m *missingConfig) add(key string) {
+	*m = append(*m, key)
 }
 
 func envString(key, def string) string {
@@ -290,12 +292,12 @@ func envURLRequired(missing *missingConfig, key string) string {
 	return strings.TrimRight(envStringRequired(missing, key), "/")
 }
 
-func envStringRequiredIfProduction(missing *missingConfig, isProduction bool, key, def string) string {
+func envStringRequiredIfProduction(missing *missingConfig, isProduction bool, key string) string {
 	if isProduction {
 		return envStringRequired(missing, key)
 	}
 
-	return envString(key, def)
+	return envString(key, "")
 }
 
 func envBase64KeyRequired(missing *missingConfig, key string, expectedBytes int, invalidErr error) ([]byte, error) {
@@ -435,12 +437,12 @@ func envBool(key string, def bool) bool {
 }
 
 func (c *Config) IsDevelopment() bool {
-	return c.AppEnv == "development"
+	return c.AppEnv == appEnvDevelopment
 }
 
 func (c *Config) Validate() error {
 	switch c.AppEnv {
-	case "development", "production":
+	case appEnvDevelopment, appEnvProduction:
 	default:
 		return ErrInvalidAppEnvironment
 	}
@@ -491,7 +493,7 @@ func (c *Config) Validate() error {
 }
 
 func (c *Config) IsProduction() bool {
-	return c.AppEnv == "production"
+	return c.AppEnv == appEnvProduction
 }
 
 func (c *Config) FrontendURLFor(path string) string {

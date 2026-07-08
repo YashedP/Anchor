@@ -10,7 +10,10 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/service"
 )
 
-var errTestProviderRejectedEmail = errors.New("provider rejected email")
+var (
+	errTestProviderRejectedEmail = errors.New("provider rejected email")
+	errTestProviderRequestFailed = errors.New("provider request failed")
+)
 
 func TestOAuthErrorCodeEmailNotVerified(t *testing.T) {
 	t.Parallel()
@@ -50,7 +53,7 @@ func TestOAuthIdentityErrorCode(t *testing.T) {
 		},
 		{
 			name: "network failure",
-			err:  errors.New("provider request failed"),
+			err:  errTestProviderRequestFailed,
 			want: authredirect.ErrorOAuthIdentityUnavailable,
 		},
 	}

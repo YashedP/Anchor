@@ -100,9 +100,11 @@ func TestGoogleIdentityFromIDTokenPayload(t *testing.T) {
 
 				return
 			}
+
 			if err != nil {
 				t.Fatalf("googleIdentityFromIDTokenPayload() error = %v", err)
 			}
+
 			if got != tt.want {
 				t.Fatalf("googleIdentityFromIDTokenPayload() = %#v, want %#v", got, tt.want)
 			}

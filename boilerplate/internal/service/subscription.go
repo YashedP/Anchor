@@ -73,7 +73,7 @@ func (s *SubscriptionService) UpdateSubscription(ctx context.Context, sub *model
 	return nil
 }
 
-// TODO: Do we truly remove this? Codex wanted to
+// DowngradeToFree resets a subscription to the built-in free plan.
 func (s *SubscriptionService) DowngradeToFree(ctx context.Context, sub *model.Subscription) error {
 	sub.PlanID = model.SubscriptionPlanFree
 	sub.Status = model.SubscriptionStatusActive
