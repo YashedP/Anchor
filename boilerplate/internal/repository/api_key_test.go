@@ -40,6 +40,16 @@ func TestAPIKeyRepositoryCreateListUpdateRevokeAndUsage(t *testing.T) {
 		t.Fatalf("Create() error = %v", err)
 	}
 
+	assertAPIKeyRepositoryCreatedKey(t, repo, key)
+	updateAPIKeyRepositoryKey(t, repo, key, now)
+	assertAPIKeyRepositoryUsageUpdates(t, repo, key, now)
+	assertAPIKeyRepositoryRevokeIsIdempotent(t, repo, key, now)
+	assertAPIKeyRepositoryRevokedKeyIsImmutable(t, repo, key)
+}
+
+func assertAPIKeyRepositoryCreatedKey(t *testing.T, repo repository.APIKeyRepository, key *model.APIKey) {
+	t.Helper()
+
 	keys, err := repo.ListByUserID(context.Background(), "user-1", "all", 100, 0)
 	if err != nil {
 		t.Fatalf("ListByUserID() error = %v", err)
@@ -57,6 +67,10 @@ func TestAPIKeyRepositoryCreateListUpdateRevokeAndUsage(t *testing.T) {
 	if loaded.KeyHash != "hash-1" {
 		t.Fatalf("ByKeyID() hash = %q, want hash-1", loaded.KeyHash)
 	}
+}
+
+func updateAPIKeyRepositoryKey(t *testing.T, repo repository.APIKeyRepository, key *model.APIKey, now timestamp.Time) {
+	t.Helper()
 
 	key.Name = "Updated"
 	key.Actions = model.APIKeyActions{model.APIActionGoalsWrite}
@@ -77,6 +91,10 @@ func TestAPIKeyRepositoryCreateListUpdateRevokeAndUsage(t *testing.T) {
 		strings.Join(updated.IPAllowlist.Strings(), ",") != "203.0.113.0/24" {
 		t.Fatalf("Update() = %#v", updated)
 	}
+}
+
+func assertAPIKeyRepositoryUsageUpdates(t *testing.T, repo repository.APIKeyRepository, key *model.APIKey, now timestamp.Time) {
+	t.Helper()
 
 	usedAt := now.Add(time.Hour)
 
@@ -97,6 +115,10 @@ func TestAPIKeyRepositoryCreateListUpdateRevokeAndUsage(t *testing.T) {
 	if updatedUsage {
 		t.Fatal("UpdateUsageIfStale() second updated = true, want false")
 	}
+}
+
+func assertAPIKeyRepositoryRevokeIsIdempotent(t *testing.T, repo repository.APIKeyRepository, key *model.APIKey, now timestamp.Time) {
+	t.Helper()
 
 	if err := repo.Revoke(context.Background(), "user-1", key.ID, "test", now); err != nil {
 		t.Fatalf("Revoke() error = %v", err)
@@ -113,6 +135,7 @@ func TestAPIKeyRepositoryCreateListUpdateRevokeAndUsage(t *testing.T) {
 
 	firstRevokedAt := *revoked.RevokedAt
 	firstUpdatedAt := revoked.UpdatedAt
+
 	if err := repo.Revoke(context.Background(), "user-1", key.ID, "second", now.Add(time.Hour)); err != nil {
 		t.Fatalf("Revoke() already revoked error = %v", err)
 	}
@@ -128,6 +151,10 @@ func TestAPIKeyRepositoryCreateListUpdateRevokeAndUsage(t *testing.T) {
 		!stillRevokedAfterDelete.UpdatedAt.Equal(firstUpdatedAt.Time) {
 		t.Fatalf("second Revoke() mutated revoked metadata: %#v", stillRevokedAfterDelete)
 	}
+}
+
+func assertAPIKeyRepositoryRevokedKeyIsImmutable(t *testing.T, repo repository.APIKeyRepository, key *model.APIKey) {
+	t.Helper()
 
 	key.Name = "Should not update"
 	if _, err := repo.Update(context.Background(), key); !errors.Is(err, repository.ErrAPIKeyRevoked) {
@@ -170,6 +197,7 @@ func TestAPIKeyRepositoryListByUserIDFiltersAndPaginates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListByUserID(active) error = %v", err)
 	}
+
 	if got := apiKeyIDs(active); strings.Join(got, ",") != "active-new,active-old" {
 		t.Fatalf("active IDs = %#v, want active-new,active-old", got)
 	}
@@ -178,6 +206,7 @@ func TestAPIKeyRepositoryListByUserIDFiltersAndPaginates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListByUserID(revoked) error = %v", err)
 	}
+
 	if got := apiKeyIDs(revoked); strings.Join(got, ",") != "revoked" {
 		t.Fatalf("revoked IDs = %#v, want revoked", got)
 	}
@@ -186,6 +215,7 @@ func TestAPIKeyRepositoryListByUserIDFiltersAndPaginates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListByUserID(all) error = %v", err)
 	}
+
 	if got := apiKeyIDs(all); strings.Join(got, ",") != "revoked,active-old" {
 		t.Fatalf("all paginated IDs = %#v, want revoked,active-old", got)
 	}

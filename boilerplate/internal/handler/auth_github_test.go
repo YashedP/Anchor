@@ -20,6 +20,8 @@ func (f githubRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) 
 	return f(r)
 }
 
+var errUnexpectedGitHubRequest = errors.New("unexpected GitHub request")
+
 func TestFetchGitHubIdentitySubjectOnlyWhenVerifiedPrimaryEmailMissing(t *testing.T) {
 	t.Parallel()
 
@@ -32,7 +34,8 @@ func TestFetchGitHubIdentitySubjectOnlyWhenVerifiedPrimaryEmailMissing(t *testin
 				return githubJSONResponse(http.StatusOK, `[{"email":"user@example.com","primary":true,"verified":false}]`), nil
 			default:
 				t.Fatalf("unexpected GitHub request URL %q", r.URL.String())
-				return nil, nil
+
+				return nil, errUnexpectedGitHubRequest
 			}
 		}),
 	}
@@ -63,7 +66,8 @@ func TestFetchGitHubIdentityEmailEndpointFailureIsProviderUnavailable(t *testing
 				return githubJSONResponse(http.StatusInternalServerError, `{"message":"failed"}`), nil
 			default:
 				t.Fatalf("unexpected GitHub request URL %q", r.URL.String())
-				return nil, nil
+
+				return nil, errUnexpectedGitHubRequest
 			}
 		}),
 	}
@@ -72,9 +76,11 @@ func TestFetchGitHubIdentityEmailEndpointFailureIsProviderUnavailable(t *testing
 	if err == nil {
 		t.Fatal("fetchGitHubIdentity() error = nil, want provider error")
 	}
+
 	if errors.Is(err, ErrProviderVerifiedEmailMissing) {
 		t.Fatalf("fetchGitHubIdentity() error = %v, want provider unavailable not verified-email-missing", err)
 	}
+
 	if got := oauthIdentityErrorCode(err); got != authredirect.ErrorOAuthIdentityUnavailable {
 		t.Fatalf("oauthIdentityErrorCode() = %q, want %q", got, authredirect.ErrorOAuthIdentityUnavailable)
 	}

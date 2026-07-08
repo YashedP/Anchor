@@ -878,6 +878,18 @@ func TestAuthServicePasswordAndOAuthManagement(t *testing.T) {
 func TestAuthServiceAuthenticateOAuthAndSignInMethods(t *testing.T) {
 	t.Parallel()
 
+	testAuthenticateOAuthExistingIdentityRefreshesEmail(t)
+	testAuthenticateOAuthExistingIdentityKeepsUnverifiedEmail(t)
+	testAuthenticateOAuthExistingEmailWithoutIdentity(t)
+	testAuthenticateOAuthNewAccountProvisioning(t)
+	testAuthenticateOAuthRejectsUnverifiedProviderEmail(t)
+	testAuthenticateOAuthRejectsSubjectOnlyIdentity(t)
+	testSignInMethodsReportAvailableMethods(t)
+}
+
+func testAuthenticateOAuthExistingIdentityRefreshesEmail(t *testing.T) {
+	t.Helper()
+
 	t.Run("existing identity marks used and returns linked user", func(t *testing.T) {
 		t.Parallel()
 
@@ -911,6 +923,10 @@ func TestAuthServiceAuthenticateOAuthAndSignInMethods(t *testing.T) {
 			)
 		}
 	})
+}
+
+func testAuthenticateOAuthExistingIdentityKeepsUnverifiedEmail(t *testing.T) {
+	t.Helper()
 
 	t.Run("existing identity with unverified email still returns linked user without refreshing email", func(t *testing.T) {
 		t.Parallel()
@@ -945,6 +961,10 @@ func TestAuthServiceAuthenticateOAuthAndSignInMethods(t *testing.T) {
 			)
 		}
 	})
+}
+
+func testAuthenticateOAuthExistingEmailWithoutIdentity(t *testing.T) {
+	t.Helper()
 
 	t.Run("existing email without identity is not linked", func(t *testing.T) {
 		t.Parallel()
@@ -962,6 +982,10 @@ func TestAuthServiceAuthenticateOAuthAndSignInMethods(t *testing.T) {
 			t.Fatalf("AuthenticateOAuth() error = %v, want ErrOAuthIdentityNotLinked", err)
 		}
 	})
+}
+
+func testAuthenticateOAuthNewAccountProvisioning(t *testing.T) {
+	t.Helper()
 
 	t.Run("new oauth account provisions user profile subscription and identity", func(t *testing.T) {
 		t.Parallel()
@@ -985,6 +1009,10 @@ func TestAuthServiceAuthenticateOAuthAndSignInMethods(t *testing.T) {
 			t.Fatalf("AuthenticateOAuth() primary email = %#v, want primary email row", fixture.authRepo.provisionedPrimaryEmail)
 		}
 	})
+}
+
+func testAuthenticateOAuthRejectsUnverifiedProviderEmail(t *testing.T) {
+	t.Helper()
 
 	t.Run("new oauth account rejects unverified provider email", func(t *testing.T) {
 		t.Parallel()
@@ -1003,6 +1031,10 @@ func TestAuthServiceAuthenticateOAuthAndSignInMethods(t *testing.T) {
 			t.Fatalf("provisioned identity = %#v, want no provisioning", fixture.authRepo.provisionedIdentity)
 		}
 	})
+}
+
+func testAuthenticateOAuthRejectsSubjectOnlyIdentity(t *testing.T) {
+	t.Helper()
 
 	t.Run("new oauth account rejects subject only identity", func(t *testing.T) {
 		t.Parallel()
@@ -1019,6 +1051,10 @@ func TestAuthServiceAuthenticateOAuthAndSignInMethods(t *testing.T) {
 			t.Fatalf("provisioned identity = %#v, want no provisioning", fixture.authRepo.provisionedIdentity)
 		}
 	})
+}
+
+func testSignInMethodsReportAvailableMethods(t *testing.T) {
+	t.Helper()
 
 	t.Run("sign-in methods report password magic link and oauth identities", func(t *testing.T) {
 		t.Parallel()

@@ -309,6 +309,7 @@ func TestAPIKeyIPAllowlistSQLAndJSON(t *testing.T) {
 	t.Parallel()
 
 	allowlist := model.APIKeyIPAllowlist{"127.0.0.1/32", "203.0.113.0/24"}
+
 	value, err := allowlist.Value()
 	if err != nil {
 		t.Fatalf("APIKeyIPAllowlist.Value() error = %v", err)
@@ -511,6 +512,7 @@ func TestUserPasswordHelpers(t *testing.T) {
 	if !response.HasPassword {
 		t.Fatal("NewUserResponse() HasPassword = false, want true")
 	}
+
 	if response.OnboardedAt == nil || !response.OnboardedAt.Equal(onboardedAt.Time) {
 		t.Fatalf("NewUserResponse() OnboardedAt = %#v, want preserved", response.OnboardedAt)
 	}

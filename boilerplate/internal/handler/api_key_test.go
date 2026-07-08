@@ -507,6 +507,7 @@ func TestAPIKeyHandlerRevokeIsIdempotent(t *testing.T) {
 			nil,
 		)
 		request.SetPathValue("id", apiKeyIDForHandlerTest)
+
 		response := httptest.NewRecorder()
 
 		if err := apiKeyHandler.APIRevoke(response, request); err != nil {

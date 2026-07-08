@@ -228,7 +228,6 @@ func (r *apiKeyRepository) UpdateUsageIfStale(ctx context.Context, id, ip, userA
 		return false, fmt.Errorf("update api key usage: %w", err)
 	}
 
-	// TODO: Wondering, isn't this theoretically possible due to clock drift?
 	rows, err := result.RowsAffected()
 	if err != nil {
 		return false, fmt.Errorf("check updated api key usage rows: %w", err)
