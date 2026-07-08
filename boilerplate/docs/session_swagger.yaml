@@ -32,6 +32,39 @@ components:
         received:
           type: boolean
       type: object
+    handler.apiAccountSessionListResponse:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/handler.apiAccountSessionResponse'
+          type: array
+          uniqueItems: false
+      type: object
+    handler.apiAccountSessionResponse:
+      properties:
+        created_at:
+          type: string
+        current:
+          type: boolean
+        expires_at:
+          type: string
+        id:
+          type: string
+        ip_address:
+          type: string
+        last_seen_at:
+          type: string
+        revoked_at:
+          type: string
+        status:
+          enum:
+          - active
+          - expired
+          - revoked
+          type: string
+        user_agent:
+          type: string
+      type: object
     handler.apiChangeEmailRequest:
       properties:
         email:
@@ -1377,6 +1410,83 @@ paths:
       - CSRFToken: []
         SessionCookie: []
       summary: Set password
+      tags:
+      - account
+  /api/v1/account/sessions:
+    get:
+      description: Lists active, expired, and revoked browser sessions owned by the
+        authenticated user.
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/handler.apiAccountSessionListResponse'
+          description: OK
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - SessionCookie: []
+      summary: List account sessions
+      tags:
+      - account
+  /api/v1/account/sessions/{id}:
+    delete:
+      description: Soft-revokes one browser session owned by the authenticated user.
+      parameters:
+      - description: Session ID
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Not Found
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      summary: Revoke account session
       tags:
       - account
   /api/v1/account/sign-in-methods:

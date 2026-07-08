@@ -315,6 +315,27 @@ func (s *AuthService) RevokeSession(ctx context.Context, rawSessionToken string)
 	return nil
 }
 
+func (s *AuthService) ListUserSessions(ctx context.Context, userID string) ([]*model.Session, error) {
+	sessions, err := s.sessionRepository.ListByUser(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list user sessions: %w", err)
+	}
+
+	return sessions, nil
+}
+
+func (s *AuthService) RevokeUserSession(ctx context.Context, userID, sessionID string) error {
+	if err := s.sessionRepository.RevokeByIDAndUser(ctx, sessionID, userID, timestamp.Now()); err != nil {
+		if errors.Is(err, repository.ErrSessionNotFound) {
+			return repository.ErrSessionNotFound
+		}
+
+		return fmt.Errorf("revoke user session: %w", err)
+	}
+
+	return nil
+}
+
 func generateSessionToken() (string, error) {
 	bytes := make([]byte, sessionTokenBytes)
 	if _, err := rand.Read(bytes); err != nil {

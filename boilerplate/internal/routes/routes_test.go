@@ -89,6 +89,40 @@ func TestSetupRoutesRejectsBearerOnRecentAuthRoutes(t *testing.T) {
 	}
 }
 
+func TestSetupRoutesRejectsBearerOnAccountSessionsRoutes(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		method string
+		path   string
+	}{
+		{name: "list sessions", method: http.MethodGet, path: "/api/v1/account/sessions"},
+		{name: "revoke session", method: http.MethodDelete, path: "/api/v1/account/sessions/550e8400-e29b-41d4-a716-446655440000"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			handler := routes.SetupRoutes(newSecurityRouteTestApp(t))
+			request := httptest.NewRequestWithContext(context.Background(), test.method, test.path, nil)
+			request.Header.Set("Authorization", "Bearer "+validRouteRawAPIKeyForTest())
+
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+
+			if response.Code != http.StatusForbidden {
+				t.Fatalf("status = %d, want %d", response.Code, http.StatusForbidden)
+			}
+
+			if body := response.Body.String(); !strings.Contains(body, `"code":"api_key_not_allowed"`) {
+				t.Fatalf("body = %s, want api_key_not_allowed problem", body)
+			}
+		})
+	}
+}
+
 func TestSetupRoutesRejectsBearerOnKnownPublicRoute(t *testing.T) {
 	t.Parallel()
 
@@ -162,6 +196,75 @@ func TestSetupRoutesBrowserMutationWithoutCSRFReturnsForbidden(t *testing.T) {
 }
 
 //nolint:paralleltest // Uses real goose migrations; goose keeps package-level migration state.
+func TestSetupRoutesListsAccountSessionsForBrowserSession(t *testing.T) {
+	fixture := newAuthenticatedSecurityRouteFixture(t)
+	response := httptest.NewRecorder()
+
+	fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(http.MethodGet, "/api/v1/account/sessions", ""))
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body = %s", response.Code, http.StatusOK, response.Body.String())
+	}
+
+	if body := response.Body.String(); !strings.Contains(body, `"id":"`+fixture.sessionStart.Session.ID+`"`) ||
+		!strings.Contains(body, `"current":true`) ||
+		strings.Contains(body, "token_hash") ||
+		strings.Contains(body, "recent_auth_verified_at") {
+		t.Fatalf("body = %s, want current session without secret/internal fields", body)
+	}
+}
+
+func TestSetupRoutesAccountSessionsRequireBrowserAuth(t *testing.T) {
+	t.Parallel()
+
+	handler := routes.SetupRoutes(newSecurityRouteTestApp(t))
+	response := httptest.NewRecorder()
+
+	handler.ServeHTTP(response, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/account/sessions", nil))
+
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d; body = %s", response.Code, http.StatusUnauthorized, response.Body.String())
+	}
+}
+
+//nolint:paralleltest // Uses real goose migrations; goose keeps package-level migration state.
+func TestSetupRoutesRevokeAccountSessionRequiresCSRF(t *testing.T) {
+	fixture := newAuthenticatedSecurityRouteFixture(t)
+	targetSessionID := fixture.sessionStart.Session.ID
+	request := httptest.NewRequestWithContext(
+		context.Background(),
+		http.MethodDelete,
+		"/api/v1/account/sessions/"+targetSessionID,
+		nil,
+	)
+	csrfToken := strings.Repeat("A", 43)
+
+	request.Header.Set("Content-Type", api.JSONContentType)
+	request.AddCookie(&http.Cookie{Name: fixture.authCookies.CSRFCookieName(), Value: csrfToken})
+	request.AddCookie(&http.Cookie{Name: fixture.authCookies.SessionCookieName(), Value: fixture.sessionStart.Token})
+
+	response := httptest.NewRecorder()
+	fixture.handler.ServeHTTP(response, request)
+
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want %d; body = %s", response.Code, http.StatusForbidden, response.Body.String())
+	}
+
+	if body := response.Body.String(); !strings.Contains(body, `"code":"invalid_csrf_token"`) {
+		t.Fatalf("body = %s, want invalid_csrf_token problem", body)
+	}
+
+	session, err := fixture.sessionRepo.ByID(context.Background(), targetSessionID)
+	if err != nil {
+		t.Fatalf("ByID() after blocked revoke error = %v", err)
+	}
+
+	if session.RevokedAt != nil {
+		t.Fatalf("RevokedAt = %v, want nil because CSRF blocked revocation", session.RevokedAt)
+	}
+}
+
+//nolint:paralleltest // Uses real goose migrations; goose keeps package-level migration state.
 func TestSetupRoutesRequiresRecentAuthForSensitiveAccountMutations(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -181,11 +284,22 @@ func TestSetupRoutesRequiresRecentAuthForSensitiveAccountMutations(t *testing.T)
 			path:   "/api/v1/account",
 			body:   `{"delete_confirmation":"DELETE"}`,
 		},
+		{
+			name:   "session revocation",
+			method: http.MethodDelete,
+			path:   "",
+			body:   "",
+		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newAuthenticatedSecurityRouteFixture(t)
+
+			path := test.path
+			if path == "" {
+				path = "/api/v1/account/sessions/" + fixture.sessionStart.Session.ID
+			}
 
 			staleVerifiedAt := timestamp.Now().Add(-time.Hour)
 			if err := fixture.sessionRepo.UpdateRecentAuthVerifiedAt(
@@ -198,7 +312,7 @@ func TestSetupRoutesRequiresRecentAuthForSensitiveAccountMutations(t *testing.T)
 			}
 
 			response := httptest.NewRecorder()
-			fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(test.method, test.path, test.body))
+			fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(test.method, path, test.body))
 
 			if response.Code != http.StatusForbidden {
 				t.Fatalf("status = %d, want %d", response.Code, http.StatusForbidden)
@@ -264,14 +378,39 @@ func TestSetupRoutesFreshRecentAuthReachesSensitiveAccountHandlers(t *testing.T)
 				}
 			},
 		},
+		{
+			name:       "session revocation",
+			method:     http.MethodDelete,
+			path:       "",
+			body:       "",
+			wantStatus: http.StatusNoContent,
+			assert: func(t *testing.T, fixture *authenticatedSecurityRouteFixture) {
+				t.Helper()
+
+				revoked, err := fixture.sessionRepo.ByID(context.Background(), fixture.sessionStart.Session.ID)
+				if err != nil {
+					t.Fatalf("ByID() after revoke error = %v", err)
+				}
+
+				if revoked.RevokedAt == nil {
+					t.Fatal("RevokedAt = nil, want current session revoked")
+				}
+			},
+		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newAuthenticatedSecurityRouteFixture(t)
+
+			path := test.path
+			if path == "" {
+				path = "/api/v1/account/sessions/" + fixture.sessionStart.Session.ID
+			}
+
 			response := httptest.NewRecorder()
 
-			fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(test.method, test.path, test.body))
+			fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(test.method, path, test.body))
 
 			if response.Code != test.wantStatus {
 				t.Fatalf("status = %d, want %d; body = %s", response.Code, test.wantStatus, response.Body.String())
@@ -552,6 +691,7 @@ type authenticatedSecurityRouteFixture struct {
 	authCookies *httpcookie.AuthCookies
 	sessionRepo interface {
 		UpdateRecentAuthVerifiedAt(ctx context.Context, sessionID, userID string, verifiedAt timestamp.Time) error
+		ByID(ctx context.Context, id string) (*model.Session, error)
 	}
 	sessionStart *service.SessionStart
 	userRepo     repository.UserRepository

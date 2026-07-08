@@ -22,9 +22,11 @@ type SessionRepository interface {
 	Create(ctx context.Context, session *model.Session) error
 	ByID(ctx context.Context, id string) (*model.Session, error)
 	ByTokenHash(ctx context.Context, tokenHash string) (*model.Session, error)
+	ListByUser(ctx context.Context, userID string) ([]*model.Session, error)
 	UpdateLastSeenIfStale(ctx context.Context, id string, lastSeenAt, staleBefore timestamp.Time) (bool, error)
 	UpdateRecentAuthVerifiedAt(ctx context.Context, id, userID string, verifiedAt timestamp.Time) error
 	Revoke(ctx context.Context, id string, revokedAt timestamp.Time) error
+	RevokeByIDAndUser(ctx context.Context, id, userID string, revokedAt timestamp.Time) error
 	RevokeByTokenHash(ctx context.Context, tokenHash string, revokedAt timestamp.Time) error
 }
 
@@ -96,6 +98,17 @@ func (r *sessionRepository) ByTokenHash(ctx context.Context, tokenHash string) (
 	return session, nil
 }
 
+func (r *sessionRepository) ListByUser(ctx context.Context, userID string) ([]*model.Session, error) {
+	sessions := []*model.Session{}
+	query := `SELECT ` + sessionColumns + ` FROM sessions WHERE user_id = $1 ORDER BY last_seen_at DESC, created_at DESC`
+
+	if err := r.db.SelectContext(ctx, &sessions, query, userID); err != nil {
+		return nil, fmt.Errorf("list sessions by user: %w", err)
+	}
+
+	return sessions, nil
+}
+
 func (r *sessionRepository) UpdateLastSeenIfStale(ctx context.Context, id string, lastSeenAt, staleBefore timestamp.Time) (bool, error) {
 	query := `UPDATE sessions SET last_seen_at = $1 WHERE id = $2 AND last_seen_at < $3`
 
@@ -129,6 +142,17 @@ func (r *sessionRepository) Revoke(ctx context.Context, id string, revokedAt tim
 	result, err := r.db.ExecContext(ctx, query, revokedAt, id)
 	if err != nil {
 		return fmt.Errorf("revoke session: %w", err)
+	}
+
+	return requireAffectedRows(result, ErrSessionNotFound)
+}
+
+func (r *sessionRepository) RevokeByIDAndUser(ctx context.Context, id, userID string, revokedAt timestamp.Time) error {
+	query := `UPDATE sessions SET revoked_at = COALESCE(revoked_at, $1) WHERE id = $2 AND user_id = $3`
+
+	result, err := r.db.ExecContext(ctx, query, revokedAt, id, userID)
+	if err != nil {
+		return fmt.Errorf("revoke session by id and user: %w", err)
 	}
 
 	return requireAffectedRows(result, ErrSessionNotFound)
