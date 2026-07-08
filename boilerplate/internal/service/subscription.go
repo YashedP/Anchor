@@ -75,6 +75,8 @@ func (s *SubscriptionService) UpdateSubscription(ctx context.Context, sub *model
 
 // DowngradeToFree resets a subscription to the built-in free plan.
 func (s *SubscriptionService) DowngradeToFree(ctx context.Context, sub *model.Subscription) error {
+	//nolint:godox // Preserve the follow-up question until this downgrade path is revisited.
+	// TODO: Do we truly remove this? Codex wanted to
 	sub.PlanID = model.SubscriptionPlanFree
 	sub.Status = model.SubscriptionStatusActive
 	sub.Provider = model.ProviderNone
