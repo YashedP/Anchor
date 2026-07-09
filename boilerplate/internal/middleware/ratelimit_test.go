@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/YashedP/go-boilerplate/internal/api"
+	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/middleware"
 )
 
@@ -219,6 +221,121 @@ func TestAuthRateLimiterLoginAttemptCompletionDoesNotLimitStatusPolling(t *testi
 	assertAuthRateLimited(t, limiter, request, limiter.CheckLoginAttemptCompletion(request, "00000000-0000-4000-8000-000000000001"))
 	// There is intentionally no status-polling limiter method; this test locks
 	// the completion-only surface while status remains unmetered by this controller.
+}
+
+func TestAuthRateLimiterPasswordLoginWrapperRecordsFailuresAndResetsIdentity(t *testing.T) {
+	t.Parallel()
+
+	limiter := middleware.NewAuthRateLimiter(requestIPResolver{})
+	request := authRateLimitRequest("203.0.113.10")
+	request = request.WithContext(ctxkeys.Set(request.Context(), ctxkeys.AuthRateLimitEmail, "user@example.com"))
+
+	for range 4 {
+		response := httptest.NewRecorder()
+		handler := api.Handle(limiter.LimitPasswordLogin(func(http.ResponseWriter, *http.Request) error {
+			return api.Error(http.StatusUnauthorized, "invalid_credentials", "Invalid credentials", "Email or password is incorrect.")
+		}))
+
+		handler(response, request)
+
+		if response.Code != http.StatusUnauthorized {
+			t.Fatalf("failure status = %d, want %d", response.Code, http.StatusUnauthorized)
+		}
+	}
+
+	success := httptest.NewRecorder()
+	api.Handle(limiter.LimitPasswordLogin(func(w http.ResponseWriter, _ *http.Request) error {
+		w.WriteHeader(http.StatusOK)
+
+		return nil
+	}))(success, request)
+
+	if success.Code != http.StatusOK {
+		t.Fatalf("success status = %d, want %d", success.Code, http.StatusOK)
+	}
+
+	fifthFailure := httptest.NewRecorder()
+	api.Handle(limiter.LimitPasswordLogin(func(http.ResponseWriter, *http.Request) error {
+		return api.Error(http.StatusUnauthorized, "invalid_credentials", "Invalid credentials", "Email or password is incorrect.")
+	}))(fifthFailure, request)
+
+	if fifthFailure.Code != http.StatusUnauthorized {
+		t.Fatalf("fifth failure status = %d, want %d", fifthFailure.Code, http.StatusUnauthorized)
+	}
+
+	blocked := httptest.NewRecorder()
+	api.Handle(limiter.LimitPasswordLogin(func(w http.ResponseWriter, _ *http.Request) error {
+		w.WriteHeader(http.StatusOK)
+
+		return nil
+	}))(blocked, request)
+
+	if blocked.Code != http.StatusTooManyRequests {
+		t.Fatalf("blocked status = %d, want %d", blocked.Code, http.StatusTooManyRequests)
+	}
+}
+
+func TestAuthRateLimiterRequestWrappersDoNotCallHandlerWhenLimited(t *testing.T) {
+	t.Parallel()
+
+	limiter := middleware.NewAuthRateLimiter(requestIPResolver{})
+	request := authRateLimitRequest("203.0.113.10")
+	request = request.WithContext(ctxkeys.Set(request.Context(), ctxkeys.AuthRateLimitEmail, "user@example.com"))
+	calls := 0
+	handler := api.Handle(limiter.LimitMagicLinkSend(func(w http.ResponseWriter, _ *http.Request) error {
+		calls++
+
+		w.WriteHeader(http.StatusAccepted)
+
+		return nil
+	}))
+
+	for range 5 {
+		response := httptest.NewRecorder()
+		handler(response, request)
+
+		if response.Code != http.StatusAccepted {
+			t.Fatalf("accepted status = %d, want %d", response.Code, http.StatusAccepted)
+		}
+	}
+
+	blocked := httptest.NewRecorder()
+	handler(blocked, request)
+
+	if blocked.Code != http.StatusTooManyRequests {
+		t.Fatalf("blocked status = %d, want %d", blocked.Code, http.StatusTooManyRequests)
+	}
+
+	if calls != 5 {
+		t.Fatalf("handler calls = %d, want 5", calls)
+	}
+}
+
+func TestAuthRateLimiterLoginAttemptWrapperRecordsUnauthorizedFailures(t *testing.T) {
+	t.Parallel()
+
+	limiter := middleware.NewAuthRateLimiter(requestIPResolver{})
+	request := authRateLimitRequest("203.0.113.10")
+	request = request.WithContext(ctxkeys.Set(request.Context(), ctxkeys.AuthRateLimitID, "00000000-0000-4000-8000-000000000001"))
+	handler := api.Handle(limiter.LimitLoginAttemptCompletion(func(http.ResponseWriter, *http.Request) error {
+		return api.Unauthorized()
+	}))
+
+	for range 5 {
+		response := httptest.NewRecorder()
+		handler(response, request)
+
+		if response.Code != http.StatusUnauthorized {
+			t.Fatalf("unauthorized status = %d, want %d", response.Code, http.StatusUnauthorized)
+		}
+	}
+
+	blocked := httptest.NewRecorder()
+	handler(blocked, request)
+
+	if blocked.Code != http.StatusTooManyRequests {
+		t.Fatalf("blocked status = %d, want %d", blocked.Code, http.StatusTooManyRequests)
+	}
 }
 
 type requestIPResolver struct{}

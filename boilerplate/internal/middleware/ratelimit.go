@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/YashedP/go-boilerplate/internal/api"
+	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 )
 
 const (
@@ -318,6 +319,142 @@ func (l *AuthRateLimiter) CheckRecentAuthOAuthStart(r *http.Request, userID stri
 	return l.checkRequest(r, l.recentOAuthStart, l.keys(r, "recent_oauth_start", identityKey("user", userID))...)
 }
 
+func (l *AuthRateLimiter) LimitPasswordLogin(next api.HandlerFunc) api.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		email := ctxkeys.Get(r.Context(), ctxkeys.AuthRateLimitEmail)
+		if err := l.CheckPasswordLogin(r, email); err != nil {
+			l.WriteExceeded(w, r, err)
+
+			return nil
+		}
+
+		err := next(w, r)
+		switch {
+		case err == nil:
+			l.ResetPasswordLogin(r, email)
+		case isUnauthorizedAPIProblem(err, "invalid_credentials"):
+			l.RecordPasswordLoginFailure(r, email)
+		}
+
+		return err
+	}
+}
+
+func (l *AuthRateLimiter) LimitRecentAuthPassword(next api.HandlerFunc) api.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+		if err := l.CheckRecentAuthPassword(r, userID); err != nil {
+			l.WriteExceeded(w, r, err)
+
+			return nil
+		}
+
+		err := next(w, r)
+		switch {
+		case err == nil:
+			l.ResetRecentAuthPassword(r, userID)
+		case isUnauthorizedAPIProblem(err, "invalid_credentials"):
+			l.RecordRecentAuthPasswordFailure(r, userID)
+		}
+
+		return err
+	}
+}
+
+func (l *AuthRateLimiter) LimitMagicLinkSend(next api.HandlerFunc) api.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		email := ctxkeys.Get(r.Context(), ctxkeys.AuthRateLimitEmail)
+		if err := l.CheckMagicLinkSend(r, email); err != nil {
+			l.WriteExceeded(w, r, err)
+
+			return nil
+		}
+
+		return next(w, r)
+	}
+}
+
+func (l *AuthRateLimiter) LimitRecentAuthMagicLinkSend(next api.HandlerFunc) api.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+		if err := l.CheckRecentAuthMagicLinkSend(r, userID); err != nil {
+			l.WriteExceeded(w, r, err)
+
+			return nil
+		}
+
+		return next(w, r)
+	}
+}
+
+func (l *AuthRateLimiter) LimitForgotPasswordSend(next api.HandlerFunc) api.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		email := ctxkeys.Get(r.Context(), ctxkeys.AuthRateLimitEmail)
+		if err := l.CheckForgotPasswordSend(r, email); err != nil {
+			l.WriteExceeded(w, r, err)
+
+			return nil
+		}
+
+		return next(w, r)
+	}
+}
+
+func (l *AuthRateLimiter) LimitResetPassword(next api.HandlerFunc) api.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		grantSecret := ctxkeys.Get(r.Context(), ctxkeys.AuthRateLimitGrant)
+		if err := l.CheckResetPassword(r, grantSecret); err != nil {
+			l.WriteExceeded(w, r, err)
+
+			return nil
+		}
+
+		err := next(w, r)
+		switch {
+		case err == nil:
+			l.ResetResetPassword(r, grantSecret)
+		case isUnauthorizedAPIProblem(err, "unauthorized"):
+			l.RecordResetPasswordFailure(r, grantSecret)
+		}
+
+		return err
+	}
+}
+
+func (l *AuthRateLimiter) LimitLoginAttemptCompletion(next api.HandlerFunc) api.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		attemptID := ctxkeys.Get(r.Context(), ctxkeys.AuthRateLimitID)
+		if err := l.CheckLoginAttemptCompletion(r, attemptID); err != nil {
+			l.WriteExceeded(w, r, err)
+
+			return nil
+		}
+
+		err := next(w, r)
+		switch {
+		case err == nil:
+			l.ResetLoginAttemptCompletion(r, attemptID)
+		case isUnauthorizedAPIProblem(err, "unauthorized"):
+			l.RecordLoginAttemptCompletionFailure(r, attemptID)
+		}
+
+		return err
+	}
+}
+
+func (l *AuthRateLimiter) LimitRecentAuthOAuthStart(next api.HandlerFunc) api.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+		if err := l.CheckRecentAuthOAuthStart(r, userID); err != nil {
+			l.WriteExceeded(w, r, err)
+
+			return nil
+		}
+
+		return next(w, r)
+	}
+}
+
 func (l *AuthRateLimiter) OAuthStartMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	return l.RequestMiddleware("oauth_start", l.oauthStart)(next)
 }
@@ -374,6 +511,17 @@ func (l *AuthRateLimiter) WriteExceeded(w http.ResponseWriter, r *http.Request, 
 	writeRateLimitExceeded(w, r, l.resolver.Resolve(r), limitErr.retryAfter)
 
 	return true
+}
+
+func isUnauthorizedAPIProblem(err error, code string) bool {
+	var problemErr *api.ProblemError
+	if !errors.As(err, &problemErr) {
+		return false
+	}
+
+	problem := problemErr.Problem()
+
+	return problem.Status == http.StatusUnauthorized && problem.Code == code
 }
 
 func (l *AuthRateLimiter) checkRequest(_ *http.Request, limiter *RateLimiter, keys ...string) error {

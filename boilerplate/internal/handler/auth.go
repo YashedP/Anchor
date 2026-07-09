@@ -56,7 +56,6 @@ type authHandler struct {
 	userService             userReader
 	profileService          profileReader
 	subscriptionService     subscriptionReader
-	rateLimiter             authRateLimiter
 	googleOAuthConfig       *oauth2.Config
 	githubOAuthConfig       *oauth2.Config
 	oauthStateEncryptionKey []byte
@@ -94,27 +93,6 @@ type authClientIPResolver interface {
 	Resolve(request *http.Request) string
 }
 
-//nolint:interfacebloat // Auth handlers need one narrow limiter decision for each protected auth workflow.
-type authRateLimiter interface {
-	CheckPasswordLogin(r *http.Request, email string) error
-	RecordPasswordLoginFailure(r *http.Request, email string)
-	ResetPasswordLogin(r *http.Request, email string)
-	CheckRecentAuthPassword(r *http.Request, userID string) error
-	RecordRecentAuthPasswordFailure(r *http.Request, userID string)
-	ResetRecentAuthPassword(r *http.Request, userID string)
-	CheckMagicLinkSend(r *http.Request, email string) error
-	CheckRecentAuthMagicLinkSend(r *http.Request, userID string) error
-	CheckForgotPasswordSend(r *http.Request, email string) error
-	CheckResetPassword(r *http.Request, grantSecret string) error
-	RecordResetPasswordFailure(r *http.Request, grantSecret string)
-	ResetResetPassword(r *http.Request, grantSecret string)
-	CheckLoginAttemptCompletion(r *http.Request, attemptID string) error
-	RecordLoginAttemptCompletionFailure(r *http.Request, attemptID string)
-	ResetLoginAttemptCompletion(r *http.Request, attemptID string)
-	CheckRecentAuthOAuthStart(r *http.Request, userID string) error
-	WriteExceeded(w http.ResponseWriter, r *http.Request, err error) bool
-}
-
 type userReader interface {
 	ByID(ctx context.Context, id string) (*model.User, error)
 }
@@ -143,14 +121,12 @@ func NewAuthHandler(
 	cfg *config.Config,
 	clientIPResolver authClientIPResolver,
 	authCookies *httpcookie.AuthCookies,
-	rateLimiter authRateLimiter,
 ) *authHandler {
 	return &authHandler{
 		authService:             authService,
 		userService:             userService,
 		profileService:          profileService,
 		subscriptionService:     subscriptionService,
-		rateLimiter:             rateLimiter,
 		oauthStateEncryptionKey: append([]byte(nil), cfg.OAuthStateEncryptionKey...),
 		clientIPResolver:        clientIPResolver,
 		authCookies:             authCookies,
@@ -226,6 +202,180 @@ type oauthCallbackQueryRequest struct {
 
 type oauthProviderPathRequest struct {
 	Provider string `json:"provider" validate:"required,oneof=google github"`
+}
+
+type authRequestContextKey string
+
+const (
+	authEmailRequestKey      authRequestContextKey = "auth_email_request"
+	authLoginBodyKey         authRequestContextKey = "auth_login_body"
+	authRecentAuthBodyKey    authRequestContextKey = "auth_recent_auth_body"
+	authResetBodyKey         authRequestContextKey = "auth_reset_body"
+	authLoginAttemptPathKey  authRequestContextKey = "auth_login_attempt_path"
+	authOAuthProviderPathKey authRequestContextKey = "auth_oauth_provider_path"
+)
+
+var errMissingDecodedAuthRequest = errors.New("missing decoded auth request")
+
+func withAuthRequest[T any](r *http.Request, key authRequestContextKey, value T) *http.Request {
+	ctx := context.WithValue(r.Context(), key, value)
+
+	return r.WithContext(ctx)
+}
+
+func decodedEmailRequest(r *http.Request) (apiEmailRequest, error) {
+	value, ok := r.Context().Value(authEmailRequestKey).(apiEmailRequest)
+	if !ok {
+		return apiEmailRequest{}, fmt.Errorf("%w: email", errMissingDecodedAuthRequest)
+	}
+
+	return value, nil
+}
+
+func decodedPasswordLoginRequest(r *http.Request) (apiPasswordLoginRequest, error) {
+	value, ok := r.Context().Value(authLoginBodyKey).(apiPasswordLoginRequest)
+	if !ok {
+		return apiPasswordLoginRequest{}, fmt.Errorf("%w: credential login", errMissingDecodedAuthRequest)
+	}
+
+	return value, nil
+}
+
+func decodedRecentAuthPasswordRequest(r *http.Request) (apiRecentAuthPasswordRequest, error) {
+	value, ok := r.Context().Value(authRecentAuthBodyKey).(apiRecentAuthPasswordRequest)
+	if !ok {
+		return apiRecentAuthPasswordRequest{}, fmt.Errorf("%w: recent credential", errMissingDecodedAuthRequest)
+	}
+
+	return value, nil
+}
+
+func decodedResetPasswordRequest(r *http.Request) (apiResetPasswordRequest, error) {
+	value, ok := r.Context().Value(authResetBodyKey).(apiResetPasswordRequest)
+	if !ok {
+		return apiResetPasswordRequest{}, fmt.Errorf("%w: credential reset", errMissingDecodedAuthRequest)
+	}
+
+	return value, nil
+}
+
+func decodedLoginAttemptPath(r *http.Request) (apiLoginAttemptPathRequest, error) {
+	value, ok := r.Context().Value(authLoginAttemptPathKey).(apiLoginAttemptPathRequest)
+	if !ok {
+		return apiLoginAttemptPathRequest{}, fmt.Errorf("%w: login attempt path", errMissingDecodedAuthRequest)
+	}
+
+	return value, nil
+}
+
+func decodedOAuthProviderPath(r *http.Request) (oauthProviderPathRequest, error) {
+	value, ok := r.Context().Value(authOAuthProviderPathKey).(oauthProviderPathRequest)
+	if !ok {
+		return oauthProviderPathRequest{}, fmt.Errorf("%w: oauth provider path", errMissingDecodedAuthRequest)
+	}
+
+	return value, nil
+}
+
+func (h *authHandler) DecodeAPIEmailRequest(next api.HandlerFunc) api.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		var body apiEmailRequest
+		if err := api.DecodeJSON(r, &body); err != nil {
+			return err //nolint:wrapcheck
+		}
+
+		body.Email = strings.TrimSpace(strings.ToLower(body.Email))
+		if err := api.Validate(body); err != nil {
+			return err //nolint:wrapcheck
+		}
+
+		ctx := ctxkeys.Set(r.Context(), ctxkeys.AuthRateLimitEmail, body.Email)
+		r = r.WithContext(ctx)
+
+		return next(w, withAuthRequest(r, authEmailRequestKey, body))
+	}
+}
+
+func (h *authHandler) DecodeAPIPasswordLogin(next api.HandlerFunc) api.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		var body apiPasswordLoginRequest
+		if err := api.DecodeJSON(r, &body); err != nil {
+			return err //nolint:wrapcheck
+		}
+
+		body.Email = strings.TrimSpace(strings.ToLower(body.Email))
+		if err := api.Validate(body); err != nil {
+			return err //nolint:wrapcheck
+		}
+
+		ctx := ctxkeys.Set(r.Context(), ctxkeys.AuthRateLimitEmail, body.Email)
+		r = r.WithContext(ctx)
+
+		return next(w, withAuthRequest(r, authLoginBodyKey, body))
+	}
+}
+
+func (h *authHandler) DecodeAPIRecentAuthPassword(next api.HandlerFunc) api.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		var body apiRecentAuthPasswordRequest
+		if err := api.DecodeJSON(r, &body); err != nil {
+			return err //nolint:wrapcheck
+		}
+
+		if err := api.Validate(body); err != nil {
+			return err //nolint:wrapcheck
+		}
+
+		return next(w, withAuthRequest(r, authRecentAuthBodyKey, body))
+	}
+}
+
+func (h *authHandler) DecodeAPIResetPassword(next api.HandlerFunc) api.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		grantSecret, ok := h.authCookies.PasswordResetSecret(r)
+		if !ok {
+			return api.Unauthorized()
+		}
+
+		var body apiResetPasswordRequest
+		if err := api.DecodeJSON(r, &body); err != nil {
+			return err //nolint:wrapcheck
+		}
+
+		if err := api.Validate(body); err != nil {
+			return err //nolint:wrapcheck
+		}
+
+		ctx := ctxkeys.Set(r.Context(), ctxkeys.AuthRateLimitGrant, grantSecret)
+		r = r.WithContext(ctx)
+
+		return next(w, withAuthRequest(r, authResetBodyKey, body))
+	}
+}
+
+func (h *authHandler) DecodeAPILoginAttemptPath(next api.HandlerFunc) api.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		path := apiLoginAttemptPathRequest{ID: r.PathValue("id")}
+		if err := api.Validate(path); err != nil {
+			return err //nolint:wrapcheck
+		}
+
+		ctx := ctxkeys.Set(r.Context(), ctxkeys.AuthRateLimitID, path.ID)
+		r = r.WithContext(ctx)
+
+		return next(w, withAuthRequest(r, authLoginAttemptPathKey, path))
+	}
+}
+
+func (h *authHandler) DecodeAPIOAuthProviderPath(next api.HandlerFunc) api.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		path := oauthProviderPathRequest{Provider: r.PathValue("provider")}
+		if err := api.Validate(path); err != nil {
+			return err //nolint:wrapcheck
+		}
+
+		return next(w, withAuthRequest(r, authOAuthProviderPathKey, path))
+	}
 }
 
 type oauthConnectStartResponse struct {
@@ -1065,36 +1215,16 @@ func (h *authHandler) APISignInMethods(w http.ResponseWriter, r *http.Request) e
 //	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/auth/recent/password [post]
 func (h *authHandler) APIConfirmRecentAuthPassword(w http.ResponseWriter, r *http.Request) error {
-	var body apiRecentAuthPasswordRequest
-	if err := api.DecodeJSON(r, &body); err != nil {
-		return err //nolint:wrapcheck
-	}
-
-	if err := api.Validate(body); err != nil {
-		return err //nolint:wrapcheck
+	body, err := decodedRecentAuthPasswordRequest(r)
+	if err != nil {
+		return err
 	}
 
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
 
-	if h.rateLimiter != nil {
-		if err := h.rateLimiter.CheckRecentAuthPassword(r, userID); err != nil {
-			h.rateLimiter.WriteExceeded(w, r, err)
-
-			return nil
-		}
-	}
-
 	if err := h.authService.ConfirmRecentAuthPassword(r.Context(), userID, sessionID, body.Password); err != nil {
-		if h.rateLimiter != nil && errors.Is(err, service.ErrInvalidCredentials) {
-			h.rateLimiter.RecordRecentAuthPasswordFailure(r, userID)
-		}
-
 		return mapRecentAuthError(err)
-	}
-
-	if h.rateLimiter != nil {
-		h.rateLimiter.ResetRecentAuthPassword(r, userID)
 	}
 
 	api.WriteNoContent(w)
@@ -1118,14 +1248,6 @@ func (h *authHandler) APIConfirmRecentAuthPassword(w http.ResponseWriter, r *htt
 func (h *authHandler) APISendRecentAuthMagicLink(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
-
-	if h.rateLimiter != nil {
-		if err := h.rateLimiter.CheckRecentAuthMagicLinkSend(r, userID); err != nil {
-			h.rateLimiter.WriteExceeded(w, r, err)
-
-			return nil
-		}
-	}
 
 	start, err := h.authService.SendRecentAuthMagicLink(r.Context(), userID, sessionID)
 	if err != nil {
@@ -1158,23 +1280,15 @@ func (h *authHandler) APISendRecentAuthMagicLink(w http.ResponseWriter, r *http.
 //	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/auth/recent/oauth/{provider} [post]
 func (h *authHandler) APIStartRecentAuthOAuth(w http.ResponseWriter, r *http.Request) error {
-	path := oauthProviderPathRequest{Provider: r.PathValue("provider")}
-	if err := api.Validate(path); err != nil {
-		return err //nolint:wrapcheck
+	path, err := decodedOAuthProviderPath(r)
+	if err != nil {
+		return err
 	}
 
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
 
 	provider := model.OAuthProvider(path.Provider)
-
-	if h.rateLimiter != nil {
-		if err := h.rateLimiter.CheckRecentAuthOAuthStart(r, userID); err != nil {
-			h.rateLimiter.WriteExceeded(w, r, err)
-
-			return nil
-		}
-	}
 
 	if err := h.authService.StartRecentAuthOAuth(r.Context(), userID, provider); err != nil {
 		return mapRecentAuthError(err)
@@ -1270,22 +1384,9 @@ func (h *authHandler) APIDisconnectOAuth(w http.ResponseWriter, r *http.Request)
 //	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/auth/magic-link [post]
 func (h *authHandler) APISendMagicLink(w http.ResponseWriter, r *http.Request) error {
-	var body apiEmailRequest
-	if err := api.DecodeJSON(r, &body); err != nil {
-		return err //nolint:wrapcheck
-	}
-
-	body.Email = strings.TrimSpace(strings.ToLower(body.Email))
-	if err := api.Validate(body); err != nil {
-		return err //nolint:wrapcheck
-	}
-
-	if h.rateLimiter != nil {
-		if err := h.rateLimiter.CheckMagicLinkSend(r, body.Email); err != nil {
-			h.rateLimiter.WriteExceeded(w, r, err)
-
-			return nil
-		}
+	body, err := decodedEmailRequest(r)
+	if err != nil {
+		return err
 	}
 
 	start, err := h.authService.SendMagicLink(r.Context(), body.Email)
@@ -1361,25 +1462,13 @@ func (h *authHandler) APILoginAttempt(w http.ResponseWriter, r *http.Request) er
 //	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/auth/login-attempts/{id}/complete [post]
 func (h *authHandler) APICompleteLoginAttempt(w http.ResponseWriter, r *http.Request) error {
-	path := apiLoginAttemptPathRequest{ID: r.PathValue("id")}
-	if err := api.Validate(path); err != nil {
-		return err //nolint:wrapcheck
-	}
-
-	if h.rateLimiter != nil {
-		if err := h.rateLimiter.CheckLoginAttemptCompletion(r, path.ID); err != nil {
-			h.rateLimiter.WriteExceeded(w, r, err)
-
-			return nil
-		}
+	path, err := decodedLoginAttemptPath(r)
+	if err != nil {
+		return err
 	}
 
 	secret, ok := h.authCookies.LoginAttemptSecret(r)
 	if !ok {
-		if h.rateLimiter != nil {
-			h.rateLimiter.RecordLoginAttemptCompletionFailure(r, path.ID)
-		}
-
 		return api.Unauthorized() //nolint:wrapcheck
 	}
 
@@ -1391,10 +1480,6 @@ func (h *authHandler) APICompleteLoginAttempt(w http.ResponseWriter, r *http.Req
 		slog.WarnContext(r.Context(), "api login attempt completion failed", "error", err, "login_attempt_id", path.ID)
 
 		if errors.Is(err, service.ErrLoginAttemptMissing) {
-			if h.rateLimiter != nil {
-				h.rateLimiter.RecordLoginAttemptCompletionFailure(r, path.ID)
-			}
-
 			return api.Unauthorized() //nolint:wrapcheck
 		}
 
@@ -1406,10 +1491,6 @@ func (h *authHandler) APICompleteLoginAttempt(w http.ResponseWriter, r *http.Req
 	if completion.Purpose == model.LoginAttemptPurposeRecentAuth {
 		// The same endpoint completes both magic-link sign-in and recent-auth
 		// handoff. Recent-auth has already refreshed the current session.
-		if h.rateLimiter != nil {
-			h.rateLimiter.ResetLoginAttemptCompletion(r, path.ID)
-		}
-
 		api.WriteNoContent(w)
 
 		return nil
@@ -1423,10 +1504,6 @@ func (h *authHandler) APICompleteLoginAttempt(w http.ResponseWriter, r *http.Req
 	}
 
 	h.authCookies.SetSession(w, sessionStart.Token, sessionStart.Session.ExpiresAt.Time)
-
-	if h.rateLimiter != nil {
-		h.rateLimiter.ResetLoginAttemptCompletion(r, path.ID)
-	}
 
 	return h.apiSessionForUser(w, r, http.StatusOK, completion.UserID, sessionStart.Session.ID)
 }
@@ -1447,31 +1524,14 @@ func (h *authHandler) APICompleteLoginAttempt(w http.ResponseWriter, r *http.Req
 //	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/auth/password [post]
 func (h *authHandler) APIPasswordAuth(w http.ResponseWriter, r *http.Request) error {
-	var body apiPasswordLoginRequest
-	if err := api.DecodeJSON(r, &body); err != nil {
-		return err //nolint:wrapcheck
-	}
-
-	body.Email = strings.TrimSpace(strings.ToLower(body.Email))
-	if err := api.Validate(body); err != nil {
-		return err //nolint:wrapcheck
-	}
-
-	if h.rateLimiter != nil {
-		if err := h.rateLimiter.CheckPasswordLogin(r, body.Email); err != nil {
-			h.rateLimiter.WriteExceeded(w, r, err)
-
-			return nil
-		}
+	body, err := decodedPasswordLoginRequest(r)
+	if err != nil {
+		return err
 	}
 
 	user, err := h.authService.Login(r.Context(), body.Email, body.Password)
 	if err != nil {
 		slog.WarnContext(r.Context(), "api password login failed", "error", err, "email", body.Email)
-
-		if h.rateLimiter != nil && isPasswordLoginFailure(err) {
-			h.rateLimiter.RecordPasswordLoginFailure(r, body.Email)
-		}
 
 		return mapPasswordLoginError(err)
 	}
@@ -1485,17 +1545,7 @@ func (h *authHandler) APIPasswordAuth(w http.ResponseWriter, r *http.Request) er
 
 	h.authCookies.SetSession(w, sessionStart.Token, sessionStart.Session.ExpiresAt.Time)
 
-	if h.rateLimiter != nil {
-		h.rateLimiter.ResetPasswordLogin(r, body.Email)
-	}
-
 	return h.apiSessionForKnownUser(w, r, http.StatusOK, user, sessionStart.Session.ID)
-}
-
-func isPasswordLoginFailure(err error) bool {
-	return errors.Is(err, service.ErrInvalidCredentials) ||
-		errors.Is(err, service.ErrEmailNotVerified) ||
-		errors.Is(err, service.ErrPasswordlessAccount)
 }
 
 func mapPasswordLoginError(err error) error {
@@ -1615,22 +1665,9 @@ func (h *authHandler) APICompleteOnboarding(w http.ResponseWriter, r *http.Reque
 //	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/auth/forgot-password [post]
 func (h *authHandler) APIForgotPassword(w http.ResponseWriter, r *http.Request) error {
-	var body apiEmailRequest
-	if err := api.DecodeJSON(r, &body); err != nil {
-		return err //nolint:wrapcheck
-	}
-
-	body.Email = strings.TrimSpace(strings.ToLower(body.Email))
-	if err := api.Validate(body); err != nil {
-		return err //nolint:wrapcheck
-	}
-
-	if h.rateLimiter != nil {
-		if err := h.rateLimiter.CheckForgotPasswordSend(r, body.Email); err != nil {
-			h.rateLimiter.WriteExceeded(w, r, err)
-
-			return nil
-		}
+	body, err := decodedEmailRequest(r)
+	if err != nil {
+		return err
 	}
 
 	if err := h.authService.SendForgotPasswordLink(r.Context(), body.Email); err != nil {
@@ -1667,35 +1704,16 @@ func (h *authHandler) APIForgotPassword(w http.ResponseWriter, r *http.Request) 
 //	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/auth/reset-password [post]
 func (h *authHandler) APIResetPassword(w http.ResponseWriter, r *http.Request) error {
-	grantSecret, ok := h.authCookies.PasswordResetSecret(r)
-	if !ok {
-		return api.Unauthorized() //nolint:wrapcheck
+	body, err := decodedResetPasswordRequest(r)
+	if err != nil {
+		return err
 	}
 
-	var body apiResetPasswordRequest
-	if err := api.DecodeJSON(r, &body); err != nil {
-		return err //nolint:wrapcheck
-	}
-
-	if err := api.Validate(body); err != nil {
-		return err //nolint:wrapcheck
-	}
-
-	if h.rateLimiter != nil {
-		if err := h.rateLimiter.CheckResetPassword(r, grantSecret); err != nil {
-			h.rateLimiter.WriteExceeded(w, r, err)
-
-			return nil
-		}
-	}
+	grantSecret := ctxkeys.Get(r.Context(), ctxkeys.AuthRateLimitGrant)
 
 	completion, err := h.authService.ResetPassword(r.Context(), grantSecret, body.NewPassword, h.sessionRequestInfo(r))
 	if err != nil {
 		if errors.Is(err, service.ErrInvalidVerifyToken) {
-			if h.rateLimiter != nil {
-				h.rateLimiter.RecordResetPasswordFailure(r, grantSecret)
-			}
-
 			return api.Unauthorized() //nolint:wrapcheck
 		}
 
@@ -1704,10 +1722,6 @@ func (h *authHandler) APIResetPassword(w http.ResponseWriter, r *http.Request) e
 
 	h.authCookies.SetSession(w, completion.SessionStart.Token, completion.SessionStart.Session.ExpiresAt.Time)
 	h.authCookies.ClearPasswordReset(w)
-
-	if h.rateLimiter != nil {
-		h.rateLimiter.ResetResetPassword(r, grantSecret)
-	}
 
 	return h.apiSessionForUser(w, r, http.StatusOK, completion.UserID, completion.SessionStart.Session.ID)
 }
