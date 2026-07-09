@@ -91,6 +91,14 @@ func newStripeSubscriptionFake() *stripeSubscriptionFake {
 	}
 }
 
+func newStripeCheckoutSubscriptionFake() *stripeSubscriptionFake {
+	service := newStripeSubscriptionFake()
+	service.subscription.ProviderCustomerID = nil
+	service.subscription.ProviderSubscriptionID = nil
+
+	return service
+}
+
 func (s *stripeSubscriptionFake) Subscription(_ context.Context, userID string) (*model.Subscription, error) {
 	s.subscriptionCalls++
 	if s.subscriptionErr != nil {
@@ -221,7 +229,7 @@ func TestStripeCreateCheckoutURLUsesConfiguredPricesAndMetadata(t *testing.T) {
 				_, _ = w.Write([]byte(`{"id":"cs_test","object":"checkout.session","url":"https://checkout.stripe.test/session"}`))
 			})
 
-			provider := newStripeProviderForTest(newStripeSubscriptionFake())
+			provider := newStripeProviderForTest(newStripeCheckoutSubscriptionFake())
 			checkoutURL, err := provider.CreateCheckoutURL(
 				context.Background(),
 				stripeTestUserID,
@@ -279,7 +287,7 @@ func TestStripeCreateCheckoutURLFailuresDoNotCallStripeWhenLocalDataIsInvalid(t 
 			called = true
 		})
 
-		provider := newStripeProviderForTest(newStripeSubscriptionFake())
+		provider := newStripeProviderForTest(newStripeCheckoutSubscriptionFake())
 
 		_, err := provider.CreateCheckoutURL(context.Background(), stripeTestUserID, model.SubscriptionPlanFree, model.SubscriptionIntervalMonthly, "", "")
 		if !errors.Is(err, ErrStripePriceNotConfigured) {
@@ -289,6 +297,26 @@ func TestStripeCreateCheckoutURLFailuresDoNotCallStripeWhenLocalDataIsInvalid(t 
 			t.Fatal("CreateCheckoutURL() called Stripe backend after missing price")
 		}
 	})
+
+	t.Run("active or provider-backed subscription", func(t *testing.T) {
+		var called bool
+		withStripeAPIBackend(t, func(http.ResponseWriter, *http.Request) {
+			called = true
+		})
+
+		service := newStripeSubscriptionFake()
+		service.subscription.PlanID = model.SubscriptionPlanPro
+		service.subscription.Provider = model.ProviderStripe
+		provider := newStripeProviderForTest(service)
+
+		_, err := provider.CreateCheckoutURL(context.Background(), stripeTestUserID, model.SubscriptionPlanEnterprise, model.SubscriptionIntervalMonthly, "", "")
+		if !errors.Is(err, ErrActiveSubscription) {
+			t.Fatalf("CreateCheckoutURL() error = %v, want ErrActiveSubscription", err)
+		}
+		if called {
+			t.Fatal("CreateCheckoutURL() called Stripe backend with existing subscription")
+		}
+	})
 }
 
 func TestStripeCreateCheckoutURLWrapsBackendErrors(t *testing.T) {
@@ -296,7 +324,7 @@ func TestStripeCreateCheckoutURLWrapsBackendErrors(t *testing.T) {
 		http.Error(w, `{"error":{"message":"stripe down"}}`, http.StatusInternalServerError)
 	})
 
-	provider := newStripeProviderForTest(newStripeSubscriptionFake())
+	provider := newStripeProviderForTest(newStripeCheckoutSubscriptionFake())
 	_, err := provider.CreateCheckoutURL(context.Background(), stripeTestUserID, model.SubscriptionPlanPro, model.SubscriptionIntervalMonthly, "", "")
 	if err == nil || errors.Is(err, ErrStripePriceNotConfigured) {
 		t.Fatalf("CreateCheckoutURL() error = %v, want wrapped Stripe backend error", err)
@@ -335,6 +363,7 @@ func TestStripeCustomerPortalURL(t *testing.T) {
 		}
 
 		assertFormValue(t, requestForm, "customer", stripeTestCustomerID)
+		assertFormValue(t, requestForm, "configuration", "bpc_test")
 		assertFormValue(t, requestForm, "return_url", "https://frontend.example.com/app/billing")
 	})
 
@@ -461,6 +490,7 @@ func TestStripeHandleSubscriptionCreated(t *testing.T) {
 		assertPtr(t, update.Interval, model.SubscriptionIntervalMonthly)
 		assertIntPtr(t, update.Amount, 2900)
 		assertTimePtr(t, update.CurrentPeriodEnd, time.Unix(stripeTestCreatedAt+3600, 0))
+		assertBoolPtr(t, update.CancelAtPeriodEnd, false)
 	})
 
 	t.Run("missing items is invalid webhook", func(t *testing.T) {
@@ -551,7 +581,36 @@ func TestStripeHandleSubscriptionCreated(t *testing.T) {
 }
 
 func TestStripeHandleSubscriptionUpdatedAndDeleted(t *testing.T) {
-	t.Run("updated maps cancel at period end", func(t *testing.T) {
+	t.Run("updated applies higher plan immediately", func(t *testing.T) {
+		service := newStripeSubscriptionFake()
+		service.byProviderSub = map[string]*model.Subscription{}
+		provider := newStripeProviderForTest(service)
+		object := stripeSubscriptionObject(
+			"sub_unknown",
+			stripeTestCustomerID,
+			"active",
+			"price_enterprise_yearly",
+			"year",
+			19900,
+			map[string]string{"user_id": stripeTestUserID, "subscription_id": stripeTestSubscriptionID},
+		)
+		payload, headers := signedStripeEvent(t, "evt_updated_upgrade", "customer.subscription.updated", object)
+
+		if err := provider.HandleWebhook(context.Background(), payload, headers); err != nil {
+			t.Fatalf("HandleWebhook() error = %v", err)
+		}
+		if service.lastApplyRank != stripeEventRankSubscriptionUpdated {
+			t.Fatalf("ApplyProviderEvent() rank = %d, want %d", service.lastApplyRank, stripeEventRankSubscriptionUpdated)
+		}
+		update := service.lastApplySubscriptionData
+		assertPtr(t, update.PlanID, model.SubscriptionPlanEnterprise)
+		assertPtr(t, update.Status, model.SubscriptionStatusActive)
+		assertPtr(t, update.Interval, model.SubscriptionIntervalYearly)
+		assertIntPtr(t, update.Amount, 19900)
+		assertBoolPtr(t, update.CancelAtPeriodEnd, false)
+	})
+
+	t.Run("updated preserves active status when canceling at period end", func(t *testing.T) {
 		service := newStripeSubscriptionFake()
 		service.byProviderSub = map[string]*model.Subscription{}
 		provider := newStripeProviderForTest(service)
@@ -575,9 +634,10 @@ func TestStripeHandleSubscriptionUpdatedAndDeleted(t *testing.T) {
 		}
 		update := service.lastApplySubscriptionData
 		assertPtr(t, update.PlanID, model.SubscriptionPlanEnterprise)
-		assertPtr(t, update.Status, model.SubscriptionStatusCancelled)
+		assertPtr(t, update.Status, model.SubscriptionStatusActive)
 		assertPtr(t, update.Interval, model.SubscriptionIntervalYearly)
 		assertIntPtr(t, update.Amount, 19900)
+		assertBoolPtr(t, update.CancelAtPeriodEnd, true)
 	})
 
 	t.Run("deleted clears provider data", func(t *testing.T) {
@@ -731,6 +791,7 @@ func newStripeProviderForTest(service *stripeSubscriptionFake) *StripeProvider {
 			StripePriceIDProYearly:         "price_pro_yearly",
 			StripePriceIDEnterpriseMonthly: "price_enterprise_monthly",
 			StripePriceIDEnterpriseYearly:  "price_enterprise_yearly",
+			StripePortalConfigurationID:    "bpc_test",
 		},
 		subscriptionService: service,
 	}
@@ -830,6 +891,14 @@ func assertIntPtr(t *testing.T, got *int, want int) {
 
 	if got == nil || *got != want {
 		t.Fatalf("int pointer = %v, want %d", got, want)
+	}
+}
+
+func assertBoolPtr(t *testing.T, got *bool, want bool) {
+	t.Helper()
+
+	if got == nil || *got != want {
+		t.Fatalf("bool pointer = %v, want %t", got, want)
 	}
 }
 

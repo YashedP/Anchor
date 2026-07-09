@@ -11,6 +11,7 @@ import (
 var (
 	ErrCustomerPortalUnavailable = errors.New("customer portal unavailable")
 	ErrInvalidWebhook            = errors.New("invalid payment webhook")
+	ErrActiveSubscription        = errors.New("active subscription")
 )
 
 // Provider defines the interface that all payment providers must implement.

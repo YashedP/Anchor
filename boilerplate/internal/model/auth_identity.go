@@ -9,6 +9,15 @@ const (
 	OAuthProviderGitHub OAuthProvider = "github"
 )
 
+func IsOAuthProvider(provider OAuthProvider) bool {
+	switch provider {
+	case OAuthProviderGoogle, OAuthProviderGitHub:
+		return true
+	default:
+		return false
+	}
+}
+
 type AuthIdentity struct {
 	ID              string          `db:"id"               json:"id"`
 	UserID          string          `db:"user_id"          json:"-"`

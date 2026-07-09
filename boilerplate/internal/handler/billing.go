@@ -55,6 +55,13 @@ type WebhookResponse struct {
 	Received bool `json:"received"`
 }
 
+func subscriptionRequiresBillingPortal(subscription *model.Subscription) bool {
+	return subscription.Provider != model.ProviderNone ||
+		subscription.PlanID != model.SubscriptionPlanFree ||
+		subscription.ProviderCustomerID != nil ||
+		subscription.ProviderSubscriptionID != nil
+}
+
 // APISubscription returns the current user's billing state.
 //
 //	@Summary		Get billing subscription
@@ -96,6 +103,7 @@ func (h *BillingHandler) APISubscription(w http.ResponseWriter, r *http.Request)
 //	@Failure		400	{object}	api.Problem
 //	@Failure		401	{object}	api.Problem
 //	@Failure		403	{object}	api.Problem
+//	@Failure		409	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/billing/checkout [post]
@@ -115,6 +123,20 @@ func (h *BillingHandler) APICreateCheckout(w http.ResponseWriter, r *http.Reques
 
 	if err := api.Validate(body); err != nil {
 		return err //nolint:wrapcheck
+	}
+
+	subscription, err := h.subscriptionService.Subscription(r.Context(), userID)
+	if err != nil {
+		return fmt.Errorf("load checkout subscription: %w", err)
+	}
+
+	if subscriptionRequiresBillingPortal(subscription) {
+		return api.Error( //nolint:wrapcheck
+			http.StatusConflict,
+			"active_subscription",
+			"Active subscription",
+			"Manage your existing subscription from the billing portal.",
+		)
 	}
 
 	user, err := h.userService.ByID(r.Context(), userID)
@@ -143,6 +165,13 @@ func (h *BillingHandler) APICreateCheckout(w http.ResponseWriter, r *http.Reques
 				"billing_unavailable",
 				"Billing unavailable",
 				"Billing is not configured in this environment.",
+			)
+		case errors.Is(err, payment.ErrActiveSubscription):
+			return api.Error( //nolint:wrapcheck
+				http.StatusConflict,
+				"active_subscription",
+				"Active subscription",
+				"Manage your existing subscription from the billing portal.",
 			)
 		}
 

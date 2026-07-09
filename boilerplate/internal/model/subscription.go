@@ -17,6 +17,7 @@ type Subscription struct {
 	ProviderCustomerID      *string               `db:"provider_customer_id"       json:"provider_customer_id,omitempty"`
 	ProviderSubscriptionID  *string               `db:"provider_subscription_id"   json:"provider_subscription_id,omitempty"`
 	CurrentPeriodEnd        *timestamp.Time       `db:"current_period_end"         json:"current_period_end,omitempty"`
+	CancelAtPeriodEnd       bool                  `db:"cancel_at_period_end"       json:"cancel_at_period_end"`
 	Amount                  *int                  `db:"amount"                     json:"amount,omitempty"`
 	Currency                string                `db:"currency"                   json:"currency,omitempty"`
 	Interval                *SubscriptionInterval `db:"interval"                   json:"interval,omitempty"`
@@ -39,6 +40,7 @@ type ProviderSubscriptionUpdate struct {
 	ProviderCustomerID     *string
 	ProviderSubscriptionID *string
 	CurrentPeriodEnd       *timestamp.Time
+	CancelAtPeriodEnd      *bool
 	Amount                 *int
 	Currency               *string
 	Interval               *SubscriptionInterval

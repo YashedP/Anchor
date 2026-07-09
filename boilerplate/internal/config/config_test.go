@@ -1,0 +1,65 @@
+package config_test
+
+import (
+	"encoding/base64"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/YashedP/go-boilerplate/internal/config"
+)
+
+//nolint:paralleltest // These tests intentionally use t.Setenv for process-wide config loading.
+func TestLoadStripePortalConfigurationID(t *testing.T) {
+	t.Run("loads production portal configuration", func(t *testing.T) {
+		setRequiredProductionEnv(t)
+
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+
+		if cfg.StripePortalConfigurationID != "bpc_test" {
+			t.Fatalf("StripePortalConfigurationID = %q, want bpc_test", cfg.StripePortalConfigurationID)
+		}
+
+		if cfg.Sanitized().StripePortalConfigurationID != "" {
+			t.Fatal("Sanitized() exposed StripePortalConfigurationID")
+		}
+	})
+
+	t.Run("requires production portal configuration", func(t *testing.T) {
+		setRequiredProductionEnv(t)
+		t.Setenv("STRIPE_PORTAL_CONFIGURATION_ID", "")
+
+		_, err := config.Load()
+		if !errors.Is(err, config.ErrProductionConfig) || !strings.Contains(err.Error(), "STRIPE_PORTAL_CONFIGURATION_ID") {
+			t.Fatalf("Load() error = %v, want missing STRIPE_PORTAL_CONFIGURATION_ID", err)
+		}
+	})
+}
+
+func setRequiredProductionEnv(t *testing.T) {
+	t.Helper()
+
+	key := base64.StdEncoding.EncodeToString(make([]byte, 32))
+
+	t.Setenv("APP_ENV", "production")
+	t.Setenv("APP_URL", "https://api.example.com")
+	t.Setenv("FRONTEND_URL", "https://app.example.com")
+	t.Setenv("CORS_ALLOWED_ORIGINS", "https://app.example.com")
+	t.Setenv("OAUTH_STATE_ENCRYPTION_KEY", key)
+	t.Setenv("API_KEY_PREFIX", "ak")
+	t.Setenv("API_KEY_HASH_PEPPER", key)
+	t.Setenv("RESEND_API_KEY", "resend_test")
+	t.Setenv("STRIPE_SECRET_KEY", "sk_test_123")
+	t.Setenv("STRIPE_WEBHOOK_SECRET", "whsec_test")
+	t.Setenv("STRIPE_PRICE_ID_PRO_MONTHLY", "price_pro_monthly")
+	t.Setenv("STRIPE_PRICE_ID_PRO_YEARLY", "price_pro_yearly")
+	t.Setenv("STRIPE_PRICE_ID_ENTERPRISE_MONTHLY", "price_enterprise_monthly")
+	t.Setenv("STRIPE_PRICE_ID_ENTERPRISE_YEARLY", "price_enterprise_yearly")
+	t.Setenv("STRIPE_PORTAL_CONFIGURATION_ID", "bpc_test")
+	t.Setenv("S3_REGION", "us-east-1")
+	t.Setenv("S3_BUCKET", "bucket")
+	t.Setenv("S3_ENDPOINT", "https://s3.example.com")
+}

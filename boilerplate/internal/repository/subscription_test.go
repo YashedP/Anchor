@@ -35,6 +35,7 @@ func TestSubscriptionRepositoryCRUDProviderLookupsAndUniqueness(t *testing.T) {
 	periodEnd := now.Add(30 * 24 * time.Hour)
 	amount := 2500
 	interval := model.SubscriptionIntervalMonthly
+	cancelAtPeriodEnd := true
 	sub := &model.Subscription{
 		ID:                     "subscription-1",
 		UserID:                 "user-1",
@@ -44,6 +45,7 @@ func TestSubscriptionRepositoryCRUDProviderLookupsAndUniqueness(t *testing.T) {
 		ProviderCustomerID:     &customerID,
 		ProviderSubscriptionID: &providerSubID,
 		CurrentPeriodEnd:       timestamp.Ptr(periodEnd),
+		CancelAtPeriodEnd:      cancelAtPeriodEnd,
 		Amount:                 &amount,
 		Currency:               "usd",
 		Interval:               &interval,
@@ -62,7 +64,8 @@ func TestSubscriptionRepositoryCRUDProviderLookupsAndUniqueness(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ByUserID() error = %v", err)
 	}
-	if byUser.ID != sub.ID || byUser.ProviderCustomerID == nil || *byUser.ProviderCustomerID != customerID {
+	if byUser.ID != sub.ID || byUser.ProviderCustomerID == nil || *byUser.ProviderCustomerID != customerID ||
+		!byUser.CancelAtPeriodEnd {
 		t.Fatalf("ByUserID() = %#v", byUser)
 	}
 
@@ -104,6 +107,7 @@ func TestSubscriptionRepositoryCRUDProviderLookupsAndUniqueness(t *testing.T) {
 	sub.ProviderCustomerID = nil
 	sub.ProviderSubscriptionID = nil
 	sub.CurrentPeriodEnd = nil
+	sub.CancelAtPeriodEnd = false
 	sub.Amount = nil
 	sub.Currency = ""
 	sub.Interval = nil
@@ -117,7 +121,7 @@ func TestSubscriptionRepositoryCRUDProviderLookupsAndUniqueness(t *testing.T) {
 		t.Fatalf("ByID() after update error = %v", err)
 	}
 	if updated.PlanID != model.SubscriptionPlanEnterprise || updated.Status != model.SubscriptionStatusCancelled ||
-		updated.ProviderCustomerID != nil || updated.Amount != nil || updated.Currency != "" {
+		updated.ProviderCustomerID != nil || updated.CancelAtPeriodEnd || updated.Amount != nil || updated.Currency != "" {
 		t.Fatalf("updated subscription = %#v", updated)
 	}
 
@@ -215,6 +219,7 @@ func TestSubscriptionRepositoryApplyProviderEventIdempotencyOrderingAndClear(t *
 	amount := 2500
 	currency := "usd"
 	interval := model.SubscriptionIntervalMonthly
+	cancelAtPeriodEnd := true
 	applied, err := repo.ApplyProviderEvent(
 		context.Background(),
 		model.ProviderEvent{Provider: model.ProviderStripe, ID: "evt_apply_initial", Type: "customer.subscription.updated", CreatedAt: nowTimestamp},
@@ -226,6 +231,7 @@ func TestSubscriptionRepositoryApplyProviderEventIdempotencyOrderingAndClear(t *
 			ProviderCustomerID:     &customerID,
 			ProviderSubscriptionID: &providerSubID,
 			CurrentPeriodEnd:       timestamp.Ptr(periodEnd),
+			CancelAtPeriodEnd:      &cancelAtPeriodEnd,
 			Amount:                 &amount,
 			Currency:               &currency,
 			Interval:               &interval,
@@ -243,7 +249,8 @@ func TestSubscriptionRepositoryApplyProviderEventIdempotencyOrderingAndClear(t *
 		t.Fatalf("ByID() after initial apply error = %v", err)
 	}
 	if loaded.PlanID != model.SubscriptionPlanPro || loaded.ProviderCustomerID == nil || *loaded.ProviderCustomerID != customerID ||
-		loaded.LatestProviderEventAt == nil || !loaded.LatestProviderEventAt.Equal(now) || loaded.LatestProviderEventRank != 1 {
+		!loaded.CancelAtPeriodEnd || loaded.LatestProviderEventAt == nil || !loaded.LatestProviderEventAt.Equal(now) ||
+		loaded.LatestProviderEventRank != 1 {
 		t.Fatalf("initial applied subscription = %#v", loaded)
 	}
 
@@ -339,7 +346,7 @@ func TestSubscriptionRepositoryApplyProviderEventIdempotencyOrderingAndClear(t *
 	if loaded.Provider != model.ProviderNone || loaded.PlanID != model.SubscriptionPlanFree ||
 		loaded.Status != model.SubscriptionStatusActive || loaded.ProviderCustomerID != nil ||
 		loaded.ProviderSubscriptionID != nil || loaded.CurrentPeriodEnd != nil ||
-		loaded.Amount != nil || loaded.Currency != "" || loaded.Interval != nil {
+		loaded.CancelAtPeriodEnd || loaded.Amount != nil || loaded.Currency != "" || loaded.Interval != nil {
 		t.Fatalf("cleared subscription = %#v", loaded)
 	}
 }

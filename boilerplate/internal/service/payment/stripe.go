@@ -93,6 +93,13 @@ func (s *StripeProvider) CreateCheckoutURL(ctx context.Context, userID string, p
 		return "", fmt.Errorf("failed to get subscription: %w", err)
 	}
 
+	if sub.PlanID != model.SubscriptionPlanFree ||
+		sub.Provider != model.ProviderNone ||
+		sub.ProviderCustomerID != nil ||
+		sub.ProviderSubscriptionID != nil {
+		return "", ErrActiveSubscription
+	}
+
 	priceID := s.getStripePriceID(planID, interval)
 	if priceID == "" {
 		return "", fmt.Errorf("%w: %s (%s)", ErrStripePriceNotConfigured, planID, interval)
@@ -155,6 +162,9 @@ func (s *StripeProvider) CustomerPortalURL(ctx context.Context, userID string) (
 	params := &stripe.BillingPortalSessionParams{
 		Customer:  stripe.String(*sub.ProviderCustomerID),
 		ReturnURL: stripe.String(returnURL),
+	}
+	if s.cfg.StripePortalConfigurationID != "" {
+		params.Configuration = stripe.String(s.cfg.StripePortalConfigurationID)
 	}
 
 	portalSession, err := portalsession.New(params)
@@ -257,11 +267,12 @@ func (s *StripeProvider) handleCheckoutSessionCompleted(ctx context.Context, eve
 
 func (s *StripeProvider) handleSubscriptionCreated(ctx context.Context, event stripe.Event) error {
 	var subscription struct {
-		ID               string `json:"id"`
-		CustomerID       string `json:"customer"`
-		Status           string `json:"status"`
-		CurrentPeriodEnd int64  `json:"current_period_end"`
-		Items            struct {
+		ID                string `json:"id"`
+		CustomerID        string `json:"customer"`
+		Status            string `json:"status"`
+		CurrentPeriodEnd  int64  `json:"current_period_end"`
+		CancelAtPeriodEnd bool   `json:"cancel_at_period_end"`
+		Items             struct {
 			Data []struct {
 				Price struct {
 					ID         string `json:"id"`
@@ -314,12 +325,14 @@ func (s *StripeProvider) handleSubscriptionCreated(ctx context.Context, event st
 	}
 
 	periodEnd := timestamp.From(time.Unix(subscription.CurrentPeriodEnd, 0))
+	cancelAtPeriodEnd := subscription.CancelAtPeriodEnd
 
 	update := model.ProviderSubscriptionUpdate{
 		Status:                 &status,
 		ProviderCustomerID:     &subscription.CustomerID,
 		ProviderSubscriptionID: &subscription.ID,
 		CurrentPeriodEnd:       &periodEnd,
+		CancelAtPeriodEnd:      &cancelAtPeriodEnd,
 		Amount:                 &amount,
 		Currency:               &currency,
 		Interval:               &interval,
@@ -415,16 +428,13 @@ func (s *StripeProvider) handleSubscriptionUpdated(ctx context.Context, event st
 		return fmt.Errorf("%w: %w", ErrInvalidWebhook, err)
 	}
 
-	// If subscription is set to cancel at period end, mark as cancelled
-	if subscription.CancelAtPeriodEnd {
-		status = model.SubscriptionStatusCancelled
-	}
-
+	cancelAtPeriodEnd := subscription.CancelAtPeriodEnd
 	update.Status = &status
 	update.ProviderCustomerID = &subscription.CustomerID
 	update.ProviderSubscriptionID = &subscription.ID
 	periodEnd := timestamp.From(time.Unix(subscription.CurrentPeriodEnd, 0))
 	update.CurrentPeriodEnd = &periodEnd
+	update.CancelAtPeriodEnd = &cancelAtPeriodEnd
 
 	applied, err := s.subscriptionService.ApplyProviderEvent(
 		ctx,

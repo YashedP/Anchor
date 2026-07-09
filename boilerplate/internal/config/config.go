@@ -111,6 +111,7 @@ type Config struct {
 	StripePriceIDProYearly         string
 	StripePriceIDEnterpriseMonthly string
 	StripePriceIDEnterpriseYearly  string
+	StripePortalConfigurationID    string
 
 	// Analytics (all optional, can be used simultaneously)
 	UmamiWebsiteID    string
@@ -209,6 +210,7 @@ func Load() (*Config, error) {
 		StripePriceIDProYearly:         envStringRequiredIfProduction(&missing, isProduction, "STRIPE_PRICE_ID_PRO_YEARLY"),
 		StripePriceIDEnterpriseMonthly: envStringRequiredIfProduction(&missing, isProduction, "STRIPE_PRICE_ID_ENTERPRISE_MONTHLY"),
 		StripePriceIDEnterpriseYearly:  envStringRequiredIfProduction(&missing, isProduction, "STRIPE_PRICE_ID_ENTERPRISE_YEARLY"),
+		StripePortalConfigurationID:    envStringRequiredIfProduction(&missing, isProduction, "STRIPE_PORTAL_CONFIGURATION_ID"),
 
 		// Analytics
 		UmamiWebsiteID:    envString("UMAMI_WEBSITE_ID", ""),

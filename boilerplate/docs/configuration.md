@@ -111,6 +111,7 @@ use `TRUSTED_PROXY_CIDRS=10.0.1.0/24` and
 ```env
 STRIPE_SECRET_KEY=
 STRIPE_WEBHOOK_SECRET=
+STRIPE_PORTAL_CONFIGURATION_ID=
 STRIPE_PRICE_ID_PRO_MONTHLY=
 STRIPE_PRICE_ID_PRO_YEARLY=
 STRIPE_PRICE_ID_ENTERPRISE_MONTHLY=
@@ -120,6 +121,10 @@ STRIPE_PRICE_ID_ENTERPRISE_YEARLY=
 Stripe is the default production provider. Provider implementations are
 registered independently, external IDs are scoped by provider, and free
 subscriptions use the neutral provider value `none`.
+
+`STRIPE_PORTAL_CONFIGURATION_ID` must point at a Customer Portal configuration
+where subscription upgrades invoice immediately, downgrades are scheduled for
+the next period, and cancellations happen at period end.
 
 ## Email, Storage, And Observability
 

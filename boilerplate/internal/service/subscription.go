@@ -83,6 +83,7 @@ func (s *SubscriptionService) DowngradeToFree(ctx context.Context, sub *model.Su
 	sub.ProviderCustomerID = nil
 	sub.ProviderSubscriptionID = nil
 	sub.CurrentPeriodEnd = nil
+	sub.CancelAtPeriodEnd = false
 	sub.Amount = nil
 	sub.Currency = ""
 	sub.Interval = nil
