@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/YashedP/go-boilerplate/internal/api"
-	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/middleware"
 )
 
@@ -227,8 +226,7 @@ func TestAuthRateLimiterPasswordLoginWrapperRecordsFailuresAndResetsIdentity(t *
 	t.Parallel()
 
 	limiter := middleware.NewAuthRateLimiter(requestIPResolver{})
-	request := authRateLimitRequest("203.0.113.10")
-	request = request.WithContext(ctxkeys.Set(request.Context(), ctxkeys.AuthRateLimitEmail, "user@example.com"))
+	request := authRateLimitJSONRequest("203.0.113.10", "/api/v1/auth/password", `{"email":" user@example.com ","password":"correct-password"}`)
 
 	for range 4 {
 		response := httptest.NewRecorder()
@@ -279,8 +277,7 @@ func TestAuthRateLimiterRequestWrappersDoNotCallHandlerWhenLimited(t *testing.T)
 	t.Parallel()
 
 	limiter := middleware.NewAuthRateLimiter(requestIPResolver{})
-	request := authRateLimitRequest("203.0.113.10")
-	request = request.WithContext(ctxkeys.Set(request.Context(), ctxkeys.AuthRateLimitEmail, "user@example.com"))
+	request := authRateLimitJSONRequest("203.0.113.10", "/api/v1/auth/magic-link", `{"email":" user@example.com "}`)
 	calls := 0
 	handler := api.Handle(limiter.LimitMagicLinkSend(func(w http.ResponseWriter, _ *http.Request) error {
 		calls++
@@ -316,7 +313,8 @@ func TestAuthRateLimiterLoginAttemptWrapperRecordsUnauthorizedFailures(t *testin
 
 	limiter := middleware.NewAuthRateLimiter(requestIPResolver{})
 	request := authRateLimitRequest("203.0.113.10")
-	request = request.WithContext(ctxkeys.Set(request.Context(), ctxkeys.AuthRateLimitID, "00000000-0000-4000-8000-000000000001"))
+	request.SetPathValue("id", "00000000-0000-4000-8000-000000000001")
+
 	handler := api.Handle(limiter.LimitLoginAttemptCompletion(func(http.ResponseWriter, *http.Request) error {
 		return api.Unauthorized()
 	}))
@@ -346,6 +344,14 @@ func (requestIPResolver) Resolve(r *http.Request) string {
 
 func authRateLimitRequest(ip string) *http.Request {
 	request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/auth/password", nil)
+	request.Header.Set("X-Test-Ip", ip)
+
+	return request
+}
+
+func authRateLimitJSONRequest(ip, path, body string) *http.Request {
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, path, strings.NewReader(body))
+	request.Header.Set("Content-Type", api.JSONContentType)
 	request.Header.Set("X-Test-Ip", ip)
 
 	return request

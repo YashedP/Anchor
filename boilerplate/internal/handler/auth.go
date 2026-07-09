@@ -204,180 +204,6 @@ type oauthProviderPathRequest struct {
 	Provider string `json:"provider" validate:"required,oneof=google github"`
 }
 
-type authRequestContextKey string
-
-const (
-	authEmailRequestKey      authRequestContextKey = "auth_email_request"
-	authLoginBodyKey         authRequestContextKey = "auth_login_body"
-	authRecentAuthBodyKey    authRequestContextKey = "auth_recent_auth_body"
-	authResetBodyKey         authRequestContextKey = "auth_reset_body"
-	authLoginAttemptPathKey  authRequestContextKey = "auth_login_attempt_path"
-	authOAuthProviderPathKey authRequestContextKey = "auth_oauth_provider_path"
-)
-
-var errMissingDecodedAuthRequest = errors.New("missing decoded auth request")
-
-func withAuthRequest[T any](r *http.Request, key authRequestContextKey, value T) *http.Request {
-	ctx := context.WithValue(r.Context(), key, value)
-
-	return r.WithContext(ctx)
-}
-
-func decodedEmailRequest(r *http.Request) (apiEmailRequest, error) {
-	value, ok := r.Context().Value(authEmailRequestKey).(apiEmailRequest)
-	if !ok {
-		return apiEmailRequest{}, fmt.Errorf("%w: email", errMissingDecodedAuthRequest)
-	}
-
-	return value, nil
-}
-
-func decodedPasswordLoginRequest(r *http.Request) (apiPasswordLoginRequest, error) {
-	value, ok := r.Context().Value(authLoginBodyKey).(apiPasswordLoginRequest)
-	if !ok {
-		return apiPasswordLoginRequest{}, fmt.Errorf("%w: credential login", errMissingDecodedAuthRequest)
-	}
-
-	return value, nil
-}
-
-func decodedRecentAuthPasswordRequest(r *http.Request) (apiRecentAuthPasswordRequest, error) {
-	value, ok := r.Context().Value(authRecentAuthBodyKey).(apiRecentAuthPasswordRequest)
-	if !ok {
-		return apiRecentAuthPasswordRequest{}, fmt.Errorf("%w: recent credential", errMissingDecodedAuthRequest)
-	}
-
-	return value, nil
-}
-
-func decodedResetPasswordRequest(r *http.Request) (apiResetPasswordRequest, error) {
-	value, ok := r.Context().Value(authResetBodyKey).(apiResetPasswordRequest)
-	if !ok {
-		return apiResetPasswordRequest{}, fmt.Errorf("%w: credential reset", errMissingDecodedAuthRequest)
-	}
-
-	return value, nil
-}
-
-func decodedLoginAttemptPath(r *http.Request) (apiLoginAttemptPathRequest, error) {
-	value, ok := r.Context().Value(authLoginAttemptPathKey).(apiLoginAttemptPathRequest)
-	if !ok {
-		return apiLoginAttemptPathRequest{}, fmt.Errorf("%w: login attempt path", errMissingDecodedAuthRequest)
-	}
-
-	return value, nil
-}
-
-func decodedOAuthProviderPath(r *http.Request) (oauthProviderPathRequest, error) {
-	value, ok := r.Context().Value(authOAuthProviderPathKey).(oauthProviderPathRequest)
-	if !ok {
-		return oauthProviderPathRequest{}, fmt.Errorf("%w: oauth provider path", errMissingDecodedAuthRequest)
-	}
-
-	return value, nil
-}
-
-func (h *authHandler) DecodeAPIEmailRequest(next api.HandlerFunc) api.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) error {
-		var body apiEmailRequest
-		if err := api.DecodeJSON(r, &body); err != nil {
-			return err //nolint:wrapcheck
-		}
-
-		body.Email = strings.TrimSpace(strings.ToLower(body.Email))
-		if err := api.Validate(body); err != nil {
-			return err //nolint:wrapcheck
-		}
-
-		ctx := ctxkeys.Set(r.Context(), ctxkeys.AuthRateLimitEmail, body.Email)
-		r = r.WithContext(ctx)
-
-		return next(w, withAuthRequest(r, authEmailRequestKey, body))
-	}
-}
-
-func (h *authHandler) DecodeAPIPasswordLogin(next api.HandlerFunc) api.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) error {
-		var body apiPasswordLoginRequest
-		if err := api.DecodeJSON(r, &body); err != nil {
-			return err //nolint:wrapcheck
-		}
-
-		body.Email = strings.TrimSpace(strings.ToLower(body.Email))
-		if err := api.Validate(body); err != nil {
-			return err //nolint:wrapcheck
-		}
-
-		ctx := ctxkeys.Set(r.Context(), ctxkeys.AuthRateLimitEmail, body.Email)
-		r = r.WithContext(ctx)
-
-		return next(w, withAuthRequest(r, authLoginBodyKey, body))
-	}
-}
-
-func (h *authHandler) DecodeAPIRecentAuthPassword(next api.HandlerFunc) api.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) error {
-		var body apiRecentAuthPasswordRequest
-		if err := api.DecodeJSON(r, &body); err != nil {
-			return err //nolint:wrapcheck
-		}
-
-		if err := api.Validate(body); err != nil {
-			return err //nolint:wrapcheck
-		}
-
-		return next(w, withAuthRequest(r, authRecentAuthBodyKey, body))
-	}
-}
-
-func (h *authHandler) DecodeAPIResetPassword(next api.HandlerFunc) api.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) error {
-		grantSecret, ok := h.authCookies.PasswordResetSecret(r)
-		if !ok {
-			return api.Unauthorized()
-		}
-
-		var body apiResetPasswordRequest
-		if err := api.DecodeJSON(r, &body); err != nil {
-			return err //nolint:wrapcheck
-		}
-
-		if err := api.Validate(body); err != nil {
-			return err //nolint:wrapcheck
-		}
-
-		ctx := ctxkeys.Set(r.Context(), ctxkeys.AuthRateLimitGrant, grantSecret)
-		r = r.WithContext(ctx)
-
-		return next(w, withAuthRequest(r, authResetBodyKey, body))
-	}
-}
-
-func (h *authHandler) DecodeAPILoginAttemptPath(next api.HandlerFunc) api.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) error {
-		path := apiLoginAttemptPathRequest{ID: r.PathValue("id")}
-		if err := api.Validate(path); err != nil {
-			return err //nolint:wrapcheck
-		}
-
-		ctx := ctxkeys.Set(r.Context(), ctxkeys.AuthRateLimitID, path.ID)
-		r = r.WithContext(ctx)
-
-		return next(w, withAuthRequest(r, authLoginAttemptPathKey, path))
-	}
-}
-
-func (h *authHandler) DecodeAPIOAuthProviderPath(next api.HandlerFunc) api.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) error {
-		path := oauthProviderPathRequest{Provider: r.PathValue("provider")}
-		if err := api.Validate(path); err != nil {
-			return err //nolint:wrapcheck
-		}
-
-		return next(w, withAuthRequest(r, authOAuthProviderPathKey, path))
-	}
-}
-
 type oauthConnectStartResponse struct {
 	AuthorizationURL string `json:"authorization_url"`
 }
@@ -1215,9 +1041,13 @@ func (h *authHandler) APISignInMethods(w http.ResponseWriter, r *http.Request) e
 //	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/auth/recent/password [post]
 func (h *authHandler) APIConfirmRecentAuthPassword(w http.ResponseWriter, r *http.Request) error {
-	body, err := decodedRecentAuthPasswordRequest(r)
-	if err != nil {
-		return err
+	var body apiRecentAuthPasswordRequest
+	if err := api.DecodeJSON(r, &body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	if err := api.Validate(body); err != nil {
+		return err //nolint:wrapcheck
 	}
 
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
@@ -1280,9 +1110,9 @@ func (h *authHandler) APISendRecentAuthMagicLink(w http.ResponseWriter, r *http.
 //	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/auth/recent/oauth/{provider} [post]
 func (h *authHandler) APIStartRecentAuthOAuth(w http.ResponseWriter, r *http.Request) error {
-	path, err := decodedOAuthProviderPath(r)
-	if err != nil {
-		return err
+	path := oauthProviderPathRequest{Provider: r.PathValue("provider")}
+	if err := api.Validate(path); err != nil {
+		return err //nolint:wrapcheck
 	}
 
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
@@ -1384,9 +1214,14 @@ func (h *authHandler) APIDisconnectOAuth(w http.ResponseWriter, r *http.Request)
 //	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/auth/magic-link [post]
 func (h *authHandler) APISendMagicLink(w http.ResponseWriter, r *http.Request) error {
-	body, err := decodedEmailRequest(r)
-	if err != nil {
-		return err
+	var body apiEmailRequest
+	if err := api.DecodeJSON(r, &body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	body.Email = strings.TrimSpace(strings.ToLower(body.Email))
+	if err := api.Validate(body); err != nil {
+		return err //nolint:wrapcheck
 	}
 
 	start, err := h.authService.SendMagicLink(r.Context(), body.Email)
@@ -1462,9 +1297,9 @@ func (h *authHandler) APILoginAttempt(w http.ResponseWriter, r *http.Request) er
 //	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/auth/login-attempts/{id}/complete [post]
 func (h *authHandler) APICompleteLoginAttempt(w http.ResponseWriter, r *http.Request) error {
-	path, err := decodedLoginAttemptPath(r)
-	if err != nil {
-		return err
+	path := apiLoginAttemptPathRequest{ID: r.PathValue("id")}
+	if err := api.Validate(path); err != nil {
+		return err //nolint:wrapcheck
 	}
 
 	secret, ok := h.authCookies.LoginAttemptSecret(r)
@@ -1524,9 +1359,14 @@ func (h *authHandler) APICompleteLoginAttempt(w http.ResponseWriter, r *http.Req
 //	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/auth/password [post]
 func (h *authHandler) APIPasswordAuth(w http.ResponseWriter, r *http.Request) error {
-	body, err := decodedPasswordLoginRequest(r)
-	if err != nil {
-		return err
+	var body apiPasswordLoginRequest
+	if err := api.DecodeJSON(r, &body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	body.Email = strings.TrimSpace(strings.ToLower(body.Email))
+	if err := api.Validate(body); err != nil {
+		return err //nolint:wrapcheck
 	}
 
 	user, err := h.authService.Login(r.Context(), body.Email, body.Password)
@@ -1665,9 +1505,14 @@ func (h *authHandler) APICompleteOnboarding(w http.ResponseWriter, r *http.Reque
 //	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/auth/forgot-password [post]
 func (h *authHandler) APIForgotPassword(w http.ResponseWriter, r *http.Request) error {
-	body, err := decodedEmailRequest(r)
-	if err != nil {
-		return err
+	var body apiEmailRequest
+	if err := api.DecodeJSON(r, &body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	body.Email = strings.TrimSpace(strings.ToLower(body.Email))
+	if err := api.Validate(body); err != nil {
+		return err //nolint:wrapcheck
 	}
 
 	if err := h.authService.SendForgotPasswordLink(r.Context(), body.Email); err != nil {
@@ -1704,12 +1549,19 @@ func (h *authHandler) APIForgotPassword(w http.ResponseWriter, r *http.Request) 
 //	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/auth/reset-password [post]
 func (h *authHandler) APIResetPassword(w http.ResponseWriter, r *http.Request) error {
-	body, err := decodedResetPasswordRequest(r)
-	if err != nil {
-		return err
+	grantSecret, ok := h.authCookies.PasswordResetSecret(r)
+	if !ok {
+		return api.Unauthorized() //nolint:wrapcheck
 	}
 
-	grantSecret := ctxkeys.Get(r.Context(), ctxkeys.AuthRateLimitGrant)
+	var body apiResetPasswordRequest
+	if err := api.DecodeJSON(r, &body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	if err := api.Validate(body); err != nil {
+		return err //nolint:wrapcheck
+	}
 
 	completion, err := h.authService.ResetPassword(r.Context(), grantSecret, body.NewPassword, h.sessionRequestInfo(r))
 	if err != nil {

@@ -64,7 +64,7 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 			api.JSONContentType,
 		)
 		request.Header.Set("User-Agent", "contract-agent")
-		response := serveAPI(request, authHandler.DecodeAPIPasswordLogin(authHandler.APIPasswordAuth))
+		response := serveAPI(request, authHandler.APIPasswordAuth)
 
 		assertStatus(t, response, http.StatusOK)
 		assertJSONContentType(t, response)
@@ -94,7 +94,7 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		authService := newContractAuthService()
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
 		request := newAPIRequest(context.Background(), http.MethodPost, "/api/v1/auth/magic-link", `{"email":"  USER@Example.COM  "}`, api.JSONContentType)
-		response := serveAPI(request, authHandler.DecodeAPIEmailRequest(authHandler.APISendMagicLink))
+		response := serveAPI(request, authHandler.APISendMagicLink)
 
 		assertStatus(t, response, http.StatusAccepted)
 		if authService.magicLinkEmail != contractEmail {
@@ -169,7 +169,7 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		authService.sendForgotPasswordErr = service.ErrForgotPasswordUserNotFound
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
 		request := newAPIRequest(context.Background(), http.MethodPost, "/api/v1/auth/forgot-password", `{"email":" Missing@Example.COM "}`, api.JSONContentType)
-		response := serveAPI(request, authHandler.DecodeAPIEmailRequest(authHandler.APIForgotPassword))
+		response := serveAPI(request, authHandler.APIForgotPassword)
 
 		assertStatus(t, response, http.StatusAccepted)
 		if authService.forgotPasswordEmail != "missing@example.com" {
@@ -220,7 +220,7 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		authService := newContractAuthService()
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
 		request := newAPIRequest(context.Background(), http.MethodPost, "/api/v1/auth/reset-password", `{"new_password":"correct horse battery","confirm_password":"correct horse battery"}`, api.JSONContentType)
-		response := serveAPI(request, authHandler.DecodeAPIResetPassword(authHandler.APIResetPassword))
+		response := serveAPI(request, authHandler.APIResetPassword)
 
 		assertProblemResponse(t, response, http.StatusUnauthorized, "unauthorized")
 		if authService.resetPasswordCalls != 0 {
@@ -235,7 +235,7 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
 		request := newAPIRequest(context.Background(), http.MethodPost, "/api/v1/auth/reset-password", `{"new_password":"correct horse battery","confirm_password":"correct horse battery"}`, api.JSONContentType)
 		request.AddCookie(&http.Cookie{Name: "password_reset_grant", Value: "reset-grant-secret"})
-		response := serveAPI(request, authHandler.DecodeAPIResetPassword(authHandler.APIResetPassword))
+		response := serveAPI(request, authHandler.APIResetPassword)
 
 		assertStatus(t, response, http.StatusOK)
 		if authService.resetPasswordGrant != "reset-grant-secret" || authService.resetPasswordNewPassword != "correct horse battery" {
@@ -307,7 +307,7 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		authService := newContractAuthService()
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
 		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/auth/recent/password", `{"password":"correct-password"}`, api.JSONContentType)
-		response := serveAPI(request, authHandler.DecodeAPIRecentAuthPassword(authHandler.APIConfirmRecentAuthPassword))
+		response := serveAPI(request, authHandler.APIConfirmRecentAuthPassword)
 
 		assertStatus(t, response, http.StatusNoContent)
 		if authService.recentAuthUserID != contractUserID ||
@@ -505,7 +505,7 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/auth/login-attempts/00000000-0000-4000-8000-000000000001/complete", "", "")
 		request.SetPathValue("id", "00000000-0000-4000-8000-000000000001")
 		request.AddCookie(&http.Cookie{Name: "login_attempt_secret", Value: "recent-login-attempt-fixture"})
-		response := serveAPI(request, authHandler.DecodeAPILoginAttemptPath(authHandler.APICompleteLoginAttempt))
+		response := serveAPI(request, authHandler.APICompleteLoginAttempt)
 
 		assertStatus(t, response, http.StatusNoContent)
 		if authService.completeLoginAttemptID != "00000000-0000-4000-8000-000000000001" ||
@@ -526,7 +526,7 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
 		request := newAPIRequest(contractConfigCtx(contractCtx()), http.MethodPost, "/api/v1/auth/recent/oauth/google", `{}`, api.JSONContentType)
 		request.SetPathValue("provider", "google")
-		response := serveAPI(request, authHandler.DecodeAPIOAuthProviderPath(authHandler.APIStartRecentAuthOAuth))
+		response := serveAPI(request, authHandler.APIStartRecentAuthOAuth)
 
 		assertStatus(t, response, http.StatusOK)
 		if authService.recentAuthOAuthUserID != contractUserID || authService.recentAuthOAuthProvider != model.OAuthProviderGoogle {
@@ -1224,27 +1224,21 @@ func contractAuthCookies() *httpcookie.AuthCookies {
 //nolint:interfacebloat // Test helper returns the subset of auth handler methods exercised by the contract table.
 func newContractAuthHandler(authService *contractAuthService, userReader *contractUserReader, profileReader *contractProfileReader, subscriptionReader *contractSubscriptionReader) interface {
 	APIPasswordAuth(w http.ResponseWriter, r *http.Request) error
-	DecodeAPIPasswordLogin(next api.HandlerFunc) api.HandlerFunc
 	APISendMagicLink(w http.ResponseWriter, r *http.Request) error
-	DecodeAPIEmailRequest(next api.HandlerFunc) api.HandlerFunc
 	VerifyMagicLink(w http.ResponseWriter, r *http.Request)
 	APIForgotPassword(w http.ResponseWriter, r *http.Request) error
 	VerifyForgotPassword(w http.ResponseWriter, r *http.Request)
 	APIResetPassword(w http.ResponseWriter, r *http.Request) error
-	DecodeAPIResetPassword(next api.HandlerFunc) api.HandlerFunc
 	VerifyEmailChange(w http.ResponseWriter, r *http.Request)
 	APICompleteOnboarding(w http.ResponseWriter, r *http.Request) error
 	APILogout(w http.ResponseWriter, r *http.Request) error
 	APISignInMethods(w http.ResponseWriter, r *http.Request) error
 	APIConfirmRecentAuthPassword(w http.ResponseWriter, r *http.Request) error
-	DecodeAPIRecentAuthPassword(next api.HandlerFunc) api.HandlerFunc
 	APISendRecentAuthMagicLink(w http.ResponseWriter, r *http.Request) error
 	APIStartRecentAuthOAuth(w http.ResponseWriter, r *http.Request) error
-	DecodeAPIOAuthProviderPath(next api.HandlerFunc) api.HandlerFunc
 	VerifyRecentAuthMagicLink(w http.ResponseWriter, r *http.Request)
 	APILoginAttempt(w http.ResponseWriter, r *http.Request) error
 	APICompleteLoginAttempt(w http.ResponseWriter, r *http.Request) error
-	DecodeAPILoginAttemptPath(next api.HandlerFunc) api.HandlerFunc
 	APIDisconnectOAuth(w http.ResponseWriter, r *http.Request) error
 	APIStartOAuthConnect(w http.ResponseWriter, r *http.Request) error
 } {

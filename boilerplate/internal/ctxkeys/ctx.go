@@ -23,9 +23,6 @@ const (
 	Config             Key[*config.Config]      = "config"
 	CSRFToken          Key[string]              = "csrf_token"
 	Nonce              Key[string]              = "nonce"
-	AuthRateLimitEmail Key[string]              = "auth_rate_limit_email"
-	AuthRateLimitGrant Key[string]              = "auth_rate_limit_grant"
-	AuthRateLimitID    Key[string]              = "auth_rate_limit_id"
 )
 
 func Set[T any](ctx context.Context, key Key[T], value T) context.Context {

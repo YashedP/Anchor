@@ -1,19 +1,24 @@
 package middleware
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
+	"github.com/YashedP/go-boilerplate/internal/validation"
 )
 
 const (
@@ -22,6 +27,8 @@ const (
 	cleanupInterval       = 5 * time.Minute
 	retentionWindows      = 2
 )
+
+var errMissingPasswordResetCookieReader = errors.New("missing password reset cookie reader")
 
 // RateLimiter tracks request counts per IP address
 type RateLimiter struct {
@@ -211,7 +218,8 @@ func (rl *RateLimiter) cleanup() {
 }
 
 type AuthRateLimiter struct {
-	resolver clientIPResolver
+	resolver             clientIPResolver
+	passwordResetCookies passwordResetCookieReader
 
 	passwordLogin    *RateLimiter
 	recentPassword   *RateLimiter
@@ -225,20 +233,117 @@ type AuthRateLimiter struct {
 	recentOAuthStart *RateLimiter
 }
 
-func NewAuthRateLimiter(resolver clientIPResolver) *AuthRateLimiter {
-	return &AuthRateLimiter{
-		resolver:         resolver,
-		passwordLogin:    NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		recentPassword:   NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		magicLink:        NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		recentMagicLink:  NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		forgotPassword:   NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		resetPassword:    NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		loginAttempt:     NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		oauthStart:       NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		oauthCallback:    NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		recentOAuthStart: NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+type passwordResetCookieReader interface {
+	PasswordResetSecret(r *http.Request) (string, bool)
+}
+
+func NewAuthRateLimiter(resolver clientIPResolver, passwordResetCookies ...passwordResetCookieReader) *AuthRateLimiter {
+	var resetCookies passwordResetCookieReader
+	if len(passwordResetCookies) > 0 {
+		resetCookies = passwordResetCookies[0]
 	}
+
+	return &AuthRateLimiter{
+		resolver:             resolver,
+		passwordResetCookies: resetCookies,
+		passwordLogin:        NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		recentPassword:       NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		magicLink:            NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		recentMagicLink:      NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		forgotPassword:       NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		resetPassword:        NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		loginAttempt:         NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		oauthStart:           NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		oauthCallback:        NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		recentOAuthStart:     NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+	}
+}
+
+type rateLimitEmailRequest struct {
+	Email string `json:"email" validate:"required,email,max=254"`
+}
+
+type rateLimitPasswordLoginRequest struct {
+	Email    string `json:"email"    validate:"required,email,max=254"`
+	Password string `json:"password" validate:"required"`
+}
+
+type rateLimitRecentAuthPasswordRequest struct {
+	Password string `json:"password" validate:"required"`
+}
+
+type rateLimitResetPasswordRequest struct {
+	NewPassword     string `json:"new_password"     validate:"required,min=12,max=72"`
+	ConfirmPassword string `json:"confirm_password" validate:"required,eqfield=NewPassword"`
+}
+
+func (r rateLimitResetPasswordRequest) Validate() error {
+	if r.NewPassword != r.ConfirmPassword {
+		return validation.Field("confirm_password", "Passwords must match.") //nolint:wrapcheck
+	}
+
+	return nil
+}
+
+type rateLimitLoginAttemptPathRequest struct {
+	ID string `json:"id" validate:"required,uuid4"`
+}
+
+type rateLimitOAuthProviderPathRequest struct {
+	Provider string `json:"provider" validate:"required,oneof=google github"`
+}
+
+func decodeReplayableJSON(r *http.Request, dst any) error {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return fmt.Errorf("read replayable json body: %w", err)
+	}
+
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	decodeRequest := r.Clone(r.Context())
+	decodeRequest.Body = io.NopCloser(bytes.NewReader(body))
+
+	return api.DecodeJSON(decodeRequest, dst) //nolint:wrapcheck
+}
+
+func decodeRateLimitEmail(r *http.Request) (string, error) {
+	var body rateLimitEmailRequest
+	if err := decodeReplayableJSON(r, &body); err != nil {
+		return "", err
+	}
+
+	body.Email = strings.TrimSpace(strings.ToLower(body.Email))
+	if err := api.Validate(body); err != nil {
+		return "", err //nolint:wrapcheck
+	}
+
+	return body.Email, nil
+}
+
+func decodeRateLimitPasswordEmail(r *http.Request) (string, error) {
+	var body rateLimitPasswordLoginRequest
+	if err := decodeReplayableJSON(r, &body); err != nil {
+		return "", err
+	}
+
+	body.Email = strings.TrimSpace(strings.ToLower(body.Email))
+	if err := api.Validate(body); err != nil {
+		return "", err //nolint:wrapcheck
+	}
+
+	return body.Email, nil
+}
+
+func validateReplayableJSON(r *http.Request, dst any) error {
+	if err := decodeReplayableJSON(r, dst); err != nil {
+		return err
+	}
+
+	if err := api.Validate(dst); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	return nil
 }
 
 // RateLimitAuth creates middleware for legacy auth endpoints.
@@ -321,14 +426,18 @@ func (l *AuthRateLimiter) CheckRecentAuthOAuthStart(r *http.Request, userID stri
 
 func (l *AuthRateLimiter) LimitPasswordLogin(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		email := ctxkeys.Get(r.Context(), ctxkeys.AuthRateLimitEmail)
+		email, err := decodeRateLimitPasswordEmail(r)
+		if err != nil {
+			return err
+		}
+
 		if err := l.CheckPasswordLogin(r, email); err != nil {
 			l.WriteExceeded(w, r, err)
 
 			return nil
 		}
 
-		err := next(w, r)
+		err = next(w, r)
 		switch {
 		case err == nil:
 			l.ResetPasswordLogin(r, email)
@@ -342,6 +451,11 @@ func (l *AuthRateLimiter) LimitPasswordLogin(next api.HandlerFunc) api.HandlerFu
 
 func (l *AuthRateLimiter) LimitRecentAuthPassword(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
+		var body rateLimitRecentAuthPasswordRequest
+		if err := validateReplayableJSON(r, &body); err != nil {
+			return err
+		}
+
 		userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 		if err := l.CheckRecentAuthPassword(r, userID); err != nil {
 			l.WriteExceeded(w, r, err)
@@ -363,7 +477,11 @@ func (l *AuthRateLimiter) LimitRecentAuthPassword(next api.HandlerFunc) api.Hand
 
 func (l *AuthRateLimiter) LimitMagicLinkSend(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		email := ctxkeys.Get(r.Context(), ctxkeys.AuthRateLimitEmail)
+		email, err := decodeRateLimitEmail(r)
+		if err != nil {
+			return err
+		}
+
 		if err := l.CheckMagicLinkSend(r, email); err != nil {
 			l.WriteExceeded(w, r, err)
 
@@ -389,7 +507,11 @@ func (l *AuthRateLimiter) LimitRecentAuthMagicLinkSend(next api.HandlerFunc) api
 
 func (l *AuthRateLimiter) LimitForgotPasswordSend(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		email := ctxkeys.Get(r.Context(), ctxkeys.AuthRateLimitEmail)
+		email, err := decodeRateLimitEmail(r)
+		if err != nil {
+			return err
+		}
+
 		if err := l.CheckForgotPasswordSend(r, email); err != nil {
 			l.WriteExceeded(w, r, err)
 
@@ -402,7 +524,20 @@ func (l *AuthRateLimiter) LimitForgotPasswordSend(next api.HandlerFunc) api.Hand
 
 func (l *AuthRateLimiter) LimitResetPassword(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		grantSecret := ctxkeys.Get(r.Context(), ctxkeys.AuthRateLimitGrant)
+		if l.passwordResetCookies == nil {
+			return errMissingPasswordResetCookieReader
+		}
+
+		grantSecret, ok := l.passwordResetCookies.PasswordResetSecret(r)
+		if !ok {
+			return api.Unauthorized()
+		}
+
+		var body rateLimitResetPasswordRequest
+		if err := validateReplayableJSON(r, &body); err != nil {
+			return err
+		}
+
 		if err := l.CheckResetPassword(r, grantSecret); err != nil {
 			l.WriteExceeded(w, r, err)
 
@@ -423,7 +558,12 @@ func (l *AuthRateLimiter) LimitResetPassword(next api.HandlerFunc) api.HandlerFu
 
 func (l *AuthRateLimiter) LimitLoginAttemptCompletion(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		attemptID := ctxkeys.Get(r.Context(), ctxkeys.AuthRateLimitID)
+		path := rateLimitLoginAttemptPathRequest{ID: r.PathValue("id")}
+		if err := api.Validate(path); err != nil {
+			return err //nolint:wrapcheck
+		}
+
+		attemptID := path.ID
 		if err := l.CheckLoginAttemptCompletion(r, attemptID); err != nil {
 			l.WriteExceeded(w, r, err)
 
@@ -444,6 +584,11 @@ func (l *AuthRateLimiter) LimitLoginAttemptCompletion(next api.HandlerFunc) api.
 
 func (l *AuthRateLimiter) LimitRecentAuthOAuthStart(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
+		path := rateLimitOAuthProviderPathRequest{Provider: r.PathValue("provider")}
+		if err := api.Validate(path); err != nil {
+			return err //nolint:wrapcheck
+		}
+
 		userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 		if err := l.CheckRecentAuthOAuthStart(r, userID); err != nil {
 			l.WriteExceeded(w, r, err)
