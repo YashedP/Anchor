@@ -10,7 +10,10 @@ import (
 	"testing"
 )
 
-var errContractUnexpected = errors.New("database password leaked in wrapped error")
+var (
+	errContractUnexpected = errors.New("database password leaked in wrapped error")
+	errPlainProblemTest   = errors.New("plain error")
+)
 
 func TestWriteJSONContract(t *testing.T) {
 	t.Parallel()
@@ -153,4 +156,17 @@ func TestProblemConstructors(t *testing.T) {
 
 	unauthorized := Unauthorized()
 	assertProblem(t, unauthorized, http.StatusUnauthorized, "unauthorized", "Sign in before accessing this resource.")
+
+	rateLimited := RateLimited("Too many requests. Try again later.")
+	assertProblem(t, rateLimited, http.StatusTooManyRequests, "rate_limited", "Too many requests. Try again later.")
+
+	if !IsProblem(rateLimited, http.StatusTooManyRequests, "rate_limited") {
+		t.Fatal("IsProblem(rate_limited) = false, want true")
+	}
+	if IsProblem(rateLimited, http.StatusUnauthorized, "rate_limited") {
+		t.Fatal("IsProblem(wrong status) = true, want false")
+	}
+	if IsProblem(errPlainProblemTest, http.StatusTooManyRequests, "rate_limited") {
+		t.Fatal("IsProblem(plain error) = true, want false")
+	}
 }

@@ -281,12 +281,7 @@ func writeRateLimited(w http.ResponseWriter, r *http.Request, result ratelimit.R
 	writeRateLimitHeaders(w, result)
 	retryAfter := max(1, int(math.Ceil(result.ResetAfter.Seconds())))
 	w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-	api.WriteError(w, r, api.Error(
-		http.StatusTooManyRequests,
-		"rate_limited",
-		"Too many requests",
-		"Too many API key requests. Try again later.",
-	))
+	api.WriteError(w, r, api.RateLimited("Too many API key requests. Try again later."))
 }
 
 func writeRateLimitHeaders(w http.ResponseWriter, result ratelimit.Result) {

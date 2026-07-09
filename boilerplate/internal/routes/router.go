@@ -34,6 +34,10 @@ func (r *Router) Handle(pattern string, handler http.Handler) {
 	r.appMux.Handle(pattern, handler)
 }
 
+// HandleFunc registers non-API routes, including browser redirect/handoff
+// endpoints such as OAuth callbacks and email-token verification links.
+// Use HandleAPI for JSON API routes where returned errors should become
+// Problem Details responses; redirect-based browser routes should stay here.
 func (r *Router) HandleFunc(pattern string, handler http.HandlerFunc) {
 	r.knownMux.HandleFunc(pattern, noopRouteHandler)
 	r.appMux.HandleFunc(pattern, handler)

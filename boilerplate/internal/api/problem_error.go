@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 )
 
@@ -33,6 +34,17 @@ func Error(status int, code, title, detail string) error {
 
 func Validation(fields map[string]string) error {
 	return &ProblemError{problem: ValidationProblem(fields)}
+}
+
+func IsProblem(err error, status int, code string) bool {
+	var problemErr *ProblemError
+	if !errors.As(err, &problemErr) {
+		return false
+	}
+
+	problem := problemErr.Problem()
+
+	return problem.Status == status && problem.Code == code
 }
 
 func NewProblem(status int, code, title, detail string) Problem {
@@ -79,6 +91,15 @@ func BadRequest(detail string) error {
 		http.StatusBadRequest,
 		"bad_request",
 		"Bad request",
+		detail,
+	)
+}
+
+func RateLimited(detail string) error {
+	return Error(
+		http.StatusTooManyRequests,
+		"rate_limited",
+		"Too many requests",
 		detail,
 	)
 }
