@@ -160,7 +160,7 @@ func (r *authRepository) CompleteEmailChange(ctx context.Context, userID, sessio
 	`, now, tokenHash, model.TokenTypeEmailChange, userID, sessionID).Scan(&userID)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		if emailChangeTokenSessionMismatch(ctx, tx, userID, sessionID, tokenHash, now) {
+		if hasValidEmailChangeTokenForDifferentSession(ctx, tx, userID, sessionID, tokenHash, now) {
 			return nil, ErrEmailChangeSessionMismatch
 		}
 
@@ -229,7 +229,7 @@ func (r *authRepository) CompleteEmailChange(ctx context.Context, userID, sessio
 	return &user, nil
 }
 
-func emailChangeTokenSessionMismatch(ctx context.Context, tx *sqlx.Tx, userID, sessionID, tokenHash string, now timestamp.Time) bool {
+func hasValidEmailChangeTokenForDifferentSession(ctx context.Context, tx *sqlx.Tx, userID, sessionID, tokenHash string, now timestamp.Time) bool {
 	var storedSessionID string
 
 	err := tx.GetContext(ctx, &storedSessionID, `
