@@ -165,47 +165,57 @@ func TestMigrateDownSQLiteLatestMigrationAndBackUp(t *testing.T) {
 	if err := MigrateDown(database, "sqlite"); err != nil {
 		t.Fatalf("MigrateDown() error = %v", err)
 	}
-	assertSQLiteTableMissing(t, database, "rate_limit_keys")
+	assertSQLiteColumnMissing(t, database, "subscriptions", "provider")
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
+	assertSQLiteObjectExists(t, database, "table", "rate_limit_keys")
 
 	if err := RunMigrations(database, "sqlite"); err != nil {
 		t.Fatalf("RunMigrations() after down error = %v", err)
 	}
+	assertSQLiteColumnExists(t, database, "subscriptions", "provider")
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
 	assertSQLiteObjectExists(t, database, "table", "rate_limit_keys")
 }
 
-func TestAuthSecurityMigrationRemovesAliasesAndCollapsesActiveTokens(t *testing.T) {
+func TestInitialSchemaEnforcesCanonicalEmailAndActiveTokenConstraints(t *testing.T) {
 	database := openSQLiteMigrationDB(t)
 	if err := RunMigrations(database, "sqlite"); err != nil {
 		t.Fatalf("RunMigrations() error = %v", err)
-	}
-	if err := MigrateDown(database, "sqlite"); err != nil {
-		t.Fatalf("MigrateDown() security migration error = %v", err)
 	}
 
 	_, err := database.ExecContext(context.Background(), `
 		INSERT INTO users (id, primary_email, created_at)
 		VALUES ('security-user', 'primary@example.com', '2026-07-05T15:19:23Z');
 		INSERT INTO user_emails (id, user_id, email, created_at, updated_at)
-		VALUES
-			('primary-email', 'security-user', 'primary@example.com', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z'),
-			('retired-email', 'security-user', 'retired@example.com', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z');
+		VALUES ('primary-email', 'security-user', 'primary@example.com', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z');
 		INSERT INTO tokens (id, user_id, type, token_hash, expires_at, created_at)
-		VALUES
-			('old-token', 'security-user', 'forgot_password', 'old-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:19:23Z'),
-			('new-token', 'security-user', 'forgot_password', 'new-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:20:23Z');
+		VALUES ('old-token', 'security-user', 'forgot_password', 'old-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:19:23Z');
 	`)
 	if err != nil {
-		t.Fatalf("seed pre-hardening state: %v", err)
+		t.Fatalf("seed constrained auth state: %v", err)
 	}
 
-	if err := RunMigrations(database, "sqlite"); err != nil {
-		t.Fatalf("RunMigrations() security migration error = %v", err)
+	if _, err := database.ExecContext(context.Background(), `
+		INSERT INTO user_emails (id, user_id, email, created_at, updated_at)
+		VALUES ('retired-email', 'security-user', 'retired@example.com', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z')
+	`); err == nil {
+		t.Fatal("second email for one user succeeded, want unique constraint error")
 	}
-	assertSQLiteQueryCount(t, database, `SELECT COUNT(*) FROM user_emails WHERE user_id = 'security-user' AND email = 'primary@example.com'`, 1)
-	assertSQLiteQueryCount(t, database, `SELECT COUNT(*) FROM user_emails WHERE user_id = 'security-user' AND email = 'retired@example.com'`, 0)
-	assertSQLiteQueryCount(t, database, `SELECT COUNT(*) FROM tokens WHERE user_id = 'security-user' AND type = 'forgot_password' AND used_at IS NULL`, 1)
+
+	if _, err := database.ExecContext(context.Background(), `
+		INSERT INTO tokens (id, user_id, type, token_hash, expires_at, created_at)
+		VALUES ('new-token', 'security-user', 'forgot_password', 'new-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:20:23Z')
+	`); err == nil {
+		t.Fatal("second active token of one type succeeded, want unique constraint error")
+	}
+
+	if _, err := database.ExecContext(context.Background(), `
+		UPDATE tokens SET used_at = '2026-07-05T15:20:23Z' WHERE id = 'old-token';
+		INSERT INTO tokens (id, user_id, type, token_hash, expires_at, created_at)
+		VALUES ('new-token', 'security-user', 'forgot_password', 'new-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:20:23Z');
+	`); err != nil {
+		t.Fatalf("replace used token: %v", err)
+	}
 }
 
 func TestMigrateDownSQLiteInitialSchemaWithTokenAndSession(t *testing.T) {
@@ -234,7 +244,7 @@ func TestMigrateDownSQLiteInitialSchemaWithTokenAndSession(t *testing.T) {
 		t.Fatalf("seed token and session: %v", err)
 	}
 
-	for version := 4; version >= 1; version-- {
+	for version := 2; version >= 1; version-- {
 		if err := MigrateDown(database, "sqlite"); err != nil {
 			t.Fatalf("MigrateDown() version %d error = %v", version, err)
 		}
@@ -336,18 +346,6 @@ func assertSQLiteTableMissing(t *testing.T, database *sql.DB, name string) {
 	}
 	if count != 0 {
 		t.Fatalf("sqlite table %s count = %d, want 0", name, count)
-	}
-}
-
-func assertSQLiteQueryCount(t *testing.T, database *sql.DB, query string, want int) {
-	t.Helper()
-
-	var got int
-	if err := database.QueryRowContext(context.Background(), query).Scan(&got); err != nil {
-		t.Fatalf("query count error = %v", err)
-	}
-	if got != want {
-		t.Fatalf("query count = %d, want %d; query = %s", got, want, query)
 	}
 }
 
