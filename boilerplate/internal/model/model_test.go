@@ -305,6 +305,30 @@ func TestAPIActionHelpers(t *testing.T) {
 	}
 }
 
+func TestIsOAuthProvider(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		provider model.OAuthProvider
+		want     bool
+	}{
+		{provider: model.OAuthProviderGoogle, want: true},
+		{provider: model.OAuthProviderGitHub, want: true},
+		{provider: ""},
+		{provider: model.OAuthProvider("gitlab")},
+	}
+
+	for _, tt := range tests {
+		t.Run(string(tt.provider), func(t *testing.T) {
+			t.Parallel()
+
+			if got := model.IsOAuthProvider(tt.provider); got != tt.want {
+				t.Fatalf("IsOAuthProvider(%q) = %v, want %v", tt.provider, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestAPIKeyIPAllowlistSQLAndJSON(t *testing.T) {
 	t.Parallel()
 
