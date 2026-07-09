@@ -32,6 +32,20 @@ const (
 	retentionWindows              = 2
 )
 
+const (
+	authRateLimitPurposeLegacyAuth       = "auth"
+	authRateLimitPurposePassword         = "password"
+	authRateLimitPurposeRecentPassword   = "recent_password"
+	authRateLimitPurposeMagicLink        = "magic_link"
+	authRateLimitPurposeRecentMagicLink  = "recent_magic_link"
+	authRateLimitPurposeForgotPassword   = "forgot_password"
+	authRateLimitPurposeResetPassword    = "reset_password"
+	authRateLimitPurposeLoginAttempt     = "login_attempt"
+	authRateLimitPurposeOAuthStart       = "oauth_start"
+	authRateLimitPurposeOAuthCallback    = "oauth_callback"
+	authRateLimitPurposeRecentOAuthStart = "recent_oauth_start"
+)
+
 var (
 	errMissingPasswordResetCookieReader = errors.New("missing password reset cookie reader")
 	errJSONObjectKeyNotString           = errors.New("json object key is not a string")
@@ -500,79 +514,79 @@ func validateRateLimitOAuthProvider(provider string) error {
 // RateLimitAuth creates middleware for legacy auth endpoints.
 // Limits: 5 failed authentication attempts inside any rolling 15-minute window.
 func RateLimitAuth(resolver clientIPResolver) func(http.HandlerFunc) http.HandlerFunc {
-	return NewAuthRateLimiter(resolver).FailureMiddleware("auth", NewRateLimiter(authRateLimitRequests, authRateLimitWindow))
+	return NewAuthRateLimiter(resolver).FailureMiddleware(authRateLimitPurposeLegacyAuth, NewRateLimiter(authRateLimitRequests, authRateLimitWindow))
 }
 
 func RateLimitRecentAuthPassword(resolver clientIPResolver) func(http.HandlerFunc) http.HandlerFunc {
-	return NewAuthRateLimiter(resolver).RequestMiddleware("recent_password", NewRateLimiter(authRateLimitRequests, authRateLimitWindow))
+	return NewAuthRateLimiter(resolver).RequestMiddleware(authRateLimitPurposeRecentPassword, NewRateLimiter(authRateLimitRequests, authRateLimitWindow))
 }
 
 func RateLimitRecentAuthMagicLink(resolver clientIPResolver) func(http.HandlerFunc) http.HandlerFunc {
-	return NewAuthRateLimiter(resolver).RequestMiddleware("recent_magic_link", NewRateLimiter(authRateLimitRequests, authRateLimitWindow))
+	return NewAuthRateLimiter(resolver).RequestMiddleware(authRateLimitPurposeRecentMagicLink, NewRateLimiter(authRateLimitRequests, authRateLimitWindow))
 }
 
 func (l *AuthRateLimiter) CheckPasswordLogin(r *http.Request, email string) error {
-	return l.checkFailure(r, l.passwordLogin, l.keys(r, "password", identityKey("email", email))...)
+	return l.checkFailure(r, l.passwordLogin, l.keys(r, authRateLimitPurposePassword, identityKey("email", email))...)
 }
 
 func (l *AuthRateLimiter) RecordPasswordLoginFailure(r *http.Request, email string) {
-	l.recordFailure(r, l.passwordLogin, l.keys(r, "password", identityKey("email", email))...)
+	l.recordFailure(r, l.passwordLogin, l.keys(r, authRateLimitPurposePassword, identityKey("email", email))...)
 }
 
 func (l *AuthRateLimiter) ResetPasswordLogin(r *http.Request, email string) {
-	l.resetIdentity(l.passwordLogin, "password", identityKey("email", email))
+	l.resetIdentity(l.passwordLogin, authRateLimitPurposePassword, identityKey("email", email))
 }
 
 func (l *AuthRateLimiter) CheckRecentAuthPassword(r *http.Request, userID string) error {
-	return l.checkFailure(r, l.recentPassword, l.keys(r, "recent_password", identityKey("user", userID))...)
+	return l.checkFailure(r, l.recentPassword, l.keys(r, authRateLimitPurposeRecentPassword, identityKey("user", userID))...)
 }
 
 func (l *AuthRateLimiter) RecordRecentAuthPasswordFailure(r *http.Request, userID string) {
-	l.recordFailure(r, l.recentPassword, l.keys(r, "recent_password", identityKey("user", userID))...)
+	l.recordFailure(r, l.recentPassword, l.keys(r, authRateLimitPurposeRecentPassword, identityKey("user", userID))...)
 }
 
 func (l *AuthRateLimiter) ResetRecentAuthPassword(r *http.Request, userID string) {
-	l.resetIdentity(l.recentPassword, "recent_password", identityKey("user", userID))
+	l.resetIdentity(l.recentPassword, authRateLimitPurposeRecentPassword, identityKey("user", userID))
 }
 
 func (l *AuthRateLimiter) CheckMagicLinkSend(r *http.Request, email string) error {
-	return l.checkRequest(r, l.magicLink, l.keys(r, "magic_link", identityKey("email", email))...)
+	return l.checkRequest(r, l.magicLink, l.keys(r, authRateLimitPurposeMagicLink, identityKey("email", email))...)
 }
 
 func (l *AuthRateLimiter) CheckRecentAuthMagicLinkSend(r *http.Request, userID string) error {
-	return l.checkRequest(r, l.recentMagicLink, l.keys(r, "recent_magic_link", identityKey("user", userID))...)
+	return l.checkRequest(r, l.recentMagicLink, l.keys(r, authRateLimitPurposeRecentMagicLink, identityKey("user", userID))...)
 }
 
 func (l *AuthRateLimiter) CheckForgotPasswordSend(r *http.Request, email string) error {
-	return l.checkRequest(r, l.forgotPassword, l.keys(r, "forgot_password", identityKey("email", email))...)
+	return l.checkRequest(r, l.forgotPassword, l.keys(r, authRateLimitPurposeForgotPassword, identityKey("email", email))...)
 }
 
 func (l *AuthRateLimiter) CheckResetPassword(r *http.Request, grantSecret string) error {
-	return l.checkFailure(r, l.resetPassword, l.keys(r, "reset_password", identityKey("grant", grantSecret))...)
+	return l.checkFailure(r, l.resetPassword, l.keys(r, authRateLimitPurposeResetPassword, identityKey("grant", grantSecret))...)
 }
 
 func (l *AuthRateLimiter) RecordResetPasswordFailure(r *http.Request, grantSecret string) {
-	l.recordFailure(r, l.resetPassword, l.keys(r, "reset_password", identityKey("grant", grantSecret))...)
+	l.recordFailure(r, l.resetPassword, l.keys(r, authRateLimitPurposeResetPassword, identityKey("grant", grantSecret))...)
 }
 
 func (l *AuthRateLimiter) ResetResetPassword(r *http.Request, grantSecret string) {
-	l.resetIdentity(l.resetPassword, "reset_password", identityKey("grant", grantSecret))
+	l.resetIdentity(l.resetPassword, authRateLimitPurposeResetPassword, identityKey("grant", grantSecret))
 }
 
 func (l *AuthRateLimiter) CheckLoginAttemptCompletion(r *http.Request, attemptID string) error {
-	return l.checkFailure(r, l.loginAttempt, l.keys(r, "login_attempt", identityKey("attempt", attemptID))...)
+	return l.checkFailure(r, l.loginAttempt, l.keys(r, authRateLimitPurposeLoginAttempt, identityKey("attempt", attemptID))...)
 }
 
 func (l *AuthRateLimiter) RecordLoginAttemptCompletionFailure(r *http.Request, attemptID string) {
-	l.recordFailure(r, l.loginAttempt, l.keys(r, "login_attempt", identityKey("attempt", attemptID))...)
+	l.recordFailure(r, l.loginAttempt, l.keys(r, authRateLimitPurposeLoginAttempt, identityKey("attempt", attemptID))...)
 }
 
 func (l *AuthRateLimiter) ResetLoginAttemptCompletion(r *http.Request, attemptID string) {
-	l.resetIdentity(l.loginAttempt, "login_attempt", identityKey("attempt", attemptID))
+	l.resetIdentity(l.loginAttempt, authRateLimitPurposeLoginAttempt, identityKey("attempt", attemptID))
 }
 
 func (l *AuthRateLimiter) CheckRecentAuthOAuthStart(r *http.Request, userID string) error {
-	return l.checkRequest(r, l.recentOAuthStart, l.keys(r, "recent_oauth_start", identityKey("user", userID))...)
+	return l.checkRequest(r, l.recentOAuthStart, l.keys(r, authRateLimitPurposeRecentOAuthStart, identityKey("user", userID))...)
 }
 
 func (l *AuthRateLimiter) LimitPasswordLogin(next api.HandlerFunc) api.HandlerFunc {
@@ -740,11 +754,11 @@ func (l *AuthRateLimiter) LimitRecentAuthOAuthStart(next api.HandlerFunc) api.Ha
 }
 
 func (l *AuthRateLimiter) OAuthStartMiddleware(next http.HandlerFunc) http.HandlerFunc {
-	return l.RequestMiddleware("oauth_start", l.oauthStart)(next)
+	return l.RequestMiddleware(authRateLimitPurposeOAuthStart, l.oauthStart)(next)
 }
 
 func (l *AuthRateLimiter) OAuthCallbackMiddleware(next http.HandlerFunc) http.HandlerFunc {
-	return l.FailureMiddleware("oauth_callback", l.oauthCallback)(next)
+	return l.FailureMiddleware(authRateLimitPurposeOAuthCallback, l.oauthCallback)(next)
 }
 
 func (l *AuthRateLimiter) RequestMiddleware(purpose string, limiter *RateLimiter) func(http.HandlerFunc) http.HandlerFunc {
