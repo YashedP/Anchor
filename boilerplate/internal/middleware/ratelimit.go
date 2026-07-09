@@ -21,6 +21,7 @@ import (
 
 	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
+	"github.com/YashedP/go-boilerplate/internal/model"
 )
 
 const (
@@ -489,12 +490,11 @@ func validateRateLimitAttemptID(id string) error {
 }
 
 func validateRateLimitOAuthProvider(provider string) error {
-	switch provider {
-	case "google", "github":
+	if model.IsOAuthProvider(model.OAuthProvider(provider)) {
 		return nil
-	default:
-		return api.Validation(map[string]string{"provider": "Enter a valid provider."}) //nolint:wrapcheck
 	}
+
+	return api.Validation(map[string]string{"provider": "Enter a valid provider."}) //nolint:wrapcheck
 }
 
 // RateLimitAuth creates middleware for legacy auth endpoints.
