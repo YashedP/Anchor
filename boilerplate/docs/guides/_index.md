@@ -12,4 +12,5 @@ deployed, updated, and supported.
 - Deployment
 - PostgreSQL
 - SeaweedFS
+- Stripe
 - Updating

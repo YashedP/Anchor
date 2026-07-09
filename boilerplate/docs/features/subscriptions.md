@@ -18,7 +18,7 @@ Paid access is backed by Stripe customer and subscription state.
 
 New paid customers start in Stripe Checkout. Customers with an existing paid
 subscription manage plan changes, cancellation, and payment details through the
-Stripe customer portal.
+Stripe customer portal. Developer setup guidance lives in the Stripe guide.
 
 ## Upgrade And Downgrade Policy
 
