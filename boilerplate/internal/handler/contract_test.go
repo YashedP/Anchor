@@ -32,7 +32,8 @@ const (
 	contractEmail     = "user@example.com"
 	contractLinkToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-	contractInvalidEmailChangeURL = "https://app.example.test/auth/complete?auth_error=invalid_email_change"
+	contractInvalidEmailChangeURL         = "https://app.example.test/auth/complete?auth_error=invalid_email_change"
+	contractEmailChangeSessionRequiredURL = "https://app.example.test/auth/complete?auth_error=email_change_session_required"
 )
 
 var (
@@ -266,7 +267,7 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		assertEmptyBody(t, response)
 	})
 
-	t.Run("logout revokes raw session cookie and clears it", func(t *testing.T) {
+	t.Run("logout deletes context session and clears cookie", func(t *testing.T) {
 		t.Parallel()
 
 		authService := newContractAuthService()
@@ -276,9 +277,24 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		response := serveAPI(request, authHandler.APILogout)
 
 		assertStatus(t, response, http.StatusNoContent)
-		if authService.revokedSessionToken != "raw-session-token" {
-			t.Fatalf("RevokeSession token = %q, want raw-session-token", authService.revokedSessionToken)
+		if authService.deleteUserSessionUserID != contractUserID || authService.deleteUserSessionID != contractSessionID {
+			t.Fatalf("DeleteUserSession input = userID %q sessionID %q", authService.deleteUserSessionUserID, authService.deleteUserSessionID)
 		}
+		if got := countSetCookies(response, "session_id"); got != 1 {
+			t.Fatalf("cleared session cookie count = %d, want 1", got)
+		}
+	})
+
+	t.Run("logout clears cookie when session row is gone", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authService.deleteUserSessionErr = repository.ErrSessionNotFound
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/auth/logout", "", "")
+		response := serveAPI(request, authHandler.APILogout)
+
+		assertStatus(t, response, http.StatusNoContent)
 		if got := countSetCookies(response, "session_id"); got != 1 {
 			t.Fatalf("cleared session cookie count = %d, want 1", got)
 		}
@@ -351,7 +367,6 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		t.Parallel()
 
 		authService := newContractAuthService()
-		authService.verifyEmailChangeErr = service.ErrInvalidVerifyToken
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
 		request := newAPIRequest(contractConfigCtx(context.Background()), http.MethodGet, "/auth/verify-email-change/token", "", "")
 		request.SetPathValue("token", contractLinkToken)
@@ -359,11 +374,11 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		authHandler.VerifyEmailChange(response, request)
 
 		assertStatus(t, response, http.StatusSeeOther)
-		if authService.verifyEmailChangeUserID != "" || authService.verifyEmailChangeSessionID != "" {
-			t.Fatalf("VerifyEmailChange auth = userID %q sessionID %q, want missing browser session", authService.verifyEmailChangeUserID, authService.verifyEmailChangeSessionID)
+		if authService.verifyEmailChangeCalls != 0 {
+			t.Fatalf("VerifyEmailChange calls = %d, want 0 for missing browser session", authService.verifyEmailChangeCalls)
 		}
-		if location := response.Header().Get("Location"); location != contractInvalidEmailChangeURL {
-			t.Fatalf("Location = %q, want auth email-change error handoff route", location)
+		if location := response.Header().Get("Location"); location != contractEmailChangeSessionRequiredURL {
+			t.Fatalf("Location = %q, want email-change session required handoff route", location)
 		}
 	})
 
@@ -381,6 +396,23 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		assertStatus(t, response, http.StatusSeeOther)
 		if location := response.Header().Get("Location"); location != contractInvalidEmailChangeURL {
 			t.Fatalf("Location = %q, want auth email-change error handoff route", location)
+		}
+	})
+
+	t.Run("email change callback session mismatch redirects to session required handoff route", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authService.verifyEmailChangeErr = service.ErrEmailChangeSessionRequired
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(contractConfigCtx(contractCtx()), http.MethodGet, "/auth/verify-email-change/token", "", "")
+		request.SetPathValue("token", contractLinkToken)
+		response := httptest.NewRecorder()
+		authHandler.VerifyEmailChange(response, request)
+
+		assertStatus(t, response, http.StatusSeeOther)
+		if location := response.Header().Get("Location"); location != contractEmailChangeSessionRequiredURL {
+			t.Fatalf("Location = %q, want email-change session required handoff route", location)
 		}
 	})
 
@@ -557,8 +589,6 @@ func TestAccountSessionHandlerContracts(t *testing.T) {
 
 		authService := newContractAuthService()
 		now := timestamp.Now()
-		expiredAt := timestamp.From(time.Now().Add(-time.Hour))
-		revokedAt := timestamp.From(time.Now().Add(-30 * time.Minute))
 		authService.sessions = []*model.Session{
 			{
 				ID:                   contractSessionID,
@@ -575,23 +605,11 @@ func TestAccountSessionHandlerContracts(t *testing.T) {
 				ID:                   "550e8400-e29b-41d4-a716-446655440001",
 				UserID:               contractUserID,
 				TokenHash:            "other-session-digest",
-				UserAgent:            "expired-agent",
+				UserAgent:            "other-agent",
 				IPAddress:            "203.0.113.11",
 				CreatedAt:            timestamp.From(time.Now().Add(-2 * time.Hour)),
 				LastSeenAt:           timestamp.From(time.Now().Add(-90 * time.Minute)),
-				ExpiresAt:            expiredAt,
-				RecentAuthVerifiedAt: now,
-			},
-			{
-				ID:                   "550e8400-e29b-41d4-a716-446655440002",
-				UserID:               contractUserID,
-				TokenHash:            "revoked-session-digest",
-				UserAgent:            "revoked-agent",
-				IPAddress:            "203.0.113.12",
-				CreatedAt:            timestamp.From(time.Now().Add(-3 * time.Hour)),
-				LastSeenAt:           timestamp.From(time.Now().Add(-2 * time.Hour)),
 				ExpiresAt:            timestamp.From(time.Now().Add(time.Hour)),
-				RevokedAt:            &revokedAt,
 				RecentAuthVerifiedAt: now,
 			},
 		}
@@ -613,19 +631,19 @@ func TestAccountSessionHandlerContracts(t *testing.T) {
 		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 			t.Fatalf("decode sessions response: %v; body = %s", err, response.Body.String())
 		}
-		if len(body.Items) != 3 {
-			t.Fatalf("items count = %d, want 3", len(body.Items))
+		if len(body.Items) != 2 {
+			t.Fatalf("items count = %d, want 2", len(body.Items))
 		}
 		if body.Items[0].ID != contractSessionID || !body.Items[0].Current || body.Items[0].Status != "active" {
 			t.Fatalf("current item = %#v, want current active session", body.Items[0])
 		}
-		if body.Items[1].Status != "expired" || body.Items[2].Status != "revoked" {
-			t.Fatalf("item statuses = %#v, want expired then revoked", body.Items)
+		if body.Items[1].Status != "active" {
+			t.Fatalf("item statuses = %#v, want active sessions only", body.Items)
 		}
 		assertBodyNotContains(t, response, "token_hash", "current-session-digest", "recent_auth_verified_at")
 	})
 
-	t.Run("revoke session uses authenticated ownership and clears current session cookie", func(t *testing.T) {
+	t.Run("delete session uses authenticated ownership and clears current session cookie", func(t *testing.T) {
 		t.Parallel()
 
 		authService := newContractAuthService()
@@ -634,18 +652,18 @@ func TestAccountSessionHandlerContracts(t *testing.T) {
 		ctx := ctxkeys.Set(ctxkeys.Set(context.Background(), ctxkeys.UserID, contractUserID), ctxkeys.SessionID, currentSessionID)
 		request := newAPIRequest(ctx, http.MethodDelete, "/api/v1/account/sessions/"+currentSessionID, "", "")
 		request.SetPathValue("id", currentSessionID)
-		response := serveAPI(request, accountHandler.APIRevokeAccountSession)
+		response := serveAPI(request, accountHandler.APIDeleteAccountSession)
 
 		assertStatus(t, response, http.StatusNoContent)
-		if authService.revokeUserSessionUserID != contractUserID || authService.revokeUserSessionID != currentSessionID {
-			t.Fatalf("RevokeUserSession input = userID %q sessionID %q", authService.revokeUserSessionUserID, authService.revokeUserSessionID)
+		if authService.deleteUserSessionUserID != contractUserID || authService.deleteUserSessionID != currentSessionID {
+			t.Fatalf("DeleteUserSession input = userID %q sessionID %q", authService.deleteUserSessionUserID, authService.deleteUserSessionID)
 		}
 		if got := countSetCookies(response, "session_id"); got != 1 {
 			t.Fatalf("session clear cookie count = %d, want 1", got)
 		}
 	})
 
-	t.Run("revoke other session does not clear current session cookie", func(t *testing.T) {
+	t.Run("delete other session does not clear current session cookie", func(t *testing.T) {
 		t.Parallel()
 
 		authService := newContractAuthService()
@@ -653,27 +671,27 @@ func TestAccountSessionHandlerContracts(t *testing.T) {
 		otherSessionID := "550e8400-e29b-41d4-a716-446655440001"
 		request := newAPIRequest(contractCtx(), http.MethodDelete, "/api/v1/account/sessions/"+otherSessionID, "", "")
 		request.SetPathValue("id", otherSessionID)
-		response := serveAPI(request, accountHandler.APIRevokeAccountSession)
+		response := serveAPI(request, accountHandler.APIDeleteAccountSession)
 
 		assertStatus(t, response, http.StatusNoContent)
-		if authService.revokeUserSessionUserID != contractUserID || authService.revokeUserSessionID != otherSessionID {
-			t.Fatalf("RevokeUserSession input = userID %q sessionID %q", authService.revokeUserSessionUserID, authService.revokeUserSessionID)
+		if authService.deleteUserSessionUserID != contractUserID || authService.deleteUserSessionID != otherSessionID {
+			t.Fatalf("DeleteUserSession input = userID %q sessionID %q", authService.deleteUserSessionUserID, authService.deleteUserSessionID)
 		}
 		if got := countSetCookies(response, "session_id"); got != 0 {
 			t.Fatalf("session clear cookie count = %d, want 0", got)
 		}
 	})
 
-	t.Run("revoke missing session maps to not found", func(t *testing.T) {
+	t.Run("delete missing session maps to not found", func(t *testing.T) {
 		t.Parallel()
 
 		authService := newContractAuthService()
-		authService.revokeUserSessionErr = repository.ErrSessionNotFound
+		authService.deleteUserSessionErr = repository.ErrSessionNotFound
 		accountHandler := handler.NewAccountHandler(authService, newContractUserReader(), &contractFileService{}, contractAuthCookies())
 		sessionID := "550e8400-e29b-41d4-a716-446655440003"
 		request := newAPIRequest(contractCtx(), http.MethodDelete, "/api/v1/account/sessions/"+sessionID, "", "")
 		request.SetPathValue("id", sessionID)
-		response := serveAPI(request, accountHandler.APIRevokeAccountSession)
+		response := serveAPI(request, accountHandler.APIDeleteAccountSession)
 
 		assertProblemResponse(t, response, http.StatusNotFound, "session_not_found")
 	})
@@ -790,7 +808,7 @@ func TestAccountHandlerContracts(t *testing.T) {
 		assertJSONPath(t, response, "fields.provider", "Must be one of: google, github.")
 	})
 
-	t.Run("delete account maps active subscription and does not revoke session", func(t *testing.T) {
+	t.Run("delete account maps active subscription and does not delete session", func(t *testing.T) {
 		t.Parallel()
 
 		authService := newContractAuthService()
@@ -805,8 +823,29 @@ func TestAccountHandlerContracts(t *testing.T) {
 		if userReader.deleteAccountUserID != contractUserID {
 			t.Fatalf("DeleteAccount userID = %q, want authenticated user", userReader.deleteAccountUserID)
 		}
-		if authService.revokedSessionToken != "" {
-			t.Fatalf("RevokeSession token = %q, want no revoke on failed delete", authService.revokedSessionToken)
+		if authService.deleteUserSessionID != "" {
+			t.Fatalf("DeleteUserSession sessionID = %q, want no session delete on failed account delete", authService.deleteUserSessionID)
+		}
+	})
+
+	t.Run("delete account clears cookie without deleting session separately", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		userReader := newContractUserReader()
+		accountHandler := handler.NewAccountHandler(authService, userReader, &contractFileService{}, contractAuthCookies())
+		request := newAPIRequest(contractCtx(), http.MethodDelete, "/api/v1/account", `{"delete_confirmation":" DELETE "}`, api.JSONContentType)
+		response := serveAPI(request, accountHandler.APIDeleteAccount)
+
+		assertStatus(t, response, http.StatusNoContent)
+		if userReader.deleteAccountUserID != contractUserID {
+			t.Fatalf("DeleteAccount userID = %q, want authenticated user", userReader.deleteAccountUserID)
+		}
+		if authService.deleteUserSessionID != "" {
+			t.Fatalf("DeleteUserSession sessionID = %q, want cascade-only account cleanup", authService.deleteUserSessionID)
+		}
+		if got := countSetCookies(response, "session_id"); got != 1 {
+			t.Fatalf("cleared session cookie count = %d, want 1", got)
 		}
 	})
 }
@@ -1445,12 +1484,11 @@ type contractAuthService struct {
 	createSessionInfo                service.SessionRequestInfo
 	recentAuthSessionID              string
 	recentAuthState                  *model.RecentAuthState
-	revokedSessionToken              string
 	sessions                         []*model.Session
 	listSessionsUserID               string
-	revokeUserSessionUserID          string
-	revokeUserSessionID              string
-	revokeUserSessionErr             error
+	deleteUserSessionUserID          string
+	deleteUserSessionID              string
+	deleteUserSessionErr             error
 
 	completeOnboardingUserID string
 	completeOnboardingName   string
@@ -1636,23 +1674,17 @@ func (s *contractAuthService) RecentAuthState(_ context.Context, sessionID strin
 	return &model.RecentAuthState{Verified: sessionID != "", ExpiresAt: timestamp.Ptr(expiresAt)}, nil
 }
 
-func (s *contractAuthService) RevokeSession(_ context.Context, rawSessionToken string) error {
-	s.revokedSessionToken = rawSessionToken
-
-	return nil
-}
-
 func (s *contractAuthService) ListUserSessions(_ context.Context, userID string) ([]*model.Session, error) {
 	s.listSessionsUserID = userID
 
 	return s.sessions, nil
 }
 
-func (s *contractAuthService) RevokeUserSession(_ context.Context, userID, sessionID string) error {
-	s.revokeUserSessionUserID = userID
-	s.revokeUserSessionID = sessionID
+func (s *contractAuthService) DeleteUserSession(_ context.Context, userID, sessionID string) error {
+	s.deleteUserSessionUserID = userID
+	s.deleteUserSessionID = sessionID
 
-	return s.revokeUserSessionErr
+	return s.deleteUserSessionErr
 }
 
 func (s *contractAuthService) Login(_ context.Context, email, password string) (*model.User, error) {

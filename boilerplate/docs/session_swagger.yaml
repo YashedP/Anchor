@@ -59,8 +59,6 @@ components:
         status:
           enum:
           - active
-          - expired
-          - revoked
           type: string
         user_agent:
           type: string
@@ -1414,8 +1412,7 @@ paths:
       - account
   /api/v1/account/sessions:
     get:
-      description: Lists active, expired, and revoked browser sessions owned by the
-        authenticated user.
+      description: Lists active browser sessions owned by the authenticated user.
       responses:
         "200":
           content:
@@ -1442,7 +1439,7 @@ paths:
       - account
   /api/v1/account/sessions/{id}:
     delete:
-      description: Soft-revokes one browser session owned by the authenticated user.
+      description: Deletes one active browser session owned by the authenticated user.
       parameters:
       - description: Session ID
         in: path
@@ -1486,7 +1483,7 @@ paths:
       security:
       - CSRFToken: []
         SessionCookie: []
-      summary: Revoke account session
+      summary: Delete account session
       tags:
       - account
   /api/v1/account/sign-in-methods:
@@ -1663,7 +1660,7 @@ paths:
       - auth
   /api/v1/auth/logout:
     post:
-      description: Revokes the active server-side session and clears the session cookie.
+      description: Deletes the active server-side session and clears the session cookie.
       responses:
         "204":
           description: No Content

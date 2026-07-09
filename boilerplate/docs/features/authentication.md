@@ -115,7 +115,10 @@ only hashed values at rest.
 pending email and sends a verification message; the authoritative account email
 changes only after `GET /auth/verify-email-change/{token}` succeeds from the
 same authenticated browser session that requested the change. A successful
-request returns `202 Accepted` without a response body.
+request returns `202 Accepted` without a response body. Verification failures
+redirect with `auth_error=email_change_session_required` when the original
+browser session is missing or different, and `auth_error=invalid_email_change`
+when the link itself is invalid, expired, or already used.
 
 Onboarding completion and password set/change requests return `204 No Content`.
 Clients should refresh `/api/v1/session` and

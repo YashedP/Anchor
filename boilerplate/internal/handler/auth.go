@@ -28,6 +28,7 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
 	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/service"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 	"github.com/YashedP/go-boilerplate/internal/validation"
@@ -84,7 +85,7 @@ type authAuthService interface {
 	CompleteLoginAttempt(ctx context.Context, id, secret, currentUserID, currentSessionID string) (*service.LoginAttemptCompletion, error)
 	CreateSession(ctx context.Context, userID string, info service.SessionRequestInfo) (*service.SessionStart, error)
 	RecentAuthState(ctx context.Context, sessionID string) (*model.RecentAuthState, error)
-	RevokeSession(ctx context.Context, rawSessionToken string) error
+	DeleteUserSession(ctx context.Context, userID, sessionID string) error
 	Login(ctx context.Context, email, password string) (*model.User, error)
 	CompleteOnboarding(ctx context.Context, userID, name string) error
 }
@@ -317,6 +318,13 @@ func (h *authHandler) VerifyEmailChange(w http.ResponseWriter, r *http.Request) 
 	user, err := h.authService.VerifyEmailChange(r.Context(), userID, sessionID, path.Token)
 	if err != nil {
 		slog.WarnContext(r.Context(), "email change verification failed", "error", err)
+
+		if errors.Is(err, service.ErrEmailChangeSessionRequired) {
+			http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorEmailChangeSessionRequired), http.StatusSeeOther)
+
+			return
+		}
+
 		http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorInvalidEmailChange), http.StatusSeeOther)
 
 		return
@@ -1431,10 +1439,10 @@ func mapAuthMethodMutationError(err error) error {
 	}
 }
 
-// APILogout revokes the current session.
+// APILogout deletes the current session.
 //
 //	@Summary		Logout
-//	@Description	Revokes the active server-side session and clears the session cookie.
+//	@Description	Deletes the active server-side session and clears the session cookie.
 //	@Tags			auth
 //	@Produce		json
 //	@Security		SessionCookie && CSRFToken
@@ -1442,9 +1450,13 @@ func mapAuthMethodMutationError(err error) error {
 //	@Failure		401	{object}	api.Problem
 //	@Router			/api/v1/auth/logout [post]
 func (h *authHandler) APILogout(w http.ResponseWriter, r *http.Request) error {
-	sessionToken, _ := h.authCookies.SessionToken(r)
-	if err := h.authService.RevokeSession(r.Context(), sessionToken); err != nil {
-		slog.WarnContext(r.Context(), "failed to revoke session", "error", err)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
+
+	if err := h.authService.DeleteUserSession(r.Context(), userID, sessionID); err != nil {
+		if !errors.Is(err, repository.ErrSessionNotFound) {
+			slog.WarnContext(r.Context(), "failed to delete session", "error", err)
+		}
 	}
 
 	h.authCookies.ClearSession(w)

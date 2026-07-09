@@ -19,12 +19,3 @@ type AuthIdentity struct {
 	UpdatedAt       timestamp.Time  `db:"updated_at"       json:"-"`
 	LastUsedAt      *timestamp.Time `db:"last_used_at"     json:"last_used_at,omitempty"`
 }
-
-func IsOAuthProvider(provider OAuthProvider) bool {
-	switch provider {
-	case OAuthProviderGoogle, OAuthProviderGitHub:
-		return true
-	default:
-		return false
-	}
-}

@@ -22,12 +22,11 @@ type SessionRepository interface {
 	Create(ctx context.Context, session *model.Session) error
 	ByID(ctx context.Context, id string) (*model.Session, error)
 	ByTokenHash(ctx context.Context, tokenHash string) (*model.Session, error)
-	ListByUser(ctx context.Context, userID string) ([]*model.Session, error)
+	ListActiveByUser(ctx context.Context, userID string, now timestamp.Time) ([]*model.Session, error)
 	UpdateLastSeenIfStale(ctx context.Context, id string, lastSeenAt, staleBefore timestamp.Time) (bool, error)
 	UpdateRecentAuthVerifiedAt(ctx context.Context, id, userID string, verifiedAt timestamp.Time) error
 	Revoke(ctx context.Context, id string, revokedAt timestamp.Time) error
-	RevokeByIDAndUser(ctx context.Context, id, userID string, revokedAt timestamp.Time) error
-	RevokeByTokenHash(ctx context.Context, tokenHash string, revokedAt timestamp.Time) error
+	DeleteByIDAndUser(ctx context.Context, id, userID string) error
 }
 
 type sessionRepository struct {
@@ -98,12 +97,19 @@ func (r *sessionRepository) ByTokenHash(ctx context.Context, tokenHash string) (
 	return session, nil
 }
 
-func (r *sessionRepository) ListByUser(ctx context.Context, userID string) ([]*model.Session, error) {
+func (r *sessionRepository) ListActiveByUser(ctx context.Context, userID string, now timestamp.Time) ([]*model.Session, error) {
 	sessions := []*model.Session{}
-	query := `SELECT ` + sessionColumns + ` FROM sessions WHERE user_id = $1 ORDER BY last_seen_at DESC, created_at DESC`
+	query := `
+		SELECT ` + sessionColumns + `
+		FROM sessions
+		WHERE user_id = $1
+		  AND revoked_at IS NULL
+		  AND expires_at > $2
+		ORDER BY last_seen_at DESC, created_at DESC
+	`
 
-	if err := r.db.SelectContext(ctx, &sessions, query, userID); err != nil {
-		return nil, fmt.Errorf("list sessions by user: %w", err)
+	if err := r.db.SelectContext(ctx, &sessions, query, userID, now); err != nil {
+		return nil, fmt.Errorf("list active sessions by user: %w", err)
 	}
 
 	return sessions, nil
@@ -147,23 +153,12 @@ func (r *sessionRepository) Revoke(ctx context.Context, id string, revokedAt tim
 	return requireAffectedRows(result, ErrSessionNotFound)
 }
 
-func (r *sessionRepository) RevokeByIDAndUser(ctx context.Context, id, userID string, revokedAt timestamp.Time) error {
-	query := `UPDATE sessions SET revoked_at = COALESCE(revoked_at, $1) WHERE id = $2 AND user_id = $3`
+func (r *sessionRepository) DeleteByIDAndUser(ctx context.Context, id, userID string) error {
+	query := `DELETE FROM sessions WHERE id = $1 AND user_id = $2`
 
-	result, err := r.db.ExecContext(ctx, query, revokedAt, id, userID)
+	result, err := r.db.ExecContext(ctx, query, id, userID)
 	if err != nil {
-		return fmt.Errorf("revoke session by id and user: %w", err)
-	}
-
-	return requireAffectedRows(result, ErrSessionNotFound)
-}
-
-func (r *sessionRepository) RevokeByTokenHash(ctx context.Context, tokenHash string, revokedAt timestamp.Time) error {
-	query := `UPDATE sessions SET revoked_at = $1 WHERE token_hash = $2`
-
-	result, err := r.db.ExecContext(ctx, query, revokedAt, tokenHash)
-	if err != nil {
-		return fmt.Errorf("revoke session by token hash: %w", err)
+		return fmt.Errorf("delete session by id and user: %w", err)
 	}
 
 	return requireAffectedRows(result, ErrSessionNotFound)

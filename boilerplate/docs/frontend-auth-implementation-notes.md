@@ -113,7 +113,9 @@ address submitted by the frontend.
 
 Email-change verification links must be opened in the same authenticated browser
 session that requested the change. The link proves access to the new inbox; it
-does not create or rotate a session.
+does not create or rotate a session. If the link is opened without that session,
+the backend redirects to `/auth/complete?auth_error=email_change_session_required`;
+bad, expired, or already-used links redirect with `auth_error=invalid_email_change`.
 
 ## Sign-In Methods
 

@@ -95,9 +95,6 @@ func TestSessionRepositoryLifecycle(t *testing.T) {
 	if err := repo.Revoke(context.Background(), "missing-session", timestamp.From(revokedAt)); !errors.Is(err, repository.ErrSessionNotFound) {
 		t.Fatalf("Revoke() missing error = %v, want ErrSessionNotFound", err)
 	}
-	if err := repo.RevokeByTokenHash(context.Background(), "missing-token", timestamp.From(revokedAt)); !errors.Is(err, repository.ErrSessionNotFound) {
-		t.Fatalf("RevokeByTokenHash() missing error = %v, want ErrSessionNotFound", err)
-	}
 	if err := repo.Revoke(context.Background(), session.ID, timestamp.From(revokedAt)); err != nil {
 		t.Fatalf("Revoke() error = %v", err)
 	}
@@ -111,7 +108,7 @@ func TestSessionRepositoryLifecycle(t *testing.T) {
 	}
 }
 
-func TestSessionRepositoryListAndOwnerScopedRevoke(t *testing.T) {
+func TestSessionRepositoryListActiveAndOwnerScopedDelete(t *testing.T) {
 	database := newRepositoryTestDB(t)
 	seedUser(t, database, "user-1")
 	seedUser(t, database, "user-2")
@@ -163,30 +160,33 @@ func TestSessionRepositoryListAndOwnerScopedRevoke(t *testing.T) {
 		t.Fatalf("Create() other user error = %v", err)
 	}
 
-	listed, err := repo.ListByUser(context.Background(), "user-1")
+	listed, err := repo.ListActiveByUser(context.Background(), "user-1", timestamp.From(now))
 	if err != nil {
-		t.Fatalf("ListByUser() error = %v", err)
+		t.Fatalf("ListActiveByUser() error = %v", err)
 	}
-	if len(listed) != 3 {
-		t.Fatalf("ListByUser() count = %d, want 3", len(listed))
+	if len(listed) != 1 {
+		t.Fatalf("ListActiveByUser() count = %d, want 1", len(listed))
 	}
-	if listed[0].ID != current.ID || listed[1].ID != revoked.ID || listed[2].ID != older.ID {
-		t.Fatalf("ListByUser() order = [%s, %s, %s], want current, revoked, older", listed[0].ID, listed[1].ID, listed[2].ID)
+	if listed[0].ID != current.ID {
+		t.Fatalf("ListActiveByUser() first ID = %q, want current", listed[0].ID)
 	}
 	for _, session := range listed {
 		if session.UserID != "user-1" {
-			t.Fatalf("ListByUser() returned session for user %q", session.UserID)
+			t.Fatalf("ListActiveByUser() returned session for user %q", session.UserID)
 		}
 	}
 
-	if err := repo.RevokeByIDAndUser(context.Background(), otherUser.ID, "user-1", timestamp.From(now)); !errors.Is(err, repository.ErrSessionNotFound) {
-		t.Fatalf("RevokeByIDAndUser() wrong user error = %v, want ErrSessionNotFound", err)
+	if err := repo.DeleteByIDAndUser(context.Background(), otherUser.ID, "user-1"); !errors.Is(err, repository.ErrSessionNotFound) {
+		t.Fatalf("DeleteByIDAndUser() wrong user error = %v, want ErrSessionNotFound", err)
 	}
-	if err := repo.RevokeByIDAndUser(context.Background(), revoked.ID, "user-1", timestamp.From(now)); err != nil {
-		t.Fatalf("RevokeByIDAndUser() already revoked error = %v", err)
+	if err := repo.DeleteByIDAndUser(context.Background(), current.ID, "user-1"); err != nil {
+		t.Fatalf("DeleteByIDAndUser() current error = %v", err)
 	}
-	if err := repo.RevokeByIDAndUser(context.Background(), current.ID, "user-1", timestamp.From(now)); err != nil {
-		t.Fatalf("RevokeByIDAndUser() current error = %v", err)
+	if _, err := repo.ByID(context.Background(), current.ID); !errors.Is(err, repository.ErrSessionNotFound) {
+		t.Fatalf("ByID() deleted session error = %v, want ErrSessionNotFound", err)
+	}
+	if err := repo.DeleteByIDAndUser(context.Background(), current.ID, "user-1"); !errors.Is(err, repository.ErrSessionNotFound) {
+		t.Fatalf("DeleteByIDAndUser() repeated delete error = %v, want ErrSessionNotFound", err)
 	}
 }
 
@@ -507,11 +507,14 @@ func TestAuthRepositoryCompleteEmailChange(t *testing.T) {
 	mustExec(t, database, `UPDATE users SET pending_email = $1 WHERE id = $2`, "new@example.com", "user-1")
 	token := seedTokenWithSession(t, database, "token-email-change", "user-1", "session-1", model.TokenTypeEmailChange, "email-change-hash", now.Add(time.Hour))
 
-	if _, err := repo.CompleteEmailChange(context.Background(), "user-1", "wrong-session", token.TokenHash, completeAt); !errors.Is(err, repository.ErrTokenNotFound) {
-		t.Fatalf("CompleteEmailChange() wrong session error = %v, want ErrTokenNotFound", err)
+	if _, err := repo.CompleteEmailChange(context.Background(), "user-1", "wrong-session", token.TokenHash, completeAt); !errors.Is(err, repository.ErrEmailChangeSessionMismatch) {
+		t.Fatalf("CompleteEmailChange() wrong session error = %v, want ErrEmailChangeSessionMismatch", err)
 	}
 	if usedAt := tokenUsedAt(t, database, token.ID); usedAt != nil {
 		t.Fatalf("wrong-session token used_at = %v, want nil", usedAt)
+	}
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM users WHERE id = $1 AND primary_email = $2 AND pending_email = $3`, "user-1", "old@example.com", "new@example.com"); got != 1 {
+		t.Fatalf("wrong-session unchanged user count = %d, want 1", got)
 	}
 
 	user, err := repo.CompleteEmailChange(context.Background(), "user-1", "session-1", token.TokenHash, completeAt)
@@ -529,6 +532,24 @@ func TestAuthRepositoryCompleteEmailChange(t *testing.T) {
 	}
 	if _, err := repo.CompleteEmailChange(context.Background(), "user-1", "session-1", token.TokenHash, completeAt); !errors.Is(err, repository.ErrTokenNotFound) {
 		t.Fatalf("CompleteEmailChange() reused token error = %v, want ErrTokenNotFound", err)
+	}
+}
+
+func TestAuthRepositoryCompleteEmailChangeExpiredTokenIsInvalid(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	repo := repository.NewAuthRepository(database)
+	now := repositoryTestNow()
+	completeAt := timestamp.From(now.Add(time.Minute))
+
+	seedUserWithEmail(t, database, "user-1", "old@example.com")
+	mustExec(t, database, `UPDATE users SET pending_email = $1 WHERE id = $2`, "new@example.com", "user-1")
+	token := seedTokenWithSession(t, database, "token-email-change-expired", "user-1", "session-1", model.TokenTypeEmailChange, "email-change-expired-hash", now.Add(-time.Minute))
+
+	if _, err := repo.CompleteEmailChange(context.Background(), "user-1", "wrong-session", token.TokenHash, completeAt); !errors.Is(err, repository.ErrTokenNotFound) {
+		t.Fatalf("CompleteEmailChange() expired wrong session error = %v, want ErrTokenNotFound", err)
+	}
+	if usedAt := tokenUsedAt(t, database, token.ID); usedAt != nil {
+		t.Fatalf("expired token used_at = %v, want nil", usedAt)
 	}
 }
 

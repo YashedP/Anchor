@@ -1195,7 +1195,7 @@ func writeBrunoFixture(t *testing.T, root string) {
 		"account/upload-avatar.bru":      {"post", "/api/v1/account/avatar"},
 		"account/create-api-key.bru":     {"post", "/api/v1/account/api-keys"},
 		"account/list-sessions.bru":      {"get", "/api/v1/account/sessions"},
-		"account/revoke-session.bru":     {"delete", "/api/v1/account/sessions/{{account_session_id}}"},
+		"account/delete-session.bru":     {"delete", "/api/v1/account/sessions/{{account_session_id}}"},
 		"account/delete-avatar.bru":      {"delete", "/api/v1/account/avatar"},
 		"account/delete-password.bru":    {"delete", "/api/v1/account/password"},
 		"account/get-me.bru":             {"get", "/api/v1/me"},

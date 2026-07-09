@@ -58,7 +58,7 @@ func SetupRoutes(app *app.App) http.Handler {
 	router.HandleAPI("POST /api/v1/auth/forgot-password", auth.APIForgotPassword, authRateLimiter.LimitForgotPasswordSend)
 	router.HandleAPI("POST /api/v1/auth/reset-password", auth.APIResetPassword, authRateLimiter.LimitResetPassword)
 	router.HandleAPI("GET /api/v1/account/sessions", account.APIAccountSessions, middleware.RequireAPISessionAuth)
-	router.HandleAPI("DELETE /api/v1/account/sessions/{id}", account.APIRevokeAccountSession, requireRecentAuth)
+	router.HandleAPI("DELETE /api/v1/account/sessions/{id}", account.APIDeleteAccountSession, requireRecentAuth)
 	router.HandleAPI("PATCH /api/v1/profile/name", profile.APIUpdateName, middleware.RequireAPIAuth)
 	router.HandleAPI("PATCH /api/v1/account/email", account.APIChangeEmail, requireRecentAuth)
 	router.HandleAPI("POST /api/v1/account/password", account.APIChangePassword, middleware.RequireAPIAuth)
@@ -105,7 +105,7 @@ func SetupRoutes(app *app.App) http.Handler {
 	router.HandleFunc("GET /auth/magic-link/{token}", auth.VerifyMagicLink)
 	router.HandleFunc("GET /auth/recent/magic-link/{token}", auth.VerifyRecentAuthMagicLink)
 	router.HandleFunc("GET /auth/forgot-password/{token}", auth.VerifyForgotPassword)
-	router.HandleFunc("GET /auth/verify-email-change/{token}", middleware.RequireBrowserSessionAuth(authredirect.ErrorInvalidEmailChange, auth.VerifyEmailChange))
+	router.HandleFunc("GET /auth/verify-email-change/{token}", middleware.RequireBrowserSessionAuth(authredirect.ErrorEmailChangeSessionRequired, auth.VerifyEmailChange))
 
 	// ============================================================================
 	// WEBHOOKS

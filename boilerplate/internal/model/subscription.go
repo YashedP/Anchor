@@ -95,6 +95,11 @@ func (s *Subscription) IsActive() bool {
 	return s.Status == SubscriptionStatusActive
 }
 
+// IsPaid reports whether the subscription is active on a paid plan.
+//
+// TODO: Revisit whether billing presentation helpers should stay in backend models.
+//
+//nolint:godox // Track this test-only billing helper cleanup separately.
 func (s *Subscription) IsPaid() bool {
 	return s.PlanID != SubscriptionPlanFree && s.IsActive()
 }
