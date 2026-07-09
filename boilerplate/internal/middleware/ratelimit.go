@@ -4,21 +4,24 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"math"
 	"net/http"
+	"net/mail"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
-	"github.com/YashedP/go-boilerplate/internal/validation"
 )
 
 const (
@@ -259,40 +262,6 @@ func NewAuthRateLimiter(resolver clientIPResolver, passwordResetCookies ...passw
 	}
 }
 
-type rateLimitEmailRequest struct {
-	Email string `json:"email" validate:"required,email,max=254"`
-}
-
-type rateLimitPasswordLoginRequest struct {
-	Email    string `json:"email"    validate:"required,email,max=254"`
-	Password string `json:"password" validate:"required"`
-}
-
-type rateLimitRecentAuthPasswordRequest struct {
-	Password string `json:"password" validate:"required"`
-}
-
-type rateLimitResetPasswordRequest struct {
-	NewPassword     string `json:"new_password"     validate:"required,min=12,max=72"`
-	ConfirmPassword string `json:"confirm_password" validate:"required,eqfield=NewPassword"`
-}
-
-func (r rateLimitResetPasswordRequest) Validate() error {
-	if r.NewPassword != r.ConfirmPassword {
-		return validation.Field("confirm_password", "Passwords must match.") //nolint:wrapcheck
-	}
-
-	return nil
-}
-
-type rateLimitLoginAttemptPathRequest struct {
-	ID string `json:"id" validate:"required,uuid4"`
-}
-
-type rateLimitOAuthProviderPathRequest struct {
-	Provider string `json:"provider" validate:"required,oneof=google github"`
-}
-
 func decodeReplayableJSON(r *http.Request, dst any) error {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -307,43 +276,53 @@ func decodeReplayableJSON(r *http.Request, dst any) error {
 }
 
 func decodeRateLimitEmail(r *http.Request) (string, error) {
-	var body rateLimitEmailRequest
-	if err := decodeReplayableJSON(r, &body); err != nil {
+	var fields map[string]json.RawMessage
+	if err := decodeReplayableJSON(r, &fields); err != nil {
 		return "", err
 	}
 
-	body.Email = strings.TrimSpace(strings.ToLower(body.Email))
-	if err := api.Validate(body); err != nil {
-		return "", err //nolint:wrapcheck
+	var email string
+	if err := json.Unmarshal(fields["email"], &email); err != nil {
+		return "", api.Validation(map[string]string{"email": "Enter a valid email address."}) //nolint:wrapcheck
 	}
 
-	return body.Email, nil
+	email = strings.TrimSpace(strings.ToLower(email))
+	if !validRateLimitEmail(email) {
+		return "", api.Validation(map[string]string{"email": "Enter a valid email address."}) //nolint:wrapcheck
+	}
+
+	return email, nil
 }
 
-func decodeRateLimitPasswordEmail(r *http.Request) (string, error) {
-	var body rateLimitPasswordLoginRequest
-	if err := decodeReplayableJSON(r, &body); err != nil {
-		return "", err
+func validRateLimitEmail(email string) bool {
+	if email == "" || len(email) > 254 {
+		return false
 	}
 
-	body.Email = strings.TrimSpace(strings.ToLower(body.Email))
-	if err := api.Validate(body); err != nil {
-		return "", err //nolint:wrapcheck
+	address, err := mail.ParseAddress(email)
+	if err != nil {
+		return false
 	}
 
-	return body.Email, nil
+	return address.Address == email
 }
 
-func validateReplayableJSON(r *http.Request, dst any) error {
-	if err := decodeReplayableJSON(r, dst); err != nil {
-		return err
-	}
-
-	if err := api.Validate(dst); err != nil {
-		return err //nolint:wrapcheck
+func validateRateLimitAttemptID(id string) error {
+	parsed, err := uuid.Parse(id)
+	if err != nil || parsed.Version() != 4 {
+		return api.Validation(map[string]string{"id": "Enter a valid identifier."}) //nolint:wrapcheck
 	}
 
 	return nil
+}
+
+func validateRateLimitOAuthProvider(provider string) error {
+	switch provider {
+	case "google", "github":
+		return nil
+	default:
+		return api.Validation(map[string]string{"provider": "Enter a valid provider."}) //nolint:wrapcheck
+	}
 }
 
 // RateLimitAuth creates middleware for legacy auth endpoints.
@@ -426,7 +405,7 @@ func (l *AuthRateLimiter) CheckRecentAuthOAuthStart(r *http.Request, userID stri
 
 func (l *AuthRateLimiter) LimitPasswordLogin(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		email, err := decodeRateLimitPasswordEmail(r)
+		email, err := decodeRateLimitEmail(r)
 		if err != nil {
 			return err
 		}
@@ -451,11 +430,6 @@ func (l *AuthRateLimiter) LimitPasswordLogin(next api.HandlerFunc) api.HandlerFu
 
 func (l *AuthRateLimiter) LimitRecentAuthPassword(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		var body rateLimitRecentAuthPasswordRequest
-		if err := validateReplayableJSON(r, &body); err != nil {
-			return err
-		}
-
 		userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 		if err := l.CheckRecentAuthPassword(r, userID); err != nil {
 			l.WriteExceeded(w, r, err)
@@ -533,11 +507,6 @@ func (l *AuthRateLimiter) LimitResetPassword(next api.HandlerFunc) api.HandlerFu
 			return api.Unauthorized()
 		}
 
-		var body rateLimitResetPasswordRequest
-		if err := validateReplayableJSON(r, &body); err != nil {
-			return err
-		}
-
 		if err := l.CheckResetPassword(r, grantSecret); err != nil {
 			l.WriteExceeded(w, r, err)
 
@@ -558,12 +527,11 @@ func (l *AuthRateLimiter) LimitResetPassword(next api.HandlerFunc) api.HandlerFu
 
 func (l *AuthRateLimiter) LimitLoginAttemptCompletion(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		path := rateLimitLoginAttemptPathRequest{ID: r.PathValue("id")}
-		if err := api.Validate(path); err != nil {
-			return err //nolint:wrapcheck
+		attemptID := r.PathValue("id")
+		if err := validateRateLimitAttemptID(attemptID); err != nil {
+			return err
 		}
 
-		attemptID := path.ID
 		if err := l.CheckLoginAttemptCompletion(r, attemptID); err != nil {
 			l.WriteExceeded(w, r, err)
 
@@ -584,9 +552,8 @@ func (l *AuthRateLimiter) LimitLoginAttemptCompletion(next api.HandlerFunc) api.
 
 func (l *AuthRateLimiter) LimitRecentAuthOAuthStart(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		path := rateLimitOAuthProviderPathRequest{Provider: r.PathValue("provider")}
-		if err := api.Validate(path); err != nil {
-			return err //nolint:wrapcheck
+		if err := validateRateLimitOAuthProvider(r.PathValue("provider")); err != nil {
+			return err
 		}
 
 		userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
