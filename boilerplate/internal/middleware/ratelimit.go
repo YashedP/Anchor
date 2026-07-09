@@ -606,7 +606,7 @@ func (l *AuthRateLimiter) LimitPasswordLogin(next api.HandlerFunc) api.HandlerFu
 		switch {
 		case err == nil:
 			l.ResetPasswordLogin(r, email)
-		case isUnauthorizedAPIProblem(err, "invalid_credentials"):
+		case api.IsProblem(err, http.StatusUnauthorized, "invalid_credentials"):
 			l.RecordPasswordLoginFailure(r, email)
 		}
 
@@ -627,7 +627,7 @@ func (l *AuthRateLimiter) LimitRecentAuthPassword(next api.HandlerFunc) api.Hand
 		switch {
 		case err == nil:
 			l.ResetRecentAuthPassword(r, userID)
-		case isUnauthorizedAPIProblem(err, "invalid_credentials"):
+		case api.IsProblem(err, http.StatusUnauthorized, "invalid_credentials"):
 			l.RecordRecentAuthPasswordFailure(r, userID)
 		}
 
@@ -703,7 +703,7 @@ func (l *AuthRateLimiter) LimitResetPassword(next api.HandlerFunc) api.HandlerFu
 		switch {
 		case err == nil:
 			l.ResetResetPassword(r, grantSecret)
-		case isUnauthorizedAPIProblem(err, "unauthorized"):
+		case api.IsProblem(err, http.StatusUnauthorized, "unauthorized"):
 			l.RecordResetPasswordFailure(r, grantSecret)
 		}
 
@@ -728,7 +728,7 @@ func (l *AuthRateLimiter) LimitLoginAttemptCompletion(next api.HandlerFunc) api.
 		switch {
 		case err == nil:
 			l.ResetLoginAttemptCompletion(r, attemptID)
-		case isUnauthorizedAPIProblem(err, "unauthorized"):
+		case api.IsProblem(err, http.StatusUnauthorized, "unauthorized"):
 			l.RecordLoginAttemptCompletionFailure(r, attemptID)
 		}
 
@@ -809,17 +809,6 @@ func (l *AuthRateLimiter) WriteExceeded(w http.ResponseWriter, r *http.Request, 
 	writeRateLimitExceeded(w, r, l.resolver.Resolve(r), limitErr.retryAfter)
 
 	return true
-}
-
-func isUnauthorizedAPIProblem(err error, code string) bool {
-	var problemErr *api.ProblemError
-	if !errors.As(err, &problemErr) {
-		return false
-	}
-
-	problem := problemErr.Problem()
-
-	return problem.Status == http.StatusUnauthorized && problem.Code == code
 }
 
 func (l *AuthRateLimiter) checkRequest(_ *http.Request, limiter *RateLimiter, keys ...string) error {
@@ -942,12 +931,7 @@ func writeRateLimitExceeded(w http.ResponseWriter, r *http.Request, ip string, r
 	w.Header().Set("Retry-After", strconv.Itoa(retrySeconds))
 
 	if IsAPIRequest(r) {
-		api.WriteError(w, r, api.Error(
-			http.StatusTooManyRequests,
-			"rate_limited",
-			"Too many requests",
-			"Too many authentication attempts. Try again later.",
-		))
+		api.WriteError(w, r, api.RateLimited("Too many authentication attempts. Try again later."))
 	} else {
 		http.Error(w, "Too many requests. Please try again later.", http.StatusTooManyRequests)
 	}
