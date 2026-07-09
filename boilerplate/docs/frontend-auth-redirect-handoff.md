@@ -37,7 +37,13 @@ Stable regular auth error codes include:
 
 | Code | Frontend copy |
 | --- | --- |
+| `invalid_email_change` | This email change link is invalid or expired. Request a new email change from account settings. |
+| `email_change_session_required` | Open this link in the same signed-in browser that requested the email change. |
 | `email_not_verified` | Your provider email must be verified before you can continue. Verify it with Google/GitHub, then try again. |
+
+Use `email_change_session_required` when the email-change link is opened without
+the browser session that requested the change. Use `invalid_email_change` for
+bad, expired, already-used, or otherwise invalid email-change links.
 
 Use `email_not_verified` when Google/GitHub completes the OAuth browser flow
 but cannot provide a verified provider email for a new account or provider

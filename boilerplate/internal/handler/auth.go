@@ -315,9 +315,22 @@ func (h *authHandler) VerifyEmailChange(w http.ResponseWriter, r *http.Request) 
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
 
+	if userID == "" || sessionID == "" {
+		http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorEmailChangeSessionRequired), http.StatusSeeOther)
+
+		return
+	}
+
 	user, err := h.authService.VerifyEmailChange(r.Context(), userID, sessionID, path.Token)
 	if err != nil {
 		slog.WarnContext(r.Context(), "email change verification failed", "error", err)
+
+		if errors.Is(err, service.ErrEmailChangeSessionRequired) {
+			http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorEmailChangeSessionRequired), http.StatusSeeOther)
+
+			return
+		}
+
 		http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorInvalidEmailChange), http.StatusSeeOther)
 
 		return

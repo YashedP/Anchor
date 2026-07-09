@@ -109,7 +109,7 @@ func SetupRoutes(app *app.App) http.Handler {
 	router.HandleFunc("GET /auth/magic-link/{token}", auth.VerifyMagicLink)
 	router.HandleFunc("GET /auth/recent/magic-link/{token}", auth.VerifyRecentAuthMagicLink)
 	router.HandleFunc("GET /auth/forgot-password/{token}", auth.VerifyForgotPassword)
-	router.HandleFunc("GET /auth/verify-email-change/{token}", middleware.RequireBrowserSessionAuth(authredirect.ErrorInvalidEmailChange, auth.VerifyEmailChange))
+	router.HandleFunc("GET /auth/verify-email-change/{token}", middleware.RequireBrowserSessionAuth(authredirect.ErrorEmailChangeSessionRequired, auth.VerifyEmailChange))
 
 	// ============================================================================
 	// WEBHOOKS

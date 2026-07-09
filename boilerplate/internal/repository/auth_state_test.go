@@ -507,11 +507,14 @@ func TestAuthRepositoryCompleteEmailChange(t *testing.T) {
 	mustExec(t, database, `UPDATE users SET pending_email = $1 WHERE id = $2`, "new@example.com", "user-1")
 	token := seedTokenWithSession(t, database, "token-email-change", "user-1", "session-1", model.TokenTypeEmailChange, "email-change-hash", now.Add(time.Hour))
 
-	if _, err := repo.CompleteEmailChange(context.Background(), "user-1", "wrong-session", token.TokenHash, completeAt); !errors.Is(err, repository.ErrTokenNotFound) {
-		t.Fatalf("CompleteEmailChange() wrong session error = %v, want ErrTokenNotFound", err)
+	if _, err := repo.CompleteEmailChange(context.Background(), "user-1", "wrong-session", token.TokenHash, completeAt); !errors.Is(err, repository.ErrEmailChangeSessionMismatch) {
+		t.Fatalf("CompleteEmailChange() wrong session error = %v, want ErrEmailChangeSessionMismatch", err)
 	}
 	if usedAt := tokenUsedAt(t, database, token.ID); usedAt != nil {
 		t.Fatalf("wrong-session token used_at = %v, want nil", usedAt)
+	}
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM users WHERE id = $1 AND primary_email = $2 AND pending_email = $3`, "user-1", "old@example.com", "new@example.com"); got != 1 {
+		t.Fatalf("wrong-session unchanged user count = %d, want 1", got)
 	}
 
 	user, err := repo.CompleteEmailChange(context.Background(), "user-1", "session-1", token.TokenHash, completeAt)
@@ -529,6 +532,24 @@ func TestAuthRepositoryCompleteEmailChange(t *testing.T) {
 	}
 	if _, err := repo.CompleteEmailChange(context.Background(), "user-1", "session-1", token.TokenHash, completeAt); !errors.Is(err, repository.ErrTokenNotFound) {
 		t.Fatalf("CompleteEmailChange() reused token error = %v, want ErrTokenNotFound", err)
+	}
+}
+
+func TestAuthRepositoryCompleteEmailChangeExpiredTokenIsInvalid(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	repo := repository.NewAuthRepository(database)
+	now := repositoryTestNow()
+	completeAt := timestamp.From(now.Add(time.Minute))
+
+	seedUserWithEmail(t, database, "user-1", "old@example.com")
+	mustExec(t, database, `UPDATE users SET pending_email = $1 WHERE id = $2`, "new@example.com", "user-1")
+	token := seedTokenWithSession(t, database, "token-email-change-expired", "user-1", "session-1", model.TokenTypeEmailChange, "email-change-expired-hash", now.Add(-time.Minute))
+
+	if _, err := repo.CompleteEmailChange(context.Background(), "user-1", "wrong-session", token.TokenHash, completeAt); !errors.Is(err, repository.ErrTokenNotFound) {
+		t.Fatalf("CompleteEmailChange() expired wrong session error = %v, want ErrTokenNotFound", err)
+	}
+	if usedAt := tokenUsedAt(t, database, token.ID); usedAt != nil {
+		t.Fatalf("expired token used_at = %v, want nil", usedAt)
 	}
 }
 

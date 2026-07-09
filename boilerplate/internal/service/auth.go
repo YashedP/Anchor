@@ -23,19 +23,20 @@ import (
 )
 
 var (
-	ErrInvalidCredentials  = errors.New("invalid email or password")
-	ErrEmailAlreadyExists  = errors.New("email already exists")
-	ErrEmailAlreadySet     = errors.New("email already set")
-	ErrEmailNotVerified    = errors.New("email not verified")
-	ErrInvalidEmail        = errors.New("invalid email address")
-	ErrLoginAttemptMissing = errors.New("login attempt not found")
-	ErrPasswordlessAccount = errors.New("account uses passwordless login")
-	ErrInvalidToken        = errors.New("invalid token type")
-	ErrInvalidVerifyToken  = errors.New("invalid or expired verification link")
-	ErrInvalidMagicLink    = errors.New("invalid or expired magic link")
-	ErrPendingEmailMissing = errors.New("no pending email change found")
-	ErrPasswordAlreadySet  = errors.New("password already set")
-	ErrAlreadyPasswordless = errors.New("account is already passwordless")
+	ErrInvalidCredentials         = errors.New("invalid email or password")
+	ErrEmailAlreadyExists         = errors.New("email already exists")
+	ErrEmailAlreadySet            = errors.New("email already set")
+	ErrEmailNotVerified           = errors.New("email not verified")
+	ErrInvalidEmail               = errors.New("invalid email address")
+	ErrLoginAttemptMissing        = errors.New("login attempt not found")
+	ErrPasswordlessAccount        = errors.New("account uses passwordless login")
+	ErrInvalidToken               = errors.New("invalid token type")
+	ErrInvalidVerifyToken         = errors.New("invalid or expired verification link")
+	ErrInvalidMagicLink           = errors.New("invalid or expired magic link")
+	ErrEmailChangeSessionRequired = errors.New("email change requires original browser session")
+	ErrPendingEmailMissing        = errors.New("no pending email change found")
+	ErrPasswordAlreadySet         = errors.New("password already set")
+	ErrAlreadyPasswordless        = errors.New("account is already passwordless")
 
 	ErrOAuthIdentityNotLinked            = errors.New("oauth identity not linked")
 	ErrOAuthIdentityAlreadyLinked        = errors.New("oauth identity already linked")
@@ -392,6 +393,8 @@ func (s *AuthService) VerifyEmailChange(ctx context.Context, userID, sessionID, 
 	switch {
 	case err == nil:
 		return user, nil
+	case errors.Is(err, repository.ErrEmailChangeSessionMismatch):
+		return nil, ErrEmailChangeSessionRequired
 	case errors.Is(err, repository.ErrTokenNotFound):
 		return nil, ErrInvalidVerifyToken
 	case errors.Is(err, repository.ErrPendingEmailMissing):

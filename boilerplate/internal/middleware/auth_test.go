@@ -238,13 +238,13 @@ func TestRequireBrowserSessionAuth(t *testing.T) {
 			name:         "missing auth redirects to auth handoff error",
 			ctx:          context.Background,
 			wantStatus:   http.StatusSeeOther,
-			wantLocation: "https://app.example.test/auth/complete?auth_error=invalid_email_change",
+			wantLocation: "https://app.example.test/auth/complete?auth_error=email_change_session_required",
 		},
 		{
 			name:         "api key auth redirects to auth handoff error",
 			ctx:          apiKeyAuthContext,
 			wantStatus:   http.StatusSeeOther,
-			wantLocation: "https://app.example.test/auth/complete?auth_error=invalid_email_change",
+			wantLocation: "https://app.example.test/auth/complete?auth_error=email_change_session_required",
 		},
 		{
 			name:       "session auth accepted",
@@ -259,7 +259,7 @@ func TestRequireBrowserSessionAuth(t *testing.T) {
 			t.Parallel()
 
 			called := false
-			handler := middleware.RequireBrowserSessionAuth(authredirect.ErrorInvalidEmailChange, func(w http.ResponseWriter, _ *http.Request) {
+			handler := middleware.RequireBrowserSessionAuth(authredirect.ErrorEmailChangeSessionRequired, func(w http.ResponseWriter, _ *http.Request) {
 				called = true
 
 				w.WriteHeader(http.StatusNoContent)

@@ -823,6 +823,18 @@ func (r *fakeAuthRepo) CompleteEmailChange(_ context.Context, userID, sessionID,
 		}
 	}
 	if token == nil {
+		for _, candidate := range r.tokenRepo.tokens {
+			if candidate.TokenHash == tokenHash &&
+				candidate.Type == model.TokenTypeEmailChange &&
+				candidate.UserID == userID &&
+				candidate.SessionID != nil &&
+				*candidate.SessionID != sessionID &&
+				candidate.UsedAt == nil &&
+				candidate.ExpiresAt.After(now.Time) {
+				return nil, repository.ErrEmailChangeSessionMismatch
+			}
+		}
+
 		return nil, repository.ErrTokenNotFound
 	}
 
