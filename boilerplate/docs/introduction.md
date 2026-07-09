@@ -6,36 +6,25 @@ order: 1
 
 # Introduction
 
-Boilerplate is a backend-only Go SaaS boilerplate. It provides the backend services most SaaS products need while leaving the frontend stack completely external.
+Boilerplate is a backend-only Go SaaS starter. It provides reusable backend
+capabilities while leaving the frontend stack and user interface completely
+external.
 
-## What It Includes
+## What It Provides
 
-- Versioned JSON APIs under `/api/v1/*`
-- Problem Details error responses
-- Server-side opaque sessions with configurable HttpOnly cookie names
-- CSRF bootstrapping through `/api/v1/session`
-- Magic link, password, Google OAuth, and GitHub OAuth auth flows
-- Account, profile, billing, goals, content, and newsletter APIs
-- Stripe checkout, customer portal, and webhook handling
-- Markdown-backed blog, docs, and legal content APIs
-- S3-compatible storage for avatars and files
-- Structured logging, security headers, optional analytics, and optional Sentry
-- Public API-key Swagger UI at `/docs/api/*`, with non-production browser/session docs at `/docs/session/*`
+- Account authentication with sessions, email, password, and OAuth.
+- Recent-auth checks for sensitive account changes.
+- Account-owned API credentials for machine access.
+- Billing subscriptions backed by Stripe.
+- Profile, goals, content, newsletter, storage, and legal content support.
+- Security boundaries for CSRF, CORS, rate limits, cookies, and webhooks.
+- Structured logs, optional analytics configuration, and optional error
+  tracking.
 
-## Deployment Model
+## Product Shape
 
-Use a same-site split. A frontend app owns UI routes and calls this backend through a proxy:
+The backend owns data, workflows, and provider integrations. The frontend owns
+screens, routing, presentation, and user interaction.
 
-- `/api/*` -> Go backend
-- `/auth/*` verification and OAuth callbacks -> Go backend
-- `/webhooks/*` -> Go backend
-- frontend UI routes -> external frontend app
-
-## Quick Start
-
-```bash
-cp .env.example .env
-make run
-```
-
-Open `http://localhost:8090/docs/api/` for public API-key Swagger docs. In non-production, open `http://localhost:8090/docs/session/` for browser/session development docs.
+This separation keeps the backend portable across React, Next.js, SvelteKit,
+Vue, native apps, or any other client that can consume JSON APIs.

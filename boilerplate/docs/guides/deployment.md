@@ -6,39 +6,24 @@ order: 31
 
 # Deployment
 
-Deploy Boilerplate as a Go backend API service.
+Deploy Boilerplate as the backend half of a product. The frontend owns user
+screens, while the backend owns APIs, browser auth handoffs, webhooks, storage,
+email, billing, and content data.
 
-## Routing
+## Routing Model
 
-Use a same-site proxy:
+Use a clear split between frontend pages and backend-owned traffic. Browser
+users should land on the frontend. Verification links, OAuth callbacks, API
+requests, and provider webhooks should reach the backend.
 
-- `/api/*` -> backend
-- `/auth/*` -> backend
-- `/webhooks/*` -> backend
-- `/docs/api/*` -> backend public API-key Swagger UI
-- frontend UI paths -> external frontend app
+## Production Readiness
 
-## Environment
+Before production, configure real database, storage, email, billing, OAuth,
+cookie, CORS, and secret values. Production startup should fail rather than run
+with missing provider credentials or unsafe defaults.
 
-Set production values for:
+## Operational Expectations
 
-- `APP_ENV=production`
-- `APP_URL`
-- database connection
-- `SESSION_EXPIRY`
-- token expiries
-- frontend redirect paths
-- Stripe secrets and price IDs
-- Resend, S3-compatible storage, analytics, and Sentry as needed
-
-Keep object storage private to the app network unless a deployment explicitly
-uses direct browser object access. The default avatar flow serves the current
-user's avatar through a backend route.
-
-## Build
-
-```bash
-go build ./cmd/server
-```
-
-Run the resulting server with the configured `PORT`.
+Keep object storage private unless the product intentionally supports direct
+browser file access. Run database migrations, health checks, logs, backups, and
+provider webhook monitoring as normal production operations.

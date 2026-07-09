@@ -6,23 +6,20 @@ order: 5
 
 # Philosophy
 
-Boilerplate favors a small, explicit backend that can be copied into real products and changed directly.
+Boilerplate favors a small, explicit backend that can be copied into real
+products and changed directly.
 
 ## Principles
 
-- Standard library router over framework lock-in.
-- Raw SQL over ORM abstractions.
-- Versioned JSON APIs over backend-rendered UI.
-- Opaque server-side sessions over browser token storage.
-- Same-site proxy deployments over broad cookie CORS.
-- Provider-neutral billing contracts with independently registered provider
-  implementations.
-- Focused service/repository boundaries over broad generic frameworks.
+- Prefer clear ownership over framework magic.
+- Keep business behavior in services and persistence behavior in repositories.
+- Use opaque server-side sessions for browser auth.
+- Keep provider integrations replaceable at the product boundary.
+- Treat generated API contracts as developer tooling, not narrative docs.
+- Let the frontend own product experience and visual design.
 
-## Frontend Independence
+## Product Fit
 
-The backend intentionally does not choose a frontend framework. A React, Next.js, SvelteKit, Vue, native, or other client can consume the same API contract.
-
-## API Contracts
-
-Success responses return resources directly. Errors use Problem Details with a stable `code` field. New internal JSON keys use lower snake_case.
+The goal is not to be a universal platform. The goal is to provide strong,
+ordinary SaaS building blocks that a product team can understand, modify, and
+ship.

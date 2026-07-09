@@ -6,12 +6,12 @@ order: 18
 
 # Logging
 
-Boilerplate uses structured logging through `log/slog`.
+The backend uses structured logs for request visibility, operational debugging,
+and security-sensitive workflows.
 
-## Request Logging
+Logs should help answer what happened without exposing secrets. Raw tokens,
+credentials, authorization headers, provider secrets, and sensitive request
+payloads should never be logged.
 
-The request logging middleware records method, path, status, duration, and request metadata. No secrets should be logged.
-
-## Error Tracking
-
-Set `SENTRY_DSN` to enable Sentry integration. Leave it empty to use local structured logs only.
+Error tracking can be enabled in production when the product needs external
+alerting and issue aggregation.
