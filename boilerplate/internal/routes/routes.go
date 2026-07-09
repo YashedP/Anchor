@@ -18,7 +18,12 @@ func SetupRoutes(app *app.App) http.Handler {
 	docs := handler.NewDocsHandler(app.DocsService)
 	legal := handler.NewLegalHandler(app.LegalService)
 	newsletter := handler.NewNewsletterHandler(app.EmailService)
-	authRateLimiter := middleware.NewAuthRateLimiter(app.ClientIPResolver, app.AuthCookies)
+
+	authRateLimiter := app.AuthRateLimiter
+	if authRateLimiter == nil {
+		authRateLimiter = middleware.NewAuthRateLimiter(app.ClientIPResolver, app.AuthCookies)
+	}
+
 	auth := handler.NewAuthHandler(app.AuthService, app.UserService, app.ProfileService, app.SubscriptionService, app.Cfg, app.ClientIPResolver, app.AuthCookies)
 	account := handler.NewAccountHandler(app.AuthService, app.UserService, app.FileService, app.AuthCookies)
 	profile := handler.NewProfileHandler(app.ProfileService)

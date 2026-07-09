@@ -87,20 +87,19 @@ func TestUserRepositoryByLoginEmail(t *testing.T) {
 	if _, err := emailRepo.ClaimEmail(context.Background(), "user-1", "primary@example.com", now); err != nil {
 		t.Fatalf("ClaimEmail() primary error = %v", err)
 	}
-	if _, err := emailRepo.ClaimEmail(context.Background(), "user-1", "alias@example.com", now); err != nil {
-		t.Fatalf("ClaimEmail() alias error = %v", err)
+	if _, err := emailRepo.ClaimEmail(context.Background(), "user-1", "alias@example.com", now); !errors.Is(err, repository.ErrUserEmailNotPrimary) {
+		t.Fatalf("ClaimEmail() alias error = %v, want ErrUserEmailNotPrimary", err)
 	}
 
 	primaryUser, err := repo.ByLoginEmail(context.Background(), "primary@example.com")
 	if err != nil {
 		t.Fatalf("ByLoginEmail() primary error = %v", err)
 	}
-	aliasUser, err := repo.ByLoginEmail(context.Background(), "alias@example.com")
-	if err != nil {
-		t.Fatalf("ByLoginEmail() alias error = %v", err)
+	if _, err := repo.ByLoginEmail(context.Background(), "alias@example.com"); !errors.Is(err, repository.ErrUserNotFound) {
+		t.Fatalf("ByLoginEmail() alias error = %v, want ErrUserNotFound", err)
 	}
-	if primaryUser.ID != "user-1" || aliasUser.ID != "user-1" {
-		t.Fatalf("ByLoginEmail() users = %#v/%#v, want same owner user-1", primaryUser, aliasUser)
+	if primaryUser.ID != "user-1" {
+		t.Fatalf("ByLoginEmail() primary user = %#v, want user-1", primaryUser)
 	}
 
 	if _, err := repo.ByLoginEmail(context.Background(), "missing@example.com"); !errors.Is(err, repository.ErrUserNotFound) {
@@ -199,8 +198,8 @@ func TestUserRepositoryDeleteAccountIfAllowed(t *testing.T) {
 
 func TestProfileRepositoryUniquenessAndNotFound(t *testing.T) {
 	database := newRepositoryTestDB(t)
-	seedUser(t, database, "user-1")
-	seedUser(t, database, "user-2")
+	seedUserWithEmail(t, database, "user-1", "primary@example.com")
+	seedUserWithEmail(t, database, "user-2", "other@example.com")
 	repo := repository.NewProfileRepository(database)
 
 	if _, err := repo.ByUserID(context.Background(), "missing-user"); !errors.Is(err, repository.ErrProfileNotFound) {
@@ -243,8 +242,8 @@ func TestProfileRepositoryUniquenessAndNotFound(t *testing.T) {
 
 func TestUserEmailRepositoryOwnershipAndLookup(t *testing.T) {
 	database := newRepositoryTestDB(t)
-	seedUser(t, database, "user-1")
-	seedUser(t, database, "user-2")
+	seedUserWithEmail(t, database, "user-1", "primary@example.com")
+	seedUserWithEmail(t, database, "user-2", "other@example.com")
 	repo := repository.NewUserEmailRepository(database)
 	now := timestamp.From(repositoryTestNow())
 
@@ -252,32 +251,27 @@ func TestUserEmailRepositoryOwnershipAndLookup(t *testing.T) {
 		t.Fatalf("ClaimEmail() primary error = %v", err)
 	}
 
-	alias, err := repo.ClaimEmail(context.Background(), "user-1", "alias@example.com", now)
-	if err != nil {
-		t.Fatalf("ClaimEmail() alias error = %v", err)
-	}
-	if alias.UserID != "user-1" {
-		t.Fatalf("ClaimEmail() alias = %#v, want alias for user-1", alias)
+	if _, err := repo.ClaimEmail(context.Background(), "user-1", "alias@example.com", now); !errors.Is(err, repository.ErrUserEmailNotPrimary) {
+		t.Fatalf("ClaimEmail() alias error = %v, want ErrUserEmailNotPrimary", err)
 	}
 
 	loadedPrimary, err := repo.ByEmail(context.Background(), "primary@example.com")
 	if err != nil {
 		t.Fatalf("ByEmail() primary error = %v", err)
 	}
-	loadedAlias, err := repo.ByEmail(context.Background(), "alias@example.com")
-	if err != nil {
-		t.Fatalf("ByEmail() alias error = %v", err)
+	if _, err := repo.ByEmail(context.Background(), "alias@example.com"); !errors.Is(err, repository.ErrUserEmailNotFound) {
+		t.Fatalf("ByEmail() alias error = %v, want ErrUserEmailNotFound", err)
 	}
-	if loadedPrimary.UserID != loadedAlias.UserID {
-		t.Fatalf("primary/alias owners = %q/%q, want same user", loadedPrimary.UserID, loadedAlias.UserID)
-	}
-
-	if _, err := repo.ClaimEmail(context.Background(), "user-2", "alias@example.com", now); !errors.Is(err, repository.ErrDuplicateUserEmail) {
-		t.Fatalf("ClaimEmail() duplicate owner error = %v, want ErrDuplicateUserEmail", err)
+	if loadedPrimary.UserID != "user-1" {
+		t.Fatalf("primary owner = %q, want user-1", loadedPrimary.UserID)
 	}
 
-	if got := mustCount(t, database, `SELECT COUNT(*) FROM user_emails WHERE user_id = $1`, "user-1"); got != 2 {
-		t.Fatalf("user-1 email count = %d, want 2", got)
+	if _, err := repo.ClaimEmail(context.Background(), "user-2", "primary@example.com", now); !errors.Is(err, repository.ErrUserEmailNotPrimary) {
+		t.Fatalf("ClaimEmail() non-primary error = %v, want ErrUserEmailNotPrimary", err)
+	}
+
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM user_emails WHERE user_id = $1`, "user-1"); got != 1 {
+		t.Fatalf("user-1 email count = %d, want 1", got)
 	}
 	if _, err := database.ExecContext(context.Background(), `DELETE FROM users WHERE id = $1`, "user-1"); err != nil {
 		t.Fatalf("delete owner error = %v", err)

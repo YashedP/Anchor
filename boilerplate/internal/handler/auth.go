@@ -5,6 +5,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -37,8 +38,11 @@ import (
 const (
 	oauthStateCookieMaxAge  = 10 * 60
 	oauthStateBytes         = 32
-	oauthStateCookieVersion = "v1"
-	oauthStateAAD           = "oauth_state:v1"
+	oauthStateCookieVersion = "v2"
+	oauthStateAAD           = "oauth_state:v2"
+	forgotPasswordMinDelay  = time.Second
+	forgotPasswordMaxJitter = 250 * time.Millisecond
+	maxRandomByte           = 255
 	oauthModeSignIn         = "sign_in"
 	oauthModeConnect        = "connect"
 	oauthModeRecentAuth     = "recent_auth"
@@ -210,13 +214,15 @@ type oauthConnectStartResponse struct {
 }
 
 type oauthStateEnvelope struct {
-	State     string         `json:"state"`
-	Provider  string         `json:"provider"`
-	Mode      string         `json:"mode"`
-	CSRFToken string         `json:"csrf_token,omitempty"`
-	UserID    string         `json:"user_id,omitempty"`
-	SessionID string         `json:"session_id,omitempty"`
-	ExpiresAt timestamp.Time `json:"expires_at"`
+	State        string         `json:"state"`
+	Provider     string         `json:"provider"`
+	Mode         string         `json:"mode"`
+	CSRFToken    string         `json:"csrf_token,omitempty"`
+	UserID       string         `json:"user_id,omitempty"`
+	SessionID    string         `json:"session_id,omitempty"`
+	PKCEVerifier string         `json:"pkce_verifier"`
+	OIDCNonce    string         `json:"oidc_nonce,omitempty"`
+	ExpiresAt    timestamp.Time `json:"expires_at"`
 }
 
 type oauthCallbackStateValidation struct {
@@ -235,6 +241,10 @@ func (v oauthCallbackStateValidation) Validate() error {
 		return validation.Field("state", "oauth state does not match callback") //nolint:wrapcheck
 	case v.Envelope.Provider != v.Provider:
 		return validation.Field("provider", "oauth provider does not match state") //nolint:wrapcheck
+	case v.Envelope.PKCEVerifier == "":
+		return validation.Field("pkce_verifier", "oauth PKCE verifier is missing") //nolint:wrapcheck
+	case v.Provider == string(model.OAuthProviderGoogle) && v.Envelope.OIDCNonce == "":
+		return validation.Field("oidc_nonce", "oauth OIDC nonce is missing") //nolint:wrapcheck
 	case v.Envelope.ExpiresAt.Before(v.Now):
 		return validation.Field("expires_at", "oauth state has expired") //nolint:wrapcheck
 	}
@@ -337,7 +347,7 @@ func (h *authHandler) VerifyEmailChange(w http.ResponseWriter, r *http.Request) 
 // VerifyMagicLink verifies a magic-link token.
 //
 //	@Summary		Verify magic link token
-//	@Description	Consumes a magic-link token, starts a session, and redirects to the frontend auth handoff route.
+//	@Description	Consumes a magic-link token, approves the browser-bound login attempt, and redirects without creating a session.
 //	@Tags			auth
 //	@Produce		plain
 //	@Param			token	path	string	true	"64-character lowercase hex magic link token"
@@ -363,19 +373,13 @@ func (h *authHandler) VerifyMagicLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !h.startSession(w, r, user.ID, "magic link") {
-		http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorSessionFailed), http.StatusSeeOther)
-
-		return
-	}
-
 	if user.RequiresOnboarding() {
-		slog.InfoContext(r.Context(), "new user needs onboarding", "user_id", user.ID, "email", user.PrimaryEmail)
+		slog.InfoContext(r.Context(), "magic link approved for new user", "user_id", user.ID)
 	} else {
-		slog.InfoContext(r.Context(), "user logged in via magic link", "user_id", user.ID, "email", user.PrimaryEmail)
+		slog.InfoContext(r.Context(), "magic link approved", "user_id", user.ID)
 	}
 
-	http.Redirect(w, r, authSuccessRedirectURL(cfg, authredirect.ResultMagicLink), http.StatusSeeOther)
+	http.Redirect(w, r, authSuccessRedirectURL(cfg, authredirect.ResultMagicLinkApproved), http.StatusSeeOther)
 }
 
 // VerifyRecentAuthMagicLink verifies a session-bound recent-auth magic-link token.
@@ -507,14 +511,22 @@ func (h *authHandler) startOAuth(w http.ResponseWriter, r *http.Request, provide
 	}
 
 	state := generateOAuthState()
+	verifier := oauth2.GenerateVerifier()
 	envelope := oauthStateEnvelope{
-		State:     state,
-		Provider:  string(provider),
-		Mode:      mode,
-		CSRFToken: ctxkeys.Get(r.Context(), ctxkeys.CSRFToken),
-		UserID:    userID,
-		SessionID: sessionID,
-		ExpiresAt: timestamp.Now().Add(oauthStateCookieMaxAge * time.Second),
+		State:        state,
+		Provider:     string(provider),
+		Mode:         mode,
+		CSRFToken:    ctxkeys.Get(r.Context(), ctxkeys.CSRFToken),
+		UserID:       userID,
+		SessionID:    sessionID,
+		PKCEVerifier: verifier,
+		ExpiresAt:    timestamp.Now().Add(oauthStateCookieMaxAge * time.Second),
+	}
+	authOptions := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(verifier)}
+
+	if provider == model.OAuthProviderGoogle {
+		envelope.OIDCNonce = generateOAuthState()
+		authOptions = append(authOptions, oauth2.SetAuthURLParam("nonce", envelope.OIDCNonce))
 	}
 
 	cookieValue, err := h.encodeOAuthState(envelope)
@@ -524,7 +536,7 @@ func (h *authHandler) startOAuth(w http.ResponseWriter, r *http.Request, provide
 
 	h.authCookies.SetOAuthState(w, cookieValue, oauthStateCookieMaxAge)
 
-	return oauthConfig.AuthCodeURL(state), nil
+	return oauthConfig.AuthCodeURL(state, authOptions...), nil
 }
 
 //nolint:funcorder // OAuth helpers stay beside provider callbacks so the state flow is readable.
@@ -620,7 +632,7 @@ func (h *authHandler) oauthCallback(
 	r *http.Request,
 	provider string,
 	oauthConfig *oauth2.Config,
-	fetchIdentity func(context.Context, *oauth2.Token, *http.Client) (service.OAuthIdentityInput, error),
+	fetchIdentity func(context.Context, *oauth2.Token, *http.Client, string) (service.OAuthIdentityInput, error),
 ) {
 	cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
 
@@ -631,7 +643,7 @@ func (h *authHandler) oauthCallback(
 		return
 	}
 
-	token, err := oauthConfig.Exchange(r.Context(), callback.Code)
+	token, err := oauthConfig.Exchange(r.Context(), callback.Code, oauth2.VerifierOption(envelope.PKCEVerifier))
 	if err != nil {
 		slog.ErrorContext(r.Context(), "oauth token exchange failed", "error", err, "provider", provider)
 		http.Redirect(w, r, oauthCallbackErrorRedirectURL(cfg, envelope, authredirect.ErrorOAuthExchangeFailed), http.StatusSeeOther)
@@ -639,7 +651,7 @@ func (h *authHandler) oauthCallback(
 		return
 	}
 
-	input, err := fetchIdentity(r.Context(), token, oauthConfig.Client(r.Context(), token))
+	input, err := fetchIdentity(r.Context(), token, oauthConfig.Client(r.Context(), token), envelope.OIDCNonce)
 	if err != nil {
 		slog.WarnContext(r.Context(), "oauth provider identity unavailable", "error", err, "provider", provider)
 		http.Redirect(w, r, oauthCallbackErrorRedirectURL(cfg, envelope, oauthIdentityErrorCode(err)), http.StatusSeeOther)
@@ -814,7 +826,7 @@ func oauthIdentityErrorCode(err error) authredirect.ErrorCode {
 }
 
 //nolint:funcorder // OAuth helpers stay beside provider callbacks so the state flow is readable.
-func (h *authHandler) fetchGoogleIdentity(ctx context.Context, token *oauth2.Token, _ *http.Client) (service.OAuthIdentityInput, error) {
+func (h *authHandler) fetchGoogleIdentity(ctx context.Context, token *oauth2.Token, _ *http.Client, expectedNonce string) (service.OAuthIdentityInput, error) {
 	rawIDToken, ok := token.Extra("id_token").(string)
 	if !ok || strings.TrimSpace(rawIDToken) == "" {
 		return service.OAuthIdentityInput{}, ErrProviderIdentityUnavailable
@@ -825,7 +837,20 @@ func (h *authHandler) fetchGoogleIdentity(ctx context.Context, token *oauth2.Tok
 		return service.OAuthIdentityInput{}, fmt.Errorf("validate google id token: %w", err)
 	}
 
+	if err := validateGoogleOIDCNonce(payload, expectedNonce); err != nil {
+		return service.OAuthIdentityInput{}, ErrProviderIdentityUnavailable
+	}
+
 	return googleIdentityFromIDTokenPayload(payload)
+}
+
+func validateGoogleOIDCNonce(payload *idtoken.Payload, expectedNonce string) error {
+	nonce, err := googleIDTokenClaimString(payload, "nonce")
+	if err != nil || nonce == "" || expectedNonce == "" || subtle.ConstantTimeCompare([]byte(nonce), []byte(expectedNonce)) != 1 {
+		return ErrProviderIdentityUnavailable
+	}
+
+	return nil
 }
 
 func googleIdentityFromIDTokenPayload(payload *idtoken.Payload) (service.OAuthIdentityInput, error) {
@@ -890,7 +915,7 @@ func googleIDTokenClaimBool(payload *idtoken.Payload, key string) (bool, error) 
 }
 
 //nolint:funcorder // OAuth helpers stay beside provider callbacks so the state flow is readable.
-func (h *authHandler) fetchGitHubIdentity(ctx context.Context, _ *oauth2.Token, client *http.Client) (service.OAuthIdentityInput, error) {
+func (h *authHandler) fetchGitHubIdentity(ctx context.Context, _ *oauth2.Token, client *http.Client, _ string) (service.OAuthIdentityInput, error) {
 	subject, err := fetchGitHubSubject(ctx, client)
 	if err != nil {
 		return service.OAuthIdentityInput{}, err
@@ -1527,11 +1552,15 @@ func (h *authHandler) APIForgotPassword(w http.ResponseWriter, r *http.Request) 
 		return err //nolint:wrapcheck
 	}
 
+	startedAt := time.Now()
+	defer paceForgotPasswordResponse(r.Context(), startedAt)
+
 	if err := h.authService.SendForgotPasswordLink(r.Context(), body.Email); err != nil {
-		slog.WarnContext(r.Context(), "api forgot password failed", "error", err, "email", body.Email)
+		slog.WarnContext(r.Context(), "api forgot password failed", "error", err)
 
 		if errors.Is(err, service.ErrForgotPasswordUserNotFound) ||
-			errors.Is(err, service.ErrForgotPasswordPasswordlessAccount) {
+			errors.Is(err, service.ErrForgotPasswordPasswordlessAccount) ||
+			errors.Is(err, service.ErrForgotPasswordDelivery) {
 			api.WriteJSON(r.Context(), w, http.StatusAccepted, api.StatusResponse{Status: "accepted"})
 
 			return nil
@@ -1543,6 +1572,30 @@ func (h *authHandler) APIForgotPassword(w http.ResponseWriter, r *http.Request) 
 	api.WriteJSON(r.Context(), w, http.StatusAccepted, api.StatusResponse{Status: "accepted"})
 
 	return nil
+}
+
+func paceForgotPasswordResponse(ctx context.Context, startedAt time.Time) {
+	var (
+		randomByte [1]byte
+		jitter     time.Duration
+	)
+
+	if _, err := rand.Read(randomByte[:]); err == nil {
+		jitter = time.Duration(randomByte[0]) * forgotPasswordMaxJitter / maxRandomByte
+	}
+
+	wait := forgotPasswordMinDelay + jitter - time.Since(startedAt)
+	if wait <= 0 {
+		return
+	}
+
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
 }
 
 // APIResetPassword completes password recovery.

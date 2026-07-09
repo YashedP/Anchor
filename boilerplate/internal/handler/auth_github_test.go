@@ -40,7 +40,7 @@ func TestFetchGitHubIdentitySubjectOnlyWhenVerifiedPrimaryEmailMissing(t *testin
 		}),
 	}
 
-	got, err := (&authHandler{}).fetchGitHubIdentity(context.Background(), nil, client)
+	got, err := (&authHandler{}).fetchGitHubIdentity(context.Background(), nil, client, "")
 	if err != nil {
 		t.Fatalf("fetchGitHubIdentity() error = %v", err)
 	}
@@ -72,7 +72,7 @@ func TestFetchGitHubIdentityEmailEndpointFailureIsProviderUnavailable(t *testing
 		}),
 	}
 
-	_, err := (&authHandler{}).fetchGitHubIdentity(context.Background(), nil, client)
+	_, err := (&authHandler{}).fetchGitHubIdentity(context.Background(), nil, client, "")
 	if err == nil {
 		t.Fatal("fetchGitHubIdentity() error = nil, want provider error")
 	}

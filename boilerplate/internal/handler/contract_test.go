@@ -122,8 +122,11 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		if authService.verifyMagicLinkToken != contractLinkToken {
 			t.Fatalf("VerifyMagicLink token = %q, want validated path token", authService.verifyMagicLinkToken)
 		}
-		if location := response.Header().Get("Location"); location != "https://app.example.test/auth/complete?auth=magic_link" {
+		if location := response.Header().Get("Location"); location != "https://app.example.test/auth/complete?auth=magic_link_approved" {
 			t.Fatalf("Location = %q, want auth handoff route", location)
+		}
+		if got := countSetCookies(response, "session_id"); got != 0 {
+			t.Fatalf("session_id Set-Cookie count = %d, want no callback session", got)
 		}
 	})
 
@@ -176,6 +179,19 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		if authService.forgotPasswordEmail != "missing@example.com" {
 			t.Fatalf("SendForgotPasswordLink email = %q, want normalized missing@example.com", authService.forgotPasswordEmail)
 		}
+		assertJSONPath(t, response, "status", "accepted")
+	})
+
+	t.Run("forgot password masks delivery failures", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authService.sendForgotPasswordErr = service.ErrForgotPasswordDelivery
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(context.Background(), http.MethodPost, "/api/v1/auth/forgot-password", `{"email":"user@example.com"}`, api.JSONContentType)
+		response := serveAPI(request, authHandler.APIForgotPassword)
+
+		assertStatus(t, response, http.StatusAccepted)
 		assertJSONPath(t, response, "status", "accepted")
 	})
 
@@ -360,25 +376,6 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		}
 		if location := response.Header().Get("Location"); location != "https://app.example.test/auth/complete?auth=email_change" {
 			t.Fatalf("Location = %q, want auth email-change handoff route", location)
-		}
-	})
-
-	t.Run("email change callback without session redirects to auth handoff error", func(t *testing.T) {
-		t.Parallel()
-
-		authService := newContractAuthService()
-		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-		request := newAPIRequest(contractConfigCtx(context.Background()), http.MethodGet, "/auth/verify-email-change/token", "", "")
-		request.SetPathValue("token", contractLinkToken)
-		response := httptest.NewRecorder()
-		authHandler.VerifyEmailChange(response, request)
-
-		assertStatus(t, response, http.StatusSeeOther)
-		if authService.verifyEmailChangeCalls != 0 {
-			t.Fatalf("VerifyEmailChange calls = %d, want 0 for missing browser session", authService.verifyEmailChangeCalls)
-		}
-		if location := response.Header().Get("Location"); location != contractEmailChangeSessionRequiredURL {
-			t.Fatalf("Location = %q, want email-change session required handoff route", location)
 		}
 	})
 
@@ -890,6 +887,15 @@ func TestProfileSessionAndMeHandlerContracts(t *testing.T) {
 		assertJSONPath(t, response, "recent_auth.verified", false)
 		assertJSONPath(t, response, "recent_auth.expires_at", nil)
 		assertJSONPath(t, response, "public_config.app_name", "Contract App")
+		if got := response.Header().Get("Cache-Control"); got != "private, no-store" {
+			t.Fatalf("Cache-Control = %q, want private, no-store", got)
+		}
+		if got := response.Header().Get("Pragma"); got != "no-cache" {
+			t.Fatalf("Pragma = %q, want no-cache", got)
+		}
+		if got := response.Header().Get("Vary"); !strings.Contains(got, "Cookie") {
+			t.Fatalf("Vary = %q, want Cookie", got)
+		}
 		if userReader.byID != "" || profileReader.byUserID != "" || subscriptionReader.userID != "" {
 			t.Fatalf("anonymous session unexpectedly loaded services: user=%q profile=%q subscription=%q", userReader.byID, profileReader.byUserID, subscriptionReader.userID)
 		}

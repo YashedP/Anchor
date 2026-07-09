@@ -20,7 +20,7 @@ func TestFetchGoogleIdentityRejectsMissingIDToken(t *testing.T) {
 		googleOAuthConfig: &oauth2.Config{ClientID: "google-client-id"},
 	}
 
-	_, err := handler.fetchGoogleIdentity(context.Background(), &oauth2.Token{}, nil)
+	_, err := handler.fetchGoogleIdentity(context.Background(), &oauth2.Token{}, nil, "nonce")
 	if !errors.Is(err, ErrProviderIdentityUnavailable) {
 		t.Fatalf("fetchGoogleIdentity() error = %v, want ErrProviderIdentityUnavailable", err)
 	}

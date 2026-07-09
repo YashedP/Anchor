@@ -15,11 +15,10 @@ import (
 )
 
 var (
-	ErrUserEmailNotFound  = errors.New("user email not found")
-	ErrDuplicateUserEmail = errors.New("user email already exists")
+	ErrUserEmailNotFound   = errors.New("user email not found")
+	ErrDuplicateUserEmail  = errors.New("user email already exists")
+	ErrUserEmailNotPrimary = errors.New("user email must match primary email")
 )
-
-const userEmailColumns = "id, user_id, email, created_at, updated_at"
 
 // UserEmailRepository defines persistence operations for verified account email identifiers.
 // consumeriface:ignore
@@ -40,7 +39,12 @@ func NewUserEmailRepository(db *sqlx.DB) *userEmailRepository {
 
 func (r *userEmailRepository) ByEmail(ctx context.Context, email string) (*model.UserEmail, error) {
 	userEmail := &model.UserEmail{}
-	query := `SELECT ` + userEmailColumns + ` FROM user_emails WHERE email = $1`
+	query := `
+		SELECT ue.id, ue.user_id, ue.email, ue.created_at, ue.updated_at
+		FROM user_emails ue
+		JOIN users u ON u.id = ue.user_id AND u.primary_email = ue.email
+		WHERE ue.email = $1
+	`
 
 	err := r.db.GetContext(ctx, userEmail, query, email)
 	switch {
@@ -58,6 +62,19 @@ func (r *userEmailRepository) ClaimEmail(
 	userID, email string,
 	now timestamp.Time,
 ) (*model.UserEmail, error) {
+	var primaryEmail string
+	if err := r.db.GetContext(ctx, &primaryEmail, `SELECT primary_email FROM users WHERE id = $1`, userID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrUserNotFound
+		}
+
+		return nil, fmt.Errorf("load user email owner: %w", err)
+	}
+
+	if primaryEmail != email {
+		return nil, ErrUserEmailNotPrimary
+	}
+
 	existing, err := r.ByEmail(ctx, email)
 	switch {
 	case err == nil && existing.UserID != userID:

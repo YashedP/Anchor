@@ -88,6 +88,7 @@ func TestAuthCookiesSetProductionCookieFlags(t *testing.T) {
 	cookies := httpcookie.NewAuthCookies(&config.Config{
 		AppEnv:       "production",
 		CookieDomain: "example.com",
+		CookiePrefix: "law100_",
 	})
 	response := httptest.NewRecorder()
 
@@ -98,8 +99,12 @@ func TestAuthCookiesSetProductionCookieFlags(t *testing.T) {
 		t.Fatalf("cookie name = %q, want %q", cookie.Name, cookies.CSRFCookieName())
 	}
 
-	if cookie.Domain != "example.com" {
-		t.Fatalf("cookie domain = %q, want example.com", cookie.Domain)
+	if cookie.Name != "__Host-law100_csrf_token" {
+		t.Fatalf("cookie name = %q, want __Host-law100_csrf_token", cookie.Name)
+	}
+
+	if cookie.Domain != "" {
+		t.Fatalf("cookie domain = %q, want host-only", cookie.Domain)
 	}
 
 	if !cookie.Secure {

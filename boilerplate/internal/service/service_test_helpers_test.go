@@ -666,12 +666,12 @@ func (r *fakeAuthRepo) ApproveMagicLinkAndProvisionAccount(
 		return *attempt.UserID, nil
 	}
 
-	if r.userEmailRepo != nil {
-		if existing, err := r.userEmailRepo.ByEmail(ctx, attempt.Email); err == nil {
-			attempt.UserID = &existing.UserID
+	if r.userRepo != nil {
+		if existing, err := r.userRepo.ByLoginEmail(ctx, attempt.Email); err == nil {
+			attempt.UserID = &existing.ID
 
-			return existing.UserID, nil
-		} else if !errors.Is(err, repository.ErrUserEmailNotFound) {
+			return existing.ID, nil
+		} else if !errors.Is(err, repository.ErrUserNotFound) {
 			return "", err
 		}
 	}
@@ -965,6 +965,14 @@ func (r *fakeAuthRepo) CompletePasswordReset(_ context.Context, grantHash, passw
 	r.resetSession = cloneSession(session)
 
 	return r.completePasswordResetUser, nil
+}
+
+func (r *fakeAuthRepo) SetPasswordIfUnsetAndInvalidateRecovery(ctx context.Context, userID, passwordHash string, _ timestamp.Time) (*model.User, error) {
+	return r.userRepo.SetPasswordIfUnset(ctx, userID, passwordHash)
+}
+
+func (r *fakeAuthRepo) RemovePasswordIfSetAndInvalidateRecovery(ctx context.Context, userID string, _ timestamp.Time) (*model.User, error) {
+	return r.userRepo.RemovePasswordIfSet(ctx, userID)
 }
 
 type fakeProfileRepo struct {

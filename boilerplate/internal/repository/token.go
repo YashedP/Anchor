@@ -125,6 +125,15 @@ func (r *tokenRepository) ReplaceByUserAndType(ctx context.Context, token *model
 
 	defer func() { _ = tx.Rollback() }()
 
+	lockResult, err := tx.ExecContext(ctx, `UPDATE users SET id = id WHERE id = $1`, token.UserID)
+	if err != nil {
+		return fmt.Errorf("lock token owner: %w", err)
+	}
+
+	if err := requireAffectedRows(lockResult, ErrUserNotFound); err != nil {
+		return err
+	}
+
 	if _, err := tx.ExecContext(ctx, `DELETE FROM tokens WHERE user_id = $1 AND type = $2 AND used_at IS NULL`, token.UserID, token.Type); err != nil {
 		return fmt.Errorf("delete previous tokens: %w", err)
 	}

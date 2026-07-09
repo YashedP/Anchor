@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -22,6 +23,8 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/model"
+	sharedratelimit "github.com/YashedP/go-boilerplate/internal/ratelimit"
+	"github.com/YashedP/go-boilerplate/internal/repository"
 )
 
 const (
@@ -54,11 +57,12 @@ var (
 
 // RateLimiter tracks request counts per IP address
 type RateLimiter struct {
-	mu       sync.RWMutex
-	requests map[string][]time.Time
-	limit    int           // Max requests allowed
-	window   time.Duration // Time window for rate limiting
-	now      func() time.Time
+	mu         sync.RWMutex
+	requests   map[string][]time.Time
+	limit      int           // Max requests allowed
+	window     time.Duration // Time window for rate limiting
+	now        func() time.Time
+	persistent *sharedratelimit.PersistentLimiter
 }
 
 // NewRateLimiter creates a new rate limiter
@@ -77,7 +81,13 @@ func NewRateLimiter(limit int, window time.Duration) *RateLimiter {
 }
 
 // Allow checks if request from IP should be allowed
-func (rl *RateLimiter) Allow(ip string) (bool, time.Duration) {
+func (rl *RateLimiter) Allow(ctx context.Context, ip string) (bool, time.Duration) {
+	if rl.persistent != nil {
+		result := rl.persistent.Allow(ctx, ip)
+
+		return result.Allowed, result.ResetAfter
+	}
+
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
@@ -102,7 +112,13 @@ func (rl *RateLimiter) Allow(ip string) (bool, time.Duration) {
 	return true, 0
 }
 
-func (rl *RateLimiter) Reserve(keys ...string) (bool, time.Duration) {
+func (rl *RateLimiter) Reserve(ctx context.Context, keys ...string) (bool, time.Duration) {
+	if rl.persistent != nil {
+		result := rl.persistent.Reserve(ctx, keys...)
+
+		return result.Allowed, result.ResetAfter
+	}
+
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
@@ -131,7 +147,13 @@ func (rl *RateLimiter) Reserve(keys ...string) (bool, time.Duration) {
 	return true, 0
 }
 
-func (rl *RateLimiter) Peek(ip string) (bool, time.Duration) {
+func (rl *RateLimiter) Peek(ctx context.Context, ip string) (bool, time.Duration) {
+	if rl.persistent != nil {
+		result := rl.persistent.Peek(ctx, ip)
+
+		return result.Allowed, result.ResetAfter
+	}
+
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
@@ -151,7 +173,13 @@ func (rl *RateLimiter) Peek(ip string) (bool, time.Duration) {
 	return true, 0
 }
 
-func (rl *RateLimiter) Record(ip string) {
+func (rl *RateLimiter) Record(ctx context.Context, ip string) {
+	if rl.persistent != nil {
+		rl.persistent.Record(ctx, ip)
+
+		return
+	}
+
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
@@ -161,7 +189,13 @@ func (rl *RateLimiter) Record(ip string) {
 	rl.requests[ip] = validRequests
 }
 
-func (rl *RateLimiter) Reset(key string) {
+func (rl *RateLimiter) Reset(ctx context.Context, key string) {
+	if rl.persistent != nil {
+		rl.persistent.Reset(ctx, key)
+
+		return
+	}
+
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
@@ -278,6 +312,31 @@ func NewAuthRateLimiter(resolver clientIPResolver, passwordResetCookies ...passw
 		oauthStart:           NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
 		oauthCallback:        NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
 		recentOAuthStart:     NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+	}
+}
+
+func NewPersistentAuthRateLimiter(
+	resolver clientIPResolver,
+	passwordResetCookies passwordResetCookieReader,
+	rateLimitRepository repository.RateLimitRepository,
+) *AuthRateLimiter {
+	newLimiter := func() *RateLimiter {
+		return &RateLimiter{persistent: sharedratelimit.NewPersistentLimiter(rateLimitRepository, authRateLimitRequests, authRateLimitWindow)}
+	}
+
+	return &AuthRateLimiter{
+		resolver:             resolver,
+		passwordResetCookies: passwordResetCookies,
+		passwordLogin:        newLimiter(),
+		recentPassword:       newLimiter(),
+		magicLink:            newLimiter(),
+		recentMagicLink:      newLimiter(),
+		forgotPassword:       newLimiter(),
+		resetPassword:        newLimiter(),
+		loginAttempt:         newLimiter(),
+		oauthStart:           newLimiter(),
+		oauthCallback:        newLimiter(),
+		recentOAuthStart:     newLimiter(),
 	}
 }
 
@@ -534,7 +593,7 @@ func (l *AuthRateLimiter) RecordPasswordLoginFailure(r *http.Request, email stri
 }
 
 func (l *AuthRateLimiter) ResetPasswordLogin(r *http.Request, email string) {
-	l.resetIdentity(l.passwordLogin, authRateLimitPurposePassword, identityKey("email", email))
+	l.resetIdentity(r.Context(), l.passwordLogin, authRateLimitPurposePassword, identityKey("email", email))
 }
 
 func (l *AuthRateLimiter) CheckRecentAuthPassword(r *http.Request, userID string) error {
@@ -546,7 +605,7 @@ func (l *AuthRateLimiter) RecordRecentAuthPasswordFailure(r *http.Request, userI
 }
 
 func (l *AuthRateLimiter) ResetRecentAuthPassword(r *http.Request, userID string) {
-	l.resetIdentity(l.recentPassword, authRateLimitPurposeRecentPassword, identityKey("user", userID))
+	l.resetIdentity(r.Context(), l.recentPassword, authRateLimitPurposeRecentPassword, identityKey("user", userID))
 }
 
 func (l *AuthRateLimiter) CheckMagicLinkSend(r *http.Request, email string) error {
@@ -570,7 +629,7 @@ func (l *AuthRateLimiter) RecordResetPasswordFailure(r *http.Request, grantSecre
 }
 
 func (l *AuthRateLimiter) ResetResetPassword(r *http.Request, grantSecret string) {
-	l.resetIdentity(l.resetPassword, authRateLimitPurposeResetPassword, identityKey("grant", grantSecret))
+	l.resetIdentity(r.Context(), l.resetPassword, authRateLimitPurposeResetPassword, identityKey("grant", grantSecret))
 }
 
 func (l *AuthRateLimiter) CheckLoginAttemptCompletion(r *http.Request, attemptID string) error {
@@ -582,7 +641,7 @@ func (l *AuthRateLimiter) RecordLoginAttemptCompletionFailure(r *http.Request, a
 }
 
 func (l *AuthRateLimiter) ResetLoginAttemptCompletion(r *http.Request, attemptID string) {
-	l.resetIdentity(l.loginAttempt, authRateLimitPurposeLoginAttempt, identityKey("attempt", attemptID))
+	l.resetIdentity(r.Context(), l.loginAttempt, authRateLimitPurposeLoginAttempt, identityKey("attempt", attemptID))
 }
 
 func (l *AuthRateLimiter) CheckRecentAuthOAuthStart(r *http.Request, userID string) error {
@@ -766,7 +825,7 @@ func (l *AuthRateLimiter) RequestMiddleware(purpose string, limiter *RateLimiter
 		return func(w http.ResponseWriter, r *http.Request) {
 			key := l.ipKey(r, purpose)
 
-			allowed, retryAfter := limiter.Allow(key)
+			allowed, retryAfter := limiter.Allow(r.Context(), key)
 			if !allowed {
 				writeRateLimitExceeded(w, r, l.resolver.Resolve(r), retryAfter)
 
@@ -783,7 +842,7 @@ func (l *AuthRateLimiter) FailureMiddleware(purpose string, limiter *RateLimiter
 		return func(w http.ResponseWriter, r *http.Request) {
 			key := l.ipKey(r, purpose)
 
-			allowed, retryAfter := limiter.Peek(key)
+			allowed, retryAfter := limiter.Peek(r.Context(), key)
 			if !allowed {
 				writeRateLimitExceeded(w, r, l.resolver.Resolve(r), retryAfter)
 
@@ -794,7 +853,7 @@ func (l *AuthRateLimiter) FailureMiddleware(purpose string, limiter *RateLimiter
 			next(recorder, r)
 
 			if isFailedAuthOutcome(recorder.status, recorder.Header().Get("Location")) {
-				limiter.Record(key)
+				limiter.Record(r.Context(), key)
 			}
 		}
 	}
@@ -811,8 +870,8 @@ func (l *AuthRateLimiter) WriteExceeded(w http.ResponseWriter, r *http.Request, 
 	return true
 }
 
-func (l *AuthRateLimiter) checkRequest(_ *http.Request, limiter *RateLimiter, keys ...string) error {
-	allowed, retryAfter := limiter.Reserve(keys...)
+func (l *AuthRateLimiter) checkRequest(r *http.Request, limiter *RateLimiter, keys ...string) error {
+	allowed, retryAfter := limiter.Reserve(r.Context(), keys...)
 	if !allowed {
 		return rateLimitExceededError{retryAfter: retryAfter}
 	}
@@ -820,9 +879,9 @@ func (l *AuthRateLimiter) checkRequest(_ *http.Request, limiter *RateLimiter, ke
 	return nil
 }
 
-func (l *AuthRateLimiter) checkFailure(_ *http.Request, limiter *RateLimiter, keys ...string) error {
+func (l *AuthRateLimiter) checkFailure(r *http.Request, limiter *RateLimiter, keys ...string) error {
 	for _, key := range keys {
-		allowed, retryAfter := limiter.Peek(key)
+		allowed, retryAfter := limiter.Peek(r.Context(), key)
 		if !allowed {
 			return rateLimitExceededError{retryAfter: retryAfter}
 		}
@@ -831,18 +890,18 @@ func (l *AuthRateLimiter) checkFailure(_ *http.Request, limiter *RateLimiter, ke
 	return nil
 }
 
-func (l *AuthRateLimiter) recordFailure(_ *http.Request, limiter *RateLimiter, keys ...string) {
+func (l *AuthRateLimiter) recordFailure(r *http.Request, limiter *RateLimiter, keys ...string) {
 	for _, key := range keys {
-		limiter.Record(key)
+		limiter.Record(r.Context(), key)
 	}
 }
 
-func (l *AuthRateLimiter) resetIdentity(limiter *RateLimiter, purpose, identity string) {
+func (l *AuthRateLimiter) resetIdentity(ctx context.Context, limiter *RateLimiter, purpose, identity string) {
 	if identity == "" {
 		return
 	}
 
-	limiter.Reset(purpose + ":" + identity)
+	limiter.Reset(ctx, purpose+":"+identity)
 }
 
 func (l *AuthRateLimiter) keys(r *http.Request, purpose, identity string) []string {

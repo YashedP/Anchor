@@ -46,8 +46,7 @@ var (
 	ErrEmailAlreadyLinked                = errors.New("email already linked")
 	ErrForgotPasswordUserNotFound        = errors.New("forgot password user not found")
 	ErrForgotPasswordPasswordlessAccount = errors.New("forgot password account is passwordless")
-
-	errOAuthProviderEmailAliasAlreadyOwned = errors.New("oauth provider email alias already owned by user")
+	ErrForgotPasswordDelivery            = errors.New("forgot password email delivery failed")
 )
 
 const (
@@ -57,6 +56,8 @@ const (
 	recentAuthWindow              = 15 * time.Minute
 	sessionLastSeenUpdateInterval = time.Hour
 )
+
+const dummyPasswordHash = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy" //nolint:gosec // Public fixed hash equalizes nonexistent-account password checks.
 
 type MagicLinkStart struct {
 	LoginAttemptID     string
@@ -155,6 +156,14 @@ func (s *AuthService) Login(ctx context.Context, email, password string) (*model
 	email = strings.TrimSpace(strings.ToLower(email))
 
 	user, err := s.userRepository.ByLoginEmail(ctx, email)
+
+	passwordHash := dummyPasswordHash
+	if err == nil && user.HasPasswordConfigured() {
+		passwordHash = *user.PasswordHash
+	}
+
+	passwordErr := s.ComparePassword(password, passwordHash)
+
 	if err != nil {
 		if errors.Is(err, repository.ErrUserNotFound) {
 			return nil, fmt.Errorf("invalid credentials: %w", ErrInvalidCredentials)
@@ -167,8 +176,7 @@ func (s *AuthService) Login(ctx context.Context, email, password string) (*model
 		return nil, ErrPasswordlessAccount
 	}
 
-	err = s.ComparePassword(password, *user.PasswordHash)
-	if err != nil {
+	if passwordErr != nil {
 		return nil, fmt.Errorf("invalid credentials: %w", ErrInvalidCredentials)
 	}
 
@@ -413,7 +421,7 @@ func (s *AuthService) SetPassword(ctx context.Context, userID, newPassword strin
 		return fmt.Errorf("failed to hash password: %w", err)
 	}
 
-	if _, err := s.userRepository.SetPasswordIfUnset(ctx, userID, hashedPassword); err != nil {
+	if _, err := s.authRepository.SetPasswordIfUnsetAndInvalidateRecovery(ctx, userID, hashedPassword, timestamp.Now()); err != nil {
 		if errors.Is(err, repository.ErrPasswordAlreadySet) {
 			return ErrPasswordAlreadySet
 		}
@@ -427,7 +435,7 @@ func (s *AuthService) SetPassword(ctx context.Context, userID, newPassword strin
 }
 
 func (s *AuthService) RemovePassword(ctx context.Context, userID string) (*model.User, error) {
-	user, err := s.userRepository.RemovePasswordIfSet(ctx, userID)
+	user, err := s.authRepository.RemovePasswordIfSetAndInvalidateRecovery(ctx, userID, timestamp.Now())
 	if err != nil {
 		if errors.Is(err, repository.ErrPasswordNotSet) {
 			return nil, ErrAlreadyPasswordless
@@ -446,11 +454,11 @@ func (s *AuthService) RemovePassword(ctx context.Context, userID string) (*model
 func (s *AuthService) SendMagicLink(ctx context.Context, email string) (*MagicLinkStart, error) {
 	var userID *string
 
-	userEmail, err := s.userEmailRepository.ByEmail(ctx, email)
+	user, err := s.userRepository.ByLoginEmail(ctx, email)
 	switch {
 	case err == nil:
-		userID = &userEmail.UserID
-	case errors.Is(err, repository.ErrUserEmailNotFound):
+		userID = &user.ID
+	case errors.Is(err, repository.ErrUserNotFound):
 		// Leave userID nil. The verified callback provisions a new account if
 		// the email is still unclaimed when the user opens the link.
 	default:
@@ -545,6 +553,9 @@ func (s *AuthService) SendRecentAuthMagicLink(ctx context.Context, userID, sessi
 // SendForgotPasswordLink sends a purpose-bound password recovery link.
 func (s *AuthService) SendForgotPasswordLink(ctx context.Context, email string) error {
 	user, err := s.userRepository.ByLoginEmail(ctx, email)
+	// Spend the same password-hash cost for every syntactically valid request.
+	_ = s.ComparePassword("forgot-password-probe", dummyPasswordHash)
+
 	if err != nil {
 		if errors.Is(err, repository.ErrUserNotFound) {
 			return fmt.Errorf("forgot password user not found: %w", ErrForgotPasswordUserNotFound)
@@ -578,9 +589,9 @@ func (s *AuthService) SendForgotPasswordLink(ctx context.Context, email string) 
 	// Send forgot password email (different template)
 	err = s.emailService.SendForgotPasswordEmail(ctx, email, resetToken)
 	if err != nil {
-		slog.ErrorContext(ctx, "failed to send forgot password email", "error", err, "email", email)
+		slog.ErrorContext(ctx, "failed to send forgot password email", "error", err)
 
-		return fmt.Errorf("failed to send email: %w", err)
+		return fmt.Errorf("%w: %w", ErrForgotPasswordDelivery, err)
 	}
 
 	slog.InfoContext(ctx, "forgot password link sent", "email", email)
@@ -791,11 +802,11 @@ func (s *AuthService) AuthenticateOAuth(ctx context.Context, input OAuthIdentity
 		return nil, err
 	}
 
-	_, err = s.userEmailRepository.ByEmail(ctx, input.ProviderEmail)
+	_, err = s.userRepository.ByLoginEmail(ctx, input.ProviderEmail)
 	switch {
 	case err == nil:
 		return nil, ErrOAuthIdentityNotLinked
-	case errors.Is(err, repository.ErrUserEmailNotFound):
+	case errors.Is(err, repository.ErrUserNotFound):
 		// Continue; no existing account owns this email.
 	default:
 		return nil, fmt.Errorf("lookup oauth email user: %w", err)
@@ -879,10 +890,7 @@ func (s *AuthService) ConnectOAuthIdentity(ctx context.Context, userID, sessionI
 
 	now := timestamp.Now()
 
-	providerEmail, err := s.newOAuthProviderEmailAlias(ctx, userID, input, now)
-	if errors.Is(err, errOAuthProviderEmailAliasAlreadyOwned) {
-		providerEmail = nil
-	} else if err != nil {
+	if err := s.validateOAuthProviderEmailOwnership(ctx, userID, input); err != nil {
 		return err
 	}
 
@@ -897,7 +905,7 @@ func (s *AuthService) ConnectOAuthIdentity(ctx context.Context, userID, sessionI
 		LastUsedAt:      &now,
 	}
 
-	if err := s.authRepository.ConnectOAuthIdentity(ctx, identity, providerEmail); err != nil {
+	if err := s.authRepository.ConnectOAuthIdentity(ctx, identity, nil); err != nil {
 		switch {
 		case errors.Is(err, repository.ErrDuplicateAuthIdentityProviderSubject):
 			return ErrOAuthIdentityAlreadyLinked
@@ -1083,22 +1091,21 @@ func (s *AuthService) markOAuthIdentityUsed(ctx context.Context, identity *model
 }
 
 //nolint:funcorder // OAuth helpers stay beside the OAuth workflows they support.
-func (s *AuthService) newOAuthProviderEmailAlias(
+func (s *AuthService) validateOAuthProviderEmailOwnership(
 	ctx context.Context,
 	userID string,
 	input OAuthIdentityInput,
-	now timestamp.Time,
-) (*model.UserEmail, error) {
-	existing, err := s.userEmailRepository.ByEmail(ctx, input.ProviderEmail)
+) error {
+	existing, err := s.userRepository.ByLoginEmail(ctx, input.ProviderEmail)
 	switch {
-	case err == nil && existing.UserID != userID:
-		return nil, ErrEmailAlreadyLinked
+	case err == nil && existing.ID != userID:
+		return ErrEmailAlreadyLinked
 	case err == nil:
-		return nil, errOAuthProviderEmailAliasAlreadyOwned
-	case errors.Is(err, repository.ErrUserEmailNotFound):
-		return newUserEmail(userID, input.ProviderEmail, now), nil
+		return nil
+	case errors.Is(err, repository.ErrUserNotFound):
+		return nil
 	default:
-		return nil, fmt.Errorf("lookup oauth provider email alias: %w", err)
+		return fmt.Errorf("lookup oauth provider email owner: %w", err)
 	}
 }
 

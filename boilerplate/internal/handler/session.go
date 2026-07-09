@@ -89,6 +89,10 @@ func (h *SessionHandler) recentAuthState(ctx context.Context, sessionID string) 
 }
 
 func writeSessionResponse(ctx context.Context, w http.ResponseWriter, status int, cfg *config.Config, user *model.User, profile *model.Profile, subscription *model.Subscription, csrfToken string, recentAuth *model.RecentAuthState) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Pragma", "no-cache")
+	w.Header().Add("Vary", "Cookie")
+
 	response := model.SessionResponse{
 		Authenticated: false,
 		CSRFToken:     csrfToken,

@@ -19,10 +19,11 @@ const (
 type AuthResult string
 
 const (
-	ResultMagicLink    AuthResult = "magic_link"
-	ResultOAuth        AuthResult = "oauth"
-	ResultOAuthConnect AuthResult = "oauth_connect"
-	ResultEmailChange  AuthResult = "email_change"
+	ResultMagicLinkApproved AuthResult = "magic_link_approved"
+	ResultMagicLink         AuthResult = "magic_link"
+	ResultOAuth             AuthResult = "oauth"
+	ResultOAuthConnect      AuthResult = "oauth_connect"
+	ResultEmailChange       AuthResult = "email_change"
 )
 
 type ErrorCode string

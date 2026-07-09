@@ -17,15 +17,18 @@ const (
 
 type AuthCookies struct {
 	secure bool
-	domain string
 	prefix string
 }
 
 func NewAuthCookies(cfg *config.Config) *AuthCookies {
+	prefix := cfg.CookiePrefix
+	if cfg.IsProduction() {
+		prefix = "__Host-" + prefix
+	}
+
 	return &AuthCookies{
 		secure: cfg.IsProduction(),
-		domain: cfg.CookieDomain,
-		prefix: cfg.CookiePrefix,
+		prefix: prefix,
 	}
 }
 
@@ -132,7 +135,6 @@ func (c *AuthCookies) authCookie(name, value string) *http.Cookie {
 		Name:     name,
 		Value:    value,
 		Path:     "/",
-		Domain:   c.domain,
 		HttpOnly: true,
 		Secure:   c.secure,
 		SameSite: http.SameSiteLaxMode,

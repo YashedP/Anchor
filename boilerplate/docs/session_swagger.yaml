@@ -3149,8 +3149,8 @@ paths:
       - auth
   /auth/magic-link/{token}:
     get:
-      description: Consumes a magic-link token, starts a session, and redirects to
-        the frontend auth handoff route.
+      description: Consumes a magic-link token, approves the browser-bound login attempt,
+        and redirects without creating a session.
       parameters:
       - description: 64-character lowercase hex magic link token
         in: path

@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -305,11 +306,12 @@ func TestTokenRepositoryOneTimeConsumptionAndCleanup(t *testing.T) {
 	if _, err := repo.ConsumeToken(context.Background(), expired.TokenHash, expired.Type); !errors.Is(err, repository.ErrTokenNotFound) {
 		t.Fatalf("ConsumeToken() expired error = %v, want ErrTokenNotFound", err)
 	}
+	mustExec(t, database, `UPDATE tokens SET used_at = $1 WHERE id = $2`, time.Now().Add(-48*time.Hour), expired.ID)
 
-	unused := seedToken(t, database, "token-unused-delete", "user-1", model.TokenTypeEmailChange, "token-hash-unused-delete", future)
 	usedAt := time.Now().Add(-48 * time.Hour)
 	used := seedToken(t, database, "token-used-keep", "user-1", model.TokenTypeEmailChange, "token-hash-used-keep", future)
 	mustExec(t, database, `UPDATE tokens SET used_at = $1 WHERE id = $2`, usedAt, used.ID)
+	unused := seedToken(t, database, "token-unused-delete", "user-1", model.TokenTypeEmailChange, "token-hash-unused-delete", future)
 	if err := repo.DeleteByUserAndType(context.Background(), "user-1", model.TokenTypeEmailChange); err != nil {
 		t.Fatalf("DeleteByUserAndType() error = %v", err)
 	}
@@ -321,7 +323,7 @@ func TestTokenRepositoryOneTimeConsumptionAndCleanup(t *testing.T) {
 	}
 
 	cleanupExpired := seedToken(t, database, "token-cleanup-expired", "user-1", model.TokenTypeForgotPassword, "token-hash-cleanup-expired", time.Now().Add(-48*time.Hour))
-	cleanupUsed := seedToken(t, database, "token-cleanup-used", "user-1", model.TokenTypeForgotPassword, "token-hash-cleanup-used", future)
+	cleanupUsed := seedToken(t, database, "token-cleanup-used", "user-1", model.TokenTypeEmailChange, "token-hash-cleanup-used", future)
 	mustExec(t, database, `UPDATE tokens SET used_at = $1 WHERE id = $2`, time.Now().Add(-48*time.Hour), cleanupUsed.ID)
 
 	rows, err := repo.CleanupExpired(context.Background(), 24*time.Hour)
@@ -362,9 +364,9 @@ func TestTokenRepositoryReplaceByUserAndType(t *testing.T) {
 	repo := repository.NewTokenRepository(database)
 	future := repositoryTestNow().Add(time.Hour)
 
-	oldUnused := seedToken(t, database, "old-reset-token", "user-1", model.TokenTypeForgotPassword, "old-reset-hash", future)
 	usedSameType := seedToken(t, database, "used-reset-token", "user-1", model.TokenTypeForgotPassword, "used-reset-hash", future)
 	mustExec(t, database, `UPDATE tokens SET used_at = $1 WHERE id = $2`, timestamp.From(repositoryTestNow()), usedSameType.ID)
+	oldUnused := seedToken(t, database, "old-reset-token", "user-1", model.TokenTypeForgotPassword, "old-reset-hash", future)
 	otherType := seedToken(t, database, "email-change-token", "user-1", model.TokenTypeEmailChange, "email-change-existing-hash", future)
 
 	conflicting := &model.Token{
@@ -399,6 +401,37 @@ func TestTokenRepositoryReplaceByUserAndType(t *testing.T) {
 	}
 	if got := mustCount(t, database, `SELECT COUNT(*) FROM tokens WHERE id IN ($1, $2)`, usedSameType.ID, otherType.ID); got != 2 {
 		t.Fatalf("used same-type/other-type token count = %d, want preserved", got)
+	}
+}
+
+func TestTokenRepositoryConcurrentReplacementLeavesOneActiveToken(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	seedUser(t, database, "user-1")
+	repo := repository.NewTokenRepository(database)
+
+	var waitGroup sync.WaitGroup
+	errorsByAttempt := make(chan error, 2)
+	for _, id := range []string{"replacement-a", "replacement-b"} {
+		waitGroup.Go(func() {
+			errorsByAttempt <- repo.ReplaceByUserAndType(context.Background(), &model.Token{
+				ID:        id,
+				UserID:    "user-1",
+				Type:      model.TokenTypeForgotPassword,
+				TokenHash: id + "-hash",
+				ExpiresAt: timestamp.From(repositoryTestNow().Add(time.Hour)),
+			})
+		})
+	}
+	waitGroup.Wait()
+	close(errorsByAttempt)
+	for err := range errorsByAttempt {
+		if err != nil {
+			t.Fatalf("ReplaceByUserAndType() concurrent error = %v", err)
+		}
+	}
+
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM tokens WHERE user_id = $1 AND type = $2 AND used_at IS NULL`, "user-1", model.TokenTypeForgotPassword); got != 1 {
+		t.Fatalf("active recovery token count = %d, want 1", got)
 	}
 }
 
@@ -477,7 +510,7 @@ func TestAuthRepositoryRequestEmailChangeRollsBackOnTokenInsertFailure(t *testin
 	}
 }
 
-func TestAuthRepositoryRequestEmailChangeRejectsOtherOwnerAlias(t *testing.T) {
+func TestAuthRepositoryRequestEmailChangeRejectsOtherPrimaryEmail(t *testing.T) {
 	database := newRepositoryTestDB(t)
 	repo := repository.NewAuthRepository(database)
 	now := repositoryTestNow()
@@ -485,10 +518,9 @@ func TestAuthRepositoryRequestEmailChangeRejectsOtherOwnerAlias(t *testing.T) {
 
 	seedUserWithEmail(t, database, "user-1", "old@example.com")
 	seedUserWithEmail(t, database, "user-2", "taken-owner@example.com")
-	mustExec(t, database, `INSERT INTO user_emails (id, user_id, email, created_at, updated_at) VALUES ($1, $2, $3, $4, $5)`, "taken-email", "user-2", "taken@example.com", nowTimestamp, nowTimestamp)
 	oldToken := seedToken(t, database, "old-email-change-token", "user-1", model.TokenTypeEmailChange, "old-email-change-hash", now.Add(time.Hour))
 
-	if _, err := repo.RequestEmailChange(context.Background(), "user-1", "session-1", "taken@example.com", "new-email-change-hash", timestamp.From(now.Add(time.Hour)), nowTimestamp); !errors.Is(err, repository.ErrDuplicateUserEmail) {
+	if _, err := repo.RequestEmailChange(context.Background(), "user-1", "session-1", "taken-owner@example.com", "new-email-change-hash", timestamp.From(now.Add(time.Hour)), nowTimestamp); !errors.Is(err, repository.ErrDuplicateUserEmail) {
 		t.Fatalf("RequestEmailChange() duplicate owner error = %v, want ErrDuplicateUserEmail", err)
 	}
 	if got := mustCount(t, database, `SELECT COUNT(*) FROM tokens WHERE id = $1`, oldToken.ID); got != 1 {
@@ -524,8 +556,11 @@ func TestAuthRepositoryCompleteEmailChange(t *testing.T) {
 	if user.PrimaryEmail != "new@example.com" || user.PendingEmail != nil {
 		t.Fatalf("CompleteEmailChange() user = %#v, want primary email moved and pending cleared", user)
 	}
-	if got := mustCount(t, database, `SELECT COUNT(*) FROM user_emails WHERE user_id = $1 AND email IN ($2, $3)`, "user-1", "old@example.com", "new@example.com"); got != 2 {
-		t.Fatalf("owned email count = %d, want old and new aliases", got)
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM user_emails WHERE user_id = $1 AND email = $2`, "user-1", "new@example.com"); got != 1 {
+		t.Fatalf("canonical email count = %d, want only the new primary", got)
+	}
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM user_emails WHERE user_id = $1 AND email = $2`, "user-1", "old@example.com"); got != 0 {
+		t.Fatalf("retired email count = %d, want 0", got)
 	}
 	if usedAt := tokenUsedAt(t, database, token.ID); usedAt == nil {
 		t.Fatal("email change token used_at = nil, want consumed")
@@ -626,8 +661,8 @@ func TestAuthRepositoryMarkOAuthIdentityUsed(t *testing.T) {
 	if !usedProviderEmail {
 		t.Fatal("MarkOAuthIdentityUsed() usedProviderEmail = false, want true for unowned verified email")
 	}
-	if got := mustCount(t, database, `SELECT COUNT(*) FROM user_emails WHERE user_id = $1 AND email = $2`, "user-1", "fresh@example.com"); got != 1 {
-		t.Fatalf("claimed provider email count = %d, want 1", got)
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM user_emails WHERE user_id = $1 AND email = $2`, "user-1", "fresh@example.com"); got != 0 {
+		t.Fatalf("provider alias count = %d, want 0", got)
 	}
 	identity, err := identityRepo.ByUserProvider(context.Background(), "user-1", model.OAuthProviderGoogle)
 	if err != nil {
@@ -643,13 +678,11 @@ func TestAuthRepositoryMarkOAuthIdentityUsedSkipsOtherOwnerProviderEmail(t *test
 	repo := repository.NewAuthRepository(database)
 	identityRepo := repository.NewAuthIdentityRepository(database)
 	now := repositoryTestNow()
-	nowTimestamp := timestamp.From(now)
 	usedAt := timestamp.From(now.Add(time.Minute))
 
 	seedUser(t, database, "user-1")
-	seedUser(t, database, "user-2")
+	seedUserWithEmail(t, database, "user-2", "fresh@example.com")
 	seedAuthIdentity(t, database, "identity-google", "user-1", model.OAuthProviderGoogle, "google-subject")
-	mustExec(t, database, `INSERT INTO user_emails (id, user_id, email, created_at, updated_at) VALUES ($1, $2, $3, $4, $5)`, "email-other-owner", "user-2", "fresh@example.com", nowTimestamp, nowTimestamp)
 
 	usedProviderEmail, err := repo.MarkOAuthIdentityUsed(context.Background(), "identity-google", "user-1", "fresh@example.com", usedAt)
 	if err != nil {
@@ -922,7 +955,7 @@ func TestAuthRepositoryTransactionsAndStateTransitions(t *testing.T) {
 	if newGrant.UserID != "user-reset" {
 		t.Fatalf("new grant userID = %q, want user-reset", newGrant.UserID)
 	}
-	if got := mustCount(t, database, `SELECT COUNT(*) FROM auth_grants WHERE id = $1`, oldGrant.ID); got != 0 {
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM auth_grants WHERE id = $1 AND used_at IS NULL`, oldGrant.ID); got != 0 {
 		t.Fatalf("old active grant count = %d, want 0", got)
 	}
 	if usedAt := tokenUsedAt(t, database, token.ID); usedAt == nil {
@@ -963,9 +996,16 @@ func TestAuthRepositoryTransactionsAndStateTransitions(t *testing.T) {
 	if revokedAt := sessionRevokedAt(t, database, "session-other"); revokedAt == nil {
 		t.Fatal("other session revoked_at = nil, want timestamp")
 	}
+	if usedAt := tokenUsedAt(t, database, rollbackToken.ID); usedAt == nil {
+		t.Fatal("outstanding recovery token used_at = nil after password change")
+	}
+	if usedAt := authGrantUsedAt(t, database, newGrant.ID); usedAt == nil {
+		t.Fatal("outstanding recovery grant used_at = nil after password change")
+	}
 
 	mustExec(t, database, `UPDATE auth_grants SET used_at = $1 WHERE user_id = $2 AND used_at IS NULL`, nowTimestamp, "user-reset")
 	passwordResetGrant := seedAuthGrant(t, database, "password-reset-grant", "user-reset", "password-reset-grant-hash", nil)
+	resetToken := seedToken(t, database, "token-before-reset", "user-reset", model.TokenTypeForgotPassword, "token-before-reset-hash", now.Add(time.Hour))
 	seedSession(t, database, "session-before-reset", "user-reset", "session-before-reset-hash")
 	resetSession := &model.Session{
 		ID:         "session-after-reset",
@@ -989,11 +1029,50 @@ func TestAuthRepositoryTransactionsAndStateTransitions(t *testing.T) {
 	if usedAt := authGrantUsedAt(t, database, passwordResetGrant.ID); usedAt == nil {
 		t.Fatal("password reset grant used_at = nil, want timestamp")
 	}
+	if usedAt := tokenUsedAt(t, database, resetToken.ID); usedAt == nil {
+		t.Fatal("outstanding recovery token used_at = nil after password reset")
+	}
 	if revokedAt := sessionRevokedAt(t, database, "session-before-reset"); revokedAt == nil {
 		t.Fatal("pre-reset session revoked_at = nil, want timestamp")
 	}
 	if _, err := repo.CompletePasswordReset(context.Background(), passwordResetGrant.TokenHash, "another-hash", resetSession, nowTimestamp); !errors.Is(err, repository.ErrAuthGrantNotFound) {
 		t.Fatalf("CompletePasswordReset() reused error = %v, want ErrAuthGrantNotFound", err)
+	}
+}
+
+func TestAuthRepositoryPasswordMethodChangesInvalidateRecoveryAtomically(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	repo := repository.NewAuthRepository(database)
+	now := repositoryTestNow()
+	nowTimestamp := timestamp.From(now)
+
+	seedUserWithEmail(t, database, "password-method-user", "password-method@example.com")
+	mustExec(t, database, `UPDATE users SET password_hash = NULL WHERE id = $1`, "password-method-user")
+	setToken := seedToken(t, database, "set-token", "password-method-user", model.TokenTypeForgotPassword, "set-token-hash", now.Add(time.Hour))
+	setGrant := seedAuthGrant(t, database, "set-grant", "password-method-user", "set-grant-hash", nil)
+
+	user, err := repo.SetPasswordIfUnsetAndInvalidateRecovery(context.Background(), "password-method-user", "configured-hash", nowTimestamp)
+	if err != nil {
+		t.Fatalf("SetPasswordIfUnsetAndInvalidateRecovery() error = %v", err)
+	}
+	if user.PasswordHash == nil || *user.PasswordHash != "configured-hash" {
+		t.Fatalf("set password user = %#v", user)
+	}
+	if tokenUsedAt(t, database, setToken.ID) == nil || authGrantUsedAt(t, database, setGrant.ID) == nil {
+		t.Fatal("password set left an active recovery artifact")
+	}
+
+	removeToken := seedToken(t, database, "remove-token", "password-method-user", model.TokenTypeForgotPassword, "remove-token-hash", now.Add(time.Hour))
+	removeGrant := seedAuthGrant(t, database, "remove-grant", "password-method-user", "remove-grant-hash", nil)
+	user, err = repo.RemovePasswordIfSetAndInvalidateRecovery(context.Background(), "password-method-user", nowTimestamp)
+	if err != nil {
+		t.Fatalf("RemovePasswordIfSetAndInvalidateRecovery() error = %v", err)
+	}
+	if user.PasswordHash != nil {
+		t.Fatalf("removed password user = %#v", user)
+	}
+	if tokenUsedAt(t, database, removeToken.ID) == nil || authGrantUsedAt(t, database, removeGrant.ID) == nil {
+		t.Fatal("password removal left an active recovery artifact")
 	}
 }
 

@@ -70,12 +70,7 @@ func (r *userRepository) ByID(ctx context.Context, id string) (*model.User, erro
 
 func (r *userRepository) ByLoginEmail(ctx context.Context, email string) (*model.User, error) {
 	user := &model.User{}
-	query := `
-		SELECT u.id, u.primary_email, u.password_hash, u.pending_email, u.onboarded_at, u.created_at
-		FROM user_emails ue
-		JOIN users u ON u.id = ue.user_id
-		WHERE ue.email = $1
-	`
+	query := `SELECT ` + userSelectColumns + ` FROM users WHERE primary_email = $1`
 
 	err := r.db.GetContext(ctx, user, query, email)
 	switch {
