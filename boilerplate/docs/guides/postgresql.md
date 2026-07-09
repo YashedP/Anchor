@@ -6,21 +6,10 @@ order: 32
 
 # PostgreSQL
 
-SQLite is the default. Use PostgreSQL for multi-server deployments or when your product needs PostgreSQL-specific operations.
+SQLite is convenient for local development. PostgreSQL is the preferred choice
+for production deployments that need multiple app instances, stronger
+operational tooling, and mature backup/restore workflows.
 
-## Config
-
-```env
-DB_DRIVER=pgx
-DB_CONNECTION=postgres://boilerplate:dev_password@localhost:5432/boilerplate?sslmode=disable
-```
-
-Migrations run automatically on startup through goose.
-
-## Development
-
-Create a local database, update `.env`, then run:
-
-```bash
-make run
-```
+The product behavior should be the same across supported databases. Database
+differences should stay behind migrations and repositories, not leak into
+frontend or product decisions.

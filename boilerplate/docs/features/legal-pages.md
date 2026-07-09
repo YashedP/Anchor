@@ -6,10 +6,9 @@ order: 20
 
 # Legal Pages
 
-Legal content lives in `content/legal/` and is exposed through:
+Legal pages are stored as Markdown content and served to the frontend as
+structured content. The backend owns storage and parsing; the frontend owns
+presentation.
 
-```text
-GET /api/v1/content/legal/{page}
-```
-
-The response includes slug, title, last-updated metadata, and rendered HTML content. The external frontend owns how legal pages are displayed.
+This keeps legal copy versionable with the backend while allowing each product
+frontend to display it in its own style.

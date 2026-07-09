@@ -6,78 +6,36 @@ order: 16
 
 # Security
 
-## Sessions
+Security is built around server-side sessions, explicit browser protections,
+limited machine credentials, and narrow provider trust.
 
-Browser sessions use a configured HttpOnly session cookie. The default cookie
-name is `session_id`; deployments can prefix it with `COOKIE_PREFIX`, for example
-`law100_session_id`. Session rows store token hashes and expiry times. Logout
-and account deletion revoke the active session.
+## Browser Safety
 
-## CSRF
+Sessions use HttpOnly cookies so frontend JavaScript does not handle raw session
+tokens. State-changing browser requests require CSRF protection. Cross-origin
+browser access is limited to trusted frontend origins and cookie scopes are kept
+as narrow as the deployment allows.
 
-Safe methods receive a CSRF cookie and context token. State-changing API requests must send the same token in `X-CSRF-Token`.
+## Account Safety
 
-Clients get the token from:
+Sensitive account changes require recent auth. Password recovery revokes old
+sessions after the password is replaced. OAuth linking never happens silently
+just because an email address matches.
 
-```text
-GET /api/v1/session
-```
+## Provider Safety
 
-CSRF is bypassed for state-changing requests under the reserved `/webhooks/*`
-namespace. Webhook handlers must verify their own authentication mechanism, such
-as provider signatures. Do not place browser, session, or normal API routes under
-`/webhooks/*`.
+Webhook-style traffic is treated as server-to-server traffic and must prove
+provider authenticity before it changes product state. OAuth state is protected
+so a browser cannot read or tamper with the backend-owned flow context.
 
-## Cross-Origin Auth
+## Abuse Controls
 
-Credentialed browser requests are allowed only from exact origins configured in
-`CORS_ALLOWED_ORIGINS`. The backend echoes the matching origin, sets
-`Access-Control-Allow-Credentials: true`, and handles `OPTIONS` preflight before
-CSRF and auth middleware. Do not configure wildcard CORS for cookie-backed auth.
+Auth attempts, API-key use, and failed credential checks have rate limits.
+Client IP handling is deployment-aware so forwarded headers are trusted only
+when traffic comes through an expected proxy.
 
-For sibling production subdomains such as `project.yashjani.com` and
-`project-api.yashjani.com`, set `COOKIE_DOMAIN=.yashjani.com`. Leave
-`COOKIE_DOMAIN` empty for localhost. Session, CSRF, login-attempt, password-reset
-grant, and OAuth state cookies use `HttpOnly`, `SameSite=Lax`, `Path=/`, and
-`Secure` in production; clear-cookie responses use the same domain/path.
+## Error Behavior
 
-`COOKIE_DOMAIN=.yashjani.com` makes sibling subdomains part of the browser cookie
-boundary. If multiple trusted projects share that parent domain, set a unique
-`COOKIE_PREFIX` per project, such as `law100_` or `crm_`, so their session, CSRF,
-login-attempt, password-reset grant, and OAuth state cookies cannot overwrite
-each other. Prefixing avoids collisions; authorization still depends on the
-server validating opaque token hashes and OAuth state encryption.
-
-## API Errors
-
-API failures return Problem Details JSON with a stable `code` field. Auth failures return `401`; onboarding failures return `403`.
-
-## Headers
-
-The security middleware sets frame, MIME-sniffing, referrer, permissions, and CSP headers. Configure analytics hosts through environment variables. File access is served through application routes, so object storage endpoints do not need to be browser-visible.
-
-## Rate Limits
-
-Auth initiation routes are rate-limited, including password login, magic link, forgot password, and OAuth entry/callback routes.
-
-Client IP resolution trusts forwarded client-IP headers only when the immediate
-peer is inside `TRUSTED_PROXY_CIDRS`. With no trusted proxies, the backend
-always uses `RemoteAddr`. `CLIENT_IP_HEADER_STRATEGY` defaults to `generic` and
-must be changed explicitly before provider-specific headers such as
-`CF-Connecting-IP`, `Fastly-Client-IP`, or `CloudFront-Viewer-Address` are read.
-
-This is separate from the recommended same-site frontend proxy. The frontend
-proxy controls which application paths reach the backend; trusted-proxy CIDRs
-control whether the immediate network peer may supply client-IP forwarding
-headers. Prefer limiting `TRUSTED_PROXY_CIDRS` to ingress proxies. Broad Docker
-subnets can be a practical compromise for unstable proxy container IPs, but they
-also mean other containers on that subnet could intentionally forge enabled
-proxy headers.
-
-## OAuth State
-
-OAuth state cookies are encrypted and authenticated with AES-GCM using
-`OAUTH_STATE_ENCRYPTION_KEY`, so the browser cannot read or tamper with the
-backend-owned state envelope. The random provider `state` value remains visible
-in the OAuth redirect and is checked against the encrypted cookie during the
-callback.
+Client errors use stable, safe error codes. Internal details, secrets, raw
+tokens, credentials, and provider payloads should not be exposed to users or
+logs.

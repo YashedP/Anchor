@@ -6,14 +6,8 @@ order: 19
 
 # Analytics
 
-Analytics configuration is exposed as sanitized public config so an external frontend can decide what to load.
+The backend exposes safe public analytics configuration so the external frontend
+can decide whether to load analytics scripts.
 
-Supported config fields include:
-
-- `UMAMI_WEBSITE_ID`
-- `UMAMI_HOST`
-- `PLAUSIBLE_DOMAIN`
-- `PLAUSIBLE_HOST`
-- `GOOGLE_ANALYTICS_ID`
-
-The backend does not inject frontend analytics scripts.
+The backend does not inject scripts or track browser events itself. Product
+teams choose the analytics provider, frontend behavior, and consent experience.

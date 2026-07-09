@@ -6,31 +6,12 @@ order: 15
 
 # Markdown Content
 
-Markdown content is backend-owned and exposed through JSON APIs. The backend does not render content pages.
+Markdown content lets a product keep blog posts, documentation, and legal pages
+in source control while serving them through backend APIs.
 
-## Blog
+The backend parses frontmatter, normalizes metadata, renders safe HTML, and
+returns structured content. The frontend decides layout, navigation, search, and
+visual treatment.
 
-- `GET /api/v1/content/blog/posts`
-- `GET /api/v1/content/blog/posts/{slug}`
-- `GET /api/v1/content/blog/tags/{tag}/posts`
-
-## Docs
-
-- `GET /api/v1/content/docs`
-- `GET /api/v1/content/docs/{path...}`
-
-The `{path...}` route accepts nested slash-separated values such as
-`guides/best-practices`. OpenAPI represents the wildcard as `{path}` because a
-path parameter cannot formally contain unescaped slashes, so some generated
-clients may not model this catch-all behavior correctly.
-
-Swagger API docs are served from `/docs/api/` and `/docs/api/doc.json`.
-Non-production environments also expose browser/session development docs at
-`/docs/session/` and `/docs/session/doc.json`.
-Markdown content remains available through `/api/v1/content/docs*`.
-
-## Legal
-
-- `GET /api/v1/content/legal/{page}`
-
-Content paths reject absolute paths, backslashes, empty parts, and `..`.
+This approach is best for content that changes with the product but does not
+need a full CMS.
