@@ -474,8 +474,8 @@ func TestAuthServiceEmailChangeFlow(t *testing.T) {
 		t.Fatalf("RequestEmailChange() verification emails = %#v, want named verification", fixture.email.emailVerifications)
 	}
 
-	if _, err := fixture.service.VerifyEmailChange(context.Background(), user.ID, "wrong-session", fixture.email.emailVerifications[0].token); !errors.Is(err, service.ErrInvalidVerifyToken) {
-		t.Fatalf("VerifyEmailChange() wrong session error = %v, want ErrInvalidVerifyToken", err)
+	if _, err := fixture.service.VerifyEmailChange(context.Background(), user.ID, "wrong-session", fixture.email.emailVerifications[0].token); !errors.Is(err, service.ErrEmailChangeSessionRequired) {
+		t.Fatalf("VerifyEmailChange() wrong session error = %v, want ErrEmailChangeSessionRequired", err)
 	}
 
 	verified, err := fixture.service.VerifyEmailChange(context.Background(), user.ID, serviceTestSessionID, fixture.email.emailVerifications[0].token)

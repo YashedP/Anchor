@@ -156,8 +156,8 @@ func TestSetupRoutesEmailChangeCallbackRequiresBrowserSession(t *testing.T) {
 		t.Fatalf("status = %d, want %d", response.Code, http.StatusSeeOther)
 	}
 
-	if location := response.Header().Get("Location"); location != "https://app.example.com/auth/complete?auth_error=invalid_email_change" {
-		t.Fatalf("Location = %q, want invalid email change handoff", location)
+	if location := response.Header().Get("Location"); location != "https://app.example.com/auth/complete?auth_error=email_change_session_required" {
+		t.Fatalf("Location = %q, want email change session required handoff", location)
 	}
 }
 

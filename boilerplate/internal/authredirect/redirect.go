@@ -31,6 +31,7 @@ const (
 	ErrorInvalidMagicLink           ErrorCode = "invalid_magic_link"
 	ErrorInvalidResetToken          ErrorCode = "invalid_reset_token"
 	ErrorInvalidEmailChange         ErrorCode = "invalid_email_change"
+	ErrorEmailChangeSessionRequired ErrorCode = "email_change_session_required"
 	ErrorSessionFailed              ErrorCode = "session_failed"
 	ErrorEmailNotVerified           ErrorCode = "email_not_verified"
 	ErrorOAuthStartFailed           ErrorCode = "oauth_start_failed"

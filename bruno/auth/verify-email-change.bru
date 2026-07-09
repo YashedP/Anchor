@@ -17,4 +17,10 @@ docs {
   change and redirects to the frontend auth handoff route. In local development,
   copy the token from the logged `/auth/verify-email-change/{token}` URL into
   `email_change_token`.
+
+  Redirect errors:
+  - `auth_error=email_change_session_required` when the original browser session
+    is missing or different.
+  - `auth_error=invalid_email_change` when the link is invalid, expired, or
+    already used.
 }

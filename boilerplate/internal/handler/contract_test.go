@@ -32,7 +32,8 @@ const (
 	contractEmail     = "user@example.com"
 	contractLinkToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-	contractInvalidEmailChangeURL = "https://app.example.test/auth/complete?auth_error=invalid_email_change"
+	contractInvalidEmailChangeURL         = "https://app.example.test/auth/complete?auth_error=invalid_email_change"
+	contractEmailChangeSessionRequiredURL = "https://app.example.test/auth/complete?auth_error=email_change_session_required"
 )
 
 var (
@@ -366,7 +367,6 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		t.Parallel()
 
 		authService := newContractAuthService()
-		authService.verifyEmailChangeErr = service.ErrInvalidVerifyToken
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
 		request := newAPIRequest(contractConfigCtx(context.Background()), http.MethodGet, "/auth/verify-email-change/token", "", "")
 		request.SetPathValue("token", contractLinkToken)
@@ -374,11 +374,11 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		authHandler.VerifyEmailChange(response, request)
 
 		assertStatus(t, response, http.StatusSeeOther)
-		if authService.verifyEmailChangeUserID != "" || authService.verifyEmailChangeSessionID != "" {
-			t.Fatalf("VerifyEmailChange auth = userID %q sessionID %q, want missing browser session", authService.verifyEmailChangeUserID, authService.verifyEmailChangeSessionID)
+		if authService.verifyEmailChangeCalls != 0 {
+			t.Fatalf("VerifyEmailChange calls = %d, want 0 for missing browser session", authService.verifyEmailChangeCalls)
 		}
-		if location := response.Header().Get("Location"); location != contractInvalidEmailChangeURL {
-			t.Fatalf("Location = %q, want auth email-change error handoff route", location)
+		if location := response.Header().Get("Location"); location != contractEmailChangeSessionRequiredURL {
+			t.Fatalf("Location = %q, want email-change session required handoff route", location)
 		}
 	})
 
@@ -396,6 +396,23 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		assertStatus(t, response, http.StatusSeeOther)
 		if location := response.Header().Get("Location"); location != contractInvalidEmailChangeURL {
 			t.Fatalf("Location = %q, want auth email-change error handoff route", location)
+		}
+	})
+
+	t.Run("email change callback session mismatch redirects to session required handoff route", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authService.verifyEmailChangeErr = service.ErrEmailChangeSessionRequired
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(contractConfigCtx(contractCtx()), http.MethodGet, "/auth/verify-email-change/token", "", "")
+		request.SetPathValue("token", contractLinkToken)
+		response := httptest.NewRecorder()
+		authHandler.VerifyEmailChange(response, request)
+
+		assertStatus(t, response, http.StatusSeeOther)
+		if location := response.Header().Get("Location"); location != contractEmailChangeSessionRequiredURL {
+			t.Fatalf("Location = %q, want email-change session required handoff route", location)
 		}
 	})
 

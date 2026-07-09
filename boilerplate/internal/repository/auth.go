@@ -14,9 +14,10 @@ import (
 )
 
 var (
-	ErrAuthGrantNotFound    = errors.New("auth grant not found")
-	ErrPasswordStateChanged = errors.New("password changed concurrently")
-	ErrPendingEmailMissing  = errors.New("pending email missing")
+	ErrAuthGrantNotFound          = errors.New("auth grant not found")
+	ErrPasswordStateChanged       = errors.New("password changed concurrently")
+	ErrEmailChangeSessionMismatch = errors.New("email change session mismatch")
+	ErrPendingEmailMissing        = errors.New("pending email missing")
 )
 
 // AuthRepository owns transactions spanning authentication-related tables.
@@ -159,6 +160,10 @@ func (r *authRepository) CompleteEmailChange(ctx context.Context, userID, sessio
 	`, now, tokenHash, model.TokenTypeEmailChange, userID, sessionID).Scan(&userID)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
+		if hasValidEmailChangeTokenForDifferentSession(ctx, tx, userID, sessionID, tokenHash, now) {
+			return nil, ErrEmailChangeSessionMismatch
+		}
+
 		return nil, ErrTokenNotFound
 	case err != nil:
 		return nil, fmt.Errorf("consume email change token: %w", err)
@@ -222,6 +227,26 @@ func (r *authRepository) CompleteEmailChange(ctx context.Context, userID, sessio
 	}
 
 	return &user, nil
+}
+
+func hasValidEmailChangeTokenForDifferentSession(ctx context.Context, tx *sqlx.Tx, userID, sessionID, tokenHash string, now timestamp.Time) bool {
+	var storedSessionID string
+
+	err := tx.GetContext(ctx, &storedSessionID, `
+		SELECT session_id
+		FROM tokens
+		WHERE token_hash = $1
+		AND type = $2
+		AND user_id = $3
+		AND used_at IS NULL
+		AND expires_at > $4
+		AND session_id IS NOT NULL
+	`, tokenHash, model.TokenTypeEmailChange, userID, now)
+	if err != nil {
+		return false
+	}
+
+	return storedSessionID != sessionID
 }
 
 func (r *authRepository) MarkOAuthIdentityUsed(
