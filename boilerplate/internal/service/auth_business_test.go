@@ -154,18 +154,6 @@ func TestAuthServiceSessionLifecycle(t *testing.T) {
 	if _, err := fixture.service.VerifySession(context.Background(), start.Token); err != nil {
 		t.Fatalf("VerifySession() returned stale update error = %v, want nonfatal", err)
 	}
-
-	if err := fixture.service.RevokeSession(context.Background(), ""); err != nil {
-		t.Fatalf("RevokeSession(empty) error = %v, want nil", err)
-	}
-
-	if err := fixture.service.RevokeSession(context.Background(), start.Token); err != nil {
-		t.Fatalf("RevokeSession() error = %v", err)
-	}
-
-	if fixture.sessionRepo.lastRevokedHash != fixture.sessionRepo.created.TokenHash {
-		t.Fatalf("RevokeSession() hash = %q, want created token hash", fixture.sessionRepo.lastRevokedHash)
-	}
 }
 
 func TestAuthServiceUserSessionManagement(t *testing.T) {
@@ -191,26 +179,46 @@ func TestAuthServiceUserSessionManagement(t *testing.T) {
 		ExpiresAt:            timestamp.From(time.Now().Add(time.Hour)),
 		RecentAuthVerifiedAt: now,
 	}
+	fixture.sessionRepo.sessionsByID["session-expired"] = &model.Session{
+		ID:                   "session-expired",
+		UserID:               serviceTestUserID,
+		TokenHash:            "hash-expired",
+		CreatedAt:            now,
+		LastSeenAt:           now,
+		ExpiresAt:            timestamp.From(time.Now().Add(-time.Hour)),
+		RecentAuthVerifiedAt: now,
+	}
+	revokedAt := timestamp.Now()
+	fixture.sessionRepo.sessionsByID["session-revoked"] = &model.Session{
+		ID:                   "session-revoked",
+		UserID:               serviceTestUserID,
+		TokenHash:            "hash-revoked",
+		CreatedAt:            now,
+		LastSeenAt:           now,
+		ExpiresAt:            timestamp.From(time.Now().Add(time.Hour)),
+		RevokedAt:            &revokedAt,
+		RecentAuthVerifiedAt: now,
+	}
 
 	sessions, err := fixture.service.ListUserSessions(context.Background(), serviceTestUserID)
 	if err != nil {
 		t.Fatalf("ListUserSessions() error = %v", err)
 	}
 	if fixture.sessionRepo.listUserID != serviceTestUserID {
-		t.Fatalf("ListByUser userID = %q, want %q", fixture.sessionRepo.listUserID, serviceTestUserID)
+		t.Fatalf("ListActiveByUser userID = %q, want %q", fixture.sessionRepo.listUserID, serviceTestUserID)
 	}
 	if len(sessions) != 1 || sessions[0].ID != "session-owned" {
-		t.Fatalf("ListUserSessions() = %#v, want owned session only", sessions)
+		t.Fatalf("ListUserSessions() = %#v, want active owned session only", sessions)
 	}
 
-	if err := fixture.service.RevokeUserSession(context.Background(), serviceTestUserID, "session-other"); !errors.Is(err, repository.ErrSessionNotFound) {
-		t.Fatalf("RevokeUserSession() wrong user error = %v, want ErrSessionNotFound", err)
+	if err := fixture.service.DeleteUserSession(context.Background(), serviceTestUserID, "session-other"); !errors.Is(err, repository.ErrSessionNotFound) {
+		t.Fatalf("DeleteUserSession() wrong user error = %v, want ErrSessionNotFound", err)
 	}
-	if err := fixture.service.RevokeUserSession(context.Background(), serviceTestUserID, "session-owned"); err != nil {
-		t.Fatalf("RevokeUserSession() error = %v", err)
+	if err := fixture.service.DeleteUserSession(context.Background(), serviceTestUserID, "session-owned"); err != nil {
+		t.Fatalf("DeleteUserSession() error = %v", err)
 	}
-	if fixture.sessionRepo.lastRevokedID != "session-owned" || fixture.sessionRepo.lastRevokedUserID != serviceTestUserID {
-		t.Fatalf("RevokeByIDAndUser call = id:%q user:%q, want owned session", fixture.sessionRepo.lastRevokedID, fixture.sessionRepo.lastRevokedUserID)
+	if fixture.sessionRepo.lastDeletedID != "session-owned" || fixture.sessionRepo.lastDeletedUserID != serviceTestUserID {
+		t.Fatalf("DeleteByIDAndUser call = id:%q user:%q, want owned session", fixture.sessionRepo.lastDeletedID, fixture.sessionRepo.lastDeletedUserID)
 	}
 }
 

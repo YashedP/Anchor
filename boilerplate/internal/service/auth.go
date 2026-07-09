@@ -299,24 +299,8 @@ func (s *AuthService) VerifySession(ctx context.Context, token string) (*model.S
 	return session, nil
 }
 
-func (s *AuthService) RevokeSession(ctx context.Context, rawSessionToken string) error {
-	if rawSessionToken == "" {
-		return nil
-	}
-
-	if err := s.sessionRepository.RevokeByTokenHash(ctx, hashOpaqueToken(rawSessionToken), timestamp.Now()); err != nil {
-		if errors.Is(err, repository.ErrSessionNotFound) {
-			return nil
-		}
-
-		return fmt.Errorf("revoke session: %w", err)
-	}
-
-	return nil
-}
-
 func (s *AuthService) ListUserSessions(ctx context.Context, userID string) ([]*model.Session, error) {
-	sessions, err := s.sessionRepository.ListByUser(ctx, userID)
+	sessions, err := s.sessionRepository.ListActiveByUser(ctx, userID, timestamp.Now())
 	if err != nil {
 		return nil, fmt.Errorf("list user sessions: %w", err)
 	}
@@ -324,13 +308,13 @@ func (s *AuthService) ListUserSessions(ctx context.Context, userID string) ([]*m
 	return sessions, nil
 }
 
-func (s *AuthService) RevokeUserSession(ctx context.Context, userID, sessionID string) error {
-	if err := s.sessionRepository.RevokeByIDAndUser(ctx, sessionID, userID, timestamp.Now()); err != nil {
+func (s *AuthService) DeleteUserSession(ctx context.Context, userID, sessionID string) error {
+	if err := s.sessionRepository.DeleteByIDAndUser(ctx, sessionID, userID); err != nil {
 		if errors.Is(err, repository.ErrSessionNotFound) {
 			return repository.ErrSessionNotFound
 		}
 
-		return fmt.Errorf("revoke user session: %w", err)
+		return fmt.Errorf("delete user session: %w", err)
 	}
 
 	return nil

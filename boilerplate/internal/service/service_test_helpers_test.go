@@ -345,9 +345,9 @@ type fakeSessionRepo struct {
 	created              *model.Session
 	listUserID           string
 	lastTokenHash        string
-	lastRevokedUserID    string
-	lastRevokedHash      string
-	lastRevokedID        string
+	listActiveNow        timestamp.Time
+	lastDeletedUserID    string
+	lastDeletedID        string
 	lastSeenSessionID    string
 	recentAuthSessionID  string
 	recentAuthUserID     string
@@ -402,12 +402,13 @@ func (r *fakeSessionRepo) ByTokenHash(_ context.Context, tokenHash string) (*mod
 	return cloneSession(session), nil
 }
 
-func (r *fakeSessionRepo) ListByUser(_ context.Context, userID string) ([]*model.Session, error) {
+func (r *fakeSessionRepo) ListActiveByUser(_ context.Context, userID string, now timestamp.Time) ([]*model.Session, error) {
 	r.listUserID = userID
+	r.listActiveNow = now
 
 	sessions := []*model.Session{}
 	for _, session := range r.sessionsByID {
-		if session.UserID == userID {
+		if session.UserID == userID && session.RevokedAt == nil && session.ExpiresAt.After(now.Time) {
 			sessions = append(sessions, cloneSession(session))
 		}
 	}
@@ -461,14 +462,13 @@ func (r *fakeSessionRepo) Revoke(_ context.Context, id string, revokedAt timesta
 	}
 
 	session.RevokedAt = &revokedAt
-	r.lastRevokedID = id
 
 	return nil
 }
 
-func (r *fakeSessionRepo) RevokeByIDAndUser(_ context.Context, id, userID string, revokedAt timestamp.Time) error {
-	r.lastRevokedID = id
-	r.lastRevokedUserID = userID
+func (r *fakeSessionRepo) DeleteByIDAndUser(_ context.Context, id, userID string) error {
+	r.lastDeletedID = id
+	r.lastDeletedUserID = userID
 	if r.revokeErr != nil {
 		return r.revokeErr
 	}
@@ -478,28 +478,8 @@ func (r *fakeSessionRepo) RevokeByIDAndUser(_ context.Context, id, userID string
 		return repository.ErrSessionNotFound
 	}
 
-	if session.RevokedAt == nil {
-		session.RevokedAt = &revokedAt
-	}
-
-	return nil
-}
-
-func (r *fakeSessionRepo) RevokeByTokenHash(_ context.Context, tokenHash string, revokedAt timestamp.Time) error {
-	r.lastRevokedHash = tokenHash
-	if r.revokeErr != nil {
-		return r.revokeErr
-	}
-
-	session, ok := r.sessionsByHash[tokenHash]
-	if !ok {
-		return repository.ErrSessionNotFound
-	}
-
-	session.RevokedAt = &revokedAt
-	if stored, ok := r.sessionsByID[session.ID]; ok {
-		stored.RevokedAt = &revokedAt
-	}
+	delete(r.sessionsByID, id)
+	delete(r.sessionsByHash, session.TokenHash)
 
 	return nil
 }
