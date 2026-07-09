@@ -3,8 +3,6 @@ package app
 import (
 	"context"
 	"fmt"
-	"log/slog"
-	"time"
 
 	"github.com/jmoiron/sqlx"
 
@@ -27,7 +25,6 @@ type App struct {
 	DB                  *sqlx.DB
 	ClientIPResolver    *clientip.Resolver
 	AuthCookies         *httpcookie.AuthCookies
-	AuthRateLimiter     *middleware.AuthRateLimiter
 	AuthService         *service.AuthService
 	UserService         *service.UserService
 	ProfileService      *service.ProfileService
@@ -85,7 +82,6 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	goalRepository := repository.NewGoalRepository(database)
 	goalEntryRepository := repository.NewGoalEntryRepository(database)
 	apiKeyRepository := repository.NewAPIKeyRepository(database)
-	rateLimitRepository := repository.NewRateLimitRepository(database)
 
 	// Storage
 	fileStorage, err := storage.NewS3Storage(ctx, cfg)
@@ -135,16 +131,13 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 
 	goalService := service.NewGoalService(goalRepository, goalEntryRepository, subscriptionService)
 	apiKeyService := service.NewAPIKeyService(apiKeyRepository, cfg.APIKeyHashPepper, cfg.APIKeyPrefix, cfg.APIKeyUsageMetadataUpdateInterval)
-	authCookies := httpcookie.NewAuthCookies(cfg)
-	authRateLimiter := middleware.NewPersistentAuthRateLimiter(clientIPResolver, authCookies, rateLimitRepository)
 	apiKeyRateLimiters := middleware.APIKeyRateLimiters{
-		PerKey:    ratelimit.NewPersistentLimiter(rateLimitRepository, cfg.APIKeyPerKeyRateLimitRequests, cfg.APIKeyRateLimitWindow),
-		PerUser:   ratelimit.NewPersistentLimiter(rateLimitRepository, cfg.APIKeyPerUserRateLimitRequests, cfg.APIKeyRateLimitWindow),
-		FailedIP:  ratelimit.NewPersistentLimiter(rateLimitRepository, cfg.APIKeyFailedIPRateLimitRequests, cfg.APIKeyFailedRateLimitWindow),
-		FailedKey: ratelimit.NewPersistentLimiter(rateLimitRepository, cfg.APIKeyFailedKeyRateLimitRequests, cfg.APIKeyFailedRateLimitWindow),
+		PerKey:    ratelimit.NewMemoryLimiter(cfg.APIKeyPerKeyRateLimitRequests, cfg.APIKeyRateLimitWindow),
+		PerUser:   ratelimit.NewMemoryLimiter(cfg.APIKeyPerUserRateLimitRequests, cfg.APIKeyRateLimitWindow),
+		FailedIP:  ratelimit.NewMemoryLimiter(cfg.APIKeyFailedIPRateLimitRequests, cfg.APIKeyFailedRateLimitWindow),
+		FailedKey: ratelimit.NewMemoryLimiter(cfg.APIKeyFailedKeyRateLimitRequests, cfg.APIKeyFailedRateLimitWindow),
 	}
-	startRateLimitCleanup(ctx, rateLimitRepository)
-
+	authCookies := httpcookie.NewAuthCookies(cfg)
 	authService := service.NewAuthService(
 		authRepository,
 		userRepository,
@@ -170,7 +163,6 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		DB:                  database,
 		ClientIPResolver:    clientIPResolver,
 		AuthCookies:         authCookies,
-		AuthRateLimiter:     authRateLimiter,
 		AuthService:         authService,
 		UserService:         userService,
 		ProfileService:      profileService,
@@ -186,29 +178,6 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		LegalService:        legalService,
 		SitemapService:      sitemapService,
 	}, nil
-}
-
-func startRateLimitCleanup(ctx context.Context, repository repository.RateLimitRepository) {
-	const (
-		cleanupEvery     = time.Hour
-		cleanupRetention = 24 * time.Hour
-	)
-
-	go func() {
-		ticker := time.NewTicker(cleanupEvery)
-		defer ticker.Stop()
-
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case now := <-ticker.C:
-				if err := repository.Cleanup(context.WithoutCancel(ctx), now.Add(-cleanupRetention)); err != nil {
-					slog.ErrorContext(ctx, "rate limit cleanup failed", "error", err)
-				}
-			}
-		}
-	}()
 }
 
 func (a *App) Close() error {

@@ -32,7 +32,10 @@ so a browser cannot read or tamper with the backend-owned flow context.
 
 Auth attempts, API-key use, and failed credential checks have rate limits.
 Client IP handling is deployment-aware so forwarded headers are trusted only
-when traffic comes through an expected proxy.
+when traffic comes through an expected proxy. Rate-limit state is intentionally
+kept in process memory for the boilerplate's single-instance default. Deployments
+that run multiple application instances must enforce limits through a shared
+limiter or an upstream reverse proxy, load balancer, CDN, or WAF.
 
 ## Error Behavior
 

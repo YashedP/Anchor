@@ -312,34 +312,8 @@ CREATE INDEX IF NOT EXISTS idx_api_keys_key_id ON api_keys(key_id);
 CREATE INDEX IF NOT EXISTS idx_api_keys_status ON api_keys(status);
 CREATE INDEX IF NOT EXISTS idx_api_keys_expires_at ON api_keys(expires_at);
 
--- ============================================================================
--- RATE LIMIT TABLES
--- Shared rolling-window rate-limit state
--- ============================================================================
-CREATE TABLE IF NOT EXISTS rate_limit_keys (
-    key_hash TEXT PRIMARY KEY,
-    updated_at_unix BIGINT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS rate_limit_events (
-    id TEXT PRIMARY KEY,
-    key_hash TEXT NOT NULL,
-    occurred_at_unix BIGINT NOT NULL,
-    FOREIGN KEY (key_hash) REFERENCES rate_limit_keys(key_hash) ON DELETE CASCADE
-);
-
-CREATE INDEX IF NOT EXISTS idx_rate_limit_events_key_time
-ON rate_limit_events(key_hash, occurred_at_unix);
-CREATE INDEX IF NOT EXISTS idx_rate_limit_keys_updated_at
-ON rate_limit_keys(updated_at_unix);
-
 -- +goose Down
 -- Drop all tables in reverse order (respecting foreign keys)
-DROP INDEX IF EXISTS idx_rate_limit_keys_updated_at;
-DROP INDEX IF EXISTS idx_rate_limit_events_key_time;
-DROP TABLE IF EXISTS rate_limit_events;
-DROP TABLE IF EXISTS rate_limit_keys;
-
 DROP INDEX IF EXISTS idx_api_keys_expires_at;
 DROP INDEX IF EXISTS idx_api_keys_status;
 DROP INDEX IF EXISTS idx_api_keys_key_id;

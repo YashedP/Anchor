@@ -136,7 +136,6 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 		"idx_api_keys_key_id",
 		"idx_user_emails_user_id_unique",
 		"idx_tokens_active_user_type",
-		"idx_rate_limit_events_key_time",
 	} {
 		assertSQLiteObjectExists(t, database, "index", index)
 	}
@@ -160,21 +159,18 @@ func TestMigrateDownSQLiteLatestMigrationAndBackUp(t *testing.T) {
 		t.Fatalf("RunMigrations() error = %v", err)
 	}
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
-	assertSQLiteObjectExists(t, database, "table", "rate_limit_keys")
 
 	if err := MigrateDown(database, "sqlite"); err != nil {
 		t.Fatalf("MigrateDown() error = %v", err)
 	}
 	assertSQLiteColumnMissing(t, database, "subscriptions", "provider")
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
-	assertSQLiteObjectExists(t, database, "table", "rate_limit_keys")
 
 	if err := RunMigrations(database, "sqlite"); err != nil {
 		t.Fatalf("RunMigrations() after down error = %v", err)
 	}
 	assertSQLiteColumnExists(t, database, "subscriptions", "provider")
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
-	assertSQLiteObjectExists(t, database, "table", "rate_limit_keys")
 }
 
 func TestInitialSchemaEnforcesCanonicalEmailAndActiveTokenConstraints(t *testing.T) {
