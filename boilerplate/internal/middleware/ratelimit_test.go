@@ -2,6 +2,7 @@ package middleware_test
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -308,6 +309,128 @@ func TestAuthRateLimiterRequestWrappersDoNotCallHandlerWhenLimited(t *testing.T)
 	}
 }
 
+func TestAuthRateLimiterEmailExtractionUsesTopLevelEmail(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		body      string
+		wantEmail string
+	}{
+		{name: "email first", body: `{"email":" First@Example.COM ","password":"secret"}`, wantEmail: "first@example.com"},
+		{name: "email middle", body: `{"password":"secret","email":" Middle@Example.COM ","remember":true}`, wantEmail: "middle@example.com"},
+		{name: "email last", body: `{"password":"secret","profile":{"email":"nested@example.com"},"email":" Last@Example.COM "}`, wantEmail: "last@example.com"},
+		{name: "skips nested values", body: `{"metadata":{"nested":[{"email":"nested@example.com"}]},"email":" Nested@Example.COM "}`, wantEmail: "nested@example.com"},
+		{name: "duplicate email uses last", body: `{"email":"first@example.com","email":" Last@Example.COM "}`, wantEmail: "last@example.com"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			limiter := middleware.NewAuthRateLimiter(requestIPResolver{})
+			calls := 0
+			handler := api.Handle(limiter.LimitPasswordLogin(func(w http.ResponseWriter, r *http.Request) error {
+				calls++
+
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Fatalf("read replayed body: %v", err)
+				}
+
+				if string(body) != test.body {
+					t.Fatalf("replayed body = %q, want %q", string(body), test.body)
+				}
+
+				return api.Error(http.StatusUnauthorized, "invalid_credentials", "Invalid credentials", "Email or password is incorrect.")
+			}))
+
+			for i := range 5 {
+				request := authRateLimitJSONRequest("203.0.113."+strconv.Itoa(10+i), "/api/v1/auth/password", test.body)
+				response := httptest.NewRecorder()
+				handler(response, request)
+
+				if response.Code != http.StatusUnauthorized {
+					t.Fatalf("failure status = %d, want %d; body = %s", response.Code, http.StatusUnauthorized, response.Body.String())
+				}
+			}
+
+			blockedRequest := authRateLimitJSONRequest("203.0.113.99", "/api/v1/auth/password", test.body)
+			blocked := httptest.NewRecorder()
+			handler(blocked, blockedRequest)
+
+			if blocked.Code != http.StatusTooManyRequests {
+				t.Fatalf("blocked status = %d, want %d; body = %s", blocked.Code, http.StatusTooManyRequests, blocked.Body.String())
+			}
+
+			if calls != 5 {
+				t.Fatalf("handler calls = %d, want 5", calls)
+			}
+
+			if err := limiter.CheckPasswordLogin(authRateLimitRequest("203.0.113.200"), test.wantEmail); err == nil {
+				t.Fatalf("CheckPasswordLogin(%q) error = nil, want identity bucket limited", test.wantEmail)
+			}
+		})
+	}
+}
+
+func TestAuthRateLimiterEmailExtractionRejectsUnusableIdentity(t *testing.T) {
+	t.Parallel()
+
+	oversizedBody := `{"email":"user@example.com","padding":"` + strings.Repeat("x", 1<<20) + `"}`
+	tests := []struct {
+		name        string
+		body        string
+		contentType string
+		wantStatus  int
+		wantCode    string
+	}{
+		{name: "malformed json", body: `{"email":`, contentType: api.JSONContentType, wantStatus: http.StatusBadRequest, wantCode: "bad_request"},
+		{name: "non object json", body: `["user@example.com"]`, contentType: api.JSONContentType, wantStatus: http.StatusBadRequest, wantCode: "bad_request"},
+		{name: "multiple objects", body: `{"email":"user@example.com"} {"email":"other@example.com"}`, contentType: api.JSONContentType, wantStatus: http.StatusBadRequest, wantCode: "bad_request"},
+		{name: "wrong content type", body: `{"email":"user@example.com"}`, contentType: "text/plain", wantStatus: http.StatusBadRequest, wantCode: "bad_request"},
+		{name: "missing email", body: `{"password":"secret"}`, contentType: api.JSONContentType, wantStatus: http.StatusUnprocessableEntity, wantCode: "validation_error"},
+		{name: "non string email", body: `{"email":123}`, contentType: api.JSONContentType, wantStatus: http.StatusUnprocessableEntity, wantCode: "validation_error"},
+		{name: "nested email object", body: `{"email":{"value":"user@example.com"}}`, contentType: api.JSONContentType, wantStatus: http.StatusUnprocessableEntity, wantCode: "validation_error"},
+		{name: "empty email", body: `{"email":" "}`, contentType: api.JSONContentType, wantStatus: http.StatusUnprocessableEntity, wantCode: "validation_error"},
+		{name: "too long email", body: `{"email":"` + strings.Repeat("a", 245) + `@example.com"}`, contentType: api.JSONContentType, wantStatus: http.StatusUnprocessableEntity, wantCode: "validation_error"},
+		{name: "whitespace email", body: `{"email":"user name@example.com"}`, contentType: api.JSONContentType, wantStatus: http.StatusUnprocessableEntity, wantCode: "validation_error"},
+		{name: "oversized body", body: oversizedBody, contentType: api.JSONContentType, wantStatus: http.StatusBadRequest, wantCode: "bad_request"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			limiter := middleware.NewAuthRateLimiter(requestIPResolver{})
+			request := authRateLimitJSONRequest("203.0.113.10", "/api/v1/auth/magic-link", test.body)
+			request.Header.Set("Content-Type", test.contentType)
+
+			calls := 0
+			handler := api.Handle(limiter.LimitMagicLinkSend(func(w http.ResponseWriter, _ *http.Request) error {
+				calls++
+
+				w.WriteHeader(http.StatusAccepted)
+
+				return nil
+			}))
+
+			response := httptest.NewRecorder()
+			handler(response, request)
+
+			if response.Code != test.wantStatus {
+				t.Fatalf("status = %d, want %d; body = %s", response.Code, test.wantStatus, response.Body.String())
+			}
+
+			if calls != 0 {
+				t.Fatalf("handler calls = %d, want 0", calls)
+			}
+
+			assertBodyContains(t, response, test.wantCode)
+		})
+	}
+}
+
 func TestAuthRateLimiterLoginAttemptWrapperRecordsUnauthorizedFailures(t *testing.T) {
 	t.Parallel()
 
@@ -355,6 +478,14 @@ func authRateLimitJSONRequest(ip, path, body string) *http.Request {
 	request.Header.Set("X-Test-Ip", ip)
 
 	return request
+}
+
+func assertBodyContains(t *testing.T, response *httptest.ResponseRecorder, value string) {
+	t.Helper()
+
+	if !strings.Contains(response.Body.String(), value) {
+		t.Fatalf("body = %q, want to contain %q", response.Body.String(), value)
+	}
 }
 
 func assertAuthRateLimited(t *testing.T, limiter *middleware.AuthRateLimiter, request *http.Request, err error) {

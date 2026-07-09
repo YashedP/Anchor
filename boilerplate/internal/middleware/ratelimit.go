@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
-	"net/mail"
 	"net/url"
 	"strconv"
 	"strings"
@@ -25,13 +24,18 @@ import (
 )
 
 const (
-	authRateLimitRequests = 5
-	authRateLimitWindow   = 15 * time.Minute
-	cleanupInterval       = 5 * time.Minute
-	retentionWindows      = 2
+	authRateLimitRequests         = 5
+	authRateLimitWindow           = 15 * time.Minute
+	authRateLimitMaxJSONBodyBytes = 1 << 20
+	cleanupInterval               = 5 * time.Minute
+	retentionWindows              = 2
 )
 
-var errMissingPasswordResetCookieReader = errors.New("missing password reset cookie reader")
+var (
+	errMissingPasswordResetCookieReader = errors.New("missing password reset cookie reader")
+	errJSONObjectKeyNotString           = errors.New("json object key is not a string")
+	errUnexpectedTrailingJSONToken      = errors.New("unexpected trailing json token")
+)
 
 // RateLimiter tracks request counts per IP address
 type RateLimiter struct {
@@ -262,36 +266,194 @@ func NewAuthRateLimiter(resolver clientIPResolver, passwordResetCookies ...passw
 	}
 }
 
-func decodeReplayableJSON(r *http.Request, dst any) error {
-	body, err := io.ReadAll(r.Body)
+func extractReplayableEmail(r *http.Request) (string, error) {
+	body, err := readReplayableJSONBody(r)
 	if err != nil {
-		return fmt.Errorf("read replayable json body: %w", err)
-	}
-
-	r.Body = io.NopCloser(bytes.NewReader(body))
-	decodeRequest := r.Clone(r.Context())
-	decodeRequest.Body = io.NopCloser(bytes.NewReader(body))
-
-	return api.DecodeJSON(decodeRequest, dst) //nolint:wrapcheck
-}
-
-func decodeRateLimitEmail(r *http.Request) (string, error) {
-	var fields map[string]json.RawMessage
-	if err := decodeReplayableJSON(r, &fields); err != nil {
 		return "", err
 	}
 
-	var email string
-	if err := json.Unmarshal(fields["email"], &email); err != nil {
-		return "", api.Validation(map[string]string{"email": "Enter a valid email address."}) //nolint:wrapcheck
+	r.Body = io.NopCloser(bytes.NewReader(body))
+
+	email, err := scanTopLevelEmail(body)
+	if err != nil {
+		return "", err
 	}
 
 	email = strings.TrimSpace(strings.ToLower(email))
 	if !validRateLimitEmail(email) {
-		return "", api.Validation(map[string]string{"email": "Enter a valid email address."}) //nolint:wrapcheck
+		return "", invalidRateLimitEmail()
 	}
 
 	return email, nil
+}
+
+func readReplayableJSONBody(r *http.Request) ([]byte, error) {
+	if r.Body == nil {
+		return nil, api.BadRequest("Invalid JSON") //nolint:wrapcheck
+	}
+
+	if contentType := r.Header.Get("Content-Type"); contentType != "" {
+		mediaType := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
+		if mediaType != api.JSONContentType {
+			return nil, api.BadRequest("Invalid JSON") //nolint:wrapcheck
+		}
+	}
+
+	body, err := io.ReadAll(io.LimitReader(r.Body, authRateLimitMaxJSONBodyBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read replayable json body: %w", err)
+	}
+
+	if len(body) > authRateLimitMaxJSONBodyBytes {
+		return nil, api.BadRequest("Invalid JSON") //nolint:wrapcheck
+	}
+
+	return body, nil
+}
+
+func scanTopLevelEmail(body []byte) (string, error) {
+	decoder := json.NewDecoder(bytes.NewReader(body))
+
+	token, err := decoder.Token()
+	if err != nil {
+		return "", api.BadRequest("Invalid JSON") //nolint:wrapcheck
+	}
+
+	if delimiter, ok := token.(json.Delim); !ok || delimiter != '{' {
+		return "", api.BadRequest("Invalid JSON") //nolint:wrapcheck
+	}
+
+	var email string
+
+	emailIsString := false
+	emailSeen := false
+
+	for decoder.More() {
+		key, err := readJSONObjectKey(decoder)
+		if err != nil {
+			return "", api.BadRequest("Invalid JSON") //nolint:wrapcheck
+		}
+
+		if key != "email" {
+			if err := skipJSONValue(decoder); err != nil {
+				return "", api.BadRequest("Invalid JSON") //nolint:wrapcheck
+			}
+
+			continue
+		}
+
+		emailSeen = true
+
+		value, ok, err := scanEmailValue(decoder)
+		if err != nil {
+			return "", api.BadRequest("Invalid JSON") //nolint:wrapcheck
+		}
+
+		if !ok {
+			emailIsString = false
+
+			continue
+		}
+
+		email = value
+		emailIsString = true
+	}
+
+	if err := finishTopLevelObject(decoder); err != nil {
+		return "", api.BadRequest("Invalid JSON") //nolint:wrapcheck
+	}
+
+	if !emailSeen || !emailIsString {
+		return "", invalidRateLimitEmail()
+	}
+
+	return email, nil
+}
+
+func readJSONObjectKey(decoder *json.Decoder) (string, error) {
+	keyToken, err := decoder.Token()
+	if err != nil {
+		return "", fmt.Errorf("read json object key: %w", err)
+	}
+
+	key, ok := keyToken.(string)
+	if !ok {
+		return "", errJSONObjectKeyNotString
+	}
+
+	return key, nil
+}
+
+func scanEmailValue(decoder *json.Decoder) (string, bool, error) {
+	valueToken, err := decoder.Token()
+	if err != nil {
+		return "", false, fmt.Errorf("read email json value: %w", err)
+	}
+
+	value, ok := valueToken.(string)
+	if ok {
+		return value, true, nil
+	}
+
+	if delimiter, ok := valueToken.(json.Delim); ok && (delimiter == '{' || delimiter == '[') {
+		if err := skipDelimitedJSONValue(decoder); err != nil {
+			return "", false, err
+		}
+	}
+
+	return "", false, nil
+}
+
+func finishTopLevelObject(decoder *json.Decoder) error {
+	if _, err := decoder.Token(); err != nil {
+		return fmt.Errorf("read closing json object: %w", err)
+	}
+
+	if token, err := decoder.Token(); err != io.EOF {
+		return fmt.Errorf("read trailing json token: %w", err)
+	} else if token != nil {
+		return errUnexpectedTrailingJSONToken
+	}
+
+	return nil
+}
+
+func skipJSONValue(decoder *json.Decoder) error {
+	token, err := decoder.Token()
+	if err != nil {
+		return fmt.Errorf("read json value: %w", err)
+	}
+
+	delimiter, ok := token.(json.Delim)
+	if !ok || (delimiter != '{' && delimiter != '[') {
+		return nil
+	}
+
+	return skipDelimitedJSONValue(decoder)
+}
+
+func skipDelimitedJSONValue(decoder *json.Decoder) error {
+	depth := 1
+	for depth > 0 {
+		token, err := decoder.Token()
+		if err != nil {
+			return fmt.Errorf("read nested json value: %w", err)
+		}
+
+		delimiter, ok := token.(json.Delim)
+		if !ok {
+			continue
+		}
+
+		switch delimiter {
+		case '{', '[':
+			depth++
+		case '}', ']':
+			depth--
+		}
+	}
+
+	return nil
 }
 
 func validRateLimitEmail(email string) bool {
@@ -299,12 +461,22 @@ func validRateLimitEmail(email string) bool {
 		return false
 	}
 
-	address, err := mail.ParseAddress(email)
-	if err != nil {
+	if strings.Count(email, "@") != 1 {
 		return false
 	}
 
-	return address.Address == email
+	local, domain, ok := strings.Cut(email, "@")
+	if !ok || local == "" || domain == "" {
+		return false
+	}
+
+	return !strings.ContainsFunc(email, func(char rune) bool {
+		return char <= ' ' || char == 0x7f
+	})
+}
+
+func invalidRateLimitEmail() error {
+	return api.Validation(map[string]string{"email": "Enter a valid email address."}) //nolint:wrapcheck
 }
 
 func validateRateLimitAttemptID(id string) error {
@@ -405,7 +577,7 @@ func (l *AuthRateLimiter) CheckRecentAuthOAuthStart(r *http.Request, userID stri
 
 func (l *AuthRateLimiter) LimitPasswordLogin(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		email, err := decodeRateLimitEmail(r)
+		email, err := extractReplayableEmail(r)
 		if err != nil {
 			return err
 		}
@@ -451,7 +623,7 @@ func (l *AuthRateLimiter) LimitRecentAuthPassword(next api.HandlerFunc) api.Hand
 
 func (l *AuthRateLimiter) LimitMagicLinkSend(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		email, err := decodeRateLimitEmail(r)
+		email, err := extractReplayableEmail(r)
 		if err != nil {
 			return err
 		}
@@ -481,7 +653,7 @@ func (l *AuthRateLimiter) LimitRecentAuthMagicLinkSend(next api.HandlerFunc) api
 
 func (l *AuthRateLimiter) LimitForgotPasswordSend(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		email, err := decodeRateLimitEmail(r)
+		email, err := extractReplayableEmail(r)
 		if err != nil {
 			return err
 		}
