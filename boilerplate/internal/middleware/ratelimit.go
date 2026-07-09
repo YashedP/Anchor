@@ -72,6 +72,35 @@ func (rl *RateLimiter) Allow(ip string) (bool, time.Duration) {
 	return true, 0
 }
 
+func (rl *RateLimiter) Reserve(keys ...string) (bool, time.Duration) {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+
+	now := rl.now()
+	uniqueKeys := uniqueRateLimitKeys(keys)
+	validByKey := make(map[string][]time.Time, len(uniqueKeys))
+
+	for _, key := range uniqueKeys {
+		validRequests := rl.validRequestsLocked(key, now)
+		validByKey[key] = validRequests
+
+		if len(validRequests) >= rl.limit {
+			rl.requests[key] = validRequests
+
+			retryAfter := max(0, validRequests[0].Add(rl.window).Sub(now))
+
+			return false, retryAfter
+		}
+	}
+
+	for _, key := range uniqueKeys {
+		validByKey[key] = append(validByKey[key], now)
+		rl.requests[key] = validByKey[key]
+	}
+
+	return true, 0
+}
+
 func (rl *RateLimiter) Peek(ip string) (bool, time.Duration) {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
@@ -107,6 +136,26 @@ func (rl *RateLimiter) Reset(key string) {
 	defer rl.mu.Unlock()
 
 	delete(rl.requests, key)
+}
+
+func uniqueRateLimitKeys(keys []string) []string {
+	uniqueKeys := make([]string, 0, len(keys))
+	seen := make(map[string]struct{}, len(keys))
+
+	for _, key := range keys {
+		if key == "" {
+			continue
+		}
+
+		if _, ok := seen[key]; ok {
+			continue
+		}
+
+		seen[key] = struct{}{}
+		uniqueKeys = append(uniqueKeys, key)
+	}
+
+	return uniqueKeys
 }
 
 func (rl *RateLimiter) validRequestsLocked(ip string, now time.Time) []time.Time {
@@ -214,7 +263,7 @@ func (l *AuthRateLimiter) RecordPasswordLoginFailure(r *http.Request, email stri
 }
 
 func (l *AuthRateLimiter) ResetPasswordLogin(r *http.Request, email string) {
-	l.reset(l.passwordLogin, l.keys(r, "password", identityKey("email", email))...)
+	l.resetIdentity(l.passwordLogin, "password", identityKey("email", email))
 }
 
 func (l *AuthRateLimiter) CheckRecentAuthPassword(r *http.Request, userID string) error {
@@ -226,7 +275,7 @@ func (l *AuthRateLimiter) RecordRecentAuthPasswordFailure(r *http.Request, userI
 }
 
 func (l *AuthRateLimiter) ResetRecentAuthPassword(r *http.Request, userID string) {
-	l.reset(l.recentPassword, l.keys(r, "recent_password", identityKey("user", userID))...)
+	l.resetIdentity(l.recentPassword, "recent_password", identityKey("user", userID))
 }
 
 func (l *AuthRateLimiter) CheckMagicLinkSend(r *http.Request, email string) error {
@@ -250,7 +299,7 @@ func (l *AuthRateLimiter) RecordResetPasswordFailure(r *http.Request, grantSecre
 }
 
 func (l *AuthRateLimiter) ResetResetPassword(r *http.Request, grantSecret string) {
-	l.reset(l.resetPassword, l.keys(r, "reset_password", identityKey("grant", grantSecret))...)
+	l.resetIdentity(l.resetPassword, "reset_password", identityKey("grant", grantSecret))
 }
 
 func (l *AuthRateLimiter) CheckLoginAttemptCompletion(r *http.Request, attemptID string) error {
@@ -262,7 +311,7 @@ func (l *AuthRateLimiter) RecordLoginAttemptCompletionFailure(r *http.Request, a
 }
 
 func (l *AuthRateLimiter) ResetLoginAttemptCompletion(r *http.Request, attemptID string) {
-	l.reset(l.loginAttempt, l.keys(r, "login_attempt", identityKey("attempt", attemptID))...)
+	l.resetIdentity(l.loginAttempt, "login_attempt", identityKey("attempt", attemptID))
 }
 
 func (l *AuthRateLimiter) CheckRecentAuthOAuthStart(r *http.Request, userID string) error {
@@ -328,15 +377,9 @@ func (l *AuthRateLimiter) WriteExceeded(w http.ResponseWriter, r *http.Request, 
 }
 
 func (l *AuthRateLimiter) checkRequest(_ *http.Request, limiter *RateLimiter, keys ...string) error {
-	for _, key := range keys {
-		allowed, retryAfter := limiter.Peek(key)
-		if !allowed {
-			return rateLimitExceededError{retryAfter: retryAfter}
-		}
-	}
-
-	for _, key := range keys {
-		limiter.Record(key)
+	allowed, retryAfter := limiter.Reserve(keys...)
+	if !allowed {
+		return rateLimitExceededError{retryAfter: retryAfter}
 	}
 
 	return nil
@@ -359,10 +402,12 @@ func (l *AuthRateLimiter) recordFailure(_ *http.Request, limiter *RateLimiter, k
 	}
 }
 
-func (l *AuthRateLimiter) reset(limiter *RateLimiter, keys ...string) {
-	for _, key := range keys {
-		limiter.Reset(key)
+func (l *AuthRateLimiter) resetIdentity(limiter *RateLimiter, purpose, identity string) {
+	if identity == "" {
+		return
 	}
+
+	limiter.Reset(purpose + ":" + identity)
 }
 
 func (l *AuthRateLimiter) keys(r *http.Request, purpose, identity string) []string {

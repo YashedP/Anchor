@@ -1356,15 +1356,11 @@ func (h *authHandler) APILoginAttempt(w http.ResponseWriter, r *http.Request) er
 //	@Success		204
 //	@Failure		401	{object}	api.Problem
 //	@Failure		403	{object}	api.Problem
+//	@Failure		429	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/auth/login-attempts/{id}/complete [post]
 func (h *authHandler) APICompleteLoginAttempt(w http.ResponseWriter, r *http.Request) error {
-	secret, ok := h.authCookies.LoginAttemptSecret(r)
-	if !ok {
-		return api.Unauthorized() //nolint:wrapcheck
-	}
-
 	path := apiLoginAttemptPathRequest{ID: r.PathValue("id")}
 	if err := api.Validate(path); err != nil {
 		return err //nolint:wrapcheck
@@ -1376,6 +1372,15 @@ func (h *authHandler) APICompleteLoginAttempt(w http.ResponseWriter, r *http.Req
 
 			return nil
 		}
+	}
+
+	secret, ok := h.authCookies.LoginAttemptSecret(r)
+	if !ok {
+		if h.rateLimiter != nil {
+			h.rateLimiter.RecordLoginAttemptCompletionFailure(r, path.ID)
+		}
+
+		return api.Unauthorized() //nolint:wrapcheck
 	}
 
 	currentUserID := ctxkeys.Get(r.Context(), ctxkeys.UserID)

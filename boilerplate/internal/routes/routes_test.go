@@ -567,6 +567,94 @@ func TestSetupRoutesFailedPasswordAuthConsumesGeneralRateLimit(t *testing.T) {
 }
 
 //nolint:paralleltest // Uses real goose migrations; goose keeps package-level migration state.
+func TestSetupRoutesPasswordSuccessResetKeepsIPFailureBucket(t *testing.T) {
+	fixture := newAuthenticatedSecurityRouteFixture(t)
+	setRouteUserPassword(t, fixture, "correct-password")
+
+	for range 4 {
+		response := httptest.NewRecorder()
+		fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(
+			http.MethodPost,
+			"/api/v1/auth/password",
+			`{"email":"route@example.com","password":"wrong-password"}`,
+		))
+
+		if response.Code != http.StatusUnauthorized {
+			t.Fatalf("pre-success failure status = %d, want %d; body = %s", response.Code, http.StatusUnauthorized, response.Body.String())
+		}
+	}
+
+	success := httptest.NewRecorder()
+	fixture.handler.ServeHTTP(success, fixture.authenticatedJSONRequest(
+		http.MethodPost,
+		"/api/v1/auth/password",
+		`{"email":"route@example.com","password":"correct-password"}`,
+	))
+
+	if success.Code != http.StatusOK {
+		t.Fatalf("success status = %d, want %d; body = %s", success.Code, http.StatusOK, success.Body.String())
+	}
+
+	fifthFailure := httptest.NewRecorder()
+	fixture.handler.ServeHTTP(fifthFailure, fixture.authenticatedJSONRequest(
+		http.MethodPost,
+		"/api/v1/auth/password",
+		`{"email":"route@example.com","password":"wrong-password"}`,
+	))
+
+	if fifthFailure.Code != http.StatusUnauthorized {
+		t.Fatalf("fifth failure status = %d, want %d; body = %s", fifthFailure.Code, http.StatusUnauthorized, fifthFailure.Body.String())
+	}
+
+	blocked := httptest.NewRecorder()
+	fixture.handler.ServeHTTP(blocked, fixture.authenticatedJSONRequest(
+		http.MethodPost,
+		"/api/v1/auth/password",
+		`{"email":"fresh@example.com","password":"wrong-password"}`,
+	))
+
+	if blocked.Code != http.StatusTooManyRequests {
+		t.Fatalf("blocked status = %d, want %d; body = %s", blocked.Code, http.StatusTooManyRequests, blocked.Body.String())
+	}
+}
+
+//nolint:paralleltest // Uses real goose migrations; goose keeps package-level migration state.
+func TestSetupRoutesRateLimitsLoginAttemptCompletionMissingCookie(t *testing.T) {
+	fixture := newAuthenticatedSecurityRouteFixture(t)
+	attemptID := "00000000-0000-4000-8000-000000000001"
+	completePath := "/api/v1/auth/login-attempts/" + attemptID + "/complete"
+
+	for range 5 {
+		response := httptest.NewRecorder()
+		fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(http.MethodPost, completePath, ""))
+
+		if response.Code != http.StatusUnauthorized {
+			t.Fatalf("missing-cookie completion status = %d, want %d; body = %s", response.Code, http.StatusUnauthorized, response.Body.String())
+		}
+	}
+
+	blocked := httptest.NewRecorder()
+	fixture.handler.ServeHTTP(blocked, fixture.authenticatedJSONRequest(http.MethodPost, completePath, ""))
+
+	if blocked.Code != http.StatusTooManyRequests {
+		t.Fatalf("sixth completion status = %d, want %d; body = %s", blocked.Code, http.StatusTooManyRequests, blocked.Body.String())
+	}
+
+	statusPath := "/api/v1/auth/login-attempts/" + attemptID
+
+	for range 6 {
+		response := httptest.NewRecorder()
+		request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, statusPath, nil)
+
+		fixture.handler.ServeHTTP(response, request)
+
+		if response.Code != http.StatusUnauthorized {
+			t.Fatalf("status polling status = %d, want %d; body = %s", response.Code, http.StatusUnauthorized, response.Body.String())
+		}
+	}
+}
+
+//nolint:paralleltest // Uses real goose migrations; goose keeps package-level migration state.
 func TestSetupRoutesRecentAuthCSRFRejectionDoesNotConsumeRateLimit(t *testing.T) {
 	fixture := newAuthenticatedSecurityRouteFixture(t)
 

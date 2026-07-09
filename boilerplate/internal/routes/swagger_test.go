@@ -3,6 +3,7 @@ package routes
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -120,6 +121,33 @@ func TestSwaggerRoutesServeSessionSurfaceOnlyInDevelopment(t *testing.T) {
 				t.Fatalf("session spec body = %q, want session spec", spec.Body.String())
 			}
 		})
+	}
+}
+
+func TestSessionOpenAPIDocumentsLoginAttemptCompletionRateLimit(t *testing.T) {
+	t.Parallel()
+
+	spec, err := os.ReadFile(filepath.Join("..", "..", "docs", "session_swagger.json"))
+	if err != nil {
+		t.Fatalf("read session OpenAPI: %v", err)
+	}
+
+	var document struct {
+		Paths map[string]map[string]struct {
+			Responses map[string]json.RawMessage `json:"responses"`
+		} `json:"paths"`
+	}
+	if err := json.Unmarshal(spec, &document); err != nil {
+		t.Fatalf("decode session OpenAPI: %v", err)
+	}
+
+	operation, ok := document.Paths["/api/v1/auth/login-attempts/{id}/complete"]["post"]
+	if !ok {
+		t.Fatal("missing POST /api/v1/auth/login-attempts/{id}/complete from session OpenAPI")
+	}
+
+	if _, ok := operation.Responses["429"]; !ok {
+		t.Fatal("login-attempt completion responses missing 429")
 	}
 }
 

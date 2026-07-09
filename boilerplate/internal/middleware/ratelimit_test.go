@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/YashedP/go-boilerplate/internal/middleware"
@@ -64,7 +65,7 @@ func TestAuthRateLimiterPasswordLoginUsesIPAndIdentityBuckets(t *testing.T) {
 	})
 }
 
-func TestAuthRateLimiterPasswordResetClearsOnlyPasswordLoginBuckets(t *testing.T) {
+func TestAuthRateLimiterPasswordLoginResetClearsOnlyIdentityBucket(t *testing.T) {
 	t.Parallel()
 
 	limiter := middleware.NewAuthRateLimiter(requestIPResolver{})
@@ -86,8 +87,11 @@ func TestAuthRateLimiterPasswordResetClearsOnlyPasswordLoginBuckets(t *testing.T
 
 	limiter.ResetPasswordLogin(request, "user@example.com")
 
-	if err := limiter.CheckPasswordLogin(request, "user@example.com"); err != nil {
-		t.Fatalf("CheckPasswordLogin() after reset error = %v", err)
+	assertAuthRateLimited(t, limiter, request, limiter.CheckPasswordLogin(request, "user@example.com"))
+
+	differentIP := authRateLimitRequest("203.0.113.11")
+	if err := limiter.CheckPasswordLogin(differentIP, "user@example.com"); err != nil {
+		t.Fatalf("CheckPasswordLogin() after identity reset from different IP error = %v", err)
 	}
 }
 
@@ -129,6 +133,73 @@ func TestAuthRateLimiterMagicLinkSendIsRequestCountedByIPAndIdentity(t *testing.
 		err := limiter.CheckMagicLinkSend(request, "target@example.com")
 		assertAuthRateLimited(t, limiter, request, err)
 	})
+}
+
+func TestAuthRateLimiterMagicLinkReservationIsAtomicForConcurrentRequests(t *testing.T) {
+	t.Parallel()
+
+	limiter := middleware.NewAuthRateLimiter(requestIPResolver{})
+	start := make(chan struct{})
+	results := make(chan error, 20)
+
+	var wg sync.WaitGroup
+	for i := range 20 {
+		wg.Add(1)
+
+		go func(i int) {
+			defer wg.Done()
+
+			<-start
+
+			request := authRateLimitRequest("203.0.113.10")
+			results <- limiter.CheckMagicLinkSend(request, "user"+strconv.Itoa(i)+"@example.com")
+		}(i)
+	}
+
+	close(start)
+	wg.Wait()
+	close(results)
+
+	allowed := 0
+	limited := 0
+
+	for err := range results {
+		if err == nil {
+			allowed++
+
+			continue
+		}
+
+		limited++
+	}
+
+	if allowed != 5 || limited != 15 {
+		t.Fatalf("reservation results = allowed %d limited %d, want 5 and 15", allowed, limited)
+	}
+}
+
+func TestAuthRateLimiterMagicLinkReservationDenialDoesNotConsumeAllowedBucket(t *testing.T) {
+	t.Parallel()
+
+	limiter := middleware.NewAuthRateLimiter(requestIPResolver{})
+
+	for i := range 5 {
+		request := authRateLimitRequest("203.0.113." + strconv.Itoa(20+i))
+		if err := limiter.CheckMagicLinkSend(request, "target@example.com"); err != nil {
+			t.Fatalf("CheckMagicLinkSend(%d) setup error = %v", i, err)
+		}
+	}
+
+	freshIP := authRateLimitRequest("203.0.113.200")
+	assertAuthRateLimited(t, limiter, freshIP, limiter.CheckMagicLinkSend(freshIP, "target@example.com"))
+
+	for i := range 5 {
+		if err := limiter.CheckMagicLinkSend(freshIP, "fresh"+strconv.Itoa(i)+"@example.com"); err != nil {
+			t.Fatalf("CheckMagicLinkSend(%d) after denied reservation error = %v", i, err)
+		}
+	}
+
+	assertAuthRateLimited(t, limiter, freshIP, limiter.CheckMagicLinkSend(freshIP, "another@example.com"))
 }
 
 func TestAuthRateLimiterLoginAttemptCompletionDoesNotLimitStatusPolling(t *testing.T) {
