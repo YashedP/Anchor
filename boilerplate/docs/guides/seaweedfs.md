@@ -21,6 +21,9 @@ capacity.
 Prefer one bucket per app and environment. Separate buckets make ownership,
 cleanup, backup, and incident response easier to reason about.
 
+One SeaweedFS instance can host separate buckets for multiple applications and
+environments. The backend does not create buckets during startup.
+
 Avoid putting emails, tenant names, or other sensitive identifiers into object
 paths. The application should use opaque storage keys.
 

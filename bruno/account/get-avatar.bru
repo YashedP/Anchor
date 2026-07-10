@@ -20,6 +20,6 @@ docs {
   Streams the authenticated user's avatar through the application. Object
   storage remains private and is not exposed directly to browsers.
 
-  Clients may use conditional requests to avoid downloading unchanged avatars.
-  Unchanged avatars return `304 Not Modified` with no response body.
+  Browsers may cache the response privately for one hour. Stale responses can
+  be revalidated and unchanged avatars return `304 Not Modified` with no body.
 }

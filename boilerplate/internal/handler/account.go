@@ -27,6 +27,7 @@ const bytesPerMegabyte = 1 << 20
 const (
 	avatarMaxMegabytes int64 = 5
 	avatarMaxBytes           = avatarMaxMegabytes * bytesPerMegabyte
+	avatarCacheControl       = "private, max-age=3600"
 	contentSniffBytes        = 512
 )
 
@@ -409,7 +410,7 @@ func (h *AccountHandler) APIRemovePassword(w http.ResponseWriter, r *http.Reques
 // APIAvatar streams the authenticated user's profile avatar.
 //
 //	@Summary		Get avatar
-//	@Description	Streams the authenticated user's profile avatar. Supports conditional requests and returns 304 when the cached avatar is current.
+//	@Description	Streams the avatar with one-hour private caching and conditional request support.
 //	@Tags			account
 //	@Produce		octet-stream
 //	@Security		SessionCookie
@@ -448,7 +449,7 @@ func (h *AccountHandler) APIAvatar(w http.ResponseWriter, r *http.Request) error
 	}
 
 	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Cache-Control", "private, no-cache")
+	w.Header().Set("Cache-Control", avatarCacheControl)
 
 	if object.ETag != "" {
 		w.Header().Set("ETag", object.ETag)

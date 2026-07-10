@@ -2,7 +2,6 @@ package storage
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -17,31 +16,21 @@ import (
 )
 
 const (
-	ensureBucketTimeout = 30 * time.Second
-	ensureBucketRetries = 15
-	ensureBucketBackoff = 2 * time.Second
 	saveObjectTimeout   = 30 * time.Second
 	objectActionTimeout = 10 * time.Second
 )
 
-// S3Storage implements FileStorage for S3-compatible storage
+// S3Storage implements Storage for S3-compatible storage.
 // Works with AWS S3, Cloudflare R2, DigitalOcean Spaces, Backblaze B2, etc.
 type S3Storage struct {
-	client              s3Client
-	bucket              string
-	region              string
-	endpoint            string // Optional: for custom endpoints (R2, SeaweedFS, DO Spaces, etc.)
-	ensureBucketTimeout time.Duration
-	ensureBucketBackoff time.Duration
-	ensureBucketRetries int
+	client s3ObjectClient
+	bucket string
 }
 
-type s3Client interface {
+type s3ObjectClient interface {
 	PutObject(ctx context.Context, params *s3.PutObjectInput, optFns ...func(*s3.Options)) (*s3.PutObjectOutput, error)
 	GetObject(ctx context.Context, params *s3.GetObjectInput, optFns ...func(*s3.Options)) (*s3.GetObjectOutput, error)
 	DeleteObject(ctx context.Context, params *s3.DeleteObjectInput, optFns ...func(*s3.Options)) (*s3.DeleteObjectOutput, error)
-	HeadBucket(ctx context.Context, params *s3.HeadBucketInput, optFns ...func(*s3.Options)) (*s3.HeadBucketOutput, error)
-	CreateBucket(ctx context.Context, params *s3.CreateBucketInput, optFns ...func(*s3.Options)) (*s3.CreateBucketOutput, error)
 }
 
 // S3Config holds configuration for S3 storage
@@ -97,7 +86,7 @@ func newS3Storage(ctx context.Context, cfg S3Config) (*S3Storage, error) {
 	}
 
 	// Create S3 client with optional custom endpoint
-	var client s3Client
+	var client s3ObjectClient
 	if cfg.Endpoint != "" {
 		client = s3.NewFromConfig(awsCfg, func(o *s3.Options) {
 			o.BaseEndpoint = aws.String(cfg.Endpoint)
@@ -108,18 +97,8 @@ func newS3Storage(ctx context.Context, cfg S3Config) (*S3Storage, error) {
 	}
 
 	storage := &S3Storage{
-		client:              client,
-		bucket:              cfg.Bucket,
-		region:              cfg.Region,
-		endpoint:            cfg.Endpoint,
-		ensureBucketTimeout: ensureBucketTimeout,
-		ensureBucketBackoff: ensureBucketBackoff,
-		ensureBucketRetries: ensureBucketRetries,
-	}
-
-	// Auto-create bucket if it doesn't exist
-	if err := storage.ensureBucket(ctx); err != nil {
-		return nil, fmt.Errorf("failed to ensure bucket exists: %w", err)
+		client: client,
+		bucket: cfg.Bucket,
 	}
 
 	return storage, nil
@@ -195,49 +174,4 @@ func (s *S3Storage) DeleteObject(ctx context.Context, key string) error {
 	}
 
 	return nil
-}
-
-// ensureBucket checks if bucket exists, creates it if not
-// Retries connection for up to 30s to handle slow container startup
-func (s *S3Storage) ensureBucket(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, s.ensureBucketTimeout)
-	defer cancel()
-
-	var lastErr error
-
-	for attempt := 1; attempt <= s.ensureBucketRetries; attempt++ {
-		// Check if bucket exists
-		_, err := s.client.HeadBucket(ctx, &s3.HeadBucketInput{
-			Bucket: aws.String(s.bucket),
-		})
-		if err == nil {
-			return nil // Bucket exists
-		}
-
-		// Try to create bucket (maybe it just doesn't exist yet)
-		_, createErr := s.client.CreateBucket(ctx, &s3.CreateBucketInput{
-			Bucket: aws.String(s.bucket),
-		})
-		if createErr == nil {
-			slog.Info("created S3 bucket", "bucket", s.bucket)
-
-			return nil
-		}
-
-		lastErr = createErr
-
-		slog.Debug("waiting for S3 storage", "attempt", attempt, "bucket", s.bucket)
-
-		select {
-		case <-time.After(s.ensureBucketBackoff):
-		case <-ctx.Done():
-			if errors.Is(ctx.Err(), context.Canceled) {
-				return fmt.Errorf("S3 storage initialization canceled: %w", ctx.Err())
-			}
-
-			return fmt.Errorf("S3 storage not available after %s: %w", s.ensureBucketTimeout, lastErr)
-		}
-	}
-
-	return fmt.Errorf("S3 storage not available after %s: %w", s.ensureBucketTimeout, lastErr)
 }
