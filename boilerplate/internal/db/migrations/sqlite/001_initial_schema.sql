@@ -126,20 +126,16 @@ CREATE TABLE IF NOT EXISTS auth_grants (
     type TEXT NOT NULL,
     token_hash TEXT UNIQUE NOT NULL,
     expires_at TEXT NOT NULL,
-    used_at TEXT NULL,
     created_at TEXT NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_auth_grants_user_id
 ON auth_grants(user_id);
-CREATE INDEX IF NOT EXISTS idx_auth_grants_user_type
+CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_grants_user_type
 ON auth_grants(user_id, type);
 CREATE INDEX IF NOT EXISTS idx_auth_grants_expires_at
 ON auth_grants(expires_at);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_grants_active_user_type
-ON auth_grants(user_id, type)
-WHERE used_at IS NULL;
 
 -- ============================================================================
 -- PROFILES TABLE
@@ -330,7 +326,6 @@ DROP TABLE IF EXISTS files;
 DROP INDEX IF EXISTS idx_profiles_user_id;
 DROP TABLE IF EXISTS profiles;
 
-DROP INDEX IF EXISTS idx_auth_grants_active_user_type;
 DROP INDEX IF EXISTS idx_auth_grants_expires_at;
 DROP INDEX IF EXISTS idx_auth_grants_user_type;
 DROP INDEX IF EXISTS idx_auth_grants_user_id;

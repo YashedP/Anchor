@@ -130,7 +130,7 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 	for _, index := range []string{
 		"idx_users_email",
 		"idx_auth_identities_provider_subject",
-		"idx_auth_grants_active_user_type",
+		"idx_auth_grants_user_type",
 		"idx_files_owner_type",
 		"idx_subscriptions_provider_subscription",
 		"idx_api_keys_key_id",
@@ -144,6 +144,7 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 	assertSQLiteColumnExists(t, database, "api_keys", "user_id")
 	assertSQLiteColumnExists(t, database, "api_keys", "key_hash")
 	assertSQLiteColumnMissing(t, database, "users", "primary_email")
+	assertSQLiteColumnMissing(t, database, "auth_grants", "used_at")
 	assertSQLiteColumnMissing(t, database, "api_keys", "created_by_user_id")
 	assertSQLiteColumnType(t, database, "users", "created_at", "TEXT")
 	assertSQLiteColumnType(t, database, "sessions", "expires_at", "TEXT")
@@ -175,7 +176,7 @@ func TestMigrateDownSQLiteLatestMigrationAndBackUp(t *testing.T) {
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
 }
 
-func TestInitialSchemaEnforcesCanonicalEmailAndActiveTokenConstraints(t *testing.T) {
+func TestInitialSchemaEnforcesCanonicalEmailAndAuthArtifactConstraints(t *testing.T) {
 	database := openSQLiteMigrationDB(t)
 	if err := RunMigrations(database, "sqlite"); err != nil {
 		t.Fatalf("RunMigrations() error = %v", err)
@@ -186,6 +187,8 @@ func TestInitialSchemaEnforcesCanonicalEmailAndActiveTokenConstraints(t *testing
 		VALUES ('security-user', 'user@example.com', '2026-07-05T15:19:23Z');
 		INSERT INTO tokens (id, user_id, type, token_hash, expires_at, created_at)
 		VALUES ('old-token', 'security-user', 'forgot_password', 'old-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:19:23Z');
+		INSERT INTO auth_grants (id, user_id, type, token_hash, expires_at, created_at)
+		VALUES ('old-grant', 'security-user', 'password_reset', 'old-grant-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:19:23Z');
 	`)
 	if err != nil {
 		t.Fatalf("seed constrained auth state: %v", err)
@@ -203,6 +206,13 @@ func TestInitialSchemaEnforcesCanonicalEmailAndActiveTokenConstraints(t *testing
 		VALUES ('new-token', 'security-user', 'forgot_password', 'new-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:20:23Z')
 	`); err == nil {
 		t.Fatal("second active token of one type succeeded, want unique constraint error")
+	}
+
+	if _, err := database.ExecContext(context.Background(), `
+		INSERT INTO auth_grants (id, user_id, type, token_hash, expires_at, created_at)
+		VALUES ('new-grant', 'security-user', 'password_reset', 'new-grant-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:20:23Z')
+	`); err == nil {
+		t.Fatal("second auth grant of one type succeeded, want unique constraint error")
 	}
 
 	if _, err := database.ExecContext(context.Background(), `
@@ -288,6 +298,7 @@ func TestRunMigrationsPostgresCompatibility(t *testing.T) {
 	assertPostgresTableMissing(t, database, schema, "user_emails")
 	assertPostgresColumnExists(t, database, schema, "users", "email")
 	assertPostgresColumnMissing(t, database, schema, "users", "primary_email")
+	assertPostgresColumnMissing(t, database, schema, "auth_grants", "used_at")
 	assertPostgresIndexExists(t, database, schema, "idx_users_email")
 	assertPostgresIndexExists(t, database, schema, "idx_api_keys_key_id")
 	assertPostgresTimestampColumn(t, database, schema, "users", "created_at")

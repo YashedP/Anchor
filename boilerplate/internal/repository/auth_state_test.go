@@ -1013,7 +1013,7 @@ func TestAuthRepositoryTransactionsAndStateTransitions(t *testing.T) {
 
 	seedUser(t, database, "user-reset")
 	token := seedToken(t, database, "token-reset", "user-reset", model.TokenTypeForgotPassword, "reset-token-hash", now.Add(time.Hour))
-	oldGrant := seedAuthGrant(t, database, "old-reset-grant", "user-reset", "old-reset-grant-hash", nil)
+	oldGrant := seedAuthGrant(t, database, "old-reset-grant", "user-reset", "old-reset-grant-hash")
 	newGrant := &model.AuthGrant{
 		ID:        "new-reset-grant",
 		Type:      model.AuthGrantTypePasswordReset,
@@ -1027,8 +1027,8 @@ func TestAuthRepositoryTransactionsAndStateTransitions(t *testing.T) {
 	if newGrant.UserID != "user-reset" {
 		t.Fatalf("new grant userID = %q, want user-reset", newGrant.UserID)
 	}
-	if got := mustCount(t, database, `SELECT COUNT(*) FROM auth_grants WHERE id = $1 AND used_at IS NULL`, oldGrant.ID); got != 0 {
-		t.Fatalf("old active grant count = %d, want 0", got)
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM auth_grants WHERE id = $1`, oldGrant.ID); got != 0 {
+		t.Fatalf("replaced grant count = %d, want 0", got)
 	}
 	if usedAt := tokenUsedAt(t, database, token.ID); usedAt == nil {
 		t.Fatal("consumed token used_at = nil, want timestamp")
@@ -1038,14 +1038,17 @@ func TestAuthRepositoryTransactionsAndStateTransitions(t *testing.T) {
 	}
 
 	rollbackToken := seedToken(t, database, "token-rollback", "user-reset", model.TokenTypeForgotPassword, "rollback-token-hash", now.Add(time.Hour))
-	usedAt := now.Add(-time.Minute)
-	seedAuthGrant(t, database, "used-duplicate-grant", "user-reset", "duplicate-grant-hash", &usedAt)
+	seedUser(t, database, "grant-conflict-owner")
+	seedAuthGrant(t, database, "duplicate-token-grant", "grant-conflict-owner", "duplicate-grant-hash")
 	conflictingGrant := &model.AuthGrant{ID: "conflicting-grant", Type: model.AuthGrantTypePasswordReset, TokenHash: "duplicate-grant-hash", ExpiresAt: timestamp.From(now.Add(time.Hour)), CreatedAt: nowTimestamp}
 	if err := repo.ConsumeTokenAndCreateAuthGrant(context.Background(), rollbackToken.TokenHash, rollbackToken.Type, conflictingGrant, nowTimestamp); err == nil {
 		t.Fatal("ConsumeTokenAndCreateAuthGrant() duplicate grant error = nil, want transaction failure")
 	}
 	if usedAt := tokenUsedAt(t, database, rollbackToken.ID); usedAt != nil {
 		t.Fatalf("rollback token used_at = %v, want nil", usedAt)
+	}
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM auth_grants WHERE id = $1`, newGrant.ID); got != 1 {
+		t.Fatalf("current grant count after failed replacement = %d, want rollback to keep 1", got)
 	}
 
 	seedSession(t, database, "session-current", "user-reset", "session-current-hash")
@@ -1071,12 +1074,11 @@ func TestAuthRepositoryTransactionsAndStateTransitions(t *testing.T) {
 	if usedAt := tokenUsedAt(t, database, rollbackToken.ID); usedAt == nil {
 		t.Fatal("outstanding recovery token used_at = nil after password change")
 	}
-	if usedAt := authGrantUsedAt(t, database, newGrant.ID); usedAt == nil {
-		t.Fatal("outstanding recovery grant used_at = nil after password change")
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM auth_grants WHERE id = $1`, newGrant.ID); got != 0 {
+		t.Fatalf("outstanding recovery grant count after password change = %d, want 0", got)
 	}
 
-	mustExec(t, database, `UPDATE auth_grants SET used_at = $1 WHERE user_id = $2 AND used_at IS NULL`, nowTimestamp, "user-reset")
-	passwordResetGrant := seedAuthGrant(t, database, "password-reset-grant", "user-reset", "password-reset-grant-hash", nil)
+	passwordResetGrant := seedAuthGrant(t, database, "password-reset-grant", "user-reset", "password-reset-grant-hash")
 	resetToken := seedToken(t, database, "token-before-reset", "user-reset", model.TokenTypeForgotPassword, "token-before-reset-hash", now.Add(time.Hour))
 	seedSession(t, database, "session-before-reset", "user-reset", "session-before-reset-hash")
 	resetSession := &model.Session{
@@ -1098,8 +1100,8 @@ func TestAuthRepositoryTransactionsAndStateTransitions(t *testing.T) {
 	if got := userPasswordHash(t, database, "user-reset"); got != "reset-password-hash" {
 		t.Fatalf("reset password hash = %q, want reset-password-hash", got)
 	}
-	if usedAt := authGrantUsedAt(t, database, passwordResetGrant.ID); usedAt == nil {
-		t.Fatal("password reset grant used_at = nil, want timestamp")
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM auth_grants WHERE id = $1`, passwordResetGrant.ID); got != 0 {
+		t.Fatalf("consumed password reset grant count = %d, want 0", got)
 	}
 	if usedAt := tokenUsedAt(t, database, resetToken.ID); usedAt == nil {
 		t.Fatal("outstanding recovery token used_at = nil after password reset")
@@ -1121,7 +1123,7 @@ func TestAuthRepositoryPasswordMethodChangesInvalidateRecoveryAtomically(t *test
 	seedUserWithEmail(t, database, "password-method-user", "password-method@example.com")
 	mustExec(t, database, `UPDATE users SET password_hash = NULL WHERE id = $1`, "password-method-user")
 	setToken := seedToken(t, database, "set-token", "password-method-user", model.TokenTypeForgotPassword, "set-token-hash", now.Add(time.Hour))
-	setGrant := seedAuthGrant(t, database, "set-grant", "password-method-user", "set-grant-hash", nil)
+	setGrant := seedAuthGrant(t, database, "set-grant", "password-method-user", "set-grant-hash")
 
 	user, err := repo.SetPasswordIfUnsetAndInvalidateRecovery(context.Background(), "password-method-user", "configured-hash", nowTimestamp)
 	if err != nil {
@@ -1130,12 +1132,15 @@ func TestAuthRepositoryPasswordMethodChangesInvalidateRecoveryAtomically(t *test
 	if user.PasswordHash == nil || *user.PasswordHash != "configured-hash" {
 		t.Fatalf("set password user = %#v", user)
 	}
-	if tokenUsedAt(t, database, setToken.ID) == nil || authGrantUsedAt(t, database, setGrant.ID) == nil {
-		t.Fatal("password set left an active recovery artifact")
+	if tokenUsedAt(t, database, setToken.ID) == nil {
+		t.Fatal("password set left an active recovery token")
+	}
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM auth_grants WHERE id = $1`, setGrant.ID); got != 0 {
+		t.Fatalf("password set recovery grant count = %d, want 0", got)
 	}
 
 	removeToken := seedToken(t, database, "remove-token", "password-method-user", model.TokenTypeForgotPassword, "remove-token-hash", now.Add(time.Hour))
-	removeGrant := seedAuthGrant(t, database, "remove-grant", "password-method-user", "remove-grant-hash", nil)
+	removeGrant := seedAuthGrant(t, database, "remove-grant", "password-method-user", "remove-grant-hash")
 	user, err = repo.RemovePasswordIfSetAndInvalidateRecovery(context.Background(), "password-method-user", nowTimestamp)
 	if err != nil {
 		t.Fatalf("RemovePasswordIfSetAndInvalidateRecovery() error = %v", err)
@@ -1143,8 +1148,11 @@ func TestAuthRepositoryPasswordMethodChangesInvalidateRecoveryAtomically(t *test
 	if user.PasswordHash != nil {
 		t.Fatalf("removed password user = %#v", user)
 	}
-	if tokenUsedAt(t, database, removeToken.ID) == nil || authGrantUsedAt(t, database, removeGrant.ID) == nil {
-		t.Fatal("password removal left an active recovery artifact")
+	if tokenUsedAt(t, database, removeToken.ID) == nil {
+		t.Fatal("password removal left an active recovery token")
+	}
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM auth_grants WHERE id = $1`, removeGrant.ID); got != 0 {
+		t.Fatalf("password removal recovery grant count = %d, want 0", got)
 	}
 }
 
@@ -1210,20 +1218,6 @@ func assertPendingEmailAndOnlyToken(t *testing.T, database repositoryGetter, use
 	if activeTokenCount != 1 {
 		t.Fatalf("active replacement token count = %d, want 1", activeTokenCount)
 	}
-}
-
-func authGrantUsedAt(t *testing.T, database repositoryGetter, id string) *time.Time {
-	t.Helper()
-
-	var usedAt sql.NullString
-	if err := database.GetContext(context.Background(), &usedAt, `SELECT used_at FROM auth_grants WHERE id = $1`, id); err != nil {
-		t.Fatalf("load auth grant used_at: %v", err)
-	}
-	if !usedAt.Valid {
-		return nil
-	}
-
-	return parseRepositoryTimestamp(t, usedAt.String)
 }
 
 func sessionRevokedAt(t *testing.T, database repositoryGetter, id string) *time.Time {

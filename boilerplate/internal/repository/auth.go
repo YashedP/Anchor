@@ -311,17 +311,17 @@ func (r *authRepository) ConsumeTokenAndCreateAuthGrant(
 	}
 
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE auth_grants SET used_at = $1
-		WHERE user_id = $2 AND type = $3 AND used_at IS NULL
-	`, now, grant.UserID, grant.Type); err != nil {
+		DELETE FROM auth_grants
+		WHERE user_id = $1 AND type = $2
+	`, grant.UserID, grant.Type); err != nil {
 		return fmt.Errorf("invalidate previous auth grants: %w", err)
 	}
 
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO auth_grants (
-			id, user_id, type, token_hash, expires_at, used_at, created_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7)
-	`, grant.ID, grant.UserID, grant.Type, grant.TokenHash, grant.ExpiresAt, grant.UsedAt, grant.CreatedAt); err != nil {
+			id, user_id, type, token_hash, expires_at, created_at
+		) VALUES ($1, $2, $3, $4, $5, $6)
+	`, grant.ID, grant.UserID, grant.Type, grant.TokenHash, grant.ExpiresAt, grant.CreatedAt); err != nil {
 		return fmt.Errorf("create auth grant: %w", err)
 	}
 
@@ -681,11 +681,10 @@ func (r *authRepository) CompletePasswordReset(
 	var userID string
 
 	err = tx.QueryRowxContext(ctx, `
-		UPDATE auth_grants
-		SET used_at = $1
-		WHERE token_hash = $2 AND type = $3 AND used_at IS NULL AND expires_at > $1
+		DELETE FROM auth_grants
+		WHERE token_hash = $1 AND type = $2 AND expires_at > $3
 		RETURNING user_id
-	`, now, grantHash, model.AuthGrantTypePasswordReset).Scan(&userID)
+	`, grantHash, model.AuthGrantTypePasswordReset, now).Scan(&userID)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return "", ErrAuthGrantNotFound
@@ -733,9 +732,9 @@ func invalidatePasswordRecovery(ctx context.Context, tx *sqlx.Tx, userID string,
 	}
 
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE auth_grants SET used_at = $1
-		WHERE user_id = $2 AND type = $3 AND used_at IS NULL
-	`, now, userID, model.AuthGrantTypePasswordReset); err != nil {
+		DELETE FROM auth_grants
+		WHERE user_id = $1 AND type = $2
+	`, userID, model.AuthGrantTypePasswordReset); err != nil {
 		return fmt.Errorf("invalidate password recovery grants: %w", err)
 	}
 

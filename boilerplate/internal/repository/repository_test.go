@@ -225,7 +225,7 @@ func seedTokenWithSession(t *testing.T, database *sqlx.DB, id, userID, sessionID
 	return token
 }
 
-func seedAuthGrant(t *testing.T, database *sqlx.DB, id, userID, tokenHash string, usedAt *time.Time) *model.AuthGrant {
+func seedAuthGrant(t *testing.T, database *sqlx.DB, id, userID, tokenHash string) *model.AuthGrant {
 	t.Helper()
 
 	grant := &model.AuthGrant{
@@ -234,19 +234,17 @@ func seedAuthGrant(t *testing.T, database *sqlx.DB, id, userID, tokenHash string
 		Type:      model.AuthGrantTypePasswordReset,
 		TokenHash: tokenHash,
 		ExpiresAt: timestamp.From(repositoryTestNow().Add(time.Hour)),
-		UsedAt:    timestamp.PtrFrom(usedAt),
 		CreatedAt: timestamp.From(repositoryTestNow()),
 	}
 	mustExec(
 		t,
 		database,
-		`INSERT INTO auth_grants (id, user_id, type, token_hash, expires_at, used_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+		`INSERT INTO auth_grants (id, user_id, type, token_hash, expires_at, created_at) VALUES ($1, $2, $3, $4, $5, $6)`,
 		grant.ID,
 		grant.UserID,
 		grant.Type,
 		grant.TokenHash,
 		grant.ExpiresAt,
-		grant.UsedAt,
 		grant.CreatedAt,
 	)
 
