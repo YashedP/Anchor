@@ -15,7 +15,8 @@ Clone the repository, copy the example environment file, fill in any required
 local provider values, and run the backend from the boilerplate app directory.
 
 For file features, start a local S3-compatible service or point the backend at an
-existing development bucket.
+existing development bucket. Create the configured bucket before starting the
+backend; the application does not create or manage buckets.
 
 ## Verification
 

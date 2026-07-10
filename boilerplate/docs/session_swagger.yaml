@@ -1049,8 +1049,8 @@ paths:
       tags:
       - account
     get:
-      description: Streams the authenticated user's profile avatar. Supports conditional
-        requests and returns 304 when the cached avatar is current.
+      description: Streams the avatar with one-hour private caching and conditional
+        request support.
       responses:
         "200":
           content:

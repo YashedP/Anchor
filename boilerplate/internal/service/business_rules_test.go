@@ -459,6 +459,9 @@ func TestFileServiceBusinessRules(t *testing.T) {
 		if repo.replaced == nil || repo.replaced.ID != avatar.ID {
 			t.Fatalf("ReplaceAvatar() repo replacement = %#v, want avatar record", repo.replaced)
 		}
+		if len(store.deletedKeys) != 0 {
+			t.Fatalf("ReplaceAvatar() deleted keys = %#v, want deterministic object overwritten in place", store.deletedKeys)
+		}
 	})
 
 	t.Run("delete removes storage best-effort then database record", func(t *testing.T) {
@@ -519,6 +522,27 @@ func TestFileServiceBusinessRules(t *testing.T) {
 			t.Fatalf("Open() object = %#v, want storage object", object)
 		}
 	})
+}
+
+func TestFileServiceReplaceAvatarDatabaseFailure(t *testing.T) {
+	t.Parallel()
+
+	repo := newFakeFileRepo()
+	repo.replaceErr = errStorageDown
+	store := &fakeStorage{}
+	svc := service.NewFileService(repo, store)
+	file, header := validPNGMultipartFile(t)
+
+	_, err := svc.ReplaceAvatar(context.Background(), serviceTestUserID, file, header)
+	if !errors.Is(err, errStorageDown) {
+		t.Fatalf("ReplaceAvatar() error = %v, want wrapped repository error", err)
+	}
+	if store.putKey != "users/"+serviceTestUserID+"/avatar.jpg" || len(store.putBody) == 0 {
+		t.Fatalf("PutObject() key/body = %q/%d, want deterministic avatar upload", store.putKey, len(store.putBody))
+	}
+	if len(store.deletedKeys) != 0 {
+		t.Fatalf("ReplaceAvatar() deleted keys = %#v, want uploaded deterministic object retained", store.deletedKeys)
+	}
 }
 
 type fakeUserFileService struct {

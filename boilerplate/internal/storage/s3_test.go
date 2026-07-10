@@ -15,8 +15,6 @@ import (
 )
 
 var (
-	errS3Head   = errors.New("s3 head failed")
-	errS3Create = errors.New("s3 create failed")
 	errS3Put    = errors.New("s3 put failed")
 	errS3Get    = errors.New("s3 get failed")
 	errS3Delete = errors.New("s3 delete failed")
@@ -32,11 +30,6 @@ type fakeS3Client struct {
 
 	deleteInput *s3.DeleteObjectInput
 	deleteErr   error
-
-	headInputs  []*s3.HeadBucketInput
-	headErr     error
-	createCalls int
-	createErrs  []error
 }
 
 func (c *fakeS3Client) PutObject(_ context.Context, params *s3.PutObjectInput, _ ...func(*s3.Options)) (*s3.PutObjectOutput, error) {
@@ -74,27 +67,6 @@ func (c *fakeS3Client) DeleteObject(_ context.Context, params *s3.DeleteObjectIn
 	}
 
 	return &s3.DeleteObjectOutput{}, nil
-}
-
-func (c *fakeS3Client) HeadBucket(_ context.Context, params *s3.HeadBucketInput, _ ...func(*s3.Options)) (*s3.HeadBucketOutput, error) {
-	c.headInputs = append(c.headInputs, params)
-	if c.headErr != nil {
-		return nil, c.headErr
-	}
-
-	return &s3.HeadBucketOutput{}, nil
-}
-
-func (c *fakeS3Client) CreateBucket(_ context.Context, _ *s3.CreateBucketInput, _ ...func(*s3.Options)) (*s3.CreateBucketOutput, error) {
-	c.createCalls++
-	if len(c.createErrs) >= c.createCalls {
-		err := c.createErrs[c.createCalls-1]
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	return &s3.CreateBucketOutput{}, nil
 }
 
 func TestS3StoragePutObject(t *testing.T) {
@@ -200,83 +172,5 @@ func TestS3StorageDeleteObjectWrapsProviderError(t *testing.T) {
 	err := store.DeleteObject(context.Background(), "key")
 	if !errors.Is(err, errS3Delete) {
 		t.Fatalf("DeleteObject() error = %v, want provider error", err)
-	}
-}
-
-func TestS3StorageEnsureBucket(t *testing.T) {
-	t.Run("head success returns without create", func(t *testing.T) {
-		client := &fakeS3Client{}
-		store := newTestS3Storage(client)
-
-		if err := store.ensureBucket(context.Background()); err != nil {
-			t.Fatalf("ensureBucket() error = %v", err)
-		}
-		if len(client.headInputs) != 1 || client.createCalls != 0 {
-			t.Fatalf("ensureBucket() head/create calls = %d/%d", len(client.headInputs), client.createCalls)
-		}
-	})
-
-	t.Run("creates missing bucket", func(t *testing.T) {
-		client := &fakeS3Client{headErr: errS3Head}
-		store := newTestS3Storage(client)
-
-		if err := store.ensureBucket(context.Background()); err != nil {
-			t.Fatalf("ensureBucket() error = %v", err)
-		}
-		if len(client.headInputs) != 1 || client.createCalls != 1 {
-			t.Fatalf("ensureBucket() head/create calls = %d/%d", len(client.headInputs), client.createCalls)
-		}
-	})
-
-	t.Run("retries create failures", func(t *testing.T) {
-		client := &fakeS3Client{
-			headErr:    errS3Head,
-			createErrs: []error{errS3Create, nil},
-		}
-		store := newTestS3Storage(client)
-
-		if err := store.ensureBucket(context.Background()); err != nil {
-			t.Fatalf("ensureBucket() error = %v", err)
-		}
-		if client.createCalls != 2 {
-			t.Fatalf("ensureBucket() create calls = %d, want 2", client.createCalls)
-		}
-	})
-
-	t.Run("reports last provider error after exhausted retries", func(t *testing.T) {
-		client := &fakeS3Client{
-			headErr:    errS3Head,
-			createErrs: []error{errS3Create, errS3Create},
-		}
-		store := newTestS3Storage(client)
-		store.ensureBucketRetries = 2
-
-		err := store.ensureBucket(context.Background())
-		if !errors.Is(err, errS3Create) {
-			t.Fatalf("ensureBucket() error = %v, want last create provider error", err)
-		}
-	})
-
-	t.Run("respects context cancellation", func(t *testing.T) {
-		client := &fakeS3Client{headErr: errS3Head, createErrs: []error{errS3Create}}
-		store := newTestS3Storage(client)
-		store.ensureBucketBackoff = time.Hour
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-
-		err := store.ensureBucket(ctx)
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("ensureBucket() error = %v, want context.Canceled", err)
-		}
-	})
-}
-
-func newTestS3Storage(client *fakeS3Client) *S3Storage {
-	return &S3Storage{
-		client:              client,
-		bucket:              "bucket",
-		ensureBucketTimeout: time.Second,
-		ensureBucketBackoff: 0,
-		ensureBucketRetries: 3,
 	}
 }
