@@ -125,6 +125,9 @@ func (r *tokenRepository) ReplaceByUserAndType(ctx context.Context, token *model
 
 	defer func() { _ = tx.Rollback() }()
 
+	// SQLite lacks SELECT ... FOR UPDATE, so use a no-op update to acquire a
+	// portable per-user write lock before replacing active tokens. A
+	// PostgreSQL-only repository can replace this with SELECT ... FOR UPDATE.
 	lockResult, err := tx.ExecContext(ctx, `UPDATE users SET id = id WHERE id = $1`, token.UserID)
 	if err != nil {
 		return fmt.Errorf("lock token owner: %w", err)

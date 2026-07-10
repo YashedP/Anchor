@@ -347,7 +347,7 @@ func (h *authHandler) VerifyEmailChange(w http.ResponseWriter, r *http.Request) 
 // VerifyMagicLink verifies a magic-link token.
 //
 //	@Summary		Verify magic link token
-//	@Description	Consumes a magic-link token, approves the browser-bound login attempt, and redirects without creating a session.
+//	@Description	Consumes a magic-link token, approves the browser-bound login attempt
 //	@Tags			auth
 //	@Produce		plain
 //	@Param			token	path	string	true	"64-character lowercase hex magic link token"
@@ -491,8 +491,8 @@ func (h *authHandler) GitHubCallback(w http.ResponseWriter, r *http.Request) {
 	h.oauthCallback(w, r, string(model.OAuthProviderGitHub), h.githubOAuthConfig, h.fetchGitHubIdentity)
 }
 
-// generateOAuthState creates cryptographically secure random state token for OAuth CSRF protection
-func generateOAuthState() string {
+// generateOAuthRandomToken creates a cryptographically secure token for OAuth state or an OIDC nonce.
+func generateOAuthRandomToken() string {
 	bytes := make([]byte, oauthStateBytes)
 
 	_, err := rand.Read(bytes)
@@ -510,7 +510,7 @@ func (h *authHandler) startOAuth(w http.ResponseWriter, r *http.Request, provide
 		return "", err
 	}
 
-	state := generateOAuthState()
+	state := generateOAuthRandomToken()
 	verifier := oauth2.GenerateVerifier()
 	envelope := oauthStateEnvelope{
 		State:        state,
@@ -525,7 +525,7 @@ func (h *authHandler) startOAuth(w http.ResponseWriter, r *http.Request, provide
 	authOptions := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(verifier)}
 
 	if provider == model.OAuthProviderGoogle {
-		envelope.OIDCNonce = generateOAuthState()
+		envelope.OIDCNonce = generateOAuthRandomToken()
 		authOptions = append(authOptions, oauth2.SetAuthURLParam("nonce", envelope.OIDCNonce))
 	}
 

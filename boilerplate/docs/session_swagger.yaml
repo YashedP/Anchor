@@ -3157,8 +3157,7 @@ paths:
       - auth
   /auth/magic-link/{token}:
     get:
-      description: Consumes a magic-link token, approves the browser-bound login attempt,
-        and redirects without creating a session.
+      description: Consumes a magic-link token, approves the browser-bound login attempt
       parameters:
       - description: 64-character lowercase hex magic link token
         in: path

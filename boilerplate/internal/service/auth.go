@@ -56,7 +56,10 @@ const (
 	sessionLastSeenUpdateInterval = time.Hour
 )
 
-const dummyPasswordHash = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy" //nolint:gosec // Public fixed hash equalizes nonexistent-account password checks.
+// dummyPasswordHash equalizes bcrypt work for unknown accounts without
+// generating another expensive hash on every request. It is public by design
+// and is never stored as, or compared as, a real user's credential.
+const dummyPasswordHash = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy" //nolint:gosec // Public by design; not a credential.
 
 type MagicLinkStart struct {
 	LoginAttemptID     string
