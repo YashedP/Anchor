@@ -44,11 +44,6 @@ should know only the provider credentials and product-level identifiers it needs
 to operate; product copy, screens, and customer-facing decisions stay outside
 the backend.
 
-Stripe customer portal configuration is part of the billing product policy:
-upgrades should apply immediately, while downgrades and cancellations preserve
-paid access until the current period ends. The Stripe guide explains how to set
-that portal configuration up.
-
 ## Operational Defaults
 
 Local SQLite is convenient for development. PostgreSQL is the production-ready
