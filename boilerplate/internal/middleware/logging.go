@@ -65,10 +65,6 @@ func RequestLogging(resolver clientIPResolver) func(http.Handler) http.Handler {
 
 			next.ServeHTTP(rw, r)
 
-			if !shouldLogRequest(r, rw.statusCode) {
-				return
-			}
-
 			duration := time.Since(start)
 			slog.InfoContext(r.Context(), "http request",
 				"method", r.Method,
@@ -79,10 +75,6 @@ func RequestLogging(resolver clientIPResolver) func(http.Handler) http.Handler {
 			)
 		})
 	}
-}
-
-func shouldLogRequest(request *http.Request, statusCode int) bool {
-	return request.URL.Path != "/health" || statusCode >= http.StatusBadRequest
 }
 
 func sanitizeLogValue(value string) string {

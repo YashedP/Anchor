@@ -56,7 +56,9 @@ Dokploy should report the service healthy through `GET /health`. The probe is
 deliberately process-only: configuration validation, database connectivity,
 migrations, and storage initialization complete before the HTTP server starts,
 while restarting the process cannot repair a transient external dependency
-outage.
+outage. The exact health route bypasses application middleware, so it never
+reads session or API-key state, generates CSRF cookies or CSP nonces, or depends
+on the database after startup.
 
 Configure an hourly Dokploy Compose scheduled job for service `boilerplate`:
 
