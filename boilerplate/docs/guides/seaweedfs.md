@@ -22,15 +22,7 @@ Prefer one bucket per app and environment. Separate buckets make ownership,
 cleanup, backup, and incident response easier to reason about.
 
 One SeaweedFS instance can host separate buckets for multiple applications and
-environments. After adding the shared endpoint and administrative credentials to
-the application's `.env`, provision its bucket with:
-
-```bash
-make create-bucket BUCKET=my-app-dev
-```
-
-The command creates the bucket when needed and updates that application's
-`S3_BUCKET`. The backend does not create buckets during startup.
+environments. The backend does not create buckets during startup.
 
 Avoid putting emails, tenant names, or other sensitive identifiers into object
 paths. The application should use opaque storage keys.
