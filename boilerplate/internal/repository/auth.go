@@ -106,10 +106,6 @@ func (r *authRepository) RequestEmailChange(
 		return nil, fmt.Errorf("lookup email change request owner: %w", err)
 	}
 
-	if _, err := tx.ExecContext(ctx, `DELETE FROM tokens WHERE expires_at <= $1`, now); err != nil {
-		return nil, fmt.Errorf("delete expired email change tokens: %w", err)
-	}
-
 	if _, err := tx.ExecContext(ctx, `DELETE FROM tokens WHERE user_id = $1 AND type = $2`, user.ID, model.TokenTypeEmailChange); err != nil {
 		return nil, fmt.Errorf("delete previous email change tokens: %w", err)
 	}
@@ -307,12 +303,6 @@ func (r *authRepository) ConsumeTokenAndCreateAuthGrant(
 		return ErrTokenNotFound
 	case err != nil:
 		return fmt.Errorf("consume reset verification token: %w", err)
-	}
-
-	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM auth_grants WHERE expires_at <= $1
-	`, now); err != nil {
-		return fmt.Errorf("delete expired auth grants: %w", err)
 	}
 
 	if _, err := tx.ExecContext(ctx, `
@@ -778,15 +768,6 @@ func insertSubscription(ctx context.Context, executor sqlExecutor, sub *model.Su
 }
 
 func insertSession(ctx context.Context, executor sqlExecutor, session *model.Session) error {
-	cleanupAt := session.CreatedAt
-	if cleanupAt.IsZero() {
-		cleanupAt = timestamp.Now()
-	}
-
-	if _, err := executor.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at <= $1`, cleanupAt); err != nil {
-		return fmt.Errorf("delete expired sessions: %w", err)
-	}
-
 	query := `
 		INSERT INTO sessions (
 			id, user_id, token_hash, user_agent, ip_address,

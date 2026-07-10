@@ -143,19 +143,12 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 	assertSQLiteColumnExists(t, database, "users", "email")
 	assertSQLiteColumnExists(t, database, "api_keys", "user_id")
 	assertSQLiteColumnExists(t, database, "api_keys", "key_hash")
-	assertSQLiteColumnMissing(t, database, "users", "primary_email")
-	assertSQLiteColumnMissing(t, database, "auth_grants", "used_at")
-	assertSQLiteColumnMissing(t, database, "tokens", "used_at")
-	assertSQLiteColumnMissing(t, database, "sessions", "revoked_at")
-	assertSQLiteColumnMissing(t, database, "login_attempts", "completed_at")
-	assertSQLiteColumnMissing(t, database, "provider_events", "event_type")
-	assertSQLiteColumnMissing(t, database, "provider_events", "provider_created_at")
-	assertSQLiteColumnMissing(t, database, "provider_events", "processed_at")
-	assertSQLiteColumnMissing(t, database, "api_keys", "created_by_user_id")
+	assertSQLiteColumnExists(t, database, "provider_events", "event_type")
+	assertSQLiteColumnExists(t, database, "provider_events", "provider_created_at")
+	assertSQLiteColumnExists(t, database, "provider_events", "processed_at")
 	assertSQLiteColumnType(t, database, "users", "created_at", "TEXT")
 	assertSQLiteColumnType(t, database, "sessions", "expires_at", "TEXT")
 	assertSQLiteColumnType(t, database, "api_keys", "created_at", "TEXT")
-	assertSQLiteTableMissing(t, database, "user_emails")
 	assertSQLiteTimestampTextOrdering(t, database)
 	assertSQLiteForeignKeysRejectOrphans(t, database)
 	assertSQLiteForeignKeysCascadeOwnedRows(t, database)
@@ -301,21 +294,17 @@ func TestRunMigrationsPostgresCompatibility(t *testing.T) {
 
 	assertPostgresTableExists(t, database, schema, "users")
 	assertPostgresTableExists(t, database, schema, "api_keys")
-	assertPostgresTableMissing(t, database, schema, "user_emails")
 	assertPostgresColumnExists(t, database, schema, "users", "email")
-	assertPostgresColumnMissing(t, database, schema, "users", "primary_email")
-	assertPostgresColumnMissing(t, database, schema, "auth_grants", "used_at")
-	assertPostgresColumnMissing(t, database, schema, "tokens", "used_at")
-	assertPostgresColumnMissing(t, database, schema, "sessions", "revoked_at")
-	assertPostgresColumnMissing(t, database, schema, "login_attempts", "completed_at")
-	assertPostgresColumnMissing(t, database, schema, "provider_events", "event_type")
-	assertPostgresColumnMissing(t, database, schema, "provider_events", "provider_created_at")
-	assertPostgresColumnMissing(t, database, schema, "provider_events", "processed_at")
+	assertPostgresColumnExists(t, database, schema, "provider_events", "event_type")
+	assertPostgresColumnExists(t, database, schema, "provider_events", "provider_created_at")
+	assertPostgresColumnExists(t, database, schema, "provider_events", "processed_at")
 	assertPostgresIndexExists(t, database, schema, "idx_api_keys_user_status")
 	assertPostgresIndexExists(t, database, schema, "idx_login_attempts_expires_at")
 	assertPostgresTimestampColumn(t, database, schema, "users", "created_at")
 	assertPostgresTimestampColumn(t, database, schema, "sessions", "expires_at")
 	assertPostgresTimestampColumn(t, database, schema, "api_keys", "created_at")
+	assertPostgresTimestampColumn(t, database, schema, "provider_events", "provider_created_at")
+	assertPostgresTimestampColumn(t, database, schema, "provider_events", "processed_at")
 }
 
 func openSQLiteMigrationDB(t *testing.T) *sql.DB {
@@ -529,14 +518,6 @@ func assertPostgresTableExists(t *testing.T, database *sql.DB, schema, tableName
 	}
 }
 
-func assertPostgresTableMissing(t *testing.T, database *sql.DB, schema, tableName string) {
-	t.Helper()
-
-	if postgresTableCount(t, database, schema, tableName) != 0 {
-		t.Fatalf("postgres table %s exists, want missing", tableName)
-	}
-}
-
 func postgresTableCount(t *testing.T, database *sql.DB, schema, tableName string) int {
 	t.Helper()
 
@@ -558,14 +539,6 @@ func assertPostgresColumnExists(t *testing.T, database *sql.DB, schema, tableNam
 
 	if postgresColumnCount(t, database, schema, tableName, columnName) != 1 {
 		t.Fatalf("postgres column %s.%s is missing", tableName, columnName)
-	}
-}
-
-func assertPostgresColumnMissing(t *testing.T, database *sql.DB, schema, tableName, columnName string) {
-	t.Helper()
-
-	if postgresColumnCount(t, database, schema, tableName, columnName) != 0 {
-		t.Fatalf("postgres column %s.%s exists, want missing", tableName, columnName)
 	}
 }
 

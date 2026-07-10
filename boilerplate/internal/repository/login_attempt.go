@@ -54,10 +54,6 @@ func (r *loginAttemptRepository) Replace(ctx context.Context, attempt *model.Log
 		attempt.CreatedAt = timestamp.Now()
 	}
 
-	if _, err := r.db.ExecContext(ctx, `DELETE FROM login_attempts WHERE expires_at <= $1`, attempt.CreatedAt); err != nil {
-		return fmt.Errorf("delete expired login attempts: %w", err)
-	}
-
 	// One email can have one current attempt per purpose. Replacing the row
 	// invalidates older emailed links and polling cookies for that flow.
 	query := `

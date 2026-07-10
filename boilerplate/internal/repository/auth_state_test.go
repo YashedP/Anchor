@@ -133,10 +133,6 @@ func TestSessionRepositoryListActiveAndOwnerScopedDelete(t *testing.T) {
 	if err := repo.Create(context.Background(), &otherUser); err != nil {
 		t.Fatalf("Create() other user error = %v", err)
 	}
-	if _, err := repo.ByID(context.Background(), older.ID); !errors.Is(err, repository.ErrSessionNotFound) {
-		t.Fatalf("ByID() expired session error = %v, want cleanup to delete it", err)
-	}
-
 	listed, err := repo.ListActiveByUser(context.Background(), "user-1", timestamp.From(now))
 	if err != nil {
 		t.Fatalf("ListActiveByUser() error = %v", err)
@@ -239,7 +235,7 @@ func TestTokenRepositoryReplaceByUserAndType(t *testing.T) {
 
 	oldToken := seedToken(t, database, "old-reset-token", "user-1", model.TokenTypeForgotPassword, "old-reset-hash", future)
 	otherType := seedToken(t, database, "email-change-token", "user-1", model.TokenTypeEmailChange, "email-change-existing-hash", future)
-	expired := seedToken(t, database, "expired-token", "user-2", model.TokenTypeForgotPassword, "expired-hash", repositoryTestNow().Add(-time.Minute))
+	seedToken(t, database, "expired-token", "user-2", model.TokenTypeForgotPassword, "expired-hash", repositoryTestNow().Add(-time.Minute))
 
 	conflicting := &model.Token{
 		ID:        "new-reset-conflict",
@@ -275,9 +271,6 @@ func TestTokenRepositoryReplaceByUserAndType(t *testing.T) {
 	}
 	if got := mustCount(t, database, `SELECT COUNT(*) FROM tokens WHERE id = $1`, otherType.ID); got != 1 {
 		t.Fatalf("other-type token count = %d, want preserved", got)
-	}
-	if got := mustCount(t, database, `SELECT COUNT(*) FROM tokens WHERE id = $1`, expired.ID); got != 0 {
-		t.Fatalf("expired token count = %d, want opportunistic cleanup", got)
 	}
 }
 
@@ -483,9 +476,6 @@ func TestAuthRepositoryCompleteEmailChangeExpiredTokenIsInvalid(t *testing.T) {
 
 	if _, err := repo.CompleteEmailChange(context.Background(), "user-1", "wrong-session", token.TokenHash, completeAt); !errors.Is(err, repository.ErrTokenNotFound) {
 		t.Fatalf("CompleteEmailChange() expired wrong session error = %v, want ErrTokenNotFound", err)
-	}
-	if got := mustCount(t, database, `SELECT COUNT(*) FROM tokens WHERE id = $1`, token.ID); got != 1 {
-		t.Fatalf("expired token count = %d, want 1 until opportunistic cleanup", got)
 	}
 }
 
@@ -734,9 +724,6 @@ func TestLoginAttemptRepositoryStateTransitions(t *testing.T) {
 	if err := repo.Replace(context.Background(), superseded); err != nil {
 		t.Fatalf("Replace() superseded setup error = %v", err)
 	}
-	if got := mustCount(t, database, `SELECT COUNT(*) FROM login_attempts WHERE id = $1`, expired.ID); got != 0 {
-		t.Fatalf("expired login attempt count after replacement = %d, want 0", got)
-	}
 	replacement := &model.LoginAttempt{
 		UserID:         stringPtr("user-1"),
 		Email:          superseded.Email,
@@ -924,9 +911,6 @@ func TestAuthRepositoryTransactionsAndStateTransitions(t *testing.T) {
 	}
 	if got := mustCount(t, database, `SELECT COUNT(*) FROM tokens WHERE id = $1`, token.ID); got != 0 {
 		t.Fatalf("consumed token count = %d, want 0", got)
-	}
-	if got := mustCount(t, database, `SELECT COUNT(*) FROM auth_grants WHERE id = $1`, expiredGrant.ID); got != 0 {
-		t.Fatalf("expired auth grant count after replacement = %d, want 0", got)
 	}
 	if err := repo.ConsumeTokenAndCreateAuthGrant(context.Background(), token.TokenHash, token.Type, newGrant, nowTimestamp); !errors.Is(err, repository.ErrTokenNotFound) {
 		t.Fatalf("ConsumeTokenAndCreateAuthGrant() reused error = %v, want ErrTokenNotFound", err)

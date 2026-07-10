@@ -84,10 +84,6 @@ func (r *tokenRepository) ReplaceByUserAndType(ctx context.Context, token *model
 		return err
 	}
 
-	if _, err := tx.ExecContext(ctx, `DELETE FROM tokens WHERE expires_at <= $1`, token.CreatedAt); err != nil {
-		return fmt.Errorf("delete expired tokens: %w", err)
-	}
-
 	if _, err := tx.ExecContext(ctx, `DELETE FROM tokens WHERE user_id = $1 AND type = $2`, token.UserID, token.Type); err != nil {
 		return fmt.Errorf("delete previous tokens: %w", err)
 	}

@@ -4,6 +4,7 @@ package repository_test
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -46,6 +47,48 @@ func newRepositoryTestDB(t *testing.T) *sqlx.DB {
 	}
 
 	assertRepositoryForeignKeysEnabled(t, database)
+
+	return database
+}
+
+func newPostgresRepositoryTestDB(t *testing.T) *sqlx.DB {
+	t.Helper()
+
+	dsn := os.Getenv("GOBOILERPLATE_POSTGRES_TEST_DSN")
+	if dsn == "" {
+		t.Skip("GOBOILERPLATE_POSTGRES_TEST_DSN is not set")
+	}
+
+	database, err := sqlx.Open("pgx", dsn)
+	if err != nil {
+		t.Fatalf("open postgres: %v", err)
+	}
+	database.SetMaxOpenConns(1)
+	database.SetMaxIdleConns(1)
+
+	schema := fmt.Sprintf("goboilerplate_repository_test_%d", time.Now().UnixNano())
+	quotedSchema := `"` + strings.ReplaceAll(schema, `"`, `""`) + `"`
+	if _, err := database.ExecContext(context.Background(), "CREATE SCHEMA "+quotedSchema); err != nil {
+		_ = database.Close()
+		t.Fatalf("create postgres schema: %v", err)
+	}
+	if _, err := database.ExecContext(context.Background(), "SET search_path TO "+quotedSchema); err != nil {
+		_ = database.Close()
+		t.Fatalf("set postgres search path: %v", err)
+	}
+
+	t.Cleanup(func() {
+		_, _ = database.ExecContext(context.Background(), "SET search_path TO public")
+		_, _ = database.ExecContext(context.Background(), "DROP SCHEMA IF EXISTS "+quotedSchema+" CASCADE")
+		_ = database.Close()
+	})
+
+	repositoryMigrationMu.Lock()
+	defer repositoryMigrationMu.Unlock()
+
+	if err := dbpkg.RunMigrations(database.DB, "pgx"); err != nil {
+		t.Fatalf("run postgres migrations: %v", err)
+	}
 
 	return database
 }

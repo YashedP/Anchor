@@ -6,10 +6,12 @@ GOLANGCI_LINT ?= $(shell $(GO) env GOPATH)/bin/golangci-lint
 APP_BIN ?= server
 DOCKER_IMAGE ?= boilerplate-backend
 PORT ?= 8090
+BATCH_SIZE ?= 500
+MAX_BATCHES ?= 10
 
 .DEFAULT_GOAL := help
 
-.PHONY: help setup deps tools run test race coverage build docs govuln verify lint lint-interfaces docker-build docker-run
+.PHONY: help setup deps tools run db-cleanup test race coverage build docs govuln verify lint lint-interfaces docker-build docker-run
 
 help: ## Show available commands
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make <target>\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*##/ {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -27,6 +29,9 @@ tools: ## Install local CLI tools used by Make targets
 
 run: setup ## Start the API server
 	$(GO) run ./cmd/server/main.go
+
+db-cleanup: ## Delete expired database resources in bounded batches
+	$(GO) run ./cmd/dbcleanup -batch-size=$(BATCH_SIZE) -max-batches=$(MAX_BATCHES)
 
 test: ## Run all Go tests
 	$(GO) test ./...
