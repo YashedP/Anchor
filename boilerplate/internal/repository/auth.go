@@ -33,9 +33,9 @@ type AuthRepository interface {
 	MarkOAuthIdentityUsed(ctx context.Context, identityID, userID, verifiedProviderEmail string, now timestamp.Time) error
 	ConsumeTokenAndCreateAuthGrant(ctx context.Context, tokenHash string, expectedType model.TokenType, grant *model.AuthGrant, now timestamp.Time) error
 	CompleteOnboarding(ctx context.Context, userID, name string, now timestamp.Time) (string, error)
-	SetPasswordIfUnsetAndInvalidateRecovery(ctx context.Context, userID, passwordHash string, now timestamp.Time) (*model.User, error)
-	RemovePasswordIfSetAndInvalidateRecovery(ctx context.Context, userID string, now timestamp.Time) (*model.User, error)
-	UpdatePasswordAndRevokeOtherSessions(ctx context.Context, userID, currentSessionID, expectedPasswordHash, newPasswordHash string, now timestamp.Time) error
+	SetPasswordIfUnsetAndInvalidateRecovery(ctx context.Context, userID, passwordHash string) (*model.User, error)
+	RemovePasswordIfSetAndInvalidateRecovery(ctx context.Context, userID string) (*model.User, error)
+	UpdatePasswordAndDeleteOtherSessions(ctx context.Context, userID, currentSessionID, expectedPasswordHash, newPasswordHash string) error
 	CompletePasswordReset(ctx context.Context, grantHash, passwordHash string, session *model.Session, now timestamp.Time) (string, error)
 }
 
@@ -106,7 +106,11 @@ func (r *authRepository) RequestEmailChange(
 		return nil, fmt.Errorf("lookup email change request owner: %w", err)
 	}
 
-	if _, err := tx.ExecContext(ctx, `DELETE FROM tokens WHERE user_id = $1 AND type = $2 AND used_at IS NULL`, user.ID, model.TokenTypeEmailChange); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM tokens WHERE expires_at <= $1`, now); err != nil {
+		return nil, fmt.Errorf("delete expired email change tokens: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM tokens WHERE user_id = $1 AND type = $2`, user.ID, model.TokenTypeEmailChange); err != nil {
 		return nil, fmt.Errorf("delete previous email change tokens: %w", err)
 	}
 
@@ -164,16 +168,14 @@ func (r *authRepository) CompleteEmailChange(ctx context.Context, userID, sessio
 	defer func() { _ = tx.Rollback() }()
 
 	err = tx.QueryRowxContext(ctx, `
-		UPDATE tokens
-		SET used_at = $1
-		WHERE token_hash = $2
-		AND type = $3
-		AND user_id = $4
-		AND session_id = $5
-		AND used_at IS NULL
-		AND expires_at > $1
+		DELETE FROM tokens
+		WHERE token_hash = $1
+		AND type = $2
+		AND user_id = $3
+		AND session_id = $4
+		AND expires_at > $5
 		RETURNING user_id
-	`, now, tokenHash, model.TokenTypeEmailChange, userID, sessionID).Scan(&userID)
+	`, tokenHash, model.TokenTypeEmailChange, userID, sessionID, now).Scan(&userID)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		if isEmailChangeTokenValidForAnotherSession(ctx, tx, userID, sessionID, tokenHash, now) {
@@ -245,7 +247,6 @@ func isEmailChangeTokenValidForAnotherSession(ctx context.Context, tx *sqlx.Tx, 
 		WHERE token_hash = $1
 		AND type = $2
 		AND user_id = $3
-		AND used_at IS NULL
 		AND expires_at > $4
 		AND session_id IS NOT NULL
 	`, tokenHash, model.TokenTypeEmailChange, userID, now)
@@ -295,19 +296,23 @@ func (r *authRepository) ConsumeTokenAndCreateAuthGrant(
 	defer func() { _ = tx.Rollback() }()
 
 	err = tx.QueryRowxContext(ctx, `
-		UPDATE tokens
-		SET used_at = $1
-		WHERE token_hash = $2
-		  AND type = $3
-		  AND used_at IS NULL
-		  AND expires_at > $1
+		DELETE FROM tokens
+		WHERE token_hash = $1
+		  AND type = $2
+		  AND expires_at > $3
 		RETURNING user_id
-	`, now, tokenHash, expectedType).Scan(&grant.UserID)
+	`, tokenHash, expectedType, now).Scan(&grant.UserID)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return ErrTokenNotFound
 	case err != nil:
 		return fmt.Errorf("consume reset verification token: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM auth_grants WHERE expires_at <= $1
+	`, now); err != nil {
+		return fmt.Errorf("delete expired auth grants: %w", err)
 	}
 
 	if _, err := tx.ExecContext(ctx, `
@@ -545,10 +550,9 @@ func (r *authRepository) CompleteOnboarding(ctx context.Context, userID, name st
 	return email, nil
 }
 
-func (r *authRepository) UpdatePasswordAndRevokeOtherSessions(
+func (r *authRepository) UpdatePasswordAndDeleteOtherSessions(
 	ctx context.Context,
 	userID, currentSessionID, expectedPasswordHash, newPasswordHash string,
-	now timestamp.Time,
 ) error {
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
@@ -571,14 +575,13 @@ func (r *authRepository) UpdatePasswordAndRevokeOtherSessions(
 	}
 
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE sessions
-		SET revoked_at = $1
-		WHERE user_id = $2 AND id <> $3 AND revoked_at IS NULL
-	`, now, userID, currentSessionID); err != nil {
-		return fmt.Errorf("revoke other sessions: %w", err)
+		DELETE FROM sessions
+		WHERE user_id = $1 AND id <> $2
+	`, userID, currentSessionID); err != nil {
+		return fmt.Errorf("delete other sessions: %w", err)
 	}
 
-	if err := invalidatePasswordRecovery(ctx, tx, userID, now); err != nil {
+	if err := invalidatePasswordRecovery(ctx, tx, userID); err != nil {
 		return err
 	}
 
@@ -592,17 +595,15 @@ func (r *authRepository) UpdatePasswordAndRevokeOtherSessions(
 func (r *authRepository) SetPasswordIfUnsetAndInvalidateRecovery(
 	ctx context.Context,
 	userID, passwordHash string,
-	now timestamp.Time,
 ) (*model.User, error) {
-	return r.updatePasswordMethodAndInvalidateRecovery(ctx, userID, passwordHash, true, now)
+	return r.updatePasswordMethodAndInvalidateRecovery(ctx, userID, passwordHash, true)
 }
 
 func (r *authRepository) RemovePasswordIfSetAndInvalidateRecovery(
 	ctx context.Context,
 	userID string,
-	now timestamp.Time,
 ) (*model.User, error) {
-	return r.updatePasswordMethodAndInvalidateRecovery(ctx, userID, "", false, now)
+	return r.updatePasswordMethodAndInvalidateRecovery(ctx, userID, "", false)
 }
 
 //nolint:funcorder // Exported password-method entry points delegate to this shared transaction helper above.
@@ -610,7 +611,6 @@ func (r *authRepository) updatePasswordMethodAndInvalidateRecovery(
 	ctx context.Context,
 	userID, passwordHash string,
 	setPassword bool,
-	now timestamp.Time,
 ) (*model.User, error) {
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
@@ -654,7 +654,7 @@ func (r *authRepository) updatePasswordMethodAndInvalidateRecovery(
 		return nil, fmt.Errorf("update password method: %w", err)
 	}
 
-	if err := invalidatePasswordRecovery(ctx, tx, userID, now); err != nil {
+	if err := invalidatePasswordRecovery(ctx, tx, userID); err != nil {
 		return nil, err
 	}
 
@@ -702,12 +702,12 @@ func (r *authRepository) CompletePasswordReset(
 	}
 
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE sessions SET revoked_at = $1 WHERE user_id = $2 AND revoked_at IS NULL
-	`, now, userID); err != nil {
-		return "", fmt.Errorf("revoke recovered user sessions: %w", err)
+		DELETE FROM sessions WHERE user_id = $1
+	`, userID); err != nil {
+		return "", fmt.Errorf("delete recovered user sessions: %w", err)
 	}
 
-	if err := invalidatePasswordRecovery(ctx, tx, userID, now); err != nil {
+	if err := invalidatePasswordRecovery(ctx, tx, userID); err != nil {
 		return "", err
 	}
 
@@ -723,11 +723,11 @@ func (r *authRepository) CompletePasswordReset(
 	return userID, nil
 }
 
-func invalidatePasswordRecovery(ctx context.Context, tx *sqlx.Tx, userID string, now timestamp.Time) error {
+func invalidatePasswordRecovery(ctx context.Context, tx *sqlx.Tx, userID string) error {
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE tokens SET used_at = $1
-		WHERE user_id = $2 AND type = $3 AND used_at IS NULL
-	`, now, userID, model.TokenTypeForgotPassword); err != nil {
+		DELETE FROM tokens
+		WHERE user_id = $1 AND type = $2
+	`, userID, model.TokenTypeForgotPassword); err != nil {
 		return fmt.Errorf("invalidate password recovery tokens: %w", err)
 	}
 
@@ -778,11 +778,20 @@ func insertSubscription(ctx context.Context, executor sqlExecutor, sub *model.Su
 }
 
 func insertSession(ctx context.Context, executor sqlExecutor, session *model.Session) error {
+	cleanupAt := session.CreatedAt
+	if cleanupAt.IsZero() {
+		cleanupAt = timestamp.Now()
+	}
+
+	if _, err := executor.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at <= $1`, cleanupAt); err != nil {
+		return fmt.Errorf("delete expired sessions: %w", err)
+	}
+
 	query := `
 		INSERT INTO sessions (
 			id, user_id, token_hash, user_agent, ip_address,
-			expires_at, revoked_at, created_at, last_seen_at, recent_auth_verified_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			expires_at, created_at, last_seen_at, recent_auth_verified_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 	`
 
 	if _, err := executor.ExecContext(ctx, query,
@@ -792,7 +801,6 @@ func insertSession(ctx context.Context, executor sqlExecutor, session *model.Ses
 		session.UserAgent,
 		session.IPAddress,
 		session.ExpiresAt,
-		session.RevokedAt,
 		session.CreatedAt,
 		session.LastSeenAt,
 		session.RecentAuthVerifiedAt,

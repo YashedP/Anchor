@@ -203,6 +203,27 @@ func TestSubscriptionRepositoryProviderEventRecordingAndReconciliation(t *testin
 	}
 }
 
+func TestProviderEventsAreDeletedWithOwningAccount(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	seedUser(t, database, "user-1")
+	subscription := seedSubscription(t, database, "subscription-1", "user-1")
+	repo := repository.NewSubscriptionRepository(database)
+
+	inserted, err := repo.RecordProviderEvent(
+		context.Background(),
+		model.ProviderEvent{Provider: model.ProviderStripe, ID: "evt_account_delete"},
+		subscription.ID,
+	)
+	if err != nil || !inserted {
+		t.Fatalf("RecordProviderEvent() = %t, %v; want true, nil", inserted, err)
+	}
+
+	mustExec(t, database, `DELETE FROM users WHERE id = $1`, "user-1")
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM provider_events WHERE event_id = $1`, "evt_account_delete"); got != 0 {
+		t.Fatalf("provider event count after account deletion = %d, want 0", got)
+	}
+}
+
 func TestSubscriptionRepositoryApplyProviderEventIdempotencyOrderingAndClear(t *testing.T) {
 	database := newRepositoryTestDB(t)
 	seedUser(t, database, "user-1")

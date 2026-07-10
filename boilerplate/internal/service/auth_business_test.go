@@ -184,18 +184,6 @@ func TestAuthServiceUserSessionManagement(t *testing.T) {
 		ExpiresAt:            timestamp.From(time.Now().Add(-time.Hour)),
 		RecentAuthVerifiedAt: now,
 	}
-	revokedAt := timestamp.Now()
-	fixture.sessionRepo.sessionsByID["session-revoked"] = &model.Session{
-		ID:                   "session-revoked",
-		UserID:               serviceTestUserID,
-		TokenHash:            "hash-revoked",
-		CreatedAt:            now,
-		LastSeenAt:           now,
-		ExpiresAt:            timestamp.From(time.Now().Add(time.Hour)),
-		RevokedAt:            &revokedAt,
-		RecentAuthVerifiedAt: now,
-	}
-
 	sessions, err := fixture.service.ListUserSessions(context.Background(), serviceTestUserID)
 	if err != nil {
 		t.Fatalf("ListUserSessions() error = %v", err)
@@ -218,7 +206,7 @@ func TestAuthServiceUserSessionManagement(t *testing.T) {
 	}
 }
 
-func TestAuthServiceVerifySessionRejectsInvalidExpiredAndRevoked(t *testing.T) {
+func TestAuthServiceVerifySessionRejectsInvalidAndExpired(t *testing.T) {
 	t.Parallel()
 
 	fixture := newAuthServiceFixture(t)
@@ -236,15 +224,6 @@ func TestAuthServiceVerifySessionRejectsInvalidExpiredAndRevoked(t *testing.T) {
 	fixture.sessionRepo.sessionsByHash[start.Session.TokenHash] = expired
 	if _, err := fixture.service.VerifySession(context.Background(), start.Token); !errors.Is(err, repository.ErrSessionNotFound) {
 		t.Fatalf("VerifySession() expired error = %v, want repository.ErrSessionNotFound", err)
-	}
-
-	revokedAt := time.Now()
-	revoked := cloneSession(expired)
-	revoked.ExpiresAt = timestamp.From(time.Now().Add(time.Hour))
-	revoked.RevokedAt = timestamp.Ptr(revokedAt)
-	fixture.sessionRepo.sessionsByHash[start.Session.TokenHash] = revoked
-	if _, err := fixture.service.VerifySession(context.Background(), start.Token); !errors.Is(err, repository.ErrSessionNotFound) {
-		t.Fatalf("VerifySession() revoked error = %v, want repository.ErrSessionNotFound", err)
 	}
 }
 
@@ -422,10 +401,6 @@ func TestAuthServiceEmailChangeFlow(t *testing.T) {
 	updated := fixture.userRepo.users[user.ID]
 	if updated.PendingEmail == nil || *updated.PendingEmail != serviceTestNewEmail {
 		t.Fatalf("RequestEmailChange() pending email = %v, want %s", updated.PendingEmail, serviceTestNewEmail)
-	}
-
-	if len(fixture.tokenRepo.deleted) != 0 {
-		t.Fatalf("RequestEmailChange() separate token deletes = %#v, want transaction-owned replacement", fixture.tokenRepo.deleted)
 	}
 
 	if len(fixture.tokenRepo.tokens) != 1 || fixture.tokenRepo.tokens[0].Type != model.TokenTypeEmailChange {
@@ -662,8 +637,8 @@ func TestAuthServicePasswordResetFlow(t *testing.T) {
 	if len(fixture.tokenRepo.tokens) != 1 || fixture.tokenRepo.tokens[0].Type != model.TokenTypeForgotPassword {
 		t.Fatalf("SendForgotPasswordLink() tokens = %#v, want forgot-password token", fixture.tokenRepo.tokens)
 	}
-	if len(fixture.tokenRepo.replaced) != 1 || len(fixture.tokenRepo.deleted) != 0 {
-		t.Fatalf("SendForgotPasswordLink() token replacement=%#v deletes=%#v, want atomic replacement only", fixture.tokenRepo.replaced, fixture.tokenRepo.deleted)
+	if len(fixture.tokenRepo.replaced) != 1 {
+		t.Fatalf("SendForgotPasswordLink() token replacements=%#v, want one atomic replacement", fixture.tokenRepo.replaced)
 	}
 
 	if len(fixture.email.forgotPasswordEmails) != 1 {

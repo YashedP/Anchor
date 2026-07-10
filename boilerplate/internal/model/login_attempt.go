@@ -9,10 +9,9 @@ import (
 type LoginAttemptStatus string
 
 const (
-	LoginAttemptStatusPending   LoginAttemptStatus = "pending"
-	LoginAttemptStatusApproved  LoginAttemptStatus = "approved"
-	LoginAttemptStatusCompleted LoginAttemptStatus = "completed"
-	LoginAttemptStatusExpired   LoginAttemptStatus = "expired"
+	LoginAttemptStatusPending  LoginAttemptStatus = "pending"
+	LoginAttemptStatusApproved LoginAttemptStatus = "approved"
+	LoginAttemptStatusExpired  LoginAttemptStatus = "expired"
 )
 
 type LoginAttemptPurpose string
@@ -35,12 +34,11 @@ type LoginAttempt struct {
 	Status         LoginAttemptStatus  `db:"status"`
 	ExpiresAt      timestamp.Time      `db:"expires_at"`
 	ApprovedAt     *timestamp.Time     `db:"approved_at"`
-	CompletedAt    *timestamp.Time     `db:"completed_at"`
 	CreatedAt      timestamp.Time      `db:"created_at"`
 }
 
 func (a *LoginAttempt) EffectiveStatus(now time.Time) LoginAttemptStatus {
-	if a.Status != LoginAttemptStatusCompleted && !a.ExpiresAt.After(now) {
+	if !a.ExpiresAt.After(now) {
 		return LoginAttemptStatusExpired
 	}
 

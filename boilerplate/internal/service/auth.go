@@ -418,7 +418,7 @@ func (s *AuthService) SetPassword(ctx context.Context, userID, newPassword strin
 		return fmt.Errorf("failed to hash password: %w", err)
 	}
 
-	if _, err := s.authRepository.SetPasswordIfUnsetAndInvalidateRecovery(ctx, userID, hashedPassword, timestamp.Now()); err != nil {
+	if _, err := s.authRepository.SetPasswordIfUnsetAndInvalidateRecovery(ctx, userID, hashedPassword); err != nil {
 		if errors.Is(err, repository.ErrPasswordAlreadySet) {
 			return ErrPasswordAlreadySet
 		}
@@ -432,7 +432,7 @@ func (s *AuthService) SetPassword(ctx context.Context, userID, newPassword strin
 }
 
 func (s *AuthService) RemovePassword(ctx context.Context, userID string) (*model.User, error) {
-	user, err := s.authRepository.RemovePasswordIfSetAndInvalidateRecovery(ctx, userID, timestamp.Now())
+	user, err := s.authRepository.RemovePasswordIfSetAndInvalidateRecovery(ctx, userID)
 	if err != nil {
 		if errors.Is(err, repository.ErrPasswordNotSet) {
 			return nil, ErrAlreadyPasswordless

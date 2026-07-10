@@ -128,13 +128,13 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 	}
 
 	for _, index := range []string{
-		"idx_users_email",
 		"idx_auth_identities_provider_subject",
 		"idx_auth_grants_user_type",
 		"idx_files_owner_type",
 		"idx_subscriptions_provider_subscription",
-		"idx_api_keys_key_id",
-		"idx_tokens_active_user_type",
+		"idx_api_keys_user_status",
+		"idx_login_attempts_expires_at",
+		"idx_tokens_user_type",
 	} {
 		assertSQLiteObjectExists(t, database, "index", index)
 	}
@@ -145,6 +145,12 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 	assertSQLiteColumnExists(t, database, "api_keys", "key_hash")
 	assertSQLiteColumnMissing(t, database, "users", "primary_email")
 	assertSQLiteColumnMissing(t, database, "auth_grants", "used_at")
+	assertSQLiteColumnMissing(t, database, "tokens", "used_at")
+	assertSQLiteColumnMissing(t, database, "sessions", "revoked_at")
+	assertSQLiteColumnMissing(t, database, "login_attempts", "completed_at")
+	assertSQLiteColumnMissing(t, database, "provider_events", "event_type")
+	assertSQLiteColumnMissing(t, database, "provider_events", "provider_created_at")
+	assertSQLiteColumnMissing(t, database, "provider_events", "processed_at")
 	assertSQLiteColumnMissing(t, database, "api_keys", "created_by_user_id")
 	assertSQLiteColumnType(t, database, "users", "created_at", "TEXT")
 	assertSQLiteColumnType(t, database, "sessions", "expires_at", "TEXT")
@@ -216,11 +222,11 @@ func TestInitialSchemaEnforcesCanonicalEmailAndAuthArtifactConstraints(t *testin
 	}
 
 	if _, err := database.ExecContext(context.Background(), `
-		UPDATE tokens SET used_at = '2026-07-05T15:20:23Z' WHERE id = 'old-token';
+		DELETE FROM tokens WHERE id = 'old-token';
 		INSERT INTO tokens (id, user_id, type, token_hash, expires_at, created_at)
 		VALUES ('new-token', 'security-user', 'forgot_password', 'new-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:20:23Z');
 	`); err != nil {
-		t.Fatalf("replace used token: %v", err)
+		t.Fatalf("replace consumed token: %v", err)
 	}
 }
 
@@ -299,8 +305,14 @@ func TestRunMigrationsPostgresCompatibility(t *testing.T) {
 	assertPostgresColumnExists(t, database, schema, "users", "email")
 	assertPostgresColumnMissing(t, database, schema, "users", "primary_email")
 	assertPostgresColumnMissing(t, database, schema, "auth_grants", "used_at")
-	assertPostgresIndexExists(t, database, schema, "idx_users_email")
-	assertPostgresIndexExists(t, database, schema, "idx_api_keys_key_id")
+	assertPostgresColumnMissing(t, database, schema, "tokens", "used_at")
+	assertPostgresColumnMissing(t, database, schema, "sessions", "revoked_at")
+	assertPostgresColumnMissing(t, database, schema, "login_attempts", "completed_at")
+	assertPostgresColumnMissing(t, database, schema, "provider_events", "event_type")
+	assertPostgresColumnMissing(t, database, schema, "provider_events", "provider_created_at")
+	assertPostgresColumnMissing(t, database, schema, "provider_events", "processed_at")
+	assertPostgresIndexExists(t, database, schema, "idx_api_keys_user_status")
+	assertPostgresIndexExists(t, database, schema, "idx_login_attempts_expires_at")
 	assertPostgresTimestampColumn(t, database, schema, "users", "created_at")
 	assertPostgresTimestampColumn(t, database, schema, "sessions", "expires_at")
 	assertPostgresTimestampColumn(t, database, schema, "api_keys", "created_at")

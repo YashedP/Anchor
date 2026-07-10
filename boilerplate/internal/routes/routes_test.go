@@ -254,13 +254,8 @@ func TestSetupRoutesRevokeAccountSessionRequiresCSRF(t *testing.T) {
 		t.Fatalf("body = %s, want invalid_csrf_token problem", body)
 	}
 
-	session, err := fixture.sessionRepo.ByID(context.Background(), targetSessionID)
-	if err != nil {
-		t.Fatalf("ByID() after blocked revoke error = %v", err)
-	}
-
-	if session.RevokedAt != nil {
-		t.Fatalf("RevokedAt = %v, want nil because CSRF blocked revocation", session.RevokedAt)
+	if _, err := fixture.sessionRepo.ByID(context.Background(), targetSessionID); err != nil {
+		t.Fatalf("ByID() after blocked deletion error = %v", err)
 	}
 }
 

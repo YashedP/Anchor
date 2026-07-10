@@ -15,9 +15,6 @@ CREATE TABLE IF NOT EXISTS users (
     created_at TEXT NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
-CREATE INDEX IF NOT EXISTS idx_users_passwordless ON users(id) WHERE password_hash IS NULL;
-
 -- ============================================================================
 -- AUTH IDENTITIES TABLE
 -- Explicit connected OAuth identities for account sign-in methods
@@ -38,9 +35,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_identities_provider_subject
 ON auth_identities(provider, provider_subject);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_identities_user_provider
 ON auth_identities(user_id, provider);
-CREATE INDEX IF NOT EXISTS idx_auth_identities_user_id
-ON auth_identities(user_id);
-
 -- ============================================================================
 -- TOKENS TABLE
 -- Verification tokens, password reset tokens, magic links
@@ -52,18 +46,14 @@ CREATE TABLE IF NOT EXISTS tokens (
     type TEXT NOT NULL,
     token_hash TEXT UNIQUE NOT NULL,
     expires_at TEXT NOT NULL,
-    used_at TEXT,
     created_at TEXT NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
-CREATE INDEX IF NOT EXISTS idx_tokens_token_hash ON tokens(token_hash);
 CREATE INDEX IF NOT EXISTS idx_tokens_expires_at ON tokens(expires_at);
-CREATE INDEX IF NOT EXISTS idx_tokens_user_id ON tokens(user_id);
 CREATE INDEX IF NOT EXISTS idx_tokens_session_id ON tokens(session_id);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_tokens_active_user_type
-ON tokens(user_id, type)
-WHERE used_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tokens_user_type
+ON tokens(user_id, type);
 
 -- ============================================================================
 -- SESSIONS TABLE
@@ -76,7 +66,6 @@ CREATE TABLE IF NOT EXISTS sessions (
     user_agent TEXT NOT NULL DEFAULT '',
     ip_address TEXT NOT NULL DEFAULT '',
     expires_at TEXT NOT NULL,
-    revoked_at TEXT NULL,
     created_at TEXT NOT NULL,
     last_seen_at TEXT NOT NULL,
     recent_auth_verified_at TEXT NOT NULL,
@@ -84,7 +73,6 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
-CREATE INDEX IF NOT EXISTS idx_sessions_token_hash ON sessions(token_hash);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
 
 -- ============================================================================
@@ -102,7 +90,6 @@ CREATE TABLE IF NOT EXISTS login_attempts (
     status TEXT NOT NULL DEFAULT 'pending',
     expires_at TEXT NOT NULL,
     approved_at TEXT NULL,
-    completed_at TEXT NULL,
     created_at TEXT NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
     FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
@@ -110,9 +97,7 @@ CREATE TABLE IF NOT EXISTS login_attempts (
 
 CREATE INDEX IF NOT EXISTS idx_login_attempts_user_id ON login_attempts(user_id);
 CREATE INDEX IF NOT EXISTS idx_login_attempts_session_id ON login_attempts(session_id);
-CREATE INDEX IF NOT EXISTS idx_login_attempts_secret_hash ON login_attempts(secret_hash);
-CREATE INDEX IF NOT EXISTS idx_login_attempts_magic_token_hash ON login_attempts(magic_token_hash);
-CREATE INDEX IF NOT EXISTS idx_login_attempts_status_expires_at ON login_attempts(status, expires_at);
+CREATE INDEX IF NOT EXISTS idx_login_attempts_expires_at ON login_attempts(expires_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_login_attempts_email_purpose
 ON login_attempts(email, purpose);
 
@@ -130,8 +115,6 @@ CREATE TABLE IF NOT EXISTS auth_grants (
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
-CREATE INDEX IF NOT EXISTS idx_auth_grants_user_id
-ON auth_grants(user_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_grants_user_type
 ON auth_grants(user_id, type);
 CREATE INDEX IF NOT EXISTS idx_auth_grants_expires_at
@@ -149,8 +132,6 @@ CREATE TABLE IF NOT EXISTS profiles (
     updated_at TEXT NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
-
-CREATE INDEX IF NOT EXISTS idx_profiles_user_id ON profiles(user_id);
 
 -- ============================================================================
 -- FILES TABLE
@@ -200,22 +181,16 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
-CREATE INDEX IF NOT EXISTS idx_subscriptions_user_id ON subscriptions(user_id);
-CREATE INDEX IF NOT EXISTS idx_subscriptions_status ON subscriptions(status);
-
 -- ============================================================================
 -- PROVIDER EVENTS TABLE
--- Payment provider webhook idempotency and audit trail
+-- Payment provider webhook idempotency keys
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS provider_events (
     provider TEXT NOT NULL,
     event_id TEXT NOT NULL,
-    event_type TEXT NOT NULL,
-    provider_created_at TEXT NOT NULL,
-    processed_at TEXT NOT NULL,
-    subscription_id TEXT NULL,
+    subscription_id TEXT NOT NULL,
     PRIMARY KEY (provider, event_id),
-    FOREIGN KEY (subscription_id) REFERENCES subscriptions(id) ON DELETE SET NULL
+    FOREIGN KEY (subscription_id) REFERENCES subscriptions(id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_provider_events_subscription
@@ -237,8 +212,6 @@ CREATE TABLE IF NOT EXISTS goals (
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
-CREATE INDEX IF NOT EXISTS idx_goals_user_id ON goals(user_id);
-CREATE INDEX IF NOT EXISTS idx_goals_status ON goals(status);
 CREATE INDEX IF NOT EXISTS idx_goals_user_status ON goals(user_id, status);
 
 -- ============================================================================
@@ -257,9 +230,7 @@ CREATE TABLE IF NOT EXISTS goal_entries (
     UNIQUE(goal_id, step)
 );
 
-CREATE INDEX IF NOT EXISTS idx_goal_entries_goal_id ON goal_entries(goal_id);
 CREATE INDEX IF NOT EXISTS idx_goal_entries_completed ON goal_entries(goal_id, completed);
-CREATE INDEX IF NOT EXISTS idx_goal_entries_step ON goal_entries(goal_id, step);
 
 -- ============================================================================
 -- API KEYS TABLE
@@ -288,34 +259,22 @@ CREATE TABLE IF NOT EXISTS api_keys (
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
-CREATE INDEX IF NOT EXISTS idx_api_keys_user_id ON api_keys(user_id);
-CREATE INDEX IF NOT EXISTS idx_api_keys_key_id ON api_keys(key_id);
-CREATE INDEX IF NOT EXISTS idx_api_keys_status ON api_keys(status);
-CREATE INDEX IF NOT EXISTS idx_api_keys_expires_at ON api_keys(expires_at);
+CREATE INDEX IF NOT EXISTS idx_api_keys_user_status ON api_keys(user_id, status);
 
 -- +goose Down
 -- Drop all tables in reverse order (respecting foreign keys)
-DROP INDEX IF EXISTS idx_api_keys_expires_at;
-DROP INDEX IF EXISTS idx_api_keys_status;
-DROP INDEX IF EXISTS idx_api_keys_key_id;
-DROP INDEX IF EXISTS idx_api_keys_user_id;
+DROP INDEX IF EXISTS idx_api_keys_user_status;
 DROP TABLE IF EXISTS api_keys;
 
-DROP INDEX IF EXISTS idx_goal_entries_step;
 DROP INDEX IF EXISTS idx_goal_entries_completed;
-DROP INDEX IF EXISTS idx_goal_entries_goal_id;
 DROP TABLE IF EXISTS goal_entries;
 
 DROP INDEX IF EXISTS idx_goals_user_status;
-DROP INDEX IF EXISTS idx_goals_status;
-DROP INDEX IF EXISTS idx_goals_user_id;
 DROP TABLE IF EXISTS goals;
 
 DROP INDEX IF EXISTS idx_provider_events_subscription;
 DROP TABLE IF EXISTS provider_events;
 
-DROP INDEX IF EXISTS idx_subscriptions_status;
-DROP INDEX IF EXISTS idx_subscriptions_user_id;
 DROP TABLE IF EXISTS subscriptions;
 
 DROP INDEX IF EXISTS idx_files_owner_type;
@@ -323,37 +282,27 @@ DROP INDEX IF EXISTS idx_files_owner;
 DROP INDEX IF EXISTS idx_files_user_id;
 DROP TABLE IF EXISTS files;
 
-DROP INDEX IF EXISTS idx_profiles_user_id;
 DROP TABLE IF EXISTS profiles;
 
 DROP INDEX IF EXISTS idx_auth_grants_expires_at;
 DROP INDEX IF EXISTS idx_auth_grants_user_type;
-DROP INDEX IF EXISTS idx_auth_grants_user_id;
 DROP TABLE IF EXISTS auth_grants;
 
-DROP INDEX IF EXISTS idx_login_attempts_status_expires_at;
+DROP INDEX IF EXISTS idx_login_attempts_expires_at;
 DROP INDEX IF EXISTS idx_login_attempts_email_purpose;
-DROP INDEX IF EXISTS idx_login_attempts_magic_token_hash;
-DROP INDEX IF EXISTS idx_login_attempts_secret_hash;
 DROP INDEX IF EXISTS idx_login_attempts_session_id;
 DROP INDEX IF EXISTS idx_login_attempts_user_id;
 DROP TABLE IF EXISTS login_attempts;
 
-DROP INDEX IF EXISTS idx_tokens_user_id;
 DROP INDEX IF EXISTS idx_tokens_session_id;
 DROP INDEX IF EXISTS idx_tokens_expires_at;
-DROP INDEX IF EXISTS idx_tokens_token_hash;
-DROP INDEX IF EXISTS idx_tokens_active_user_type;
+DROP INDEX IF EXISTS idx_tokens_user_type;
 DROP TABLE IF EXISTS tokens;
 
 DROP INDEX IF EXISTS idx_sessions_expires_at;
-DROP INDEX IF EXISTS idx_sessions_token_hash;
 DROP INDEX IF EXISTS idx_sessions_user_id;
 DROP TABLE IF EXISTS sessions;
 
-DROP INDEX IF EXISTS idx_users_passwordless;
-DROP INDEX IF EXISTS idx_users_email;
-DROP INDEX IF EXISTS idx_auth_identities_user_id;
 DROP INDEX IF EXISTS idx_auth_identities_user_provider;
 DROP INDEX IF EXISTS idx_auth_identities_provider_subject;
 DROP TABLE IF EXISTS auth_identities;

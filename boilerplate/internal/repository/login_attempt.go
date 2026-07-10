@@ -15,7 +15,7 @@ import (
 
 var ErrLoginAttemptNotFound = errors.New("login attempt not found")
 
-const loginAttemptColumns = "id, user_id, session_id, email, purpose, secret_hash, magic_token_hash, status, expires_at, approved_at, completed_at, created_at"
+const loginAttemptColumns = "id, user_id, session_id, email, purpose, secret_hash, magic_token_hash, status, expires_at, approved_at, created_at"
 
 // LoginAttemptRepository defines persistence operations for login attempts.
 // consumeriface:ignore
@@ -54,13 +54,17 @@ func (r *loginAttemptRepository) Replace(ctx context.Context, attempt *model.Log
 		attempt.CreatedAt = timestamp.Now()
 	}
 
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM login_attempts WHERE expires_at <= $1`, attempt.CreatedAt); err != nil {
+		return fmt.Errorf("delete expired login attempts: %w", err)
+	}
+
 	// One email can have one current attempt per purpose. Replacing the row
 	// invalidates older emailed links and polling cookies for that flow.
 	query := `
 		INSERT INTO login_attempts (
 			id, user_id, session_id, email, purpose, secret_hash, magic_token_hash, status,
-			expires_at, approved_at, completed_at, created_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+			expires_at, approved_at, created_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		ON CONFLICT(email, purpose) DO UPDATE SET
 			id = excluded.id,
 			user_id = excluded.user_id,
@@ -70,7 +74,6 @@ func (r *loginAttemptRepository) Replace(ctx context.Context, attempt *model.Log
 			status = excluded.status,
 			expires_at = excluded.expires_at,
 			approved_at = excluded.approved_at,
-			completed_at = excluded.completed_at,
 			created_at = excluded.created_at
 	`
 
@@ -86,7 +89,6 @@ func (r *loginAttemptRepository) Replace(ctx context.Context, attempt *model.Log
 		attempt.Status,
 		attempt.ExpiresAt,
 		attempt.ApprovedAt,
-		attempt.CompletedAt,
 		attempt.CreatedAt,
 	)
 	if err != nil {
@@ -138,21 +140,20 @@ func (r *loginAttemptRepository) ApproveByMagicTokenHash(ctx context.Context, ma
 	return &attempt, nil
 }
 
-func (r *loginAttemptRepository) Complete(ctx context.Context, id, secretHash string, purpose model.LoginAttemptPurpose, completedAt timestamp.Time) (*model.LoginAttempt, error) {
+func (r *loginAttemptRepository) Complete(ctx context.Context, id, secretHash string, purpose model.LoginAttemptPurpose, now timestamp.Time) (*model.LoginAttempt, error) {
 	var attempt model.LoginAttempt
 
 	query := `
-		UPDATE login_attempts
-		SET status = $1, completed_at = $2
-		WHERE id = $3
-		AND secret_hash = $4
-		AND purpose = $5
-		AND status = $6
-		AND expires_at > $2
+		DELETE FROM login_attempts
+		WHERE id = $1
+		AND secret_hash = $2
+		AND purpose = $3
+		AND status = $4
+		AND expires_at > $5
 		RETURNING ` + loginAttemptColumns + `
 	`
 
-	err := r.db.GetContext(ctx, &attempt, query, model.LoginAttemptStatusCompleted, completedAt, id, secretHash, purpose, model.LoginAttemptStatusApproved)
+	err := r.db.GetContext(ctx, &attempt, query, id, secretHash, purpose, model.LoginAttemptStatusApproved, now)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrLoginAttemptNotFound
@@ -163,7 +164,7 @@ func (r *loginAttemptRepository) Complete(ctx context.Context, id, secretHash st
 	return &attempt, nil
 }
 
-func (r *loginAttemptRepository) CompleteForSessionAndRefreshRecentAuth(ctx context.Context, id, secretHash string, purpose model.LoginAttemptPurpose, userID, sessionID string, completedAt timestamp.Time) (*model.LoginAttempt, error) {
+func (r *loginAttemptRepository) CompleteForSessionAndRefreshRecentAuth(ctx context.Context, id, secretHash string, purpose model.LoginAttemptPurpose, userID, sessionID string, now timestamp.Time) (*model.LoginAttempt, error) {
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("begin recent auth login attempt transaction: %w", err)
@@ -176,17 +177,16 @@ func (r *loginAttemptRepository) CompleteForSessionAndRefreshRecentAuth(ctx cont
 	// Recent-auth attempts are session-bound. Completing one must refresh only
 	// the same browser session that requested the recent-auth challenge.
 	err = tx.GetContext(ctx, &attempt, `
-		UPDATE login_attempts
-		SET status = $1, completed_at = $2
-		WHERE id = $3
-		AND secret_hash = $4
-		AND purpose = $5
-		AND user_id = $6
-		AND session_id = $7
-		AND status = $8
-		AND expires_at > $2
+		DELETE FROM login_attempts
+		WHERE id = $1
+		AND secret_hash = $2
+		AND purpose = $3
+		AND user_id = $4
+		AND session_id = $5
+		AND status = $6
+		AND expires_at > $7
 		RETURNING `+loginAttemptColumns+`
-	`, model.LoginAttemptStatusCompleted, completedAt, id, secretHash, purpose, userID, sessionID, model.LoginAttemptStatusApproved)
+	`, id, secretHash, purpose, userID, sessionID, model.LoginAttemptStatusApproved, now)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrLoginAttemptNotFound
@@ -199,7 +199,7 @@ func (r *loginAttemptRepository) CompleteForSessionAndRefreshRecentAuth(ctx cont
 		SET recent_auth_verified_at = $1
 		WHERE id = $2
 		AND user_id = $3
-	`, completedAt, sessionID, userID)
+	`, now, sessionID, userID)
 	if err != nil {
 		return nil, fmt.Errorf("refresh recent auth session: %w", err)
 	}

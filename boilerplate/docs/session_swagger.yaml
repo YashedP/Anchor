@@ -54,8 +54,6 @@ components:
           type: string
         last_seen_at:
           type: string
-        revoked_at:
-          type: string
         status:
           enum:
           - active

@@ -170,15 +170,14 @@ func seedSession(t *testing.T, database *sqlx.DB, id, userID, tokenHash string) 
 		t,
 		database,
 		`INSERT INTO sessions (
-			id, user_id, token_hash, user_agent, ip_address, expires_at, revoked_at, created_at, last_seen_at, recent_auth_verified_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+			id, user_id, token_hash, user_agent, ip_address, expires_at, created_at, last_seen_at, recent_auth_verified_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
 		session.ID,
 		session.UserID,
 		session.TokenHash,
 		session.UserAgent,
 		session.IPAddress,
 		session.ExpiresAt,
-		session.RevokedAt,
 		session.CreatedAt,
 		session.LastSeenAt,
 		session.RecentAuthVerifiedAt,
@@ -211,14 +210,13 @@ func seedTokenWithSession(t *testing.T, database *sqlx.DB, id, userID, sessionID
 	mustExec(
 		t,
 		database,
-		`INSERT INTO tokens (id, user_id, session_id, type, token_hash, expires_at, used_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+		`INSERT INTO tokens (id, user_id, session_id, type, token_hash, expires_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
 		token.ID,
 		token.UserID,
 		token.SessionID,
 		token.Type,
 		token.TokenHash,
 		token.ExpiresAt,
-		token.UsedAt,
 		token.CreatedAt,
 	)
 
@@ -301,8 +299,8 @@ func seedLoginAttempt(t *testing.T, database *sqlx.DB, id, userID, secretHash, m
 		database,
 		`INSERT INTO login_attempts (
 			id, user_id, session_id, email, purpose, secret_hash, magic_token_hash, status,
-			expires_at, approved_at, completed_at, created_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+			expires_at, approved_at, created_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
 		attempt.ID,
 		attempt.UserID,
 		attempt.SessionID,
@@ -313,7 +311,6 @@ func seedLoginAttempt(t *testing.T, database *sqlx.DB, id, userID, secretHash, m
 		attempt.Status,
 		attempt.ExpiresAt,
 		attempt.ApprovedAt,
-		attempt.CompletedAt,
 		attempt.CreatedAt,
 	)
 
