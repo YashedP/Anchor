@@ -147,24 +147,6 @@ func TestSubscriptionRepositoryProviderEventRecordingAndReconciliation(t *testin
 		t.Fatal("RecordProviderEvent() inserted = false, want true")
 	}
 
-	var recorded struct {
-		EventType         string         `db:"event_type"`
-		ProviderCreatedAt timestamp.Time `db:"provider_created_at"`
-		ProcessedAt       timestamp.Time `db:"processed_at"`
-		SubscriptionID    string         `db:"subscription_id"`
-	}
-	if err := database.GetContext(context.Background(), &recorded, `
-		SELECT event_type, provider_created_at, processed_at, subscription_id
-		FROM provider_events
-		WHERE provider = $1 AND event_id = $2
-	`, event.Provider, event.ID); err != nil {
-		t.Fatalf("load recorded provider event: %v", err)
-	}
-	if recorded.EventType != event.Type || !recorded.ProviderCreatedAt.Equal(event.CreatedAt.Time) ||
-		recorded.ProcessedAt.IsZero() || recorded.SubscriptionID != sub.ID {
-		t.Fatalf("recorded provider event = %#v, want debugging metadata and subscription", recorded)
-	}
-
 	inserted, err = repo.RecordProviderEvent(context.Background(), event, sub.ID)
 	if err != nil {
 		t.Fatalf("RecordProviderEvent() replay error = %v", err)

@@ -189,26 +189,39 @@ func (s *StripeProvider) HandleWebhook(ctx context.Context, payload []byte, head
 		return fmt.Errorf("%w: verify stripe signature: %w", ErrInvalidWebhook, err)
 	}
 
-	slog.InfoContext(ctx, "stripe webhook received", "event_id", event.ID, "event_type", event.Type)
+	eventLogger := stripeWebhookLogger(event)
+	providerCreatedAt := time.Unix(event.Created, 0)
+	eventLogger.InfoContext(ctx, "stripe webhook received",
+		"outcome", "received",
+		"delivery_delay_ms", time.Since(providerCreatedAt).Milliseconds(),
+	)
+
+	var handleErr error
 
 	switch event.Type {
 	case "checkout.session.completed":
-		return s.handleCheckoutSessionCompleted(ctx, event)
+		handleErr = s.handleCheckoutSessionCompleted(ctx, event)
 	case "customer.subscription.created":
-		return s.handleSubscriptionCreated(ctx, event)
+		handleErr = s.handleSubscriptionCreated(ctx, event)
 	case "customer.subscription.updated":
-		return s.handleSubscriptionUpdated(ctx, event)
+		handleErr = s.handleSubscriptionUpdated(ctx, event)
 	case "customer.subscription.deleted":
-		return s.handleSubscriptionDeleted(ctx, event)
+		handleErr = s.handleSubscriptionDeleted(ctx, event)
 	case "invoice.payment_succeeded":
-		return s.handleInvoicePaymentSucceeded(ctx, event)
+		handleErr = s.handleInvoicePaymentSucceeded(ctx, event)
 	case "invoice.payment_failed":
-		return s.handleInvoicePaymentFailed(ctx, event)
+		handleErr = s.handleInvoicePaymentFailed(ctx, event)
 	default:
-		slog.WarnContext(ctx, "stripe webhook unknown event type", "event_type", event.Type)
+		eventLogger.WarnContext(ctx, "stripe webhook unknown event type", "outcome", "ignored")
 
 		return nil
 	}
+
+	if handleErr != nil {
+		eventLogger.ErrorContext(ctx, "stripe webhook processing failed", "outcome", "failed", "error", handleErr)
+	}
+
+	return handleErr
 }
 
 func (s *StripeProvider) handleCheckoutSessionCompleted(ctx context.Context, event stripe.Event) error {
@@ -250,11 +263,13 @@ func (s *StripeProvider) handleCheckoutSessionCompleted(ctx context.Context, eve
 		return fmt.Errorf("persist checkout identifiers: %w", err)
 	}
 
-	slog.InfoContext(ctx, "stripe checkout completed",
+	stripeWebhookLogger(event).InfoContext(ctx, "stripe checkout completed",
 		"user_id", userID,
+		"subscription_id", subscriptionID,
 		"stripe_customer_id", checkoutSession.CustomerID,
 		"stripe_subscription_id", checkoutSession.SubscriptionID,
 		"applied", applied,
+		"outcome", appliedWebhookOutcome(applied),
 	)
 
 	return nil
@@ -290,8 +305,9 @@ func (s *StripeProvider) handleSubscriptionCreated(ctx context.Context, event st
 	sub, err := s.resolveSubscription(ctx, subscription.ID, subscription.CustomerID, subscription.Metadata)
 	if err != nil {
 		if errors.Is(err, ErrStripeSubscriptionUnresolved) {
-			slog.WarnContext(ctx, "stripe subscription could not be resolved, skipping creation",
+			stripeWebhookLogger(event).WarnContext(ctx, "stripe subscription could not be resolved, skipping creation",
 				"stripe_sub_id", subscription.ID,
+				"outcome", "ignored",
 			)
 
 			return nil
@@ -347,11 +363,13 @@ func (s *StripeProvider) handleSubscriptionCreated(ctx context.Context, event st
 		return fmt.Errorf("apply stripe subscription creation: %w", err)
 	}
 
-	slog.InfoContext(ctx, "stripe subscription created",
+	stripeWebhookLogger(event).InfoContext(ctx, "stripe subscription created",
 		"user_id", sub.UserID,
+		"subscription_id", sub.ID,
 		"plan_id", planID,
 		"stripe_sub_id", subscription.ID,
 		"applied", applied,
+		"outcome", appliedWebhookOutcome(applied),
 	)
 
 	return nil
@@ -387,7 +405,10 @@ func (s *StripeProvider) handleSubscriptionUpdated(ctx context.Context, event st
 	sub, err := s.resolveSubscription(ctx, subscription.ID, subscription.CustomerID, subscription.Metadata)
 	if err != nil {
 		if errors.Is(err, ErrStripeSubscriptionUnresolved) {
-			slog.WarnContext(ctx, "stripe subscription not found, skipping update", "stripe_sub_id", subscription.ID)
+			stripeWebhookLogger(event).WarnContext(ctx, "stripe subscription not found, skipping update",
+				"stripe_sub_id", subscription.ID,
+				"outcome", "ignored",
+			)
 
 			return nil
 		}
@@ -442,11 +463,13 @@ func (s *StripeProvider) handleSubscriptionUpdated(ctx context.Context, event st
 		return fmt.Errorf("apply stripe subscription update: %w", err)
 	}
 
-	slog.InfoContext(ctx, "stripe subscription updated",
+	stripeWebhookLogger(event).InfoContext(ctx, "stripe subscription updated",
 		"user_id", sub.UserID,
+		"subscription_id", sub.ID,
 		"stripe_sub_id", subscription.ID,
 		"status", status,
 		"applied", applied,
+		"outcome", appliedWebhookOutcome(applied),
 	)
 
 	return nil
@@ -467,7 +490,10 @@ func (s *StripeProvider) handleSubscriptionDeleted(ctx context.Context, event st
 	sub, err := s.resolveSubscription(ctx, subscription.ID, subscription.CustomerID, subscription.Metadata)
 	if err != nil {
 		if errors.Is(err, ErrStripeSubscriptionUnresolved) {
-			slog.WarnContext(ctx, "stripe subscription not found, ignoring deletion", "stripe_sub_id", subscription.ID)
+			stripeWebhookLogger(event).WarnContext(ctx, "stripe subscription not found, ignoring deletion",
+				"stripe_sub_id", subscription.ID,
+				"outcome", "ignored",
+			)
 
 			return nil
 		}
@@ -486,10 +512,12 @@ func (s *StripeProvider) handleSubscriptionDeleted(ctx context.Context, event st
 		return fmt.Errorf("apply stripe subscription deletion: %w", err)
 	}
 
-	slog.InfoContext(ctx, "stripe subscription deleted, downgraded to free",
+	stripeWebhookLogger(event).InfoContext(ctx, "stripe subscription deleted, downgraded to free",
 		"user_id", sub.UserID,
+		"subscription_id", sub.ID,
 		"stripe_sub_id", subscription.ID,
 		"applied", applied,
+		"outcome", appliedWebhookOutcome(applied),
 	)
 
 	return nil
@@ -507,6 +535,11 @@ func (s *StripeProvider) handleInvoicePaymentSucceeded(ctx context.Context, even
 
 	if invoice.SubscriptionID == "" {
 		// One-time payment, not subscription-related
+		stripeWebhookLogger(event).InfoContext(ctx, "stripe invoice ignored",
+			"outcome", "ignored",
+			"reason", "not_subscription_related",
+		)
+
 		return nil
 	}
 
@@ -516,7 +549,10 @@ func (s *StripeProvider) handleInvoicePaymentSucceeded(ctx context.Context, even
 			return fmt.Errorf("load invoice subscription: %w", err)
 		}
 
-		slog.WarnContext(ctx, "stripe invoice has unknown subscription, skipping", "subscription_id", invoice.SubscriptionID)
+		stripeWebhookLogger(event).WarnContext(ctx, "stripe invoice has unknown subscription, skipping",
+			"stripe_subscription_id", invoice.SubscriptionID,
+			"outcome", "ignored",
+		)
 
 		return nil
 	}
@@ -534,10 +570,12 @@ func (s *StripeProvider) handleInvoicePaymentSucceeded(ctx context.Context, even
 		return fmt.Errorf("apply successful stripe invoice: %w", err)
 	}
 
-	slog.InfoContext(ctx, "stripe invoice payment succeeded",
+	stripeWebhookLogger(event).InfoContext(ctx, "stripe invoice payment succeeded",
 		"user_id", sub.UserID,
-		"subscription_id", invoice.SubscriptionID,
+		"subscription_id", sub.ID,
+		"stripe_subscription_id", invoice.SubscriptionID,
 		"applied", applied,
+		"outcome", appliedWebhookOutcome(applied),
 	)
 
 	return nil
@@ -554,6 +592,11 @@ func (s *StripeProvider) handleInvoicePaymentFailed(ctx context.Context, event s
 	}
 
 	if invoice.SubscriptionID == "" {
+		stripeWebhookLogger(event).InfoContext(ctx, "stripe invoice ignored",
+			"outcome", "ignored",
+			"reason", "not_subscription_related",
+		)
+
 		return nil
 	}
 
@@ -563,7 +606,10 @@ func (s *StripeProvider) handleInvoicePaymentFailed(ctx context.Context, event s
 			return fmt.Errorf("load failed invoice subscription: %w", err)
 		}
 
-		slog.WarnContext(ctx, "stripe invoice has unknown subscription, skipping", "subscription_id", invoice.SubscriptionID)
+		stripeWebhookLogger(event).WarnContext(ctx, "stripe invoice has unknown subscription, skipping",
+			"stripe_subscription_id", invoice.SubscriptionID,
+			"outcome", "ignored",
+		)
 
 		return nil
 	}
@@ -573,10 +619,12 @@ func (s *StripeProvider) handleInvoicePaymentFailed(ctx context.Context, event s
 		return fmt.Errorf("record failed stripe invoice: %w", err)
 	}
 
-	slog.WarnContext(ctx, "stripe invoice payment failed",
+	stripeWebhookLogger(event).WarnContext(ctx, "stripe invoice payment failed",
 		"user_id", sub.UserID,
-		"subscription_id", invoice.SubscriptionID,
+		"subscription_id", sub.ID,
+		"stripe_subscription_id", invoice.SubscriptionID,
 		"recorded", recorded,
+		"outcome", recordedWebhookOutcome(recorded),
 	)
 	// Note: Don't automatically cancel - Stripe will retry and eventually send subscription.deleted
 	return nil
@@ -635,6 +683,31 @@ func stripeProviderEvent(event stripe.Event) model.ProviderEvent {
 		Type:      string(event.Type),
 		CreatedAt: timestamp.From(time.Unix(event.Created, 0)),
 	}
+}
+
+func stripeWebhookLogger(event stripe.Event) *slog.Logger {
+	return slog.Default().With(
+		"provider", model.ProviderStripe,
+		"event_id", event.ID,
+		"event_type", event.Type,
+		"provider_created_at", timestamp.From(time.Unix(event.Created, 0)),
+	)
+}
+
+func appliedWebhookOutcome(applied bool) string {
+	if applied {
+		return "applied"
+	}
+
+	return "duplicate_or_stale"
+}
+
+func recordedWebhookOutcome(recorded bool) string {
+	if recorded {
+		return "recorded"
+	}
+
+	return "duplicate"
 }
 
 func (s *StripeProvider) getStripePriceID(planID model.SubscriptionPlanID, interval model.SubscriptionInterval) string {

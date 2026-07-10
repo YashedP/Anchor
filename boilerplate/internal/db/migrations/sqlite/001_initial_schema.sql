@@ -188,9 +188,6 @@ CREATE TABLE IF NOT EXISTS subscriptions (
 CREATE TABLE IF NOT EXISTS provider_events (
     provider TEXT NOT NULL,
     event_id TEXT NOT NULL,
-    event_type TEXT NOT NULL,
-    provider_created_at TEXT NOT NULL,
-    processed_at TEXT NOT NULL,
     subscription_id TEXT NOT NULL,
     PRIMARY KEY (provider, event_id),
     FOREIGN KEY (subscription_id) REFERENCES subscriptions(id) ON DELETE CASCADE

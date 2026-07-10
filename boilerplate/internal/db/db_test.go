@@ -143,9 +143,6 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 	assertSQLiteColumnExists(t, database, "users", "email")
 	assertSQLiteColumnExists(t, database, "api_keys", "user_id")
 	assertSQLiteColumnExists(t, database, "api_keys", "key_hash")
-	assertSQLiteColumnExists(t, database, "provider_events", "event_type")
-	assertSQLiteColumnExists(t, database, "provider_events", "provider_created_at")
-	assertSQLiteColumnExists(t, database, "provider_events", "processed_at")
 	assertSQLiteColumnType(t, database, "users", "created_at", "TEXT")
 	assertSQLiteColumnType(t, database, "sessions", "expires_at", "TEXT")
 	assertSQLiteColumnType(t, database, "api_keys", "created_at", "TEXT")
@@ -295,16 +292,11 @@ func TestRunMigrationsPostgresCompatibility(t *testing.T) {
 	assertPostgresTableExists(t, database, schema, "users")
 	assertPostgresTableExists(t, database, schema, "api_keys")
 	assertPostgresColumnExists(t, database, schema, "users", "email")
-	assertPostgresColumnExists(t, database, schema, "provider_events", "event_type")
-	assertPostgresColumnExists(t, database, schema, "provider_events", "provider_created_at")
-	assertPostgresColumnExists(t, database, schema, "provider_events", "processed_at")
 	assertPostgresIndexExists(t, database, schema, "idx_api_keys_user_status")
 	assertPostgresIndexExists(t, database, schema, "idx_login_attempts_expires_at")
 	assertPostgresTimestampColumn(t, database, schema, "users", "created_at")
 	assertPostgresTimestampColumn(t, database, schema, "sessions", "expires_at")
 	assertPostgresTimestampColumn(t, database, schema, "api_keys", "created_at")
-	assertPostgresTimestampColumn(t, database, schema, "provider_events", "provider_created_at")
-	assertPostgresTimestampColumn(t, database, schema, "provider_events", "processed_at")
 }
 
 func openSQLiteMigrationDB(t *testing.T) *sql.DB {
