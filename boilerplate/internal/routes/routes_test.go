@@ -821,7 +821,6 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 
 	authRepo := repository.NewAuthRepository(database)
 	userRepo := repository.NewUserRepository(database)
-	userEmailRepo := repository.NewUserEmailRepository(database)
 	authIdentityRepo := repository.NewAuthIdentityRepository(database)
 	profileRepo := repository.NewProfileRepository(database)
 	tokenRepo := repository.NewTokenRepository(database)
@@ -835,7 +834,6 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 	authService := service.NewAuthService(
 		authRepo,
 		userRepo,
-		userEmailRepo,
 		authIdentityRepo,
 		profileRepo,
 		tokenRepo,
@@ -860,13 +858,6 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 		PrimaryEmail: "route@example.com",
 		OnboardedAt:  &now,
 		CreatedAt:    now,
-	}
-	primaryEmail := &model.UserEmail{
-		ID:        "route-user-email",
-		UserID:    user.ID,
-		Email:     user.PrimaryEmail,
-		CreatedAt: now,
-		UpdatedAt: now,
 	}
 	profile := &model.Profile{
 		ID:        "route-profile",
@@ -894,7 +885,7 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}
-	if err := authRepo.ProvisionOAuthAccount(ctx, user, primaryEmail, profile, subscription, identity); err != nil {
+	if err := authRepo.ProvisionOAuthAccount(ctx, user, profile, subscription, identity); err != nil {
 		t.Fatalf("provision route user: %v", err)
 	}
 

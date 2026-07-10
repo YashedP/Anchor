@@ -43,7 +43,6 @@ var (
 	ErrOAuthProviderAlreadyConnected     = errors.New("oauth provider already connected")
 	ErrRecentAuthRequired                = errors.New("recent auth required")
 	ErrUnsupportedOAuthProvider          = errors.New("unsupported oauth provider")
-	ErrEmailAlreadyLinked                = errors.New("email already linked")
 	ErrForgotPasswordUserNotFound        = errors.New("forgot password user not found")
 	ErrForgotPasswordPasswordlessAccount = errors.New("forgot password account is passwordless")
 	ErrForgotPasswordDelivery            = errors.New("forgot password email delivery failed")
@@ -100,7 +99,6 @@ type OAuthIdentityInput struct {
 type AuthService struct {
 	authRepository         repository.AuthRepository
 	userRepository         repository.UserRepository
-	userEmailRepository    repository.UserEmailRepository
 	authIdentityRepository repository.AuthIdentityRepository
 	profileRepository      repository.ProfileRepository
 	tokenRepository        repository.TokenRepository
@@ -127,7 +125,6 @@ var _ authEmailService = email.EmailService(nil)
 func NewAuthService(
 	authRepository repository.AuthRepository,
 	userRepository repository.UserRepository,
-	userEmailRepository repository.UserEmailRepository,
 	authIdentityRepository repository.AuthIdentityRepository,
 	profileRepository repository.ProfileRepository,
 	tokenRepository repository.TokenRepository,
@@ -140,7 +137,6 @@ func NewAuthService(
 	return &AuthService{
 		authRepository:         authRepository,
 		userRepository:         userRepository,
-		userEmailRepository:    userEmailRepository,
 		authIdentityRepository: authIdentityRepository,
 		profileRepository:      profileRepository,
 		tokenRepository:        tokenRepository,
@@ -374,8 +370,7 @@ func (s *AuthService) RequestEmailChange(ctx context.Context, userID, sessionID,
 		// Continue to side effects after the DB state commits.
 	case errors.Is(err, repository.ErrEmailAlreadySet):
 		return ErrEmailAlreadySet
-	case errors.Is(err, repository.ErrDuplicateUserEmail),
-		errors.Is(err, repository.ErrDuplicateEmail):
+	case errors.Is(err, repository.ErrDuplicateEmail):
 		return fmt.Errorf("email already in use: %w", ErrEmailAlreadyExists)
 	default:
 		return fmt.Errorf("request email change: %w", err)
@@ -407,8 +402,7 @@ func (s *AuthService) VerifyEmailChange(ctx context.Context, userID, sessionID, 
 		return nil, ErrInvalidVerifyToken
 	case errors.Is(err, repository.ErrPendingEmailMissing):
 		return nil, ErrPendingEmailMissing
-	case errors.Is(err, repository.ErrDuplicateUserEmail),
-		errors.Is(err, repository.ErrDuplicateEmail):
+	case errors.Is(err, repository.ErrDuplicateEmail):
 		return nil, fmt.Errorf("email already in use: %w", ErrEmailAlreadyExists)
 	default:
 		return nil, fmt.Errorf("complete email change: %w", err)
@@ -610,7 +604,6 @@ func (s *AuthService) VerifyMagicLink(ctx context.Context, token string) (*model
 		ID:        userID,
 		CreatedAt: now,
 	}
-	primaryEmail := newUserEmail(userID, "", now)
 	profile := &model.Profile{
 		ID:        uuid.New().String(),
 		UserID:    userID,
@@ -624,19 +617,17 @@ func (s *AuthService) VerifyMagicLink(ctx context.Context, token string) (*model
 		ctx,
 		hashMagicToken(token),
 		user,
-		primaryEmail,
 		profile,
 		subscription,
 		now,
 	)
-	if errors.Is(err, repository.ErrDuplicateEmail) || errors.Is(err, repository.ErrDuplicateUserEmail) {
+	if errors.Is(err, repository.ErrDuplicateEmail) {
 		// A concurrent request may have claimed the same email between lookup
 		// and insert. Retrying lets the repository rebind to the new owner.
 		approvedUserID, err = s.authRepository.ApproveMagicLinkAndProvisionAccount(
 			ctx,
 			hashMagicToken(token),
 			user,
-			primaryEmail,
 			profile,
 			subscription,
 			now,
@@ -818,7 +809,6 @@ func (s *AuthService) AuthenticateOAuth(ctx context.Context, input OAuthIdentity
 		PrimaryEmail: input.ProviderEmail,
 		CreatedAt:    now,
 	}
-	primaryEmail := newUserEmail(userID, input.ProviderEmail, now)
 	profile := &model.Profile{
 		ID:        uuid.New().String(),
 		UserID:    userID,
@@ -838,10 +828,9 @@ func (s *AuthService) AuthenticateOAuth(ctx context.Context, input OAuthIdentity
 		LastUsedAt:      &now,
 	}
 
-	if err := s.authRepository.ProvisionOAuthAccount(ctx, user, primaryEmail, profile, subscription, identity); err != nil {
+	if err := s.authRepository.ProvisionOAuthAccount(ctx, user, profile, subscription, identity); err != nil {
 		switch {
-		case errors.Is(err, repository.ErrDuplicateEmail),
-			errors.Is(err, repository.ErrDuplicateUserEmail):
+		case errors.Is(err, repository.ErrDuplicateEmail):
 			return nil, ErrOAuthIdentityNotLinked
 		case errors.Is(err, repository.ErrDuplicateAuthIdentityProviderSubject):
 			return nil, ErrOAuthIdentityAlreadyLinked
@@ -890,10 +879,6 @@ func (s *AuthService) ConnectOAuthIdentity(ctx context.Context, userID, sessionI
 
 	now := timestamp.Now()
 
-	if err := s.validateOAuthProviderEmailOwnership(ctx, userID, input); err != nil {
-		return err
-	}
-
 	identity := &model.AuthIdentity{
 		ID:              uuid.New().String(),
 		UserID:          userID,
@@ -905,14 +890,12 @@ func (s *AuthService) ConnectOAuthIdentity(ctx context.Context, userID, sessionI
 		LastUsedAt:      &now,
 	}
 
-	if err := s.authRepository.ConnectOAuthIdentity(ctx, identity, nil); err != nil {
+	if err := s.authRepository.ConnectOAuthIdentity(ctx, identity); err != nil {
 		switch {
 		case errors.Is(err, repository.ErrDuplicateAuthIdentityProviderSubject):
 			return ErrOAuthIdentityAlreadyLinked
 		case errors.Is(err, repository.ErrDuplicateAuthIdentityUserProvider):
 			return ErrOAuthProviderAlreadyConnected
-		case errors.Is(err, repository.ErrDuplicateUserEmail):
-			return ErrEmailAlreadyLinked
 		default:
 			return fmt.Errorf("create oauth identity: %w", err)
 		}
@@ -1078,48 +1061,11 @@ func (s *AuthService) markOAuthIdentityUsed(ctx context.Context, identity *model
 		verifiedProviderEmail = input.ProviderEmail
 	}
 
-	usedProviderEmail, err := s.authRepository.MarkOAuthIdentityUsed(ctx, identity.ID, identity.UserID, verifiedProviderEmail, now)
-	if err != nil {
+	if err := s.authRepository.MarkOAuthIdentityUsed(ctx, identity.ID, identity.UserID, verifiedProviderEmail, now); err != nil {
 		return fmt.Errorf("mark oauth identity used: %w", err)
 	}
 
-	if verifiedProviderEmail != "" && !usedProviderEmail {
-		slog.WarnContext(ctx, "oauth provider email already belongs to another account", "user_id", identity.UserID, "provider", input.Provider)
-	}
-
 	return nil
-}
-
-//nolint:funcorder // OAuth helpers stay beside the OAuth workflows they support.
-func (s *AuthService) validateOAuthProviderEmailOwnership(
-	ctx context.Context,
-	userID string,
-	input OAuthIdentityInput,
-) error {
-	existing, err := s.userRepository.ByLoginEmail(ctx, input.ProviderEmail)
-	switch {
-	case err == nil && existing.ID != userID:
-		return ErrEmailAlreadyLinked
-	case err == nil:
-		return nil
-	case errors.Is(err, repository.ErrUserNotFound):
-		return nil
-	default:
-		return fmt.Errorf("lookup oauth provider email owner: %w", err)
-	}
-}
-
-func newUserEmail(
-	userID, email string,
-	now timestamp.Time,
-) *model.UserEmail {
-	return &model.UserEmail{
-		ID:        uuid.New().String(),
-		UserID:    userID,
-		Email:     email,
-		CreatedAt: now,
-		UpdatedAt: now,
-	}
 }
 
 func validateOAuthIdentityForExistingUse(input OAuthIdentityInput) error {

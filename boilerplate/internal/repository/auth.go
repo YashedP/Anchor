@@ -25,12 +25,12 @@ var (
 //
 //nolint:interfacebloat // Cross-table auth transactions intentionally share this cohesive persistence boundary.
 type AuthRepository interface {
-	ApproveMagicLinkAndProvisionAccount(ctx context.Context, magicTokenHash string, user *model.User, primaryEmail *model.UserEmail, profile *model.Profile, subscription *model.Subscription, approvedAt timestamp.Time) (string, error)
-	ProvisionOAuthAccount(ctx context.Context, user *model.User, primaryEmail *model.UserEmail, profile *model.Profile, subscription *model.Subscription, identity *model.AuthIdentity) error
-	ConnectOAuthIdentity(ctx context.Context, identity *model.AuthIdentity, email *model.UserEmail) error
+	ApproveMagicLinkAndProvisionAccount(ctx context.Context, magicTokenHash string, user *model.User, profile *model.Profile, subscription *model.Subscription, approvedAt timestamp.Time) (string, error)
+	ProvisionOAuthAccount(ctx context.Context, user *model.User, profile *model.Profile, subscription *model.Subscription, identity *model.AuthIdentity) error
+	ConnectOAuthIdentity(ctx context.Context, identity *model.AuthIdentity) error
 	RequestEmailChange(ctx context.Context, userID, sessionID, newEmail, tokenHash string, expiresAt, now timestamp.Time) (*EmailChangeRequest, error)
 	CompleteEmailChange(ctx context.Context, userID, sessionID, tokenHash string, now timestamp.Time) (*model.User, error)
-	MarkOAuthIdentityUsed(ctx context.Context, identityID, userID, verifiedProviderEmail string, now timestamp.Time) (bool, error)
+	MarkOAuthIdentityUsed(ctx context.Context, identityID, userID, verifiedProviderEmail string, now timestamp.Time) error
 	ConsumeTokenAndCreateAuthGrant(ctx context.Context, tokenHash string, expectedType model.TokenType, grant *model.AuthGrant, now timestamp.Time) error
 	CompleteOnboarding(ctx context.Context, userID, name string, now timestamp.Time) (string, error)
 	SetPasswordIfUnsetAndInvalidateRecovery(ctx context.Context, userID, passwordHash string, now timestamp.Time) (*model.User, error)
@@ -97,13 +97,13 @@ func (r *authRepository) RequestEmailChange(
 	err = tx.GetContext(ctx, &existingOwnerID, `SELECT id FROM users WHERE primary_email = $1`, newEmail)
 	switch {
 	case err == nil && existingOwnerID != user.ID:
-		return nil, ErrDuplicateUserEmail
+		return nil, ErrDuplicateEmail
 	case err == nil:
 		return nil, ErrEmailAlreadySet
 	case errors.Is(err, sql.ErrNoRows):
 		// Unclaimed email; verification will promote it if it remains unowned.
 	default:
-		return nil, fmt.Errorf("lookup email change request alias owner: %w", err)
+		return nil, fmt.Errorf("lookup email change request owner: %w", err)
 	}
 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM tokens WHERE user_id = $1 AND type = $2 AND used_at IS NULL`, user.ID, model.TokenTypeEmailChange); err != nil {
@@ -206,13 +206,13 @@ func (r *authRepository) CompleteEmailChange(ctx context.Context, userID, sessio
 	err = tx.GetContext(ctx, &existingOwnerID, `SELECT id FROM users WHERE primary_email = $1`, pendingEmail)
 	switch {
 	case err == nil && existingOwnerID != user.ID:
-		return nil, ErrDuplicateUserEmail
+		return nil, ErrDuplicateEmail
 	case err == nil:
 		return nil, ErrEmailAlreadySet
 	case errors.Is(err, sql.ErrNoRows):
-		// Continue; the canonical email row is moved after the user update.
+		// Continue; the unique primary-email constraint remains authoritative.
 	default:
-		return nil, fmt.Errorf("lookup email change alias owner: %w", err)
+		return nil, fmt.Errorf("lookup email change owner: %w", err)
 	}
 
 	err = tx.GetContext(ctx, &user, `
@@ -227,36 +227,6 @@ func (r *authRepository) CompleteEmailChange(ctx context.Context, userID, sessio
 		}
 
 		return nil, fmt.Errorf("complete email change user update: %w", err)
-	}
-
-	result, err := tx.ExecContext(ctx, `
-		UPDATE user_emails
-		SET email = $1, updated_at = $2
-		WHERE user_id = $3
-	`, pendingEmail, now, user.ID)
-	if err != nil {
-		if classified := classifyUserEmailWriteError(err); errors.Is(classified, ErrDuplicateUserEmail) {
-			return nil, classified
-		}
-
-		return nil, fmt.Errorf("move primary email identifier: %w", err)
-	}
-
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return nil, fmt.Errorf("check primary email identifier update: %w", err)
-	}
-
-	if rows == 0 {
-		if err := insertUserEmail(ctx, tx, &model.UserEmail{
-			ID:        uuid.New().String(),
-			UserID:    user.ID,
-			Email:     pendingEmail,
-			CreatedAt: now,
-			UpdatedAt: now,
-		}); err != nil {
-			return nil, fmt.Errorf("restore primary email identifier: %w", err)
-		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -290,62 +260,24 @@ func (r *authRepository) MarkOAuthIdentityUsed(
 	ctx context.Context,
 	identityID, userID, verifiedProviderEmail string,
 	now timestamp.Time,
-) (bool, error) {
-	tx, err := r.db.BeginTxx(ctx, nil)
+) error {
+	result, err := r.db.ExecContext(ctx, `
+		UPDATE auth_identities
+		SET provider_email = CASE WHEN $1 <> '' THEN $1 ELSE provider_email END,
+		    updated_at = $2,
+		    last_used_at = $2
+		WHERE id = $3
+		  AND user_id = $4
+	`, verifiedProviderEmail, now, identityID, userID)
 	if err != nil {
-		return false, fmt.Errorf("begin oauth identity use transaction: %w", err)
-	}
-
-	defer func() { _ = tx.Rollback() }()
-
-	useProviderEmail := verifiedProviderEmail != ""
-	if useProviderEmail {
-		var existingOwnerID string
-
-		err = tx.GetContext(ctx, &existingOwnerID, `SELECT id FROM users WHERE primary_email = $1`, verifiedProviderEmail)
-		switch {
-		case err == nil && existingOwnerID != userID:
-			useProviderEmail = false
-		case err == nil, errors.Is(err, sql.ErrNoRows):
-			// Provider email is metadata only; OAuth subjects remain authoritative.
-		default:
-			return false, fmt.Errorf("lookup oauth provider email owner: %w", err)
-		}
-	}
-
-	var result sql.Result
-	if useProviderEmail {
-		result, err = tx.ExecContext(ctx, `
-			UPDATE auth_identities
-			SET provider_email = $1,
-			    updated_at = $2,
-			    last_used_at = $2
-			WHERE id = $3
-			  AND user_id = $4
-		`, verifiedProviderEmail, now, identityID, userID)
-	} else {
-		result, err = tx.ExecContext(ctx, `
-			UPDATE auth_identities
-			SET updated_at = $1,
-			    last_used_at = $1
-			WHERE id = $2
-			  AND user_id = $3
-		`, now, identityID, userID)
-	}
-
-	if err != nil {
-		return false, fmt.Errorf("mark oauth identity used: %w", err)
+		return fmt.Errorf("mark oauth identity used: %w", err)
 	}
 
 	if err := requireAffectedRows(result, ErrAuthIdentityNotFound); err != nil {
-		return false, err
+		return err
 	}
 
-	if err := tx.Commit(); err != nil {
-		return false, fmt.Errorf("commit oauth identity use transaction: %w", err)
-	}
-
-	return useProviderEmail, nil
+	return nil
 }
 
 func (r *authRepository) ConsumeTokenAndCreateAuthGrant(
@@ -404,7 +336,6 @@ func (r *authRepository) ApproveMagicLinkAndProvisionAccount(
 	ctx context.Context,
 	magicTokenHash string,
 	user *model.User,
-	primaryEmail *model.UserEmail,
 	profile *model.Profile,
 	subscription *model.Subscription,
 	approvedAt timestamp.Time,
@@ -471,7 +402,6 @@ func (r *authRepository) ApproveMagicLinkAndProvisionAccount(
 	// No user owns the verified email yet. Create the full account now so
 	// unverified magic-link requests never leave half-provisioned users behind.
 	user.PrimaryEmail = attempt.Email
-	primaryEmail.Email = attempt.Email
 
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO users (id, primary_email, password_hash, onboarded_at, created_at)
@@ -482,10 +412,6 @@ func (r *authRepository) ApproveMagicLinkAndProvisionAccount(
 		}
 
 		return "", fmt.Errorf("create magic link user: %w", err)
-	}
-
-	if err := insertUserEmail(ctx, tx, primaryEmail); err != nil {
-		return "", fmt.Errorf("create magic link primary email: %w", err)
 	}
 
 	if _, err := tx.ExecContext(ctx, `
@@ -513,7 +439,6 @@ func (r *authRepository) ApproveMagicLinkAndProvisionAccount(
 func (r *authRepository) ProvisionOAuthAccount(
 	ctx context.Context,
 	user *model.User,
-	primaryEmail *model.UserEmail,
 	profile *model.Profile,
 	subscription *model.Subscription,
 	identity *model.AuthIdentity,
@@ -534,10 +459,6 @@ func (r *authRepository) ProvisionOAuthAccount(
 		}
 
 		return fmt.Errorf("create provisioned oauth user: %w", err)
-	}
-
-	if err := insertUserEmail(ctx, tx, primaryEmail); err != nil {
-		return fmt.Errorf("create provisioned oauth user primary email: %w", err)
 	}
 
 	if _, err := tx.ExecContext(ctx, `
@@ -562,7 +483,7 @@ func (r *authRepository) ProvisionOAuthAccount(
 	return nil
 }
 
-func (r *authRepository) ConnectOAuthIdentity(ctx context.Context, identity *model.AuthIdentity, _ *model.UserEmail) error {
+func (r *authRepository) ConnectOAuthIdentity(ctx context.Context, identity *model.AuthIdentity) error {
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin oauth identity connect transaction: %w", err)
@@ -877,29 +798,6 @@ func insertSession(ctx context.Context, executor sqlExecutor, session *model.Ses
 		session.RecentAuthVerifiedAt,
 	); err != nil {
 		return fmt.Errorf("insert session: %w", err)
-	}
-
-	return nil
-}
-
-func insertUserEmail(ctx context.Context, executor sqlExecutor, email *model.UserEmail) error {
-	query := `
-		INSERT INTO user_emails (id, user_id, email, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5)
-	`
-
-	if _, err := executor.ExecContext(ctx, query,
-		email.ID,
-		email.UserID,
-		email.Email,
-		email.CreatedAt,
-		email.UpdatedAt,
-	); err != nil {
-		if classified := classifyUserEmailWriteError(err); errors.Is(classified, ErrDuplicateUserEmail) {
-			return classified
-		}
-
-		return fmt.Errorf("insert user email: %w", err)
 	}
 
 	return nil

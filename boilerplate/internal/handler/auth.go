@@ -801,8 +801,7 @@ func oauthCallbackErrorRedirectURL(cfg *config.Config, envelope oauthStateEnvelo
 
 func oauthErrorCode(err error) authredirect.ErrorCode {
 	switch {
-	case errors.Is(err, service.ErrOAuthIdentityNotLinked),
-		errors.Is(err, service.ErrEmailAlreadyLinked):
+	case errors.Is(err, service.ErrOAuthIdentityNotLinked):
 		return authredirect.ErrorOAuthIdentityNotLinked
 	case errors.Is(err, service.ErrOAuthIdentityAlreadyLinked):
 		return authredirect.ErrorOAuthIdentityAlreadyLinked
@@ -1455,8 +1454,6 @@ func mapAuthMethodMutationError(err error) error {
 		return api.Error(http.StatusForbidden, "recent_auth_required", "Recent authentication required", "Sign in again before changing sign-in methods.") //nolint:wrapcheck
 	case errors.Is(err, service.ErrOAuthIdentityAlreadyLinked):
 		return api.Error(http.StatusUnprocessableEntity, "oauth_identity_already_linked", "OAuth identity already linked", "This provider account is already connected to another user.") //nolint:wrapcheck
-	case errors.Is(err, service.ErrEmailAlreadyLinked):
-		return api.Error(http.StatusUnprocessableEntity, "email_already_linked", "Email already linked", "This provider email is already linked to another account.") //nolint:wrapcheck
 	case errors.Is(err, service.ErrOAuthProviderAlreadyConnected):
 		return api.Error(http.StatusUnprocessableEntity, "oauth_provider_already_connected", "OAuth provider already connected", "This account already has an identity for that provider.") //nolint:wrapcheck
 	default:

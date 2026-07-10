@@ -19,22 +19,6 @@ CREATE INDEX IF NOT EXISTS idx_users_primary_email ON users(primary_email);
 CREATE INDEX IF NOT EXISTS idx_users_passwordless ON users(id) WHERE password_hash IS NULL;
 
 -- ============================================================================
--- USER EMAILS TABLE
--- Primary and alias email identifiers for account sign-in
--- ============================================================================
-CREATE TABLE IF NOT EXISTS user_emails (
-    id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
-    email TEXT UNIQUE NOT NULL,
-    created_at TIMESTAMPTZ(0) NOT NULL,
-    updated_at TIMESTAMPTZ(0) NOT NULL,
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_user_emails_user_id_unique
-ON user_emails(user_id);
-
--- ============================================================================
 -- AUTH IDENTITIES TABLE
 -- Explicit connected OAuth identities for account sign-in methods
 -- ============================================================================
@@ -377,6 +361,4 @@ DROP INDEX IF EXISTS idx_auth_identities_user_id;
 DROP INDEX IF EXISTS idx_auth_identities_user_provider;
 DROP INDEX IF EXISTS idx_auth_identities_provider_subject;
 DROP TABLE IF EXISTS auth_identities;
-DROP INDEX IF EXISTS idx_user_emails_user_id_unique;
-DROP TABLE IF EXISTS user_emails;
 DROP TABLE IF EXISTS users;

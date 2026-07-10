@@ -134,7 +134,6 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 		"idx_files_owner_type",
 		"idx_subscriptions_provider_subscription",
 		"idx_api_keys_key_id",
-		"idx_user_emails_user_id_unique",
 		"idx_tokens_active_user_type",
 	} {
 		assertSQLiteObjectExists(t, database, "index", index)
@@ -147,6 +146,7 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 	assertSQLiteColumnType(t, database, "users", "created_at", "TEXT")
 	assertSQLiteColumnType(t, database, "sessions", "expires_at", "TEXT")
 	assertSQLiteColumnType(t, database, "api_keys", "created_at", "TEXT")
+	assertSQLiteTableMissing(t, database, "user_emails")
 	assertSQLiteTimestampTextOrdering(t, database)
 	assertSQLiteForeignKeysRejectOrphans(t, database)
 	assertSQLiteForeignKeysCascadeOwnedRows(t, database)
@@ -182,8 +182,6 @@ func TestInitialSchemaEnforcesCanonicalEmailAndActiveTokenConstraints(t *testing
 	_, err := database.ExecContext(context.Background(), `
 		INSERT INTO users (id, primary_email, created_at)
 		VALUES ('security-user', 'primary@example.com', '2026-07-05T15:19:23Z');
-		INSERT INTO user_emails (id, user_id, email, created_at, updated_at)
-		VALUES ('primary-email', 'security-user', 'primary@example.com', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z');
 		INSERT INTO tokens (id, user_id, type, token_hash, expires_at, created_at)
 		VALUES ('old-token', 'security-user', 'forgot_password', 'old-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:19:23Z');
 	`)
@@ -192,10 +190,10 @@ func TestInitialSchemaEnforcesCanonicalEmailAndActiveTokenConstraints(t *testing
 	}
 
 	if _, err := database.ExecContext(context.Background(), `
-		INSERT INTO user_emails (id, user_id, email, created_at, updated_at)
-		VALUES ('retired-email', 'security-user', 'retired@example.com', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z')
+		INSERT INTO users (id, primary_email, created_at)
+		VALUES ('duplicate-user', 'primary@example.com', '2026-07-05T15:19:23Z')
 	`); err == nil {
-		t.Fatal("second email for one user succeeded, want unique constraint error")
+		t.Fatal("duplicate primary email succeeded, want unique constraint error")
 	}
 
 	if _, err := database.ExecContext(context.Background(), `

@@ -14,8 +14,8 @@ quickly evaluate what they get by starting here.
 
 - Added a verified-only account model: users are provisioned only after magic-link
   or OAuth email proof succeeds.
-- Added verified email aliases so OAuth provider emails can be used as login
-  identifiers for the same account instead of creating split accounts.
+- Made `users.primary_email` the sole email login and recovery authority;
+  OAuth provider emails remain identity metadata and never become aliases.
 - Deferred account provisioning for new magic-link signups until the email link
   is actually consumed.
 - Kept magic-link account discovery enumeration-safe while still supporting
@@ -24,8 +24,8 @@ quickly evaluate what they get by starting here.
   - Google identity is derived from a verified ID token through OIDC.
   - GitHub identity uses the stable GitHub user ID and verified primary email.
   - OAuth identities are keyed by provider subject, not mutable email.
-- Added provider-email conflict handling so verified OAuth emails cannot be
-  silently claimed by multiple accounts.
+- Reject automatic OAuth linking when a new provider subject reports an email
+  already used as another account's primary address.
 - Added stable frontend completion redirects:
   - regular auth: `/auth/complete`
   - recent auth: `/auth/recent/complete`
@@ -181,7 +181,8 @@ quickly evaluate what they get by starting here.
   strings with second precision at API boundaries.
 - Removed DB-owned app timestamps such as `CURRENT_TIMESTAMP` defaults in favor
   of application-supplied normalized timestamps.
-- Added verified email alias persistence with `user_emails`.
+- Enforced canonical email ownership through the unique `users.primary_email`
+  column without duplicate alias persistence.
 - Added API-key persistence, login attempts, recent-auth session state, provider
   events, and stronger ownership-scoped repository methods.
 - Added transaction-backed auth flows for account provisioning, email-change

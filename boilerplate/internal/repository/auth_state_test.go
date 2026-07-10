@@ -215,9 +215,6 @@ func TestAuthRepositoryCompleteOnboarding(t *testing.T) {
 	if primaryEmail != "onboarding@example.com" {
 		t.Fatalf("CompleteOnboarding() primaryEmail = %q, want onboarding@example.com", primaryEmail)
 	}
-	if mustCount(t, database, `SELECT COUNT(*) FROM user_emails`) != 0 {
-		t.Fatal("CompleteOnboarding() touched user_emails, want no alias dependency")
-	}
 
 	var onboardedAt timestamp.Time
 	if err := database.GetContext(context.Background(), &onboardedAt, `SELECT onboarded_at FROM users WHERE id = $1`, "user-1"); err != nil {
@@ -520,8 +517,8 @@ func TestAuthRepositoryRequestEmailChangeRejectsOtherPrimaryEmail(t *testing.T) 
 	seedUserWithEmail(t, database, "user-2", "taken-owner@example.com")
 	oldToken := seedToken(t, database, "old-email-change-token", "user-1", model.TokenTypeEmailChange, "old-email-change-hash", now.Add(time.Hour))
 
-	if _, err := repo.RequestEmailChange(context.Background(), "user-1", "session-1", "taken-owner@example.com", "new-email-change-hash", timestamp.From(now.Add(time.Hour)), nowTimestamp); !errors.Is(err, repository.ErrDuplicateUserEmail) {
-		t.Fatalf("RequestEmailChange() duplicate owner error = %v, want ErrDuplicateUserEmail", err)
+	if _, err := repo.RequestEmailChange(context.Background(), "user-1", "session-1", "taken-owner@example.com", "new-email-change-hash", timestamp.From(now.Add(time.Hour)), nowTimestamp); !errors.Is(err, repository.ErrDuplicateEmail) {
+		t.Fatalf("RequestEmailChange() duplicate owner error = %v, want ErrDuplicateEmail", err)
 	}
 	if got := mustCount(t, database, `SELECT COUNT(*) FROM tokens WHERE id = $1`, oldToken.ID); got != 1 {
 		t.Fatalf("old token count after duplicate owner = %d, want untouched", got)
@@ -535,7 +532,6 @@ func TestAuthRepositoryCompleteEmailChange(t *testing.T) {
 	completeAt := timestamp.From(now.Add(time.Minute))
 
 	seedUserWithEmail(t, database, "user-1", "old@example.com")
-	mustExec(t, database, `INSERT INTO user_emails (id, user_id, email, created_at, updated_at) VALUES ($1, $2, $3, $4, $5)`, "email-old", "user-1", "old@example.com", timestamp.From(now), timestamp.From(now))
 	mustExec(t, database, `UPDATE users SET pending_email = $1 WHERE id = $2`, "new@example.com", "user-1")
 	token := seedTokenWithSession(t, database, "token-email-change", "user-1", "session-1", model.TokenTypeEmailChange, "email-change-hash", now.Add(time.Hour))
 
@@ -555,12 +551,6 @@ func TestAuthRepositoryCompleteEmailChange(t *testing.T) {
 	}
 	if user.PrimaryEmail != "new@example.com" || user.PendingEmail != nil {
 		t.Fatalf("CompleteEmailChange() user = %#v, want primary email moved and pending cleared", user)
-	}
-	if got := mustCount(t, database, `SELECT COUNT(*) FROM user_emails WHERE user_id = $1 AND email = $2`, "user-1", "new@example.com"); got != 1 {
-		t.Fatalf("canonical email count = %d, want only the new primary", got)
-	}
-	if got := mustCount(t, database, `SELECT COUNT(*) FROM user_emails WHERE user_id = $1 AND email = $2`, "user-1", "old@example.com"); got != 0 {
-		t.Fatalf("retired email count = %d, want 0", got)
 	}
 	if usedAt := tokenUsedAt(t, database, token.ID); usedAt == nil {
 		t.Fatal("email change token used_at = nil, want consumed")
@@ -588,29 +578,6 @@ func TestAuthRepositoryCompleteEmailChangeExpiredTokenIsInvalid(t *testing.T) {
 	}
 }
 
-func TestAuthRepositoryCompleteEmailChangeExistingOwnedAlias(t *testing.T) {
-	database := newRepositoryTestDB(t)
-	repo := repository.NewAuthRepository(database)
-	now := repositoryTestNow()
-	completeAt := timestamp.From(now.Add(time.Minute))
-
-	seedUserWithEmail(t, database, "user-1", "old@example.com")
-	mustExec(t, database, `INSERT INTO user_emails (id, user_id, email, created_at, updated_at) VALUES ($1, $2, $3, $4, $5)`, "email-new", "user-1", "new@example.com", timestamp.From(now), timestamp.From(now))
-	mustExec(t, database, `UPDATE users SET pending_email = $1 WHERE id = $2`, "new@example.com", "user-1")
-	token := seedTokenWithSession(t, database, "token-email-change-owned", "user-1", "session-1", model.TokenTypeEmailChange, "email-change-owned-hash", now.Add(time.Hour))
-
-	user, err := repo.CompleteEmailChange(context.Background(), "user-1", "session-1", token.TokenHash, completeAt)
-	if err != nil {
-		t.Fatalf("CompleteEmailChange() owned alias error = %v", err)
-	}
-	if user.PrimaryEmail != "new@example.com" || user.PendingEmail != nil {
-		t.Fatalf("CompleteEmailChange() owned alias user = %#v", user)
-	}
-	if got := mustCount(t, database, `SELECT COUNT(*) FROM user_emails WHERE email = $1`, "new@example.com"); got != 1 {
-		t.Fatalf("owned alias row count = %d, want 1", got)
-	}
-}
-
 func TestAuthRepositoryCompleteEmailChangeRollsBackOnConflict(t *testing.T) {
 	database := newRepositoryTestDB(t)
 	repo := repository.NewAuthRepository(database)
@@ -619,12 +586,11 @@ func TestAuthRepositoryCompleteEmailChangeRollsBackOnConflict(t *testing.T) {
 
 	seedUserWithEmail(t, database, "user-1", "old@example.com")
 	seedUserWithEmail(t, database, "user-2", "taken@example.com")
-	mustExec(t, database, `INSERT INTO user_emails (id, user_id, email, created_at, updated_at) VALUES ($1, $2, $3, $4, $5)`, "email-taken", "user-2", "taken@example.com", timestamp.From(now), timestamp.From(now))
 	mustExec(t, database, `UPDATE users SET pending_email = $1 WHERE id = $2`, "taken@example.com", "user-1")
 	token := seedTokenWithSession(t, database, "token-email-change-conflict", "user-1", "session-1", model.TokenTypeEmailChange, "email-change-conflict-hash", now.Add(time.Hour))
 
-	if _, err := repo.CompleteEmailChange(context.Background(), "user-1", "session-1", token.TokenHash, completeAt); !errors.Is(err, repository.ErrDuplicateUserEmail) {
-		t.Fatalf("CompleteEmailChange() conflict error = %v, want ErrDuplicateUserEmail", err)
+	if _, err := repo.CompleteEmailChange(context.Background(), "user-1", "session-1", token.TokenHash, completeAt); !errors.Is(err, repository.ErrDuplicateEmail) {
+		t.Fatalf("CompleteEmailChange() conflict error = %v, want ErrDuplicateEmail", err)
 	}
 	assertEmailChangeRolledBack(t, database, token.ID, "user-1", "old@example.com", "taken@example.com")
 }
@@ -654,15 +620,8 @@ func TestAuthRepositoryMarkOAuthIdentityUsed(t *testing.T) {
 	seedUser(t, database, "user-1")
 	seedAuthIdentity(t, database, "identity-google", "user-1", model.OAuthProviderGoogle, "google-subject")
 
-	usedProviderEmail, err := repo.MarkOAuthIdentityUsed(context.Background(), "identity-google", "user-1", "fresh@example.com", usedAt)
-	if err != nil {
+	if err := repo.MarkOAuthIdentityUsed(context.Background(), "identity-google", "user-1", "fresh@example.com", usedAt); err != nil {
 		t.Fatalf("MarkOAuthIdentityUsed() error = %v", err)
-	}
-	if !usedProviderEmail {
-		t.Fatal("MarkOAuthIdentityUsed() usedProviderEmail = false, want true for unowned verified email")
-	}
-	if got := mustCount(t, database, `SELECT COUNT(*) FROM user_emails WHERE user_id = $1 AND email = $2`, "user-1", "fresh@example.com"); got != 0 {
-		t.Fatalf("provider alias count = %d, want 0", got)
 	}
 	identity, err := identityRepo.ByUserProvider(context.Background(), "user-1", model.OAuthProviderGoogle)
 	if err != nil {
@@ -673,7 +632,7 @@ func TestAuthRepositoryMarkOAuthIdentityUsed(t *testing.T) {
 	}
 }
 
-func TestAuthRepositoryMarkOAuthIdentityUsedSkipsOtherOwnerProviderEmail(t *testing.T) {
+func TestAuthRepositoryMarkOAuthIdentityUsedAcceptsOtherOwnerProviderEmailAsMetadata(t *testing.T) {
 	database := newRepositoryTestDB(t)
 	repo := repository.NewAuthRepository(database)
 	identityRepo := repository.NewAuthIdentityRepository(database)
@@ -684,26 +643,19 @@ func TestAuthRepositoryMarkOAuthIdentityUsedSkipsOtherOwnerProviderEmail(t *test
 	seedUserWithEmail(t, database, "user-2", "fresh@example.com")
 	seedAuthIdentity(t, database, "identity-google", "user-1", model.OAuthProviderGoogle, "google-subject")
 
-	usedProviderEmail, err := repo.MarkOAuthIdentityUsed(context.Background(), "identity-google", "user-1", "fresh@example.com", usedAt)
-	if err != nil {
+	if err := repo.MarkOAuthIdentityUsed(context.Background(), "identity-google", "user-1", "fresh@example.com", usedAt); err != nil {
 		t.Fatalf("MarkOAuthIdentityUsed() other owner error = %v", err)
-	}
-	if usedProviderEmail {
-		t.Fatal("MarkOAuthIdentityUsed() usedProviderEmail = true, want false for other-owner email")
 	}
 	identity, err := identityRepo.ByUserProvider(context.Background(), "user-1", model.OAuthProviderGoogle)
 	if err != nil {
 		t.Fatalf("ByUserProvider() after other-owner mark used error = %v", err)
 	}
-	if identity.ProviderEmail == "fresh@example.com" || identity.LastUsedAt == nil || !identity.LastUsedAt.Equal(usedAt.Time) {
-		t.Fatalf("identity after other-owner mark used = %#v, want old provider email but updated last-used timestamp", identity)
+	if identity.ProviderEmail != "fresh@example.com" || identity.LastUsedAt == nil || !identity.LastUsedAt.Equal(usedAt.Time) {
+		t.Fatalf("identity after other-owner mark used = %#v, want provider metadata and updated last-used timestamp", identity)
 	}
 
-	if _, err := repo.MarkOAuthIdentityUsed(context.Background(), "identity-google", "user-2", "unowned@example.com", usedAt); !errors.Is(err, repository.ErrAuthIdentityNotFound) {
+	if err := repo.MarkOAuthIdentityUsed(context.Background(), "identity-google", "user-2", "unowned@example.com", usedAt); !errors.Is(err, repository.ErrAuthIdentityNotFound) {
 		t.Fatalf("MarkOAuthIdentityUsed() wrong user error = %v, want ErrAuthIdentityNotFound", err)
-	}
-	if got := mustCount(t, database, `SELECT COUNT(*) FROM user_emails WHERE email = $1`, "unowned@example.com"); got != 0 {
-		t.Fatalf("wrong-user provider email count = %d, want rollback to 0", got)
 	}
 }
 
@@ -865,7 +817,6 @@ func TestAuthRepositoryTransactionsAndStateTransitions(t *testing.T) {
 	nowTimestamp := timestamp.From(now)
 
 	user := &model.User{ID: "user-provision", PasswordHash: stringPtr("hash-old"), CreatedAt: timestamp.From(now)}
-	primaryEmail := &model.UserEmail{ID: "email-provision", UserID: user.ID, CreatedAt: nowTimestamp, UpdatedAt: nowTimestamp}
 	profile := &model.Profile{ID: "profile-provision", UserID: user.ID, Name: "Provisioned", CreatedAt: timestamp.From(now), UpdatedAt: timestamp.From(now)}
 	subscription := &model.Subscription{
 		ID:        "subscription-provision",
@@ -886,7 +837,7 @@ func TestAuthRepositoryTransactionsAndStateTransitions(t *testing.T) {
 	if err := loginAttemptRepo.Replace(context.Background(), attempt); err != nil {
 		t.Fatalf("Replace() provision attempt error = %v", err)
 	}
-	approvedUserID, err := repo.ApproveMagicLinkAndProvisionAccount(context.Background(), attempt.MagicTokenHash, user, primaryEmail, profile, subscription, nowTimestamp)
+	approvedUserID, err := repo.ApproveMagicLinkAndProvisionAccount(context.Background(), attempt.MagicTokenHash, user, profile, subscription, nowTimestamp)
 	if err != nil {
 		t.Fatalf("ApproveMagicLinkAndProvisionAccount() error = %v", err)
 	}
@@ -895,9 +846,6 @@ func TestAuthRepositoryTransactionsAndStateTransitions(t *testing.T) {
 	}
 	if got := mustCount(t, database, `SELECT COUNT(*) FROM users WHERE id = $1`, user.ID); got != 1 {
 		t.Fatalf("provisioned user count = %d, want 1", got)
-	}
-	if got := mustCount(t, database, `SELECT COUNT(*) FROM user_emails WHERE user_id = $1 AND email = $2`, user.ID, attempt.Email); got != 1 {
-		t.Fatalf("provisioned user email count = %d, want 1", got)
 	}
 
 	reboundAttempt := &model.LoginAttempt{
@@ -911,10 +859,9 @@ func TestAuthRepositoryTransactionsAndStateTransitions(t *testing.T) {
 		t.Fatalf("Replace() rebound attempt error = %v", err)
 	}
 	duplicate := &model.User{ID: "user-provision-duplicate", CreatedAt: nowTimestamp}
-	duplicateEmail := &model.UserEmail{ID: "email-provision-duplicate", UserID: duplicate.ID, CreatedAt: nowTimestamp, UpdatedAt: nowTimestamp}
 	duplicateProfile := &model.Profile{ID: "profile-provision-duplicate", UserID: duplicate.ID, Name: "Duplicate", CreatedAt: nowTimestamp, UpdatedAt: nowTimestamp}
 	duplicateSub := &model.Subscription{ID: "subscription-provision-duplicate", UserID: duplicate.ID, PlanID: model.SubscriptionPlanFree, Status: model.SubscriptionStatusActive, Provider: model.ProviderNone, CreatedAt: nowTimestamp, UpdatedAt: nowTimestamp}
-	reboundUserID, err := repo.ApproveMagicLinkAndProvisionAccount(context.Background(), reboundAttempt.MagicTokenHash, duplicate, duplicateEmail, duplicateProfile, duplicateSub, nowTimestamp)
+	reboundUserID, err := repo.ApproveMagicLinkAndProvisionAccount(context.Background(), reboundAttempt.MagicTokenHash, duplicate, duplicateProfile, duplicateSub, nowTimestamp)
 	if err != nil {
 		t.Fatalf("ApproveMagicLinkAndProvisionAccount() rebound error = %v", err)
 	}
@@ -928,11 +875,10 @@ func TestAuthRepositoryTransactionsAndStateTransitions(t *testing.T) {
 	seedUser(t, database, "identity-owner")
 	seedAuthIdentity(t, database, "existing-identity", "identity-owner", model.OAuthProviderGoogle, "shared-subject")
 	oauthUser := &model.User{ID: "oauth-user", PrimaryEmail: "oauth@example.com", CreatedAt: nowTimestamp}
-	oauthEmail := &model.UserEmail{ID: "oauth-email", UserID: oauthUser.ID, Email: oauthUser.PrimaryEmail, CreatedAt: nowTimestamp, UpdatedAt: nowTimestamp}
 	oauthProfile := &model.Profile{ID: "oauth-profile", UserID: oauthUser.ID, Name: "OAuth", CreatedAt: nowTimestamp, UpdatedAt: nowTimestamp}
 	oauthSub := &model.Subscription{ID: "oauth-subscription", UserID: oauthUser.ID, PlanID: model.SubscriptionPlanFree, Status: model.SubscriptionStatusActive, Provider: model.ProviderNone, CreatedAt: nowTimestamp, UpdatedAt: nowTimestamp}
 	oauthIdentity := &model.AuthIdentity{ID: "oauth-identity", UserID: oauthUser.ID, Provider: model.OAuthProviderGoogle, ProviderSubject: "shared-subject", ProviderEmail: "oauth@example.com", CreatedAt: nowTimestamp, UpdatedAt: nowTimestamp}
-	if err := repo.ProvisionOAuthAccount(context.Background(), oauthUser, oauthEmail, oauthProfile, oauthSub, oauthIdentity); !errors.Is(err, repository.ErrDuplicateAuthIdentityProviderSubject) {
+	if err := repo.ProvisionOAuthAccount(context.Background(), oauthUser, oauthProfile, oauthSub, oauthIdentity); !errors.Is(err, repository.ErrDuplicateAuthIdentityProviderSubject) {
 		t.Fatalf("ProvisionOAuthAccount() duplicate identity error = %v, want ErrDuplicateAuthIdentityProviderSubject", err)
 	}
 	if got := mustCount(t, database, `SELECT COUNT(*) FROM users WHERE id = $1`, oauthUser.ID); got != 0 {

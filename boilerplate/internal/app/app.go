@@ -70,7 +70,6 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 
 	// Repositories
 	userRepository := repository.NewUserRepository(database)
-	userEmailRepository := repository.NewUserEmailRepository(database)
 	authRepository := repository.NewAuthRepository(database)
 	authIdentityRepository := repository.NewAuthIdentityRepository(database)
 	profileRepository := repository.NewProfileRepository(database)
@@ -141,7 +140,6 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	authService := service.NewAuthService(
 		authRepository,
 		userRepository,
-		userEmailRepository,
 		authIdentityRepository,
 		profileRepository,
 		tokenRepository,

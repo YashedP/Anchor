@@ -41,10 +41,6 @@ func TestUserRepositoryPersistenceAndSentinelErrors(t *testing.T) {
 	if err := repo.Update(context.Background(), user); err != nil {
 		t.Fatalf("Update() error = %v", err)
 	}
-	emailRepo := repository.NewUserEmailRepository(database)
-	if _, err := emailRepo.ClaimEmail(context.Background(), user.ID, user.PrimaryEmail, timestamp.From(now.Add(time.Minute))); err != nil {
-		t.Fatalf("ClaimEmail() updated primary error = %v", err)
-	}
 
 	updated, err := repo.ByID(context.Background(), user.ID)
 	if err != nil {
@@ -80,23 +76,15 @@ func TestUserRepositoryPersistenceAndSentinelErrors(t *testing.T) {
 func TestUserRepositoryByLoginEmail(t *testing.T) {
 	database := newRepositoryTestDB(t)
 	repo := repository.NewUserRepository(database)
-	emailRepo := repository.NewUserEmailRepository(database)
-	now := timestamp.From(repositoryTestNow())
 
 	seedUserWithEmail(t, database, "user-1", "primary@example.com")
-	if _, err := emailRepo.ClaimEmail(context.Background(), "user-1", "primary@example.com", now); err != nil {
-		t.Fatalf("ClaimEmail() primary error = %v", err)
-	}
-	if _, err := emailRepo.ClaimEmail(context.Background(), "user-1", "alias@example.com", now); !errors.Is(err, repository.ErrUserEmailNotPrimary) {
-		t.Fatalf("ClaimEmail() alias error = %v, want ErrUserEmailNotPrimary", err)
-	}
 
 	primaryUser, err := repo.ByLoginEmail(context.Background(), "primary@example.com")
 	if err != nil {
 		t.Fatalf("ByLoginEmail() primary error = %v", err)
 	}
-	if _, err := repo.ByLoginEmail(context.Background(), "alias@example.com"); !errors.Is(err, repository.ErrUserNotFound) {
-		t.Fatalf("ByLoginEmail() alias error = %v, want ErrUserNotFound", err)
+	if _, err := repo.ByLoginEmail(context.Background(), "secondary@example.com"); !errors.Is(err, repository.ErrUserNotFound) {
+		t.Fatalf("ByLoginEmail() secondary email error = %v, want ErrUserNotFound", err)
 	}
 	if primaryUser.ID != "user-1" {
 		t.Fatalf("ByLoginEmail() primary user = %#v, want user-1", primaryUser)
@@ -237,47 +225,6 @@ func TestProfileRepositoryUniquenessAndNotFound(t *testing.T) {
 
 	if _, err := repo.UpdateName(context.Background(), "user-2", "No Profile"); !errors.Is(err, repository.ErrProfileNotFound) {
 		t.Fatalf("UpdateName() missing error = %v, want ErrProfileNotFound", err)
-	}
-}
-
-func TestUserEmailRepositoryOwnershipAndLookup(t *testing.T) {
-	database := newRepositoryTestDB(t)
-	seedUserWithEmail(t, database, "user-1", "primary@example.com")
-	seedUserWithEmail(t, database, "user-2", "other@example.com")
-	repo := repository.NewUserEmailRepository(database)
-	now := timestamp.From(repositoryTestNow())
-
-	if _, err := repo.ClaimEmail(context.Background(), "user-1", "primary@example.com", now); err != nil {
-		t.Fatalf("ClaimEmail() primary error = %v", err)
-	}
-
-	if _, err := repo.ClaimEmail(context.Background(), "user-1", "alias@example.com", now); !errors.Is(err, repository.ErrUserEmailNotPrimary) {
-		t.Fatalf("ClaimEmail() alias error = %v, want ErrUserEmailNotPrimary", err)
-	}
-
-	loadedPrimary, err := repo.ByEmail(context.Background(), "primary@example.com")
-	if err != nil {
-		t.Fatalf("ByEmail() primary error = %v", err)
-	}
-	if _, err := repo.ByEmail(context.Background(), "alias@example.com"); !errors.Is(err, repository.ErrUserEmailNotFound) {
-		t.Fatalf("ByEmail() alias error = %v, want ErrUserEmailNotFound", err)
-	}
-	if loadedPrimary.UserID != "user-1" {
-		t.Fatalf("primary owner = %q, want user-1", loadedPrimary.UserID)
-	}
-
-	if _, err := repo.ClaimEmail(context.Background(), "user-2", "primary@example.com", now); !errors.Is(err, repository.ErrUserEmailNotPrimary) {
-		t.Fatalf("ClaimEmail() non-primary error = %v, want ErrUserEmailNotPrimary", err)
-	}
-
-	if got := mustCount(t, database, `SELECT COUNT(*) FROM user_emails WHERE user_id = $1`, "user-1"); got != 1 {
-		t.Fatalf("user-1 email count = %d, want 1", got)
-	}
-	if _, err := database.ExecContext(context.Background(), `DELETE FROM users WHERE id = $1`, "user-1"); err != nil {
-		t.Fatalf("delete owner error = %v", err)
-	}
-	if got := mustCount(t, database, `SELECT COUNT(*) FROM user_emails WHERE user_id = $1`, "user-1"); got != 0 {
-		t.Fatalf("user-1 email count after delete = %d, want 0", got)
 	}
 }
 
