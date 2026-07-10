@@ -66,6 +66,9 @@ func (r *authRepository) RequestEmailChange(
 
 	defer func() { _ = tx.Rollback() }()
 
+	// SQLite lacks SELECT ... FOR UPDATE, so use a no-op update to acquire a
+	// portable per-user write lock before reading state. A PostgreSQL-only
+	// repository can replace this with SELECT ... FOR UPDATE.
 	lockResult, err := tx.ExecContext(ctx, `UPDATE users SET id = id WHERE id = $1`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("lock email change user: %w", err)
