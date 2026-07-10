@@ -1393,7 +1393,7 @@ func contractUser() *model.User {
 
 	return &model.User{
 		ID:           contractUserID,
-		PrimaryEmail: contractEmail,
+		Email:        contractEmail,
 		PasswordHash: &hash,
 		OnboardedAt:  &onboardedAt,
 		CreatedAt:    timestamp.From(contractNow()),

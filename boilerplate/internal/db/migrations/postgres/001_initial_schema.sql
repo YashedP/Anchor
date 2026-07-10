@@ -8,14 +8,14 @@
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
-    primary_email TEXT UNIQUE NOT NULL,
+    email TEXT UNIQUE NOT NULL,
     password_hash TEXT NULL,  -- Explicitly nullable for passwordless authentication
     pending_email TEXT NULL,
     onboarded_at TIMESTAMPTZ(0) NULL,
     created_at TIMESTAMPTZ(0) NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_users_primary_email ON users(primary_email);
+CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
 CREATE INDEX IF NOT EXISTS idx_users_passwordless ON users(id) WHERE password_hash IS NULL;
 
 -- ============================================================================
@@ -356,7 +356,7 @@ DROP INDEX IF EXISTS idx_sessions_user_id;
 DROP TABLE IF EXISTS sessions;
 
 DROP INDEX IF EXISTS idx_users_passwordless;
-DROP INDEX IF EXISTS idx_users_primary_email;
+DROP INDEX IF EXISTS idx_users_email;
 DROP INDEX IF EXISTS idx_auth_identities_user_id;
 DROP INDEX IF EXISTS idx_auth_identities_user_provider;
 DROP INDEX IF EXISTS idx_auth_identities_provider_subject;

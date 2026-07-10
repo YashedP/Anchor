@@ -34,7 +34,7 @@ func TestUserRepositoryPersistenceAndSentinelErrors(t *testing.T) {
 		t.Fatal("ByID() RequiresOnboarding() = false, want true for nil onboarded_at")
 	}
 
-	user.PrimaryEmail = "updated@example.com"
+	user.Email = "updated@example.com"
 	user.PendingEmail = stringPtr("pending@example.com")
 	onboardedAt := timestamp.Ptr(now.Add(2 * time.Minute))
 	user.OnboardedAt = onboardedAt
@@ -46,18 +46,18 @@ func TestUserRepositoryPersistenceAndSentinelErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ByID() after update error = %v", err)
 	}
-	if updated.PrimaryEmail != "updated@example.com" || updated.PendingEmail == nil || *updated.PendingEmail != "pending@example.com" ||
+	if updated.Email != "updated@example.com" || updated.PendingEmail == nil || *updated.PendingEmail != "pending@example.com" ||
 		updated.OnboardedAt == nil || !updated.OnboardedAt.Equal(onboardedAt.Time) ||
 		updated.RequiresOnboarding() {
 		t.Fatalf("updated user = %#v", updated)
 	}
 
-	if err := repo.Update(context.Background(), &model.User{ID: "missing-user", PrimaryEmail: "missing@example.com"}); !errors.Is(err, repository.ErrUserNotFound) {
+	if err := repo.Update(context.Background(), &model.User{ID: "missing-user", Email: "missing@example.com"}); !errors.Is(err, repository.ErrUserNotFound) {
 		t.Fatalf("Update() missing error = %v, want ErrUserNotFound", err)
 	}
 
 	seedUserWithEmail(t, database, "user-2", "user-2@example.com")
-	user.PrimaryEmail = "user-2@example.com"
+	user.Email = "user-2@example.com"
 	if err := repo.Update(context.Background(), user); !errors.Is(err, repository.ErrDuplicateEmail) {
 		t.Fatalf("Update() duplicate email error = %v, want ErrDuplicateEmail", err)
 	}
@@ -73,25 +73,25 @@ func TestUserRepositoryPersistenceAndSentinelErrors(t *testing.T) {
 	}
 }
 
-func TestUserRepositoryByLoginEmail(t *testing.T) {
+func TestUserRepositoryByEmail(t *testing.T) {
 	database := newRepositoryTestDB(t)
 	repo := repository.NewUserRepository(database)
 
-	seedUserWithEmail(t, database, "user-1", "primary@example.com")
+	seedUserWithEmail(t, database, "user-1", "user@example.com")
 
-	primaryUser, err := repo.ByLoginEmail(context.Background(), "primary@example.com")
+	user, err := repo.ByEmail(context.Background(), "user@example.com")
 	if err != nil {
-		t.Fatalf("ByLoginEmail() primary error = %v", err)
+		t.Fatalf("ByEmail() error = %v", err)
 	}
-	if _, err := repo.ByLoginEmail(context.Background(), "secondary@example.com"); !errors.Is(err, repository.ErrUserNotFound) {
-		t.Fatalf("ByLoginEmail() secondary email error = %v, want ErrUserNotFound", err)
+	if _, err := repo.ByEmail(context.Background(), "other@example.com"); !errors.Is(err, repository.ErrUserNotFound) {
+		t.Fatalf("ByEmail() other email error = %v, want ErrUserNotFound", err)
 	}
-	if primaryUser.ID != "user-1" {
-		t.Fatalf("ByLoginEmail() primary user = %#v, want user-1", primaryUser)
+	if user.ID != "user-1" {
+		t.Fatalf("ByEmail() user = %#v, want user-1", user)
 	}
 
-	if _, err := repo.ByLoginEmail(context.Background(), "missing@example.com"); !errors.Is(err, repository.ErrUserNotFound) {
-		t.Fatalf("ByLoginEmail() missing error = %v, want ErrUserNotFound", err)
+	if _, err := repo.ByEmail(context.Background(), "missing@example.com"); !errors.Is(err, repository.ErrUserNotFound) {
+		t.Fatalf("ByEmail() missing error = %v, want ErrUserNotFound", err)
 	}
 }
 
@@ -104,7 +104,7 @@ func TestUserRepositoryConditionalPasswordUpdates(t *testing.T) {
 		t.Fatalf("SetPasswordIfUnset() existing password error = %v, want ErrPasswordAlreadySet", err)
 	}
 	passwordlessEmail := "passwordless@example.com"
-	mustExec(t, database, `INSERT INTO users (id, primary_email, password_hash, created_at) VALUES ($1, $2, $3, $4)`, "passwordless", passwordlessEmail, nil, timestamp.From(repositoryTestNow()))
+	mustExec(t, database, `INSERT INTO users (id, email, password_hash, created_at) VALUES ($1, $2, $3, $4)`, "passwordless", passwordlessEmail, nil, timestamp.From(repositoryTestNow()))
 	updated, err := repo.SetPasswordIfUnset(context.Background(), "passwordless", "configured-hash")
 	if err != nil {
 		t.Fatalf("SetPasswordIfUnset() passwordless error = %v", err)
@@ -186,7 +186,7 @@ func TestUserRepositoryDeleteAccountIfAllowed(t *testing.T) {
 
 func TestProfileRepositoryUniquenessAndNotFound(t *testing.T) {
 	database := newRepositoryTestDB(t)
-	seedUserWithEmail(t, database, "user-1", "primary@example.com")
+	seedUserWithEmail(t, database, "user-1", "user@example.com")
 	seedUserWithEmail(t, database, "user-2", "other@example.com")
 	repo := repository.NewProfileRepository(database)
 

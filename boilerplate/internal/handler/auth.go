@@ -340,7 +340,7 @@ func (h *authHandler) VerifyEmailChange(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	slog.InfoContext(r.Context(), "email changed", "user_id", user.ID, "new_email", user.PrimaryEmail)
+	slog.InfoContext(r.Context(), "email changed", "user_id", user.ID, "new_email", user.Email)
 	http.Redirect(w, r, authSuccessRedirectURL(cfg, authredirect.ResultEmailChange), http.StatusSeeOther)
 }
 

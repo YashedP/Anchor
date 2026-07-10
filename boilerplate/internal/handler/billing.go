@@ -132,7 +132,7 @@ func (h *BillingHandler) APICreateCheckout(w http.ResponseWriter, r *http.Reques
 		providerName = h.paymentService.DefaultName()
 	}
 
-	checkoutURL, err := h.paymentService.CreateCheckoutURL(r.Context(), providerName, userID, model.SubscriptionPlanID(body.PlanID), model.SubscriptionInterval(interval), user.PrimaryEmail, profile.Name)
+	checkoutURL, err := h.paymentService.CreateCheckoutURL(r.Context(), providerName, userID, model.SubscriptionPlanID(body.PlanID), model.SubscriptionInterval(interval), user.Email, profile.Name)
 	if err != nil {
 		switch {
 		case errors.Is(err, payment.ErrProviderNotFound):

@@ -208,12 +208,12 @@ func TestAuthRepositoryCompleteOnboarding(t *testing.T) {
 
 	repo := repository.NewAuthRepository(database)
 	completeAt := timestamp.From(repositoryTestNow().Add(time.Hour))
-	primaryEmail, err := repo.CompleteOnboarding(context.Background(), "user-1", "Ada Lovelace", completeAt)
+	email, err := repo.CompleteOnboarding(context.Background(), "user-1", "Ada Lovelace", completeAt)
 	if err != nil {
 		t.Fatalf("CompleteOnboarding() error = %v", err)
 	}
-	if primaryEmail != "onboarding@example.com" {
-		t.Fatalf("CompleteOnboarding() primaryEmail = %q, want onboarding@example.com", primaryEmail)
+	if email != "onboarding@example.com" {
+		t.Fatalf("CompleteOnboarding() email = %q, want onboarding@example.com", email)
 	}
 
 	var onboardedAt timestamp.Time
@@ -478,7 +478,7 @@ func TestAuthRepositoryRequestEmailChange(t *testing.T) {
 	}
 
 	if _, err := repo.RequestEmailChange(context.Background(), "user-1", "session-1", "old@example.com", "same-email-hash", expiresAt, nowTimestamp); !errors.Is(err, repository.ErrEmailAlreadySet) {
-		t.Fatalf("RequestEmailChange() same primary email error = %v, want ErrEmailAlreadySet", err)
+		t.Fatalf("RequestEmailChange() same email error = %v, want ErrEmailAlreadySet", err)
 	}
 }
 
@@ -507,7 +507,7 @@ func TestAuthRepositoryRequestEmailChangeRollsBackOnTokenInsertFailure(t *testin
 	}
 }
 
-func TestAuthRepositoryRequestEmailChangeRejectsOtherPrimaryEmail(t *testing.T) {
+func TestAuthRepositoryRequestEmailChangeRejectsOwnedEmail(t *testing.T) {
 	database := newRepositoryTestDB(t)
 	repo := repository.NewAuthRepository(database)
 	now := repositoryTestNow()
@@ -541,7 +541,7 @@ func TestAuthRepositoryCompleteEmailChange(t *testing.T) {
 	if usedAt := tokenUsedAt(t, database, token.ID); usedAt != nil {
 		t.Fatalf("wrong-session token used_at = %v, want nil", usedAt)
 	}
-	if got := mustCount(t, database, `SELECT COUNT(*) FROM users WHERE id = $1 AND primary_email = $2 AND pending_email = $3`, "user-1", "old@example.com", "new@example.com"); got != 1 {
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM users WHERE id = $1 AND email = $2 AND pending_email = $3`, "user-1", "old@example.com", "new@example.com"); got != 1 {
 		t.Fatalf("wrong-session unchanged user count = %d, want 1", got)
 	}
 
@@ -549,8 +549,8 @@ func TestAuthRepositoryCompleteEmailChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CompleteEmailChange() error = %v", err)
 	}
-	if user.PrimaryEmail != "new@example.com" || user.PendingEmail != nil {
-		t.Fatalf("CompleteEmailChange() user = %#v, want primary email moved and pending cleared", user)
+	if user.Email != "new@example.com" || user.PendingEmail != nil {
+		t.Fatalf("CompleteEmailChange() user = %#v, want email moved and pending cleared", user)
 	}
 	if usedAt := tokenUsedAt(t, database, token.ID); usedAt == nil {
 		t.Fatal("email change token used_at = nil, want consumed")
@@ -874,7 +874,7 @@ func TestAuthRepositoryTransactionsAndStateTransitions(t *testing.T) {
 
 	seedUser(t, database, "identity-owner")
 	seedAuthIdentity(t, database, "existing-identity", "identity-owner", model.OAuthProviderGoogle, "shared-subject")
-	oauthUser := &model.User{ID: "oauth-user", PrimaryEmail: "oauth@example.com", CreatedAt: nowTimestamp}
+	oauthUser := &model.User{ID: "oauth-user", Email: "oauth@example.com", CreatedAt: nowTimestamp}
 	oauthProfile := &model.Profile{ID: "oauth-profile", UserID: oauthUser.ID, Name: "OAuth", CreatedAt: nowTimestamp, UpdatedAt: nowTimestamp}
 	oauthSub := &model.Subscription{ID: "oauth-subscription", UserID: oauthUser.ID, PlanID: model.SubscriptionPlanFree, Status: model.SubscriptionStatusActive, Provider: model.ProviderNone, CreatedAt: nowTimestamp, UpdatedAt: nowTimestamp}
 	oauthIdentity := &model.AuthIdentity{ID: "oauth-identity", UserID: oauthUser.ID, Provider: model.OAuthProviderGoogle, ProviderSubject: "shared-subject", ProviderEmail: "oauth@example.com", CreatedAt: nowTimestamp, UpdatedAt: nowTimestamp}
@@ -1044,11 +1044,11 @@ func assertEmailChangeRolledBack(t *testing.T, database repositoryGetter, tokenI
 	}
 
 	var user model.User
-	if err := database.GetContext(context.Background(), &user, `SELECT id, primary_email, password_hash, pending_email, onboarded_at, created_at FROM users WHERE id = $1`, userID); err != nil {
+	if err := database.GetContext(context.Background(), &user, `SELECT id, email, password_hash, pending_email, onboarded_at, created_at FROM users WHERE id = $1`, userID); err != nil {
 		t.Fatalf("load rolled back user: %v", err)
 	}
-	if user.PrimaryEmail != oldEmail {
-		t.Fatalf("rolled back primary_email = %q, want %q", user.PrimaryEmail, oldEmail)
+	if user.Email != oldEmail {
+		t.Fatalf("rolled back email = %q, want %q", user.Email, oldEmail)
 	}
 	switch {
 	case pendingEmail == "" && user.PendingEmail != nil:

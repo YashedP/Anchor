@@ -88,13 +88,13 @@ func (r *authRepository) RequestEmailChange(
 		return nil, fmt.Errorf("load email change request user: %w", err)
 	}
 
-	if user.PrimaryEmail == newEmail {
+	if user.Email == newEmail {
 		return nil, ErrEmailAlreadySet
 	}
 
 	var existingOwnerID string
 
-	err = tx.GetContext(ctx, &existingOwnerID, `SELECT id FROM users WHERE primary_email = $1`, newEmail)
+	err = tx.GetContext(ctx, &existingOwnerID, `SELECT id FROM users WHERE email = $1`, newEmail)
 	switch {
 	case err == nil && existingOwnerID != user.ID:
 		return nil, ErrDuplicateEmail
@@ -152,7 +152,7 @@ func (r *authRepository) RequestEmailChange(
 		return nil, fmt.Errorf("commit email change request transaction: %w", err)
 	}
 
-	return &EmailChangeRequest{OldEmail: user.PrimaryEmail, DisplayName: displayName}, nil
+	return &EmailChangeRequest{OldEmail: user.Email, DisplayName: displayName}, nil
 }
 
 func (r *authRepository) CompleteEmailChange(ctx context.Context, userID, sessionID, tokenHash string, now timestamp.Time) (*model.User, error) {
@@ -203,21 +203,21 @@ func (r *authRepository) CompleteEmailChange(ctx context.Context, userID, sessio
 
 	var existingOwnerID string
 
-	err = tx.GetContext(ctx, &existingOwnerID, `SELECT id FROM users WHERE primary_email = $1`, pendingEmail)
+	err = tx.GetContext(ctx, &existingOwnerID, `SELECT id FROM users WHERE email = $1`, pendingEmail)
 	switch {
 	case err == nil && existingOwnerID != user.ID:
 		return nil, ErrDuplicateEmail
 	case err == nil:
 		return nil, ErrEmailAlreadySet
 	case errors.Is(err, sql.ErrNoRows):
-		// Continue; the unique primary-email constraint remains authoritative.
+		// Continue; the unique email constraint remains authoritative.
 	default:
 		return nil, fmt.Errorf("lookup email change owner: %w", err)
 	}
 
 	err = tx.GetContext(ctx, &user, `
 		UPDATE users
-		SET primary_email = $1, pending_email = NULL
+		SET email = $1, pending_email = NULL
 		WHERE id = $2
 		RETURNING `+userSelectColumns+`
 	`, pendingEmail, user.ID)
@@ -383,7 +383,7 @@ func (r *authRepository) ApproveMagicLinkAndProvisionAccount(
 	// The email may have been claimed after the link was sent, for example by a
 	// concurrent OAuth signup. Rebind to that owner instead of creating another
 	// account for the same verified email.
-	err = tx.GetContext(ctx, &existingUserID, `SELECT id FROM users WHERE primary_email = $1`, attempt.Email)
+	err = tx.GetContext(ctx, &existingUserID, `SELECT id FROM users WHERE email = $1`, attempt.Email)
 	switch {
 	case err == nil:
 		if _, err := tx.ExecContext(ctx, `UPDATE login_attempts SET user_id = $1 WHERE magic_token_hash = $2`, existingUserID, magicTokenHash); err != nil {
@@ -401,12 +401,12 @@ func (r *authRepository) ApproveMagicLinkAndProvisionAccount(
 
 	// No user owns the verified email yet. Create the full account now so
 	// unverified magic-link requests never leave half-provisioned users behind.
-	user.PrimaryEmail = attempt.Email
+	user.Email = attempt.Email
 
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO users (id, primary_email, password_hash, onboarded_at, created_at)
+		INSERT INTO users (id, email, password_hash, onboarded_at, created_at)
 		VALUES ($1, $2, $3, $4, $5)
-	`, user.ID, user.PrimaryEmail, user.PasswordHash, user.OnboardedAt, user.CreatedAt); err != nil {
+	`, user.ID, user.Email, user.PasswordHash, user.OnboardedAt, user.CreatedAt); err != nil {
 		if classified := classifyUserWriteError(err); errors.Is(classified, ErrDuplicateEmail) {
 			return "", classified
 		}
@@ -451,9 +451,9 @@ func (r *authRepository) ProvisionOAuthAccount(
 	defer func() { _ = tx.Rollback() }()
 
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO users (id, primary_email, password_hash, onboarded_at, created_at)
+		INSERT INTO users (id, email, password_hash, onboarded_at, created_at)
 		VALUES ($1, $2, $3, $4, $5)
-	`, user.ID, user.PrimaryEmail, user.PasswordHash, user.OnboardedAt, user.CreatedAt); err != nil {
+	`, user.ID, user.Email, user.PasswordHash, user.OnboardedAt, user.CreatedAt); err != nil {
 		if classified := classifyUserWriteError(err); errors.Is(classified, ErrDuplicateEmail) {
 			return classified
 		}
@@ -510,14 +510,14 @@ func (r *authRepository) CompleteOnboarding(ctx context.Context, userID, name st
 
 	defer func() { _ = tx.Rollback() }()
 
-	var primaryEmail string
+	var email string
 
 	err = tx.QueryRowxContext(ctx, `
 		UPDATE users
 		SET onboarded_at = $1
 		WHERE id = $2
-		RETURNING primary_email
-	`, now, userID).Scan(&primaryEmail)
+		RETURNING email
+	`, now, userID).Scan(&email)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return "", ErrUserNotFound
@@ -542,7 +542,7 @@ func (r *authRepository) CompleteOnboarding(ctx context.Context, userID, name st
 		return "", fmt.Errorf("commit onboarding transaction: %w", err)
 	}
 
-	return primaryEmail, nil
+	return email, nil
 }
 
 func (r *authRepository) UpdatePasswordAndRevokeOtherSessions(

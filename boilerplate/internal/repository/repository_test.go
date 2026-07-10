@@ -99,7 +99,7 @@ func seedUserWithEmail(t *testing.T, database *sqlx.DB, id, email string) {
 	mustExec(
 		t,
 		database,
-		`INSERT INTO users (id, primary_email, password_hash, created_at) VALUES ($1, $2, $3, $4)`,
+		`INSERT INTO users (id, email, password_hash, created_at) VALUES ($1, $2, $3, $4)`,
 		id,
 		email,
 		&passwordHash,

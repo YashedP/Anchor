@@ -854,10 +854,10 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 
 	now := timestamp.Now()
 	user := &model.User{
-		ID:           "route-user",
-		PrimaryEmail: "route@example.com",
-		OnboardedAt:  &now,
-		CreatedAt:    now,
+		ID:          "route-user",
+		Email:       "route@example.com",
+		OnboardedAt: &now,
+		CreatedAt:   now,
 	}
 	profile := &model.Profile{
 		ID:        "route-profile",
@@ -881,7 +881,7 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 		UserID:          user.ID,
 		Provider:        model.OAuthProviderGoogle,
 		ProviderSubject: "route-subject",
-		ProviderEmail:   user.PrimaryEmail,
+		ProviderEmail:   user.Email,
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}

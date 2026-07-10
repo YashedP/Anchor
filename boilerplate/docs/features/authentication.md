@@ -6,21 +6,21 @@ order: 11
 
 # Authentication
 
-Authentication is built around verified ownership of a primary email address and
+Authentication is built around verified ownership of an email address and
 server-side browser sessions.
 
 ## Sign-In Methods
 
 Users can sign in with magic link, password, Google, or GitHub. Magic link is
-the durable fallback because every persisted account has a verified primary
-email. Password and OAuth methods are optional sign-in methods attached to that
+the durable fallback because every persisted account has a verified email.
+Password and OAuth methods are optional sign-in methods attached to that
 same account.
 
 ## Account Creation
 
 New accounts are created only after the user proves control of an email address
 or signs in with an OAuth provider that supplies a verified email. The backend
-does not create two accounts with the same primary email.
+does not create two accounts with the same email.
 
 ## OAuth Identity
 
@@ -33,7 +33,7 @@ to an existing account, the backend rejects automatic sign-in. The user must
 authenticate to the existing account first and then connect the provider. This
 prevents silent account linking.
 
-If a connected provider reports an email different from the account's primary
+If a connected provider reports an email different from the account's
 email, proving that address through a magic link creates or signs in to the
 separate account that owns it. Accounts are never merged implicitly.
 

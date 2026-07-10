@@ -4,7 +4,7 @@ import "github.com/YashedP/go-boilerplate/internal/timestamp"
 
 type User struct {
 	ID           string          `db:"id"            json:"id"`
-	PrimaryEmail string          `db:"primary_email" json:"email"`
+	Email        string          `db:"email"         json:"email"`
 	PasswordHash *string         `db:"password_hash" json:"-"` // Nullable for passwordless users
 	PendingEmail *string         `db:"pending_email" json:"pending_email,omitempty"`
 	OnboardedAt  *timestamp.Time `db:"onboarded_at"  json:"onboarded_at,omitempty"`
@@ -42,7 +42,7 @@ func NewUserResponse(u *User) *UserResponse {
 
 	return &UserResponse{
 		ID:           u.ID,
-		Email:        u.PrimaryEmail,
+		Email:        u.Email,
 		PendingEmail: u.PendingEmail,
 		OnboardedAt:  u.OnboardedAt,
 		CreatedAt:    u.CreatedAt,

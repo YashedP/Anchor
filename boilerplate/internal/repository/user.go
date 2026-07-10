@@ -23,7 +23,7 @@ var (
 	ErrAccountDeletionBlocked = errors.New("account deletion blocked")
 )
 
-const userSelectColumns = "id, primary_email, password_hash, pending_email, onboarded_at, created_at"
+const userSelectColumns = "id, email, password_hash, pending_email, onboarded_at, created_at"
 
 type AccountDeletionData struct {
 	Email       string
@@ -35,7 +35,7 @@ type AccountDeletionData struct {
 // consumeriface:ignore
 type UserRepository interface {
 	ByID(ctx context.Context, id string) (*model.User, error)
-	ByLoginEmail(ctx context.Context, email string) (*model.User, error)
+	ByEmail(ctx context.Context, email string) (*model.User, error)
 	SetPasswordIfUnset(ctx context.Context, userID, passwordHash string) (*model.User, error)
 	RemovePasswordIfSet(ctx context.Context, userID string) (*model.User, error)
 	Update(ctx context.Context, user *model.User) error
@@ -68,25 +68,25 @@ func (r *userRepository) ByID(ctx context.Context, id string) (*model.User, erro
 	return user, nil
 }
 
-func (r *userRepository) ByLoginEmail(ctx context.Context, email string) (*model.User, error) {
+func (r *userRepository) ByEmail(ctx context.Context, email string) (*model.User, error) {
 	user := &model.User{}
-	query := `SELECT ` + userSelectColumns + ` FROM users WHERE primary_email = $1`
+	query := `SELECT ` + userSelectColumns + ` FROM users WHERE email = $1`
 
 	err := r.db.GetContext(ctx, user, query, email)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrUserNotFound
 	case err != nil:
-		return nil, fmt.Errorf("get user by login email: %w", err)
+		return nil, fmt.Errorf("get user by email: %w", err)
 	}
 
 	return user, nil
 }
 
 func (r *userRepository) Update(ctx context.Context, user *model.User) error {
-	query := `UPDATE users SET primary_email = $1, password_hash = $2, pending_email = $3, onboarded_at = $4 WHERE id = $5`
+	query := `UPDATE users SET email = $1, password_hash = $2, pending_email = $3, onboarded_at = $4 WHERE id = $5`
 
-	result, err := r.db.ExecContext(ctx, query, user.PrimaryEmail, user.PasswordHash, user.PendingEmail, user.OnboardedAt, user.ID)
+	result, err := r.db.ExecContext(ctx, query, user.Email, user.PasswordHash, user.PendingEmail, user.OnboardedAt, user.ID)
 	if err != nil {
 		if classified := classifyUserWriteError(err); errors.Is(classified, ErrDuplicateEmail) {
 			return classified
@@ -237,7 +237,7 @@ func (r *userRepository) DeleteAccountIfAllowed(ctx context.Context, userID stri
 	}
 
 	return &AccountDeletionData{
-		Email:       user.PrimaryEmail,
+		Email:       user.Email,
 		DisplayName: displayName,
 		Files:       files,
 	}, nil
@@ -251,9 +251,9 @@ func isDuplicateEmailError(err error) bool {
 	message := strings.ToLower(err.Error())
 
 	return (strings.Contains(message, "unique constraint failed") &&
-		strings.Contains(message, "users.primary_email")) ||
+		strings.Contains(message, "users.email")) ||
 		(strings.Contains(message, "duplicate key value") &&
-			(strings.Contains(message, "users_primary_email") || strings.Contains(message, "(primary_email)")))
+			(strings.Contains(message, "users_email") || strings.Contains(message, "(email)")))
 }
 
 func classifyUserWriteError(err error) error {
