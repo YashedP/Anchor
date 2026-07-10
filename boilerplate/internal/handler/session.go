@@ -89,6 +89,9 @@ func (h *SessionHandler) recentAuthState(ctx context.Context, sessionID string) 
 }
 
 func writeSessionResponse(ctx context.Context, w http.ResponseWriter, status int, cfg *config.Config, user *model.User, profile *model.Profile, subscription *model.Subscription, csrfToken string, recentAuth *model.RecentAuthState) {
+	// Session responses contain user-specific auth and CSRF state. Prevent browser
+	// and shared-cache storage, retain legacy cache compatibility, and separate any
+	// erroneously cached representation by its request cookie.
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Pragma", "no-cache")
 	w.Header().Add("Vary", "Cookie")
