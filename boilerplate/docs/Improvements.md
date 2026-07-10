@@ -11,7 +11,7 @@ This branch turns the original project into a production-oriented SaaS API boile
 ## Authentication And Identity
 
 - Provisions accounts only after magic-link or OAuth email proof succeeds; requesting a magic link no longer creates an unverified user.
-- Treats every primary email and verified OAuth email as a globally unique login alias, preventing split accounts while allowing magic-link and password login through aliases.
+- Uses `users.email` as the sole email authentication and ownership boundary; OAuth provider email remains metadata and never becomes an email login alias.
 - Keeps OAuth identity bound to the provider's stable subject rather than its mutable email.
 - Verifies Google identity from a signed OIDC ID token and requires GitHub's verified primary email before account creation or linking.
 - Resolves concurrent magic-link, OAuth, and email-change claims transactionally so one email cannot silently belong to multiple accounts.
@@ -28,7 +28,7 @@ This branch turns the original project into a production-oriented SaaS API boile
 - Requires recent auth for sensitive operations including account deletion, email changes, password and OAuth method changes, API-key management, and session deletion.
 - Adds account APIs to list active browser sessions and delete an owned session; deleting the current session also clears its cookie.
 - Uses authenticated session context for logout and session deletion rather than re-reading raw credentials.
-`
+
 ## API Credentials
 
 - Adds account-owned server-to-server API keys for explicitly approved product and account-read routes.
@@ -77,7 +77,7 @@ This branch turns the original project into a production-oriented SaaS API boile
 - Splits migrations by dialect: SQLite stores normalized timestamps as `TEXT`; PostgreSQL uses `TIMESTAMPTZ(0)`.
 - Standardizes application timestamps through `internal/timestamp` as RFC 3339 UTC with second precision.
 - Supplies application-owned timestamps explicitly instead of relying on database `CURRENT_TIMESTAMP` defaults.
-- Adds persistence for email aliases, API keys, login attempts, recent-auth state, and Stripe provider events.
+- Adds persistence for OAuth identities, API keys, login attempts, recent-auth state, and Stripe provider events.
 - Makes account provisioning, email-change verification, password reset, and OAuth/session transitions transactional.
 - Enforces user ownership in repository SQL for sessions, goals, files, profiles, subscriptions, API keys, and account mutations.
 - Keeps database constraints structural while Go owns app-level enum and business validation.
