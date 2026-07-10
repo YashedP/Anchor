@@ -766,28 +766,3 @@ func insertSubscription(ctx context.Context, executor sqlExecutor, sub *model.Su
 
 	return nil
 }
-
-func insertSession(ctx context.Context, executor sqlExecutor, session *model.Session) error {
-	query := `
-		INSERT INTO sessions (
-			id, user_id, token_hash, user_agent, ip_address,
-			expires_at, created_at, last_seen_at, recent_auth_verified_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-	`
-
-	if _, err := executor.ExecContext(ctx, query,
-		session.ID,
-		session.UserID,
-		session.TokenHash,
-		session.UserAgent,
-		session.IPAddress,
-		session.ExpiresAt,
-		session.CreatedAt,
-		session.LastSeenAt,
-		session.RecentAuthVerifiedAt,
-	); err != nil {
-		return fmt.Errorf("insert session: %w", err)
-	}
-
-	return nil
-}
