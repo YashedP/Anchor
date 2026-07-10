@@ -18,6 +18,15 @@ For file features, start a local S3-compatible service or point the backend at a
 existing development bucket. Create the configured bucket before starting the
 backend; the application does not create or manage buckets.
 
+After configuring the storage endpoint and credentials in `.env`, create or
+select the application bucket with:
+
+```bash
+make create-bucket BUCKET=my-app-dev
+```
+
+The command creates the bucket when needed and updates `S3_BUCKET` in `.env`.
+
 ## Verification
 
 Before handing code to another developer, run the project checks for tests,

@@ -6,10 +6,12 @@ GOLANGCI_LINT ?= $(shell $(GO) env GOPATH)/bin/golangci-lint
 APP_BIN ?= server
 DOCKER_IMAGE ?= boilerplate-backend
 PORT ?= 8090
+AWS ?= aws
+ENV_FILE ?= .env
 
 .DEFAULT_GOAL := help
 
-.PHONY: help setup deps tools run test race coverage build docs govuln verify lint lint-interfaces docker-build docker-run
+.PHONY: help setup create-bucket deps tools run test race coverage build docs govuln verify lint lint-interfaces docker-build docker-run
 
 help: ## Show available commands
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make <target>\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*##/ {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -17,6 +19,68 @@ help: ## Show available commands
 setup: ## Create .env from .env.example if missing
 	@test -f .env || cp .env.example .env
 	@echo ".env is ready"
+
+create-bucket: ## Create/select an S3 bucket: make create-bucket BUCKET=name
+	@set -eu; \
+	if [ -z "$(BUCKET)" ]; then \
+		echo "BUCKET is required: make create-bucket BUCKET=my-app-dev" >&2; \
+		exit 1; \
+	fi; \
+	if [ ! -f "$(ENV_FILE)" ]; then \
+		echo "$(ENV_FILE) does not exist; run make setup first" >&2; \
+		exit 1; \
+	fi; \
+	if ! command -v "$(AWS)" >/dev/null 2>&1; then \
+		echo "AWS CLI not found: $(AWS)" >&2; \
+		exit 1; \
+	fi; \
+	read_env() { \
+		awk -v key="$$1" 'index($$0, key "=") == 1 { value = substr($$0, length(key) + 2) } END { print value }' "$(ENV_FILE)"; \
+	}; \
+	strip_quotes() { \
+		value="$$1"; \
+		case "$$value" in \
+			\"*\") value=$${value#\"}; value=$${value%\"} ;; \
+			\'*\') value=$${value#\'}; value=$${value%\'} ;; \
+		esac; \
+		printf '%s' "$$value"; \
+	}; \
+	region=$$(strip_quotes "$$(read_env S3_REGION)"); \
+	access_key=$$(strip_quotes "$$(read_env S3_ACCESS_KEY)"); \
+	secret_key=$$(strip_quotes "$$(read_env S3_SECRET_KEY)"); \
+	endpoint=$$(strip_quotes "$$(read_env S3_ENDPOINT)"); \
+	if [ -z "$$region" ] || [ -z "$$access_key" ] || [ -z "$$secret_key" ]; then \
+		echo "$(ENV_FILE) must define S3_REGION, S3_ACCESS_KEY, and S3_SECRET_KEY" >&2; \
+		exit 1; \
+	fi; \
+	run_s3() { \
+		if [ -n "$$endpoint" ]; then \
+			AWS_ACCESS_KEY_ID="$$access_key" AWS_SECRET_ACCESS_KEY="$$secret_key" \
+				"$(AWS)" --endpoint-url "$$endpoint" --region "$$region" s3api "$$@"; \
+		else \
+			AWS_ACCESS_KEY_ID="$$access_key" AWS_SECRET_ACCESS_KEY="$$secret_key" \
+				"$(AWS)" --region "$$region" s3api "$$@"; \
+		fi; \
+	}; \
+	if run_s3 head-bucket --bucket "$(BUCKET)" >/dev/null 2>&1; then \
+		echo "Bucket $(BUCKET) already exists"; \
+	elif [ -n "$$endpoint" ] || [ "$$region" = "us-east-1" ]; then \
+		run_s3 create-bucket --bucket "$(BUCKET)"; \
+	else \
+		run_s3 create-bucket --bucket "$(BUCKET)" \
+			--create-bucket-configuration "LocationConstraint=$$region"; \
+	fi; \
+	tmp=$$(mktemp "$(ENV_FILE).tmp.XXXXXX"); \
+	trap 'rm -f "$$tmp"' 0 1 2 15; \
+	awk -v bucket="$(BUCKET)" ' \
+		BEGIN { updated = 0 } \
+		/^S3_BUCKET=/ { if (!updated) print "S3_BUCKET=" bucket; updated = 1; next } \
+		{ print } \
+		END { if (!updated) print "S3_BUCKET=" bucket } \
+	' "$(ENV_FILE)" > "$$tmp"; \
+	mv "$$tmp" "$(ENV_FILE)"; \
+	trap - 0 1 2 15; \
+	echo "S3_BUCKET=$(BUCKET) saved to $(ENV_FILE)"
 
 deps: ## Download Go module dependencies
 	$(GO) mod download
