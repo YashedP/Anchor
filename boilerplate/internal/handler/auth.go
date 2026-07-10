@@ -314,6 +314,7 @@ func (h *authHandler) VerifyEmailChange(w http.ResponseWriter, r *http.Request) 
 
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
+
 	user, err := h.authService.VerifyEmailChange(r.Context(), userID, sessionID, path.Token)
 	if err != nil {
 		slog.WarnContext(r.Context(), "email change verification failed", "error", err)
