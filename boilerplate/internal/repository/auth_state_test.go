@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
@@ -462,6 +464,141 @@ func TestAuthRepositoryCompleteEmailChange(t *testing.T) {
 	if _, err := repo.CompleteEmailChange(context.Background(), "user-1", "session-1", token.TokenHash, completeAt); !errors.Is(err, repository.ErrTokenNotFound) {
 		t.Fatalf("CompleteEmailChange() reused token error = %v, want ErrTokenNotFound", err)
 	}
+}
+
+func TestAuthRepositoryCompleteEmailChangeRejectsMissingUserBeforeTokenConsumption(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	repo := repository.NewAuthRepository(database)
+
+	if _, err := repo.CompleteEmailChange(
+		context.Background(),
+		"missing-user",
+		"session-1",
+		"email-change-hash",
+		timestamp.From(repositoryTestNow()),
+	); !errors.Is(err, repository.ErrUserNotFound) {
+		t.Fatalf("CompleteEmailChange() missing user error = %v, want ErrUserNotFound", err)
+	}
+}
+
+func TestAuthRepositoryCompleteEmailChangePostgresLockOrder(t *testing.T) {
+	database := newPostgresRepositoryTestDB(t)
+	repo := repository.NewAuthRepository(database)
+	now := repositoryTestNow()
+	completeAt := timestamp.From(now.Add(time.Minute))
+
+	seedUserWithEmail(t, database, "lock-order-user", "old@example.com")
+	mustExec(t, database, `UPDATE users SET pending_email = $1 WHERE id = $2`, "new@example.com", "lock-order-user")
+	token := seedTokenWithSession(t, database, "lock-order-token", "lock-order-user", "lock-order-session", model.TokenTypeEmailChange, "lock-order-hash", now.Add(time.Hour))
+
+	// The repository test helper normally needs one connection. This regression
+	// coordinates three PostgreSQL sessions, so prime each connection with the
+	// isolated test schema before allowing repository calls to borrow them.
+	database.SetMaxOpenConns(3)
+	database.SetMaxIdleConns(3)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	tokenConn, err := database.Connx(ctx)
+	if err != nil {
+		t.Fatalf("open token lock connection: %v", err)
+	}
+	defer func() { _ = tokenConn.Close() }()
+
+	var schema string
+	if err := tokenConn.GetContext(ctx, &schema, `SELECT current_schema()`); err != nil {
+		t.Fatalf("load postgres test schema: %v", err)
+	}
+
+	completionConn, err := database.Connx(ctx)
+	if err != nil {
+		t.Fatalf("open completion connection: %v", err)
+	}
+	contenderConn, err := database.Connx(ctx)
+	if err != nil {
+		_ = completionConn.Close()
+		t.Fatalf("open contender connection: %v", err)
+	}
+
+	quotedSchema := `"` + schema + `"`
+	for name, conn := range map[string]repositoryTestConnection{
+		"completion": completionConn,
+		"contender":  contenderConn,
+	} {
+		if _, err := conn.ExecContext(ctx, `SET search_path TO `+quotedSchema); err != nil {
+			_ = completionConn.Close()
+			_ = contenderConn.Close()
+			t.Fatalf("set %s connection search path: %v", name, err)
+		}
+	}
+	_ = completionConn.Close()
+	_ = contenderConn.Close()
+
+	locker, err := tokenConn.BeginTxx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin token lock transaction: %v", err)
+	}
+	if _, err := locker.ExecContext(ctx, `SELECT id FROM tokens WHERE id = $1 FOR UPDATE`, token.ID); err != nil {
+		_ = locker.Rollback()
+		t.Fatalf("lock email change token: %v", err)
+	}
+
+	completionResult := make(chan error, 1)
+	go func() {
+		_, completionErr := repo.CompleteEmailChange(ctx, "lock-order-user", "lock-order-session", token.TokenHash, completeAt)
+		completionResult <- completionErr
+	}()
+
+	contender, err := database.Connx(ctx)
+	if err != nil {
+		_ = locker.Rollback()
+		t.Fatalf("borrow contender connection: %v", err)
+	}
+	if _, err := contender.ExecContext(ctx, `SET lock_timeout = '100ms'`); err != nil {
+		_ = contender.Close()
+		_ = locker.Rollback()
+		t.Fatalf("set postgres lock timeout: %v", err)
+	}
+
+	lockObserved := false
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		_, updateErr := contender.ExecContext(ctx, `UPDATE users SET id = id WHERE id = $1`, "lock-order-user")
+		if isPostgresLockTimeout(updateErr) {
+			lockObserved = true
+
+			break
+		}
+		if updateErr != nil {
+			_ = contender.Close()
+			_ = locker.Rollback()
+			t.Fatalf("probe email change user lock: %v", updateErr)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	_ = contender.Close()
+
+	if err := locker.Rollback(); err != nil {
+		t.Fatalf("release token lock: %v", err)
+	}
+
+	if err := <-completionResult; err != nil {
+		t.Fatalf("CompleteEmailChange() error = %v", err)
+	}
+	if !lockObserved {
+		t.Fatal("CompleteEmailChange() did not lock the user before waiting on the token")
+	}
+}
+
+type repositoryTestConnection interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func isPostgresLockTimeout(err error) bool {
+	var pgErr *pgconn.PgError
+
+	return errors.As(err, &pgErr) && pgErr.Code == "55P03"
 }
 
 func TestAuthRepositoryCompleteEmailChangeExpiredTokenIsInvalid(t *testing.T) {

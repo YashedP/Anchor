@@ -163,6 +163,18 @@ func (r *authRepository) CompleteEmailChange(ctx context.Context, userID, sessio
 
 	defer func() { _ = tx.Rollback() }()
 
+	// Keep the same users -> tokens lock order as email-change requests and
+	// scheduled cleanup. Reversing that order can deadlock on PostgreSQL when a
+	// verification races either token replacement or expiration cleanup.
+	lockResult, err := tx.ExecContext(ctx, `UPDATE users SET id = id WHERE id = $1`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("lock email change user: %w", err)
+	}
+
+	if err := requireAffectedRows(lockResult, ErrUserNotFound); err != nil {
+		return nil, err
+	}
+
 	err = tx.QueryRowxContext(ctx, `
 		DELETE FROM tokens
 		WHERE token_hash = $1
