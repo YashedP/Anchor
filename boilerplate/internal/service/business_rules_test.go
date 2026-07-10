@@ -60,7 +60,7 @@ func TestUserServiceUpdatePassword(t *testing.T) {
 			authRepo.updatePasswordExpectedHash == "" ||
 			authRepo.updatePasswordNewHash == "" ||
 			authRepo.updatePasswordExpectedHash == authRepo.updatePasswordNewHash {
-			t.Fatalf("UpdatePasswordAndRevokeOtherSessions() = user:%q session:%q old:%q new:%q",
+			t.Fatalf("UpdatePasswordAndDeleteOtherSessions() = user:%q session:%q old:%q new:%q",
 				authRepo.updatePasswordUserID,
 				authRepo.updatePasswordSessionID,
 				authRepo.updatePasswordExpectedHash,

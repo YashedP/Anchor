@@ -4,6 +4,7 @@ package repository_test
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -46,6 +47,48 @@ func newRepositoryTestDB(t *testing.T) *sqlx.DB {
 	}
 
 	assertRepositoryForeignKeysEnabled(t, database)
+
+	return database
+}
+
+func newPostgresRepositoryTestDB(t *testing.T) *sqlx.DB {
+	t.Helper()
+
+	dsn := os.Getenv("GOBOILERPLATE_POSTGRES_TEST_DSN")
+	if dsn == "" {
+		t.Skip("GOBOILERPLATE_POSTGRES_TEST_DSN is not set")
+	}
+
+	database, err := sqlx.Open("pgx", dsn)
+	if err != nil {
+		t.Fatalf("open postgres: %v", err)
+	}
+	database.SetMaxOpenConns(1)
+	database.SetMaxIdleConns(1)
+
+	schema := fmt.Sprintf("goboilerplate_repository_test_%d", time.Now().UnixNano())
+	quotedSchema := `"` + strings.ReplaceAll(schema, `"`, `""`) + `"`
+	if _, err := database.ExecContext(context.Background(), "CREATE SCHEMA "+quotedSchema); err != nil {
+		_ = database.Close()
+		t.Fatalf("create postgres schema: %v", err)
+	}
+	if _, err := database.ExecContext(context.Background(), "SET search_path TO "+quotedSchema); err != nil {
+		_ = database.Close()
+		t.Fatalf("set postgres search path: %v", err)
+	}
+
+	t.Cleanup(func() {
+		_, _ = database.ExecContext(context.Background(), "SET search_path TO public")
+		_, _ = database.ExecContext(context.Background(), "DROP SCHEMA IF EXISTS "+quotedSchema+" CASCADE")
+		_ = database.Close()
+	})
+
+	repositoryMigrationMu.Lock()
+	defer repositoryMigrationMu.Unlock()
+
+	if err := dbpkg.RunMigrations(database.DB, "pgx"); err != nil {
+		t.Fatalf("run postgres migrations: %v", err)
+	}
 
 	return database
 }
@@ -99,7 +142,7 @@ func seedUserWithEmail(t *testing.T, database *sqlx.DB, id, email string) {
 	mustExec(
 		t,
 		database,
-		`INSERT INTO users (id, primary_email, password_hash, created_at) VALUES ($1, $2, $3, $4)`,
+		`INSERT INTO users (id, email, password_hash, created_at) VALUES ($1, $2, $3, $4)`,
 		id,
 		email,
 		&passwordHash,
@@ -170,15 +213,14 @@ func seedSession(t *testing.T, database *sqlx.DB, id, userID, tokenHash string) 
 		t,
 		database,
 		`INSERT INTO sessions (
-			id, user_id, token_hash, user_agent, ip_address, expires_at, revoked_at, created_at, last_seen_at, recent_auth_verified_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+			id, user_id, token_hash, user_agent, ip_address, expires_at, created_at, last_seen_at, recent_auth_verified_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
 		session.ID,
 		session.UserID,
 		session.TokenHash,
 		session.UserAgent,
 		session.IPAddress,
 		session.ExpiresAt,
-		session.RevokedAt,
 		session.CreatedAt,
 		session.LastSeenAt,
 		session.RecentAuthVerifiedAt,
@@ -211,21 +253,20 @@ func seedTokenWithSession(t *testing.T, database *sqlx.DB, id, userID, sessionID
 	mustExec(
 		t,
 		database,
-		`INSERT INTO tokens (id, user_id, session_id, type, token_hash, expires_at, used_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+		`INSERT INTO tokens (id, user_id, session_id, type, token_hash, expires_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
 		token.ID,
 		token.UserID,
 		token.SessionID,
 		token.Type,
 		token.TokenHash,
 		token.ExpiresAt,
-		token.UsedAt,
 		token.CreatedAt,
 	)
 
 	return token
 }
 
-func seedAuthGrant(t *testing.T, database *sqlx.DB, id, userID, tokenHash string, usedAt *time.Time) *model.AuthGrant {
+func seedAuthGrant(t *testing.T, database *sqlx.DB, id, userID, tokenHash string) *model.AuthGrant {
 	t.Helper()
 
 	grant := &model.AuthGrant{
@@ -234,19 +275,17 @@ func seedAuthGrant(t *testing.T, database *sqlx.DB, id, userID, tokenHash string
 		Type:      model.AuthGrantTypePasswordReset,
 		TokenHash: tokenHash,
 		ExpiresAt: timestamp.From(repositoryTestNow().Add(time.Hour)),
-		UsedAt:    timestamp.PtrFrom(usedAt),
 		CreatedAt: timestamp.From(repositoryTestNow()),
 	}
 	mustExec(
 		t,
 		database,
-		`INSERT INTO auth_grants (id, user_id, type, token_hash, expires_at, used_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+		`INSERT INTO auth_grants (id, user_id, type, token_hash, expires_at, created_at) VALUES ($1, $2, $3, $4, $5, $6)`,
 		grant.ID,
 		grant.UserID,
 		grant.Type,
 		grant.TokenHash,
 		grant.ExpiresAt,
-		grant.UsedAt,
 		grant.CreatedAt,
 	)
 
@@ -303,8 +342,8 @@ func seedLoginAttempt(t *testing.T, database *sqlx.DB, id, userID, secretHash, m
 		database,
 		`INSERT INTO login_attempts (
 			id, user_id, session_id, email, purpose, secret_hash, magic_token_hash, status,
-			expires_at, approved_at, completed_at, created_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+			expires_at, approved_at, created_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
 		attempt.ID,
 		attempt.UserID,
 		attempt.SessionID,
@@ -315,7 +354,6 @@ func seedLoginAttempt(t *testing.T, database *sqlx.DB, id, userID, secretHash, m
 		attempt.Status,
 		attempt.ExpiresAt,
 		attempt.ApprovedAt,
-		attempt.CompletedAt,
 		attempt.CreatedAt,
 	)
 

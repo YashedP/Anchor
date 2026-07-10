@@ -128,20 +128,21 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 	}
 
 	for _, index := range []string{
-		"idx_users_primary_email",
 		"idx_auth_identities_provider_subject",
-		"idx_auth_grants_active_user_type",
+		"idx_auth_grants_user_type",
 		"idx_files_owner_type",
 		"idx_subscriptions_provider_subscription",
-		"idx_api_keys_key_id",
+		"idx_api_keys_user_status",
+		"idx_login_attempts_expires_at",
+		"idx_tokens_user_type",
 	} {
 		assertSQLiteObjectExists(t, database, "index", index)
 	}
 
 	assertSQLiteColumnExists(t, database, "subscriptions", "provider")
+	assertSQLiteColumnExists(t, database, "users", "email")
 	assertSQLiteColumnExists(t, database, "api_keys", "user_id")
 	assertSQLiteColumnExists(t, database, "api_keys", "key_hash")
-	assertSQLiteColumnMissing(t, database, "api_keys", "created_by_user_id")
 	assertSQLiteColumnType(t, database, "users", "created_at", "TEXT")
 	assertSQLiteColumnType(t, database, "sessions", "expires_at", "TEXT")
 	assertSQLiteColumnType(t, database, "api_keys", "created_at", "TEXT")
@@ -161,12 +162,62 @@ func TestMigrateDownSQLiteLatestMigrationAndBackUp(t *testing.T) {
 	if err := MigrateDown(database, "sqlite"); err != nil {
 		t.Fatalf("MigrateDown() error = %v", err)
 	}
-	assertSQLiteTableMissing(t, database, "api_keys")
+	assertSQLiteColumnMissing(t, database, "subscriptions", "provider")
+	assertSQLiteObjectExists(t, database, "table", "api_keys")
 
 	if err := RunMigrations(database, "sqlite"); err != nil {
 		t.Fatalf("RunMigrations() after down error = %v", err)
 	}
+	assertSQLiteColumnExists(t, database, "subscriptions", "provider")
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
+}
+
+func TestInitialSchemaEnforcesCanonicalEmailAndAuthArtifactConstraints(t *testing.T) {
+	database := openSQLiteMigrationDB(t)
+	if err := RunMigrations(database, "sqlite"); err != nil {
+		t.Fatalf("RunMigrations() error = %v", err)
+	}
+
+	_, err := database.ExecContext(context.Background(), `
+		INSERT INTO users (id, email, created_at)
+		VALUES ('security-user', 'user@example.com', '2026-07-05T15:19:23Z');
+		INSERT INTO tokens (id, user_id, type, token_hash, expires_at, created_at)
+		VALUES ('old-token', 'security-user', 'forgot_password', 'old-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:19:23Z');
+		INSERT INTO auth_grants (id, user_id, type, token_hash, expires_at, created_at)
+		VALUES ('old-grant', 'security-user', 'password_reset', 'old-grant-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:19:23Z');
+	`)
+	if err != nil {
+		t.Fatalf("seed constrained auth state: %v", err)
+	}
+
+	if _, err := database.ExecContext(context.Background(), `
+		INSERT INTO users (id, email, created_at)
+		VALUES ('duplicate-user', 'user@example.com', '2026-07-05T15:19:23Z')
+	`); err == nil {
+		t.Fatal("duplicate email succeeded, want unique constraint error")
+	}
+
+	if _, err := database.ExecContext(context.Background(), `
+		INSERT INTO tokens (id, user_id, type, token_hash, expires_at, created_at)
+		VALUES ('new-token', 'security-user', 'forgot_password', 'new-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:20:23Z')
+	`); err == nil {
+		t.Fatal("second active token of one type succeeded, want unique constraint error")
+	}
+
+	if _, err := database.ExecContext(context.Background(), `
+		INSERT INTO auth_grants (id, user_id, type, token_hash, expires_at, created_at)
+		VALUES ('new-grant', 'security-user', 'password_reset', 'new-grant-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:20:23Z')
+	`); err == nil {
+		t.Fatal("second auth grant of one type succeeded, want unique constraint error")
+	}
+
+	if _, err := database.ExecContext(context.Background(), `
+		DELETE FROM tokens WHERE id = 'old-token';
+		INSERT INTO tokens (id, user_id, type, token_hash, expires_at, created_at)
+		VALUES ('new-token', 'security-user', 'forgot_password', 'new-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:20:23Z');
+	`); err != nil {
+		t.Fatalf("replace consumed token: %v", err)
+	}
 }
 
 func TestMigrateDownSQLiteInitialSchemaWithTokenAndSession(t *testing.T) {
@@ -176,7 +227,7 @@ func TestMigrateDownSQLiteInitialSchemaWithTokenAndSession(t *testing.T) {
 		t.Fatalf("RunMigrations() error = %v", err)
 	}
 	_, err := database.ExecContext(context.Background(), `
-		INSERT INTO users (id, primary_email, created_at) VALUES ('down-user', 'down@example.com', '2026-07-05T15:19:23Z');
+		INSERT INTO users (id, email, created_at) VALUES ('down-user', 'down@example.com', '2026-07-05T15:19:23Z');
 		INSERT INTO sessions (
 			id, user_id, token_hash, expires_at, created_at, last_seen_at, recent_auth_verified_at
 		) VALUES (
@@ -195,7 +246,7 @@ func TestMigrateDownSQLiteInitialSchemaWithTokenAndSession(t *testing.T) {
 		t.Fatalf("seed token and session: %v", err)
 	}
 
-	for version := 3; version >= 1; version-- {
+	for version := 2; version >= 1; version-- {
 		if err := MigrateDown(database, "sqlite"); err != nil {
 			t.Fatalf("MigrateDown() version %d error = %v", version, err)
 		}
@@ -240,7 +291,9 @@ func TestRunMigrationsPostgresCompatibility(t *testing.T) {
 
 	assertPostgresTableExists(t, database, schema, "users")
 	assertPostgresTableExists(t, database, schema, "api_keys")
-	assertPostgresIndexExists(t, database, schema, "idx_api_keys_key_id")
+	assertPostgresColumnExists(t, database, schema, "users", "email")
+	assertPostgresIndexExists(t, database, schema, "idx_api_keys_user_status")
+	assertPostgresIndexExists(t, database, schema, "idx_login_attempts_expires_at")
 	assertPostgresTimestampColumn(t, database, schema, "users", "created_at")
 	assertPostgresTimestampColumn(t, database, schema, "sessions", "expires_at")
 	assertPostgresTimestampColumn(t, database, schema, "api_keys", "created_at")
@@ -378,7 +431,7 @@ func assertSQLiteTimestampTextOrdering(t *testing.T, database *sql.DB) {
 	t.Helper()
 
 	_, err := database.ExecContext(context.Background(), `
-		INSERT INTO users (id, primary_email, created_at) VALUES ('ordering-user', 'ordering@example.com', '2026-07-05T15:19:23Z');
+		INSERT INTO users (id, email, created_at) VALUES ('ordering-user', 'ordering@example.com', '2026-07-05T15:19:23Z');
 		INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at, last_seen_at, recent_auth_verified_at) VALUES
 			('ordering-session-late', 'ordering-user', 'ordering-session-hash-late', '2026-07-05T15:19:24Z', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z'),
 			('ordering-session-early', 'ordering-user', 'ordering-session-hash-early', '2026-07-05T15:19:22Z', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z');
@@ -416,7 +469,7 @@ func assertSQLiteForeignKeysCascadeOwnedRows(t *testing.T, database *sql.DB) {
 	t.Helper()
 
 	_, err := database.ExecContext(context.Background(), `
-		INSERT INTO users (id, primary_email, created_at) VALUES ('cascade-user', 'cascade@example.com', '2026-07-05T15:19:23Z');
+		INSERT INTO users (id, email, created_at) VALUES ('cascade-user', 'cascade@example.com', '2026-07-05T15:19:23Z');
 		INSERT INTO profiles (id, user_id, name, created_at, updated_at) VALUES ('cascade-profile', 'cascade-user', 'Cascade', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z');
 		INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at, last_seen_at, recent_auth_verified_at) VALUES ('cascade-session', 'cascade-user', 'cascade-session-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z');
 		INSERT INTO api_keys (
@@ -451,6 +504,15 @@ func assertSQLiteForeignKeysCascadeOwnedRows(t *testing.T, database *sql.DB) {
 func assertPostgresTableExists(t *testing.T, database *sql.DB, schema, tableName string) {
 	t.Helper()
 
+	count := postgresTableCount(t, database, schema, tableName)
+	if count != 1 {
+		t.Fatalf("postgres table %s count = %d, want 1", tableName, count)
+	}
+}
+
+func postgresTableCount(t *testing.T, database *sql.DB, schema, tableName string) int {
+	t.Helper()
+
 	var count int
 	err := database.QueryRowContext(context.Background(), `
 		SELECT COUNT(*)
@@ -460,9 +522,32 @@ func assertPostgresTableExists(t *testing.T, database *sql.DB, schema, tableName
 	if err != nil {
 		t.Fatalf("query postgres table %s: %v", tableName, err)
 	}
-	if count != 1 {
-		t.Fatalf("postgres table %s count = %d, want 1", tableName, count)
+
+	return count
+}
+
+func assertPostgresColumnExists(t *testing.T, database *sql.DB, schema, tableName, columnName string) {
+	t.Helper()
+
+	if postgresColumnCount(t, database, schema, tableName, columnName) != 1 {
+		t.Fatalf("postgres column %s.%s is missing", tableName, columnName)
 	}
+}
+
+func postgresColumnCount(t *testing.T, database *sql.DB, schema, tableName, columnName string) int {
+	t.Helper()
+
+	var count int
+	err := database.QueryRowContext(context.Background(), `
+		SELECT COUNT(*)
+		FROM information_schema.columns
+		WHERE table_schema = $1 AND table_name = $2 AND column_name = $3
+	`, schema, tableName, columnName).Scan(&count)
+	if err != nil {
+		t.Fatalf("query postgres column %s.%s: %v", tableName, columnName, err)
+	}
+
+	return count
 }
 
 func assertPostgresIndexExists(t *testing.T, database *sql.DB, schema, indexName string) {

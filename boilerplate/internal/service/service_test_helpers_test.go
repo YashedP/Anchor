@@ -47,7 +47,6 @@ func newAuthServiceFixture(t *testing.T) *authServiceFixture {
 	fixture := &authServiceFixture{
 		authRepo:         newFakeAuthRepo(),
 		userRepo:         newFakeUserRepo(),
-		userEmailRepo:    newFakeUserEmailRepo(),
 		identityRepo:     newFakeAuthIdentityRepo(),
 		profileRepo:      newFakeProfileRepo(),
 		tokenRepo:        newFakeTokenRepo(),
@@ -55,9 +54,7 @@ func newAuthServiceFixture(t *testing.T) *authServiceFixture {
 		loginAttemptRepo: newFakeLoginAttemptRepo(),
 		email:            &fakeEmailService{},
 	}
-	fixture.userEmailRepo.userRepo = fixture.userRepo
 	fixture.authRepo.identityRepo = fixture.identityRepo
-	fixture.authRepo.userEmailRepo = fixture.userEmailRepo
 	fixture.authRepo.userRepo = fixture.userRepo
 	fixture.authRepo.tokenRepo = fixture.tokenRepo
 	fixture.authRepo.profileRepo = fixture.profileRepo
@@ -66,7 +63,6 @@ func newAuthServiceFixture(t *testing.T) *authServiceFixture {
 	fixture.service = service.NewAuthService(
 		fixture.authRepo,
 		fixture.userRepo,
-		fixture.userEmailRepo,
 		fixture.identityRepo,
 		fixture.profileRepo,
 		fixture.tokenRepo,
@@ -84,7 +80,6 @@ type authServiceFixture struct {
 	service          *service.AuthService
 	authRepo         *fakeAuthRepo
 	userRepo         *fakeUserRepo
-	userEmailRepo    *fakeUserEmailRepo
 	identityRepo     *fakeAuthIdentityRepo
 	profileRepo      *fakeProfileRepo
 	tokenRepo        *fakeTokenRepo
@@ -95,16 +90,15 @@ type authServiceFixture struct {
 
 type fakeUserRepo struct {
 	users                  map[string]*model.User
-	loginEmailOwners       map[string]string
 	byIDErr                error
-	byLoginEmailErr        error
+	byEmailErr             error
 	updateErr              error
 	deleteErr              error
 	setPasswordErr         error
 	removePasswordErr      error
 	deleteAccountErr       error
 	accountDeletion        *repository.AccountDeletionData
-	lastByLoginEmail       string
+	lastByEmail            string
 	deletedID              string
 	setPasswordUserID      string
 	setPasswordHash        string
@@ -113,92 +107,9 @@ type fakeUserRepo struct {
 	deleteAccountCheckedAt timestamp.Time
 }
 
-type fakeUserEmailRepo struct {
-	userRepo      *fakeUserRepo
-	emails        map[string]*model.UserEmail
-	byEmailErr    error
-	claimErr      error
-	lastByEmail   string
-	lastClaimed   *model.UserEmail
-	claimedEmails []*model.UserEmail
-}
-
-func newFakeUserEmailRepo() *fakeUserEmailRepo {
-	return &fakeUserEmailRepo{emails: map[string]*model.UserEmail{}}
-}
-
-func (r *fakeUserEmailRepo) ByEmail(_ context.Context, email string) (*model.UserEmail, error) {
-	r.lastByEmail = email
-	if r.byEmailErr != nil {
-		return nil, r.byEmailErr
-	}
-
-	userEmail, ok := r.emails[email]
-	if !ok {
-		if r.userRepo != nil {
-			for _, user := range r.userRepo.users {
-				if user.PrimaryEmail == email {
-					return &model.UserEmail{
-						ID:        "primary-" + user.ID,
-						UserID:    user.ID,
-						Email:     user.PrimaryEmail,
-						CreatedAt: user.CreatedAt,
-						UpdatedAt: user.CreatedAt,
-					}, nil
-				}
-			}
-		}
-
-		return nil, repository.ErrUserEmailNotFound
-	}
-
-	return cloneUserEmail(userEmail), nil
-}
-
-func (r *fakeUserEmailRepo) ClaimEmail(_ context.Context, userID, email string, now timestamp.Time) (*model.UserEmail, error) {
-	if r.claimErr != nil {
-		return nil, r.claimErr
-	}
-
-	if existing, ok := r.emails[email]; ok && existing.UserID != userID {
-		return nil, repository.ErrDuplicateUserEmail
-	}
-
-	userEmail, ok := r.emails[email]
-	if !ok {
-		userEmail = &model.UserEmail{
-			ID:        fmt.Sprintf("user-email-%d", len(r.emails)+1),
-			UserID:    userID,
-			Email:     email,
-			CreatedAt: now,
-		}
-	}
-
-	userEmail.UpdatedAt = now
-
-	if err := r.add(userEmail); err != nil {
-		return nil, err
-	}
-	r.lastClaimed = cloneUserEmail(userEmail)
-	r.claimedEmails = append(r.claimedEmails, cloneUserEmail(userEmail))
-
-	return cloneUserEmail(userEmail), nil
-}
-
-func (r *fakeUserEmailRepo) add(email *model.UserEmail) error {
-	if existing, ok := r.emails[email.Email]; ok && existing.UserID != email.UserID {
-		return repository.ErrDuplicateUserEmail
-	}
-
-	r.emails[email.Email] = cloneUserEmail(email)
-
-	return nil
-}
-
 func newFakeUserRepo() *fakeUserRepo {
 	return &fakeUserRepo{
-		users:            map[string]*model.User{},
-		loginEmailOwners: map[string]string{},
+		users: map[string]*model.User{},
 	}
 }
 
@@ -215,23 +126,14 @@ func (r *fakeUserRepo) ByID(_ context.Context, id string) (*model.User, error) {
 	return cloneUser(user), nil
 }
 
-func (r *fakeUserRepo) ByLoginEmail(_ context.Context, email string) (*model.User, error) {
-	r.lastByLoginEmail = email
-	if r.byLoginEmailErr != nil {
-		return nil, r.byLoginEmailErr
-	}
-
-	if userID, ok := r.loginEmailOwners[email]; ok {
-		user, ok := r.users[userID]
-		if !ok {
-			return nil, repository.ErrUserNotFound
-		}
-
-		return cloneUser(user), nil
+func (r *fakeUserRepo) ByEmail(_ context.Context, email string) (*model.User, error) {
+	r.lastByEmail = email
+	if r.byEmailErr != nil {
+		return nil, r.byEmailErr
 	}
 
 	for _, user := range r.users {
-		if user.PrimaryEmail == email {
+		if user.Email == email {
 			return cloneUser(user), nil
 		}
 	}
@@ -320,7 +222,7 @@ func (r *fakeUserRepo) DeleteAccountIfAllowed(_ context.Context, userID string, 
 	}
 
 	data := &repository.AccountDeletionData{
-		Email:       user.PrimaryEmail,
+		Email:       user.Email,
 		DisplayName: "User",
 	}
 	if r.accountDeletion != nil {
@@ -408,7 +310,7 @@ func (r *fakeSessionRepo) ListActiveByUser(_ context.Context, userID string, now
 
 	sessions := []*model.Session{}
 	for _, session := range r.sessionsByID {
-		if session.UserID == userID && session.RevokedAt == nil && session.ExpiresAt.After(now.Time) {
+		if session.UserID == userID && session.ExpiresAt.After(now.Time) {
 			sessions = append(sessions, cloneSession(session))
 		}
 	}
@@ -451,21 +353,6 @@ func (r *fakeSessionRepo) UpdateRecentAuthVerifiedAt(_ context.Context, id, user
 	return nil
 }
 
-func (r *fakeSessionRepo) Revoke(_ context.Context, id string, revokedAt timestamp.Time) error {
-	if r.revokeErr != nil {
-		return r.revokeErr
-	}
-
-	session, ok := r.sessionsByID[id]
-	if !ok {
-		return repository.ErrSessionNotFound
-	}
-
-	session.RevokedAt = &revokedAt
-
-	return nil
-}
-
 func (r *fakeSessionRepo) DeleteByIDAndUser(_ context.Context, id, userID string) error {
 	r.lastDeletedID = id
 	r.lastDeletedUserID = userID
@@ -486,76 +373,13 @@ func (r *fakeSessionRepo) DeleteByIDAndUser(_ context.Context, id, userID string
 
 type fakeTokenRepo struct {
 	tokens      []*model.Token
-	createErr   error
-	consumeErr  error
-	deleteErr   error
 	replaceErr  error
-	deleted     []tokenDeleteCall
-	consumed    []tokenConsumeCall
 	replaced    []string
 	createdHash string
 }
 
-type tokenDeleteCall struct {
-	userID    string
-	tokenType model.TokenType
-}
-
-type tokenConsumeCall struct {
-	tokenHash    string
-	expectedType model.TokenType
-}
-
 func newFakeTokenRepo() *fakeTokenRepo {
 	return &fakeTokenRepo{}
-}
-
-func (r *fakeTokenRepo) Create(_ context.Context, token *model.Token) error {
-	if r.createErr != nil {
-		return r.createErr
-	}
-
-	tokenCopy := cloneToken(token)
-	r.tokens = append(r.tokens, tokenCopy)
-	r.createdHash = token.TokenHash
-
-	return nil
-}
-
-func (r *fakeTokenRepo) ConsumeToken(_ context.Context, tokenHash string, expectedType model.TokenType) (*model.Token, error) {
-	r.consumed = append(r.consumed, tokenConsumeCall{tokenHash: tokenHash, expectedType: expectedType})
-	if r.consumeErr != nil {
-		return nil, r.consumeErr
-	}
-
-	now := time.Now()
-	for _, token := range r.tokens {
-		if token.TokenHash == tokenHash && token.Type == expectedType && token.UsedAt == nil && token.ExpiresAt.After(now) {
-			token.UsedAt = timestamp.Ptr(now)
-
-			return cloneToken(token), nil
-		}
-	}
-
-	return nil, repository.ErrTokenNotFound
-}
-
-func (r *fakeTokenRepo) DeleteByUserAndType(_ context.Context, userID string, tokenType model.TokenType) error {
-	r.deleted = append(r.deleted, tokenDeleteCall{userID: userID, tokenType: tokenType})
-	if r.deleteErr != nil {
-		return r.deleteErr
-	}
-
-	filtered := r.tokens[:0]
-	for _, token := range r.tokens {
-		if token.UserID == userID && token.Type == tokenType && token.UsedAt == nil {
-			continue
-		}
-		filtered = append(filtered, token)
-	}
-	r.tokens = filtered
-
-	return nil
 }
 
 func (r *fakeTokenRepo) ReplaceByUserAndType(_ context.Context, token *model.Token) error {
@@ -565,7 +389,7 @@ func (r *fakeTokenRepo) ReplaceByUserAndType(_ context.Context, token *model.Tok
 
 	filtered := r.tokens[:0]
 	for _, existing := range r.tokens {
-		if existing.UserID == token.UserID && existing.Type == token.Type && existing.UsedAt == nil {
+		if existing.UserID == token.UserID && existing.Type == token.Type {
 			continue
 		}
 		filtered = append(filtered, existing)
@@ -595,21 +419,17 @@ type fakeAuthRepo struct {
 	completedOnboardingName       string
 	completedOnboardingAt         timestamp.Time
 	provisionedUser               *model.User
-	provisionedPrimaryEmail       *model.UserEmail
 	provisionedProfile            *model.Profile
 	provisionedSubscription       *model.Subscription
 	provisionedIdentity           *model.AuthIdentity
 	connectedIdentity             *model.AuthIdentity
-	connectedEmail                *model.UserEmail
 	requestedEmailChangeUserID    string
 	requestedEmailChangeSessionID string
 	requestedEmailChangeEmail     string
 	requestedEmailChangeHash      string
 	oauthIdentityUsedID           string
 	oauthIdentityUsedEmail        string
-	oauthIdentityUsedEmailOK      bool
 	userRepo                      *fakeUserRepo
-	userEmailRepo                 *fakeUserEmailRepo
 	tokenRepo                     *fakeTokenRepo
 	profileRepo                   *fakeProfileRepo
 	loginAttemptRepo              *fakeLoginAttemptRepo
@@ -631,7 +451,6 @@ func (r *fakeAuthRepo) ApproveMagicLinkAndProvisionAccount(
 	ctx context.Context,
 	magicTokenHash string,
 	user *model.User,
-	primaryEmail *model.UserEmail,
 	profile *model.Profile,
 	subscription *model.Subscription,
 	approvedAt timestamp.Time,
@@ -666,30 +485,23 @@ func (r *fakeAuthRepo) ApproveMagicLinkAndProvisionAccount(
 		return *attempt.UserID, nil
 	}
 
-	if r.userEmailRepo != nil {
-		if existing, err := r.userEmailRepo.ByEmail(ctx, attempt.Email); err == nil {
-			attempt.UserID = &existing.UserID
+	if r.userRepo != nil {
+		if existing, err := r.userRepo.ByEmail(ctx, attempt.Email); err == nil {
+			attempt.UserID = &existing.ID
 
-			return existing.UserID, nil
-		} else if !errors.Is(err, repository.ErrUserEmailNotFound) {
+			return existing.ID, nil
+		} else if !errors.Is(err, repository.ErrUserNotFound) {
 			return "", err
 		}
 	}
 
-	user.PrimaryEmail = attempt.Email
-	primaryEmail.Email = attempt.Email
+	user.Email = attempt.Email
 	r.provisionedUser = cloneUser(user)
-	r.provisionedPrimaryEmail = cloneUserEmail(primaryEmail)
 	r.provisionedProfile = cloneProfile(profile)
 	r.provisionedSubscription = cloneSubscription(subscription)
 
 	if r.userRepo != nil {
 		r.userRepo.users[user.ID] = cloneUser(user)
-	}
-	if r.userEmailRepo != nil {
-		if err := r.userEmailRepo.add(primaryEmail); err != nil {
-			return "", err
-		}
 	}
 	if r.profileRepo != nil {
 		r.profileRepo.profiles[profile.UserID] = cloneProfile(profile)
@@ -700,13 +512,12 @@ func (r *fakeAuthRepo) ApproveMagicLinkAndProvisionAccount(
 	return user.ID, nil
 }
 
-func (r *fakeAuthRepo) ProvisionOAuthAccount(_ context.Context, user *model.User, primaryEmail *model.UserEmail, profile *model.Profile, subscription *model.Subscription, identity *model.AuthIdentity) error {
+func (r *fakeAuthRepo) ProvisionOAuthAccount(_ context.Context, user *model.User, profile *model.Profile, subscription *model.Subscription, identity *model.AuthIdentity) error {
 	if r.provisionOAuthErr != nil {
 		return r.provisionOAuthErr
 	}
 
 	r.provisionedUser = cloneUser(user)
-	r.provisionedPrimaryEmail = cloneUserEmail(primaryEmail)
 	r.provisionedProfile = cloneProfile(profile)
 	r.provisionedSubscription = cloneSubscription(subscription)
 	r.provisionedIdentity = cloneAuthIdentity(identity)
@@ -714,20 +525,14 @@ func (r *fakeAuthRepo) ProvisionOAuthAccount(_ context.Context, user *model.User
 	return nil
 }
 
-func (r *fakeAuthRepo) ConnectOAuthIdentity(_ context.Context, identity *model.AuthIdentity, email *model.UserEmail) error {
+func (r *fakeAuthRepo) ConnectOAuthIdentity(_ context.Context, identity *model.AuthIdentity) error {
 	if r.connectOAuthErr != nil {
 		return r.connectOAuthErr
 	}
 
 	r.connectedIdentity = cloneAuthIdentity(identity)
-	r.connectedEmail = cloneUserEmail(email)
 	if r.identityRepo != nil {
 		if err := r.identityRepo.add(identity); err != nil {
-			return err
-		}
-	}
-	if r.userEmailRepo != nil && email != nil {
-		if err := r.userEmailRepo.add(email); err != nil {
 			return err
 		}
 	}
@@ -740,7 +545,7 @@ func (r *fakeAuthRepo) RequestEmailChange(ctx context.Context, userID, sessionID
 		return nil, r.requestEmailChangeErr
 	}
 
-	if r.userRepo == nil || r.tokenRepo == nil || r.userEmailRepo == nil {
+	if r.userRepo == nil || r.tokenRepo == nil {
 		return nil, repository.ErrUserNotFound
 	}
 
@@ -748,24 +553,18 @@ func (r *fakeAuthRepo) RequestEmailChange(ctx context.Context, userID, sessionID
 	if !ok {
 		return nil, repository.ErrUserNotFound
 	}
-	if user.PrimaryEmail == newEmail {
+	if user.Email == newEmail {
 		return nil, repository.ErrEmailAlreadySet
 	}
-	existing, err := r.userEmailRepo.ByEmail(ctx, newEmail)
-	switch {
-	case err == nil && existing.UserID != userID:
-		return nil, repository.ErrDuplicateUserEmail
-	case err == nil:
-		// Same-user aliases can be promoted to primary after verification.
-	case errors.Is(err, repository.ErrUserEmailNotFound):
-		// Unclaimed email; verification will claim it if it is still available.
-	case err != nil:
-		return nil, err
+	for _, existing := range r.userRepo.users {
+		if existing.Email == newEmail && existing.ID != userID {
+			return nil, repository.ErrDuplicateEmail
+		}
 	}
 
 	filtered := r.tokenRepo.tokens[:0]
 	for _, token := range r.tokenRepo.tokens {
-		if token.UserID == userID && token.Type == model.TokenTypeEmailChange && token.UsedAt == nil {
+		if token.UserID == userID && token.Type == model.TokenTypeEmailChange {
 			continue
 		}
 		filtered = append(filtered, token)
@@ -782,7 +581,7 @@ func (r *fakeAuthRepo) RequestEmailChange(ctx context.Context, userID, sessionID
 	r.tokenRepo.tokens = filtered
 	r.tokenRepo.createdHash = tokenHash
 
-	oldEmail := user.PrimaryEmail
+	oldEmail := user.Email
 	user.PendingEmail = &newEmail
 	r.requestedEmailChangeUserID = userID
 	r.requestedEmailChangeSessionID = sessionID
@@ -804,20 +603,21 @@ func (r *fakeAuthRepo) CompleteEmailChange(_ context.Context, userID, sessionID,
 		return nil, r.completeEmailChangeErr
 	}
 
-	if r.tokenRepo == nil || r.userRepo == nil || r.userEmailRepo == nil {
+	if r.tokenRepo == nil || r.userRepo == nil {
 		return nil, repository.ErrTokenNotFound
 	}
 
 	var token *model.Token
-	for _, candidate := range r.tokenRepo.tokens {
+	var tokenIndex int
+	for index, candidate := range r.tokenRepo.tokens {
 		if candidate.TokenHash == tokenHash &&
 			candidate.Type == model.TokenTypeEmailChange &&
 			candidate.UserID == userID &&
 			candidate.SessionID != nil &&
 			*candidate.SessionID == sessionID &&
-			candidate.UsedAt == nil &&
 			candidate.ExpiresAt.After(now.Time) {
 			token = candidate
+			tokenIndex = index
 
 			break
 		}
@@ -829,7 +629,6 @@ func (r *fakeAuthRepo) CompleteEmailChange(_ context.Context, userID, sessionID,
 				candidate.UserID == userID &&
 				candidate.SessionID != nil &&
 				*candidate.SessionID != sessionID &&
-				candidate.UsedAt == nil &&
 				candidate.ExpiresAt.After(now.Time) {
 				return nil, repository.ErrEmailChangeSessionMismatch
 			}
@@ -847,61 +646,33 @@ func (r *fakeAuthRepo) CompleteEmailChange(_ context.Context, userID, sessionID,
 	}
 
 	pendingEmail := *user.PendingEmail
-	existing, ok := r.userEmailRepo.emails[pendingEmail]
-	if ok && existing.UserID != user.ID {
-		return nil, repository.ErrDuplicateUserEmail
-	}
-
-	token.UsedAt = &now
-	if !ok {
-		if err := r.userEmailRepo.add(&model.UserEmail{
-			ID:        fmt.Sprintf("user-email-%d", len(r.userEmailRepo.emails)+1),
-			UserID:    user.ID,
-			Email:     pendingEmail,
-			CreatedAt: now,
-			UpdatedAt: now,
-		}); err != nil {
-			return nil, err
+	for _, existing := range r.userRepo.users {
+		if existing.Email == pendingEmail && existing.ID != user.ID {
+			return nil, repository.ErrDuplicateEmail
 		}
 	}
 
-	user.PrimaryEmail = pendingEmail
+	r.tokenRepo.tokens = append(r.tokenRepo.tokens[:tokenIndex], r.tokenRepo.tokens[tokenIndex+1:]...)
+	user.Email = pendingEmail
 	user.PendingEmail = nil
 
 	return cloneUser(user), nil
 }
 
-func (r *fakeAuthRepo) MarkOAuthIdentityUsed(_ context.Context, identityID, userID, verifiedProviderEmail string, now timestamp.Time) (bool, error) {
+func (r *fakeAuthRepo) MarkOAuthIdentityUsed(_ context.Context, identityID, userID, verifiedProviderEmail string, now timestamp.Time) error {
 	if r.markOAuthIdentityUsedErr != nil {
-		return false, r.markOAuthIdentityUsedErr
+		return r.markOAuthIdentityUsedErr
 	}
 	if r.identityRepo == nil {
-		return false, repository.ErrAuthIdentityNotFound
+		return repository.ErrAuthIdentityNotFound
 	}
 
 	identity, ok := r.identityRepo.identities[identityID]
 	if !ok || identity.UserID != userID {
-		return false, repository.ErrAuthIdentityNotFound
+		return repository.ErrAuthIdentityNotFound
 	}
 
-	useProviderEmail := verifiedProviderEmail != ""
-	if useProviderEmail && r.userEmailRepo != nil {
-		if existing, ok := r.userEmailRepo.emails[verifiedProviderEmail]; ok && existing.UserID != userID {
-			useProviderEmail = false
-		} else if !ok {
-			if err := r.userEmailRepo.add(&model.UserEmail{
-				ID:        fmt.Sprintf("oauth-email-%d", len(r.userEmailRepo.emails)+1),
-				UserID:    userID,
-				Email:     verifiedProviderEmail,
-				CreatedAt: now,
-				UpdatedAt: now,
-			}); err != nil {
-				return false, err
-			}
-		}
-	}
-
-	if useProviderEmail {
+	if verifiedProviderEmail != "" {
 		identity.ProviderEmail = verifiedProviderEmail
 	}
 	identity.UpdatedAt = now
@@ -909,9 +680,8 @@ func (r *fakeAuthRepo) MarkOAuthIdentityUsed(_ context.Context, identityID, user
 	r.identityRepo.markedID = identityID
 	r.oauthIdentityUsedID = identityID
 	r.oauthIdentityUsedEmail = verifiedProviderEmail
-	r.oauthIdentityUsedEmailOK = useProviderEmail
 
-	return useProviderEmail, nil
+	return nil
 }
 
 func (r *fakeAuthRepo) CompleteOnboarding(_ context.Context, userID, name string, now timestamp.Time) (string, error) {
@@ -937,10 +707,9 @@ func (r *fakeAuthRepo) ConsumeTokenAndCreateAuthGrant(_ context.Context, _ strin
 	return nil
 }
 
-func (r *fakeAuthRepo) UpdatePasswordAndRevokeOtherSessions(
+func (r *fakeAuthRepo) UpdatePasswordAndDeleteOtherSessions(
 	_ context.Context,
 	userID, currentSessionID, expectedPasswordHash, newPasswordHash string,
-	_ timestamp.Time,
 ) error {
 	if r.updatePasswordErr != nil {
 		return r.updatePasswordErr
@@ -965,6 +734,14 @@ func (r *fakeAuthRepo) CompletePasswordReset(_ context.Context, grantHash, passw
 	r.resetSession = cloneSession(session)
 
 	return r.completePasswordResetUser, nil
+}
+
+func (r *fakeAuthRepo) SetPasswordIfUnsetAndInvalidateRecovery(ctx context.Context, userID, passwordHash string) (*model.User, error) {
+	return r.userRepo.SetPasswordIfUnset(ctx, userID, passwordHash)
+}
+
+func (r *fakeAuthRepo) RemovePasswordIfSetAndInvalidateRecovery(ctx context.Context, userID string) (*model.User, error) {
+	return r.userRepo.RemovePasswordIfSet(ctx, userID)
 }
 
 type fakeProfileRepo struct {
@@ -1252,10 +1029,10 @@ func (r *fakeLoginAttemptRepo) Complete(_ context.Context, id, secretHash string
 		return nil, repository.ErrLoginAttemptNotFound
 	}
 
-	attempt.Status = model.LoginAttemptStatusCompleted
-	attempt.CompletedAt = &completedAt
+	completed := cloneLoginAttempt(attempt)
+	delete(r.attempts, id)
 
-	return cloneLoginAttempt(attempt), nil
+	return completed, nil
 }
 
 func (r *fakeLoginAttemptRepo) CompleteForSessionAndRefreshRecentAuth(ctx context.Context, id, secretHash string, purpose model.LoginAttemptPurpose, userID, sessionID string, completedAt timestamp.Time) (*model.LoginAttempt, error) {
@@ -1285,10 +1062,10 @@ func (r *fakeLoginAttemptRepo) CompleteForSessionAndRefreshRecentAuth(ctx contex
 		}
 	}
 
-	attempt.Status = model.LoginAttemptStatusCompleted
-	attempt.CompletedAt = &completedAt
+	completed := cloneLoginAttempt(attempt)
+	delete(r.attempts, id)
 
-	return cloneLoginAttempt(attempt), nil
+	return completed, nil
 }
 
 type fakeEmailService struct {
@@ -1864,9 +1641,9 @@ func testUser(t *testing.T, id, email, password string, _ bool) *model.User {
 	t.Helper()
 
 	user := &model.User{
-		ID:           id,
-		PrimaryEmail: email,
-		CreatedAt:    timestamp.From(time.Date(2026, 7, 4, 12, 0, 0, 0, time.UTC)),
+		ID:        id,
+		Email:     email,
+		CreatedAt: timestamp.From(time.Date(2026, 7, 4, 12, 0, 0, 0, time.UTC)),
 	}
 	if password != "" {
 		hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
@@ -1887,16 +1664,6 @@ func cloneUser(user *model.User) *model.User {
 	}
 
 	cloned := *user
-
-	return &cloned
-}
-
-func cloneUserEmail(email *model.UserEmail) *model.UserEmail {
-	if email == nil {
-		return nil
-	}
-
-	cloned := *email
 
 	return &cloned
 }

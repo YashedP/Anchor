@@ -29,3 +29,26 @@ make build
 make docs
 make lint
 ```
+
+## Scheduled Database Cleanup
+
+Expired authentication resources are removed by a standalone maintenance command rather than during HTTP requests:
+
+```bash
+make db-cleanup
+```
+
+Each run deletes at most 10 batches of 500 rows per resource by default. Override those bounds when needed:
+
+```bash
+make db-cleanup BATCH_SIZE=250 MAX_BATCHES=4
+```
+
+Production deployments can build the command once and invoke it hourly from cron or a systemd timer:
+
+```bash
+go build -o dbcleanup ./cmd/dbcleanup
+0 * * * * cd /path/to/app && ./dbcleanup -batch-size=500 -max-batches=10
+```
+
+The command uses the normal database environment configuration, expects migrations to already be applied, and does not start the API server or external providers.

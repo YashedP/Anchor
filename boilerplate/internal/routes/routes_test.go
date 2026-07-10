@@ -254,13 +254,8 @@ func TestSetupRoutesRevokeAccountSessionRequiresCSRF(t *testing.T) {
 		t.Fatalf("body = %s, want invalid_csrf_token problem", body)
 	}
 
-	session, err := fixture.sessionRepo.ByID(context.Background(), targetSessionID)
-	if err != nil {
-		t.Fatalf("ByID() after blocked revoke error = %v", err)
-	}
-
-	if session.RevokedAt != nil {
-		t.Fatalf("RevokedAt = %v, want nil because CSRF blocked revocation", session.RevokedAt)
+	if _, err := fixture.sessionRepo.ByID(context.Background(), targetSessionID); err != nil {
+		t.Fatalf("ByID() after blocked deletion error = %v", err)
 	}
 }
 
@@ -821,7 +816,6 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 
 	authRepo := repository.NewAuthRepository(database)
 	userRepo := repository.NewUserRepository(database)
-	userEmailRepo := repository.NewUserEmailRepository(database)
 	authIdentityRepo := repository.NewAuthIdentityRepository(database)
 	profileRepo := repository.NewProfileRepository(database)
 	tokenRepo := repository.NewTokenRepository(database)
@@ -835,7 +829,6 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 	authService := service.NewAuthService(
 		authRepo,
 		userRepo,
-		userEmailRepo,
 		authIdentityRepo,
 		profileRepo,
 		tokenRepo,
@@ -856,17 +849,10 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 
 	now := timestamp.Now()
 	user := &model.User{
-		ID:           "route-user",
-		PrimaryEmail: "route@example.com",
-		OnboardedAt:  &now,
-		CreatedAt:    now,
-	}
-	primaryEmail := &model.UserEmail{
-		ID:        "route-user-email",
-		UserID:    user.ID,
-		Email:     user.PrimaryEmail,
-		CreatedAt: now,
-		UpdatedAt: now,
+		ID:          "route-user",
+		Email:       "route@example.com",
+		OnboardedAt: &now,
+		CreatedAt:   now,
 	}
 	profile := &model.Profile{
 		ID:        "route-profile",
@@ -890,11 +876,11 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 		UserID:          user.ID,
 		Provider:        model.OAuthProviderGoogle,
 		ProviderSubject: "route-subject",
-		ProviderEmail:   user.PrimaryEmail,
+		ProviderEmail:   user.Email,
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}
-	if err := authRepo.ProvisionOAuthAccount(ctx, user, primaryEmail, profile, subscription, identity); err != nil {
+	if err := authRepo.ProvisionOAuthAccount(ctx, user, profile, subscription, identity); err != nil {
 		t.Fatalf("provision route user: %v", err)
 	}
 

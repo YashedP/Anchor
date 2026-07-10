@@ -32,7 +32,7 @@ func TestEmailTemplatesRenderRequiredValues(t *testing.T) {
 			contains: []string{
 				"Sign in to Acme",
 				"https://app.example.com/auth/magic-link/token-1",
-				"Opening it can approve sign-in for the browser or device that requested the email.",
+				"It approves only the browser or device that requested the email.",
 				"If you didn't request this, do not open the link.",
 				"The Acme Team",
 			},

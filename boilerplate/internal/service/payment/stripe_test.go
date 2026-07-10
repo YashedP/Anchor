@@ -2,13 +2,16 @@
 package payment
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -721,6 +724,11 @@ func TestStripeHandleInvoiceEvents(t *testing.T) {
 }
 
 func TestStripeHandleUnknownWebhookEventIsNoop(t *testing.T) {
+	var logs bytes.Buffer
+	originalLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(originalLogger) })
+
 	service := newStripeSubscriptionFake()
 	provider := newStripeProviderForTest(service)
 	payload, headers := signedStripeEvent(t, "evt_unknown", "customer.created", map[string]any{"id": "cus_test"})
@@ -730,6 +738,19 @@ func TestStripeHandleUnknownWebhookEventIsNoop(t *testing.T) {
 	}
 	if service.applyCalls != 0 || service.recordCalls != 0 || service.reconcileCalls != 0 {
 		t.Fatalf("unknown event changed state: apply=%d record=%d reconcile=%d", service.applyCalls, service.recordCalls, service.reconcileCalls)
+	}
+
+	for _, field := range []string{
+		`"provider":"stripe"`,
+		`"event_id":"evt_unknown"`,
+		`"event_type":"customer.created"`,
+		`"provider_created_at":"2023-11-14T22:13:20Z"`,
+		`"delivery_delay_ms":`,
+		`"outcome":"ignored"`,
+	} {
+		if !strings.Contains(logs.String(), field) {
+			t.Fatalf("webhook logs missing %s: %s", field, logs.String())
+		}
 	}
 }
 
