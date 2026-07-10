@@ -1,4 +1,6 @@
 GO ?= go
+GO_TOOLCHAIN ?= go1.25.12
+GOVULNCHECK_VERSION ?= v1.6.0
 SWAG ?= $(shell $(GO) env GOPATH)/bin/swag
 GOLANGCI_LINT ?= $(shell $(GO) env GOPATH)/bin/golangci-lint
 APP_BIN ?= server
@@ -7,7 +9,7 @@ PORT ?= 8090
 
 .DEFAULT_GOAL := help
 
-.PHONY: help setup deps tools run test race coverage build docs verify lint lint-interfaces docker-build docker-run
+.PHONY: help setup deps tools run test race coverage build docs govuln verify lint lint-interfaces docker-build docker-run
 
 help: ## Show available commands
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make <target>\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*##/ {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -52,8 +54,12 @@ lint: lint-interfaces ## Run linters
 lint-interfaces: ## Run consumer-owned interface analyzer
 	$(GO) run ./cmd/consumeriface ./...
 
+govuln: ## Scan reachable Go code for known vulnerabilities
+	GOTOOLCHAIN=$(GO_TOOLCHAIN) $(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
+
 verify: ## Run the local release verification gate
 	git diff --check
+	$(MAKE) govuln
 	$(GO) test ./...
 	$(GO) test -race ./...
 	$(GO) test -coverprofile=coverage.out ./...
