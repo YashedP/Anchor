@@ -148,6 +148,71 @@ func TestSubscriptionEntitlements(t *testing.T) {
 	}
 }
 
+func TestSubscriptionHasExistingBillingRelationship(t *testing.T) {
+	t.Parallel()
+
+	providerCustomerID := "cus_123"
+	providerSubscriptionID := "sub_123"
+
+	tests := []struct {
+		name         string
+		subscription model.Subscription
+		want         bool
+	}{
+		{
+			name: "new free subscription",
+			subscription: model.Subscription{
+				PlanID:   model.SubscriptionPlanFree,
+				Provider: model.ProviderNone,
+			},
+		},
+		{
+			name: "paid plan",
+			subscription: model.Subscription{
+				PlanID:   model.SubscriptionPlanPro,
+				Provider: model.ProviderNone,
+			},
+			want: true,
+		},
+		{
+			name: "provider assigned",
+			subscription: model.Subscription{
+				PlanID:   model.SubscriptionPlanFree,
+				Provider: model.ProviderStripe,
+			},
+			want: true,
+		},
+		{
+			name: "provider customer retained",
+			subscription: model.Subscription{
+				PlanID:             model.SubscriptionPlanFree,
+				Provider:           model.ProviderNone,
+				ProviderCustomerID: &providerCustomerID,
+			},
+			want: true,
+		},
+		{
+			name: "provider subscription retained",
+			subscription: model.Subscription{
+				PlanID:                 model.SubscriptionPlanFree,
+				Provider:               model.ProviderNone,
+				ProviderSubscriptionID: &providerSubscriptionID,
+			},
+			want: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := tt.subscription.HasExistingBillingRelationship(); got != tt.want {
+				t.Fatalf("HasExistingBillingRelationship() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestSubscriptionFormatPriceEmpty(t *testing.T) {
 	t.Parallel()
 

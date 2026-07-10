@@ -55,13 +55,6 @@ type WebhookResponse struct {
 	Received bool `json:"received"`
 }
 
-func subscriptionRequiresBillingPortal(subscription *model.Subscription) bool {
-	return subscription.Provider != model.ProviderNone ||
-		subscription.PlanID != model.SubscriptionPlanFree ||
-		subscription.ProviderCustomerID != nil ||
-		subscription.ProviderSubscriptionID != nil
-}
-
 // APISubscription returns the current user's billing state.
 //
 //	@Summary		Get billing subscription
@@ -130,7 +123,7 @@ func (h *BillingHandler) APICreateCheckout(w http.ResponseWriter, r *http.Reques
 		return fmt.Errorf("load checkout subscription: %w", err)
 	}
 
-	if subscriptionRequiresBillingPortal(subscription) {
+	if subscription.HasExistingBillingRelationship() {
 		return api.Error( //nolint:wrapcheck
 			http.StatusConflict,
 			"active_subscription",

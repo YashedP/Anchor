@@ -93,10 +93,7 @@ func (s *StripeProvider) CreateCheckoutURL(ctx context.Context, userID string, p
 		return "", fmt.Errorf("failed to get subscription: %w", err)
 	}
 
-	if sub.PlanID != model.SubscriptionPlanFree ||
-		sub.Provider != model.ProviderNone ||
-		sub.ProviderCustomerID != nil ||
-		sub.ProviderSubscriptionID != nil {
+	if sub.HasExistingBillingRelationship() {
 		return "", ErrActiveSubscription
 	}
 
@@ -160,11 +157,9 @@ func (s *StripeProvider) CustomerPortalURL(ctx context.Context, userID string) (
 	returnURL := s.cfg.FrontendURLFor(s.cfg.FrontendBillingPath)
 
 	params := &stripe.BillingPortalSessionParams{
-		Customer:  stripe.String(*sub.ProviderCustomerID),
-		ReturnURL: stripe.String(returnURL),
-	}
-	if s.cfg.StripePortalConfigurationID != "" {
-		params.Configuration = stripe.String(s.cfg.StripePortalConfigurationID)
+		Customer:      stripe.String(*sub.ProviderCustomerID),
+		ReturnURL:     stripe.String(returnURL),
+		Configuration: stripe.String(s.cfg.StripePortalConfigurationID),
 	}
 
 	portalSession, err := portalsession.New(params)

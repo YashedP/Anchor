@@ -106,6 +106,13 @@ func (s *Subscription) IsPaid() bool {
 	return s.PlanID != SubscriptionPlanFree && s.IsActive()
 }
 
+func (s *Subscription) HasExistingBillingRelationship() bool {
+	return s.Provider != ProviderNone ||
+		s.PlanID != SubscriptionPlanFree ||
+		s.ProviderCustomerID != nil ||
+		s.ProviderSubscriptionID != nil
+}
+
 func (s *Subscription) BlocksAccountDeletionAt(now time.Time) bool {
 	if s.PlanID == SubscriptionPlanFree {
 		return false
