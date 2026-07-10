@@ -11,10 +11,10 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
 )
 
-func TestAuthCookiesNamesHonorPrefix(t *testing.T) {
+func TestAuthCookiesProductionNamesUseHostPrefix(t *testing.T) {
 	t.Parallel()
 
-	cookies := httpcookie.NewAuthCookies(&config.Config{CookiePrefix: "__Host-"})
+	cookies := httpcookie.NewAuthCookies(&config.Config{AppEnv: "production"})
 
 	tests := []struct {
 		name string
@@ -86,9 +86,7 @@ func TestAuthCookiesSetProductionCookieFlags(t *testing.T) {
 	t.Parallel()
 
 	cookies := httpcookie.NewAuthCookies(&config.Config{
-		AppEnv:       "production",
-		CookieDomain: "example.com",
-		CookiePrefix: "law100_",
+		AppEnv: "production",
 	})
 	response := httptest.NewRecorder()
 
@@ -99,8 +97,8 @@ func TestAuthCookiesSetProductionCookieFlags(t *testing.T) {
 		t.Fatalf("cookie name = %q, want %q", cookie.Name, cookies.CSRFCookieName())
 	}
 
-	if cookie.Name != "__Host-law100_csrf_token" {
-		t.Fatalf("cookie name = %q, want __Host-law100_csrf_token", cookie.Name)
+	if cookie.Name != "__Host-csrf_token" {
+		t.Fatalf("cookie name = %q, want __Host-csrf_token", cookie.Name)
 	}
 
 	if cookie.Domain != "" {

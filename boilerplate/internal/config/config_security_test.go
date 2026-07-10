@@ -51,17 +51,3 @@ func TestConfigValidatesAuthenticationBaseURLs(t *testing.T) {
 		})
 	}
 }
-
-func TestConfigIgnoresLegacyCookieDomain(t *testing.T) {
-	t.Parallel()
-
-	cfg := &config.Config{
-		AppEnv:       "production",
-		AppURL:       "https://api.example.com",
-		FrontendURL:  "https://app.example.com",
-		CookieDomain: ".example.com",
-	}
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("Validate() legacy cookie domain error = %v", err)
-	}
-}

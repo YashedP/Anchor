@@ -21,9 +21,9 @@ type AuthCookies struct {
 }
 
 func NewAuthCookies(cfg *config.Config) *AuthCookies {
-	prefix := cfg.CookiePrefix
+	prefix := ""
 	if cfg.IsProduction() {
-		prefix = "__Host-" + prefix
+		prefix = "__Host-"
 	}
 
 	return &AuthCookies{
