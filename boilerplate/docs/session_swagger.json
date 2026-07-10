@@ -949,6 +949,9 @@
                     "amount": {
                         "type": "integer"
                     },
+                    "cancel_at_period_end": {
+                        "type": "boolean"
+                    },
                     "created_at": {
                         "type": "string"
                     },
@@ -3263,6 +3266,16 @@
                             }
                         },
                         "description": "Forbidden"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Conflict"
                     },
                     "422": {
                         "content": {

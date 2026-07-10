@@ -344,6 +344,7 @@ func TestSubscriptionServiceBusinessRules(t *testing.T) {
 		ProviderCustomerID:     &customerID,
 		ProviderSubscriptionID: &providerSubID,
 		CurrentPeriodEnd:       periodEnd,
+		CancelAtPeriodEnd:      true,
 		Amount:                 &amount,
 		Currency:               "usd",
 		Interval:               &interval,
@@ -369,6 +370,7 @@ func TestSubscriptionServiceBusinessRules(t *testing.T) {
 		repo.updated.ProviderCustomerID != nil ||
 		repo.updated.ProviderSubscriptionID != nil ||
 		repo.updated.CurrentPeriodEnd != nil ||
+		repo.updated.CancelAtPeriodEnd ||
 		repo.updated.Amount != nil ||
 		repo.updated.Currency != "" ||
 		repo.updated.Interval != nil {

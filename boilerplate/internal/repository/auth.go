@@ -708,9 +708,9 @@ func insertSubscription(ctx context.Context, executor sqlExecutor, sub *model.Su
 		INSERT INTO subscriptions (
 			id, user_id, plan_id, status, provider,
 			provider_customer_id, provider_subscription_id,
-			current_period_end, amount, currency, interval,
+			current_period_end, cancel_at_period_end, amount, currency, interval,
 			created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 	`
 
 	if _, err := executor.ExecContext(ctx, query,
@@ -722,6 +722,7 @@ func insertSubscription(ctx context.Context, executor sqlExecutor, sub *model.Su
 		sub.ProviderCustomerID,
 		sub.ProviderSubscriptionID,
 		sub.CurrentPeriodEnd,
+		sub.CancelAtPeriodEnd,
 		sub.Amount,
 		sub.Currency,
 		sub.Interval,

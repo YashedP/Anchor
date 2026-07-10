@@ -55,6 +55,18 @@ func TestSubscriptionEntitlements(t *testing.T) {
 			export:    true,
 		},
 		{
+			name: "pro active canceling at period end keeps paid entitlements",
+			subscription: model.Subscription{
+				PlanID:            model.SubscriptionPlanPro,
+				Status:            model.SubscriptionStatusActive,
+				CancelAtPeriodEnd: true,
+			},
+			active:    true,
+			paid:      true,
+			goalLimit: 25,
+			export:    true,
+		},
+		{
 			name: "enterprise active yearly",
 			subscription: model.Subscription{
 				PlanID:   model.SubscriptionPlanEnterprise,
@@ -136,6 +148,71 @@ func TestSubscriptionEntitlements(t *testing.T) {
 	}
 }
 
+func TestSubscriptionHasExistingBillingRelationship(t *testing.T) {
+	t.Parallel()
+
+	providerCustomerID := "cus_123"
+	providerSubscriptionID := "sub_123"
+
+	tests := []struct {
+		name         string
+		subscription model.Subscription
+		want         bool
+	}{
+		{
+			name: "new free subscription",
+			subscription: model.Subscription{
+				PlanID:   model.SubscriptionPlanFree,
+				Provider: model.ProviderNone,
+			},
+		},
+		{
+			name: "paid plan",
+			subscription: model.Subscription{
+				PlanID:   model.SubscriptionPlanPro,
+				Provider: model.ProviderNone,
+			},
+			want: true,
+		},
+		{
+			name: "provider assigned",
+			subscription: model.Subscription{
+				PlanID:   model.SubscriptionPlanFree,
+				Provider: model.ProviderStripe,
+			},
+			want: true,
+		},
+		{
+			name: "provider customer retained",
+			subscription: model.Subscription{
+				PlanID:             model.SubscriptionPlanFree,
+				Provider:           model.ProviderNone,
+				ProviderCustomerID: &providerCustomerID,
+			},
+			want: true,
+		},
+		{
+			name: "provider subscription retained",
+			subscription: model.Subscription{
+				PlanID:                 model.SubscriptionPlanFree,
+				Provider:               model.ProviderNone,
+				ProviderSubscriptionID: &providerSubscriptionID,
+			},
+			want: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := tt.subscription.HasExistingBillingRelationship(); got != tt.want {
+				t.Fatalf("HasExistingBillingRelationship() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestSubscriptionFormatPriceEmpty(t *testing.T) {
 	t.Parallel()
 
@@ -154,6 +231,30 @@ func TestSubscriptionFormatPriceEmpty(t *testing.T) {
 
 			if got := tt.subscription.FormatPrice(); got != "" {
 				t.Fatalf("FormatPrice() = %q, want empty string", got)
+			}
+		})
+	}
+}
+
+func TestIsOAuthProvider(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		provider model.OAuthProvider
+		want     bool
+	}{
+		{provider: model.OAuthProviderGoogle, want: true},
+		{provider: model.OAuthProviderGitHub, want: true},
+		{provider: model.OAuthProvider("linkedin")},
+		{provider: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(string(tt.provider), func(t *testing.T) {
+			t.Parallel()
+
+			if got := model.IsOAuthProvider(tt.provider); got != tt.want {
+				t.Fatalf("IsOAuthProvider(%q) = %v, want %v", tt.provider, got, tt.want)
 			}
 		})
 	}
@@ -302,30 +403,6 @@ func TestAPIActionHelpers(t *testing.T) {
 
 	if _, err := model.NormalizeAPIKeyActions([]string{"unknown"}); err == nil {
 		t.Fatal("NormalizeAPIKeyActions(unknown) error = nil, want error")
-	}
-}
-
-func TestIsOAuthProvider(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		provider model.OAuthProvider
-		want     bool
-	}{
-		{provider: model.OAuthProviderGoogle, want: true},
-		{provider: model.OAuthProviderGitHub, want: true},
-		{provider: ""},
-		{provider: model.OAuthProvider("gitlab")},
-	}
-
-	for _, tt := range tests {
-		t.Run(string(tt.provider), func(t *testing.T) {
-			t.Parallel()
-
-			if got := model.IsOAuthProvider(tt.provider); got != tt.want {
-				t.Fatalf("IsOAuthProvider(%q) = %v, want %v", tt.provider, got, tt.want)
-			}
-		})
 	}
 }
 

@@ -14,7 +14,7 @@ import (
 
 var ErrSubscriptionNotFound = errors.New("subscription not found")
 
-const subscriptionColumns = "id, user_id, plan_id, status, provider, provider_customer_id, provider_subscription_id, current_period_end, amount, currency, interval, latest_provider_event_at, latest_provider_event_rank, created_at, updated_at"
+const subscriptionColumns = "id, user_id, plan_id, status, provider, provider_customer_id, provider_subscription_id, current_period_end, cancel_at_period_end, amount, currency, interval, latest_provider_event_at, latest_provider_event_rank, created_at, updated_at"
 
 // SubscriptionRepository defines persistence operations for subscriptions.
 // consumeriface:ignore
@@ -45,9 +45,9 @@ func (r *subscriptionRepository) Create(ctx context.Context, sub *model.Subscrip
 		INSERT INTO subscriptions (
 			id, user_id, plan_id, status, provider,
 			provider_customer_id, provider_subscription_id,
-			current_period_end, amount, currency, interval,
+			current_period_end, cancel_at_period_end, amount, currency, interval,
 			created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 	`
 
 	_, err := r.db.ExecContext(ctx,
@@ -60,6 +60,7 @@ func (r *subscriptionRepository) Create(ctx context.Context, sub *model.Subscrip
 		sub.ProviderCustomerID,
 		sub.ProviderSubscriptionID,
 		sub.CurrentPeriodEnd,
+		sub.CancelAtPeriodEnd,
 		sub.Amount,
 		sub.Currency,
 		sub.Interval,
@@ -142,11 +143,12 @@ func (r *subscriptionRepository) Update(ctx context.Context, sub *model.Subscrip
 		    provider_customer_id = $4,
 		    provider_subscription_id = $5,
 		    current_period_end = $6,
-		    amount = $7,
-		    currency = $8,
-		    interval = $9,
-		    updated_at = $10
-		WHERE id = $11
+		    cancel_at_period_end = $7,
+		    amount = $8,
+		    currency = $9,
+		    interval = $10,
+		    updated_at = $11
+		WHERE id = $12
 	`
 
 	result, err := r.db.ExecContext(ctx,
@@ -157,6 +159,7 @@ func (r *subscriptionRepository) Update(ctx context.Context, sub *model.Subscrip
 		sub.ProviderCustomerID,
 		sub.ProviderSubscriptionID,
 		sub.CurrentPeriodEnd,
+		sub.CancelAtPeriodEnd,
 		sub.Amount,
 		sub.Currency,
 		sub.Interval,
@@ -306,22 +309,23 @@ func (r *subscriptionRepository) ApplyProviderEvent(
 		    provider_customer_id = CASE WHEN $6 THEN $7 ELSE provider_customer_id END,
 		    provider_subscription_id = CASE WHEN $8 THEN $9 ELSE provider_subscription_id END,
 		    current_period_end = CASE WHEN $10 THEN $11 ELSE current_period_end END,
-		    amount = CASE WHEN $12 THEN $13 ELSE amount END,
-		    currency = CASE WHEN $14 THEN $15 ELSE currency END,
-		    interval = CASE WHEN $16 THEN $17 ELSE interval END,
-		    latest_provider_event_at = $18,
-		    latest_provider_event_rank = $19,
-		    updated_at = $20
-		WHERE id = $21
+		    cancel_at_period_end = CASE WHEN $12 THEN $13 ELSE cancel_at_period_end END,
+		    amount = CASE WHEN $14 THEN $15 ELSE amount END,
+		    currency = CASE WHEN $16 THEN $17 ELSE currency END,
+		    interval = CASE WHEN $18 THEN $19 ELSE interval END,
+		    latest_provider_event_at = $20,
+		    latest_provider_event_rank = $21,
+		    updated_at = $22
+		WHERE id = $23
 		  AND (
 		    latest_provider_event_at IS NULL
-		    OR latest_provider_event_at < $18
-		    OR (latest_provider_event_at = $18 AND latest_provider_event_rank < $19)
+		    OR latest_provider_event_at < $20
+		    OR (latest_provider_event_at = $20 AND latest_provider_event_rank < $21)
 		  )
 	`, values.planSet, values.planID, values.statusSet, values.status, values.provider,
 		values.customerSet, values.customerID, values.subscriptionSet, values.subscriptionID,
-		values.periodEndSet, values.periodEnd, values.amountSet, values.amount,
-		values.currencySet, values.currency, values.intervalSet, values.interval,
+		values.periodEndSet, values.periodEnd, values.cancelAtPeriodEndSet, values.cancelAtPeriodEnd,
+		values.amountSet, values.amount, values.currencySet, values.currency, values.intervalSet, values.interval,
 		event.CreatedAt, rank, timestamp.Now(), subscriptionID)
 	if err != nil {
 		return false, fmt.Errorf("apply provider subscription event: %w", err)
@@ -386,39 +390,43 @@ func requireSubscription(ctx context.Context, tx *sqlx.Tx, subscriptionID string
 }
 
 type providerUpdate struct {
-	planSet         bool
-	planID          model.SubscriptionPlanID
-	statusSet       bool
-	status          model.SubscriptionStatus
-	provider        model.SubscriptionProvider
-	customerSet     bool
-	customerID      any
-	subscriptionSet bool
-	subscriptionID  any
-	periodEndSet    bool
-	periodEnd       any
-	amountSet       bool
-	amount          any
-	currencySet     bool
-	currency        string
-	intervalSet     bool
-	interval        any
+	planSet              bool
+	planID               model.SubscriptionPlanID
+	statusSet            bool
+	status               model.SubscriptionStatus
+	provider             model.SubscriptionProvider
+	customerSet          bool
+	customerID           any
+	subscriptionSet      bool
+	subscriptionID       any
+	periodEndSet         bool
+	periodEnd            any
+	cancelAtPeriodEndSet bool
+	cancelAtPeriodEnd    bool
+	amountSet            bool
+	amount               any
+	currencySet          bool
+	currency             string
+	intervalSet          bool
+	interval             any
 }
 
 func providerUpdateValues(provider model.SubscriptionProvider, update model.ProviderSubscriptionUpdate) providerUpdate {
 	if update.ClearProviderData {
 		return providerUpdate{
-			planSet:         true,
-			planID:          model.SubscriptionPlanFree,
-			statusSet:       true,
-			status:          model.SubscriptionStatusActive,
-			provider:        model.ProviderNone,
-			customerSet:     true,
-			subscriptionSet: true,
-			periodEndSet:    true,
-			amountSet:       true,
-			currencySet:     true,
-			intervalSet:     true,
+			planSet:              true,
+			planID:               model.SubscriptionPlanFree,
+			statusSet:            true,
+			status:               model.SubscriptionStatusActive,
+			provider:             model.ProviderNone,
+			customerSet:          true,
+			subscriptionSet:      true,
+			periodEndSet:         true,
+			cancelAtPeriodEndSet: true,
+			cancelAtPeriodEnd:    false,
+			amountSet:            true,
+			currencySet:          true,
+			intervalSet:          true,
 		}
 	}
 
@@ -447,6 +455,11 @@ func providerUpdateValues(provider model.SubscriptionProvider, update model.Prov
 	if update.CurrentPeriodEnd != nil {
 		values.periodEndSet = true
 		values.periodEnd = *update.CurrentPeriodEnd
+	}
+
+	if update.CancelAtPeriodEnd != nil {
+		values.cancelAtPeriodEndSet = true
+		values.cancelAtPeriodEnd = *update.CancelAtPeriodEnd
 	}
 
 	if update.Amount != nil {

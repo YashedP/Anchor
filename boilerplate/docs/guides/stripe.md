@@ -1,0 +1,36 @@
+---
+title: "Stripe"
+description: "Set up Stripe billing for subscriptions"
+order: 34
+---
+
+# Stripe
+
+Stripe powers paid subscriptions, checkout, customer portal management, and
+billing webhooks.
+
+## Setup
+
+- Create products and recurring prices for the plans the product sells.
+- Configure the Customer Portal for plan changes, payment methods, invoices,
+  and cancellation.
+- Configure billing webhooks so the backend stays synchronized with Stripe.
+- Test the complete subscription lifecycle in Stripe test mode before launch.
+
+## Billing Policy
+
+New paid customers subscribe through Checkout. Existing paid customers manage
+their subscription through Stripe's hosted Customer Portal.
+
+Configure upgrades to apply and bill immediately. Configure downgrades and
+cancellations for period end so customers keep paid access through the period
+they already purchased.
+
+## Portal Configuration ID
+
+Create a dedicated Customer Portal configuration and provide its `bpc_` ID to
+the backend. This keeps the product's billing policy explicit instead of relying
+on Stripe's account-wide default configuration.
+
+See [Stripe's Customer Portal guide](https://docs.stripe.com/customer-management/configure-portal)
+for setup details.
