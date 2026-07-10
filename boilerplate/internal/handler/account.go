@@ -94,15 +94,14 @@ type apiAccountSessionListResponse struct {
 }
 
 type apiAccountSessionResponse struct {
-	ID         string          `json:"id"`
-	Current    bool            `json:"current"`
-	Status     string          `enums:"active"      json:"status"`
-	UserAgent  string          `json:"user_agent"`
-	IPAddress  string          `json:"ip_address"`
-	CreatedAt  timestamp.Time  `json:"created_at"`
-	LastSeenAt timestamp.Time  `json:"last_seen_at"`
-	ExpiresAt  timestamp.Time  `json:"expires_at"`
-	RevokedAt  *timestamp.Time `json:"revoked_at"`
+	ID         string         `json:"id"`
+	Current    bool           `json:"current"`
+	Status     string         `enums:"active"      json:"status"`
+	UserAgent  string         `json:"user_agent"`
+	IPAddress  string         `json:"ip_address"`
+	CreatedAt  timestamp.Time `json:"created_at"`
+	LastSeenAt timestamp.Time `json:"last_seen_at"`
+	ExpiresAt  timestamp.Time `json:"expires_at"`
 }
 
 const (
@@ -238,7 +237,6 @@ func newAPIAccountSessionResponse(session *model.Session, currentSessionID strin
 		CreatedAt:  session.CreatedAt,
 		LastSeenAt: session.LastSeenAt,
 		ExpiresAt:  session.ExpiresAt,
-		RevokedAt:  session.RevokedAt,
 	}
 }
 

@@ -16,11 +16,11 @@ import (
 
 var (
 	ErrInvalidAppEnvironment = errors.New("APP_ENV must be exactly development or production")
+	ErrInvalidAppURL         = errors.New("APP_URL must be an exact http or https origin")
+	ErrInvalidFrontendURL    = errors.New("FRONTEND_URL must be an exact http or https origin")
 	ErrInvalidOAuthStateKey  = errors.New("OAUTH_STATE_ENCRYPTION_KEY must be base64-encoded 32 bytes")
 	ErrInvalidAPIKeyPepper   = errors.New("API_KEY_HASH_PEPPER must be base64-encoded 32 bytes")
 	ErrInvalidCORSOrigin     = errors.New("CORS_ALLOWED_ORIGINS must contain exact http or https origins")
-	ErrInvalidCookieDomain   = errors.New("COOKIE_DOMAIN must be a domain, not a URL or path")
-	ErrInvalidCookiePrefix   = errors.New("COOKIE_PREFIX must contain only lowercase letters, numbers, underscores, or hyphens")
 	ErrS3CredentialPair      = errors.New("S3_ACCESS_KEY and S3_SECRET_KEY must be provided together")
 	ErrProductionConfig      = errors.New("required configuration is missing")
 )
@@ -50,6 +50,8 @@ const (
 	defaultFrontendHomePath    = "/"
 	appEnvDevelopment          = "development"
 	appEnvProduction           = "production"
+	httpScheme                 = "http"
+	httpsScheme                = "https"
 )
 
 type Config struct {
@@ -88,8 +90,6 @@ type Config struct {
 	APIKeyFailedRateLimitWindow       time.Duration
 	APIKeyUsageMetadataUpdateInterval time.Duration
 	CORSAllowedOrigins                []string
-	CookieDomain                      string
-	CookiePrefix                      string
 	TrustedProxyCIDRs                 string
 	ClientIPStrategy                  string
 
@@ -187,8 +187,6 @@ func Load() (*Config, error) {
 		APIKeyFailedRateLimitWindow:       envDuration("API_KEY_FAILED_RATE_LIMIT_WINDOW", defaultAPIKeyFailedRateLimitWindow),
 		APIKeyUsageMetadataUpdateInterval: envDuration("API_KEY_USAGE_METADATA_UPDATE_INTERVAL", defaultAPIKeyUsageMetadataUpdateInterval),
 		CORSAllowedOrigins:                corsAllowedOrigins,
-		CookieDomain:                      envStringTrimmed("COOKIE_DOMAIN", ""),
-		CookiePrefix:                      envStringTrimmed("COOKIE_PREFIX", ""),
 		TrustedProxyCIDRs:                 envString("TRUSTED_PROXY_CIDRS", ""),
 		ClientIPStrategy:                  envString("CLIENT_IP_HEADER_STRATEGY", "generic"),
 
@@ -271,10 +269,6 @@ func envString(key, def string) string {
 	}
 
 	return value
-}
-
-func envStringTrimmed(key, def string) string {
-	return strings.TrimSpace(envString(key, def))
 }
 
 func envStringRequired(missing *missingConfig, key string) string {
@@ -372,7 +366,7 @@ func normalizeOrigin(value string) (string, error) {
 		return "", ErrInvalidCORSOrigin
 	}
 
-	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+	if parsed.Scheme != httpScheme && parsed.Scheme != httpsScheme {
 		return "", ErrInvalidCORSOrigin
 	}
 
@@ -382,6 +376,29 @@ func normalizeOrigin(value string) (string, error) {
 
 	if parsed.Path != "" && parsed.Path != "/" {
 		return "", ErrInvalidCORSOrigin
+	}
+
+	return parsed.Scheme + "://" + parsed.Host, nil
+}
+
+func normalizeBaseURL(value string, requireHTTPS bool, invalidErr error) (string, error) {
+	value = strings.TrimSpace(value)
+
+	parsed, err := url.Parse(value)
+	if err != nil || !parsed.IsAbs() || parsed.Host == "" || parsed.User != nil || parsed.Opaque != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", invalidErr
+	}
+
+	if parsed.Scheme != httpScheme && parsed.Scheme != httpsScheme {
+		return "", invalidErr
+	}
+
+	if requireHTTPS && parsed.Scheme != httpsScheme {
+		return "", invalidErr
+	}
+
+	if parsed.Path != "" && parsed.Path != "/" {
+		return "", invalidErr
 	}
 
 	return parsed.Scheme + "://" + parsed.Host, nil
@@ -449,6 +466,19 @@ func (c *Config) Validate() error {
 		return ErrInvalidAppEnvironment
 	}
 
+	appURL, err := normalizeBaseURL(c.AppURL, c.IsProduction(), ErrInvalidAppURL)
+	if err != nil {
+		return err
+	}
+
+	frontendURL, err := normalizeBaseURL(c.FrontendURL, c.IsProduction(), ErrInvalidFrontendURL)
+	if err != nil {
+		return err
+	}
+
+	c.AppURL = appURL
+	c.FrontendURL = frontendURL
+
 	if (c.S3AccessKey == "") != (c.S3SecretKey == "") {
 		return ErrS3CredentialPair
 	}
@@ -471,25 +501,6 @@ func (c *Config) Validate() error {
 	}
 
 	c.CORSAllowedOrigins = normalizedOrigins
-
-	if c.CookieDomain != "" && (strings.Contains(c.CookieDomain, "://") || strings.ContainsAny(c.CookieDomain, "/ \t\r\n")) {
-		return ErrInvalidCookieDomain
-	}
-
-	for _, char := range c.CookiePrefix {
-		if (char >= 'a' && char <= 'z') ||
-			(char >= '0' && char <= '9') ||
-			char == '_' ||
-			char == '-' {
-			continue
-		}
-
-		return ErrInvalidCookiePrefix
-	}
-
-	if c.IsProduction() && c.CookieDomain != "" && c.CookiePrefix == "" {
-		return fmt.Errorf("%w: COOKIE_PREFIX is required when COOKIE_DOMAIN is set in production", ErrProductionConfig)
-	}
 
 	return nil
 }
@@ -534,8 +545,6 @@ func (c *Config) Sanitized() *Config {
 		FrontendResetPath:   c.FrontendResetPath,
 		FrontendHomePath:    c.FrontendHomePath,
 		CORSAllowedOrigins:  append([]string(nil), c.CORSAllowedOrigins...),
-		CookieDomain:        c.CookieDomain,
-		CookiePrefix:        c.CookiePrefix,
 
 		EmailFrom: c.EmailFrom,
 

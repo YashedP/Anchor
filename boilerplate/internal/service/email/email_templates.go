@@ -21,12 +21,12 @@ The %s Team`, signInURL, appName)
 
 func magicLinkEmailTemplate(magicURL, appName string) (string, string) {
 	subject := "Sign in to " + appName
-	body := fmt.Sprintf(`Click this link to sign in to your account:
+	body := fmt.Sprintf(`Open this link to approve the sign-in request:
 %s
 
 This link expires in 10 minutes and can only be used once.
 
-Only open this link if you requested it. Opening it can approve sign-in for the browser or device that requested the email.
+The link does not sign in the browser that opens it. It approves only the browser or device that requested the email.
 
 If you didn't request this, do not open the link. You can safely ignore this email.
 

@@ -485,7 +485,6 @@ func TestSessionIsActive(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 7, 4, 12, 0, 0, 0, time.UTC)
-	revokedAt := now.Add(-time.Minute)
 
 	tests := []struct {
 		name    string
@@ -495,7 +494,6 @@ func TestSessionIsActive(t *testing.T) {
 		{name: "before expiry", session: model.Session{ExpiresAt: timestamp.From(now.Add(time.Minute))}, want: true},
 		{name: "at exact expiry", session: model.Session{ExpiresAt: timestamp.From(now)}},
 		{name: "after expiry", session: model.Session{ExpiresAt: timestamp.From(now.Add(-time.Second))}},
-		{name: "revoked before expiry", session: model.Session{ExpiresAt: timestamp.From(now.Add(time.Minute)), RevokedAt: timestamp.Ptr(revokedAt)}},
 	}
 
 	for _, tt := range tests {
@@ -504,41 +502,6 @@ func TestSessionIsActive(t *testing.T) {
 
 			if got := tt.session.IsActive(now); got != tt.want {
 				t.Fatalf("IsActive() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestTokenValidity(t *testing.T) {
-	t.Parallel()
-
-	usedAt := timestamp.Ptr(time.Now().Add(-time.Minute))
-	tests := []struct {
-		name    string
-		token   model.Token
-		expired bool
-		used    bool
-		valid   bool
-	}{
-		{name: "future unused", token: model.Token{ExpiresAt: timestamp.From(time.Now().Add(time.Hour))}, valid: true},
-		{name: "past unused", token: model.Token{ExpiresAt: timestamp.From(time.Now().Add(-time.Hour))}, expired: true},
-		{name: "future used", token: model.Token{ExpiresAt: timestamp.From(time.Now().Add(time.Hour)), UsedAt: usedAt}, used: true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			if got := tt.token.IsExpired(); got != tt.expired {
-				t.Fatalf("IsExpired() = %v, want %v", got, tt.expired)
-			}
-
-			if got := tt.token.IsUsed(); got != tt.used {
-				t.Fatalf("IsUsed() = %v, want %v", got, tt.used)
-			}
-
-			if got := tt.token.IsValid(); got != tt.valid {
-				t.Fatalf("IsValid() = %v, want %v", got, tt.valid)
 			}
 		})
 	}
@@ -562,11 +525,6 @@ func TestLoginAttemptEffectiveStatus(t *testing.T) {
 			name:    "approved after expiry",
 			attempt: model.LoginAttempt{Status: model.LoginAttemptStatusApproved, ExpiresAt: timestamp.From(now.Add(-time.Minute))},
 			want:    model.LoginAttemptStatusExpired,
-		},
-		{
-			name:    "completed after expiry remains completed",
-			attempt: model.LoginAttempt{Status: model.LoginAttemptStatusCompleted, ExpiresAt: timestamp.From(now.Add(-time.Minute))},
-			want:    model.LoginAttemptStatusCompleted,
 		},
 	}
 

@@ -93,13 +93,12 @@ func (s *UserService) UpdatePassword(
 	}
 
 	hashStr := string(hashedPassword)
-	if err := s.authRepository.UpdatePasswordAndRevokeOtherSessions(
+	if err := s.authRepository.UpdatePasswordAndDeleteOtherSessions(
 		ctx,
 		userID,
 		currentSessionID,
 		*user.PasswordHash,
 		hashStr,
-		timestamp.Now(),
 	); err != nil {
 		if errors.Is(err, repository.ErrPasswordStateChanged) {
 			return ErrInvalidCurrentPassword

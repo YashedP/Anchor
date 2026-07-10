@@ -7,20 +7,19 @@ import (
 )
 
 type Session struct {
-	ID                   string          `db:"id"`
-	UserID               string          `db:"user_id"`
-	TokenHash            string          `db:"token_hash"`
-	UserAgent            string          `db:"user_agent"`
-	IPAddress            string          `db:"ip_address"`
-	ExpiresAt            timestamp.Time  `db:"expires_at"`
-	RevokedAt            *timestamp.Time `db:"revoked_at"`
-	CreatedAt            timestamp.Time  `db:"created_at"`
-	LastSeenAt           timestamp.Time  `db:"last_seen_at"`
-	RecentAuthVerifiedAt timestamp.Time  `db:"recent_auth_verified_at"`
+	ID                   string         `db:"id"`
+	UserID               string         `db:"user_id"`
+	TokenHash            string         `db:"token_hash"`
+	UserAgent            string         `db:"user_agent"`
+	IPAddress            string         `db:"ip_address"`
+	ExpiresAt            timestamp.Time `db:"expires_at"`
+	CreatedAt            timestamp.Time `db:"created_at"`
+	LastSeenAt           timestamp.Time `db:"last_seen_at"`
+	RecentAuthVerifiedAt timestamp.Time `db:"recent_auth_verified_at"`
 }
 
 func (s *Session) IsActive(now time.Time) bool {
-	return s.RevokedAt == nil && s.ExpiresAt.After(now)
+	return s.ExpiresAt.After(now)
 }
 
 type RecentAuthState struct {

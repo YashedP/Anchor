@@ -359,10 +359,10 @@ func insertProviderEvent(
 ) (bool, error) {
 	result, err := tx.ExecContext(ctx, `
 		INSERT INTO provider_events (
-			provider, event_id, event_type, provider_created_at, processed_at, subscription_id
-		) VALUES ($1, $2, $3, $4, $5, $6)
+			provider, event_id, subscription_id
+		) VALUES ($1, $2, $3)
 		ON CONFLICT (provider, event_id) DO NOTHING
-	`, event.Provider, event.ID, event.Type, event.CreatedAt, timestamp.Now(), nullableString(subscriptionID))
+	`, event.Provider, event.ID, subscriptionID)
 	if err != nil {
 		return false, fmt.Errorf("record provider event: %w", err)
 	}
