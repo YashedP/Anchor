@@ -41,6 +41,9 @@ func SetupRoutes(app *app.App) http.Handler {
 	router.HandleFunc("GET /robots.txt", seo.Robots)
 	router.HandleFunc("GET /sitemap.xml", seo.Sitemap)
 
+	// Operations
+	router.HandleFunc("GET /health", handler.Health)
+
 	// Swagger
 	registerSwaggerRoutes(router, app.Cfg.IsProduction())
 

@@ -9,26 +9,31 @@ RUN go mod download
 # Copy the rest of the project.
 COPY . .
 
-# Build the application as a static binary.
-RUN CGO_ENABLED=0 GOOS=linux go build -o main ./cmd/server/main.go
+# Build static application and maintenance binaries.
+RUN CGO_ENABLED=0 GOOS=linux go build -o /out/server ./cmd/server && \
+    CGO_ENABLED=0 GOOS=linux go build -o /out/dbcleanup ./cmd/dbcleanup
 
 # Deploy stage
 FROM alpine:3.20.2
 WORKDIR /app
 
 # Install ca-certificates and sqlite for backups/debugging
-RUN apk add --no-cache ca-certificates sqlite
+RUN apk add --no-cache ca-certificates sqlite && \
+    adduser -D -u 10001 app
 
-# Set environment variable for runtime
-ENV APP_ENV=production
+# Use the standard internal HTTP port for Compose deployments.
+ENV APP_ENV=production \
+    PORT=80
 
-# Copy the binary and runtime assets.
-COPY --from=build /app/main .
+# Copy binaries and runtime assets.
+COPY --from=build /out/server ./server
+COPY --from=build /out/dbcleanup ./dbcleanup
 COPY --from=build /app/content ./content
 COPY --from=build /app/docs/api_swagger.json /app/docs/session_swagger.json ./docs/
 
-# Expose the port
-EXPOSE 8090
+RUN chown -R app:app /app
+USER app
 
-# Command to run
-CMD ["./main"]
+EXPOSE 80
+
+ENTRYPOINT ["./server"]
