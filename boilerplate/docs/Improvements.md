@@ -6,247 +6,99 @@ order: 2
 
 # Branch Improvements
 
-This branch turns the original backend into a more production-ready SaaS
-boilerplate. The changes are grouped by backend concern so another developer can
-quickly evaluate what they get by starting here.
+This branch turns the original project into a production-oriented SaaS API boilerplate. The changes below describe what downstream developers gain compared with `main`.
 
-## Authentication And Account Security
+## Authentication And Identity
 
-- Added a verified-only account model: users are provisioned only after magic-link
-  or OAuth email proof succeeds.
-- Made `users.email` the sole email login and recovery authority;
-  OAuth provider emails remain identity metadata and never become aliases.
-- Deferred account provisioning for new magic-link signups until the email link
-  is actually consumed.
-- Kept magic-link account discovery enumeration-safe while still supporting
-  cross-device login-attempt polling.
-- Hardened OAuth:
-  - Google identity is derived from a verified ID token through OIDC.
-  - GitHub identity uses the stable GitHub user ID and verified primary email.
-  - OAuth identities are keyed by provider subject, not mutable email.
-- Reject automatic OAuth linking when a new provider subject reports an email
-  already used by another account.
-- Added stable frontend completion redirects:
-  - regular auth: `/auth/complete`
-  - recent auth: `/auth/recent/complete`
-- Simplified account mutation responses where bodies were not useful:
-  - onboarding, password set/change: `204 No Content`
-  - email-change request: `202 Accepted`
-- Added explicit error codes for safe frontend UX, including
-  `email_not_verified`, `oauth_identity_not_linked`, and recent-auth failures.
+- Provisions accounts only after magic-link or OAuth email proof succeeds; requesting a magic link no longer creates an unverified user.
+- Treats every primary email and verified OAuth email as a globally unique login alias, preventing split accounts while allowing magic-link and password login through aliases.
+- Keeps OAuth identity bound to the provider's stable subject rather than its mutable email.
+- Verifies Google identity from a signed OIDC ID token and requires GitHub's verified primary email before account creation or linking.
+- Resolves concurrent magic-link, OAuth, and email-change claims transactionally so one email cannot silently belong to multiple accounts.
+- Supports browser-bound, cross-device magic-link completion through one-time login attempts without exposing whether an account exists.
+- Routes callback outcomes through stable frontend handoffs (`/auth/complete` and `/auth/recent/complete`) with typed, client-safe error codes.
+- Simplifies mutation contracts: onboarding and password changes return `204`; email-change initiation returns `202`.
 
-## Session Management And Recent Auth
+## Sessions And Recent Auth
 
-- Added recent-auth state to `GET /api/v1/session` so frontend settings can gate
-  sensitive controls before a mutation fails.
-- Added dedicated recent-auth confirmation routes for password, magic link, and
-  connected OAuth providers.
-- Added recent-auth magic-link polling through login attempts instead of adding a
-  duplicate polling API.
-- Added account session listing and deletion APIs for settings pages.
-- Kept browser sessions opaque, server-side, and stored only as hashes.
-- Separated stable session creation time from recent-auth freshness.
-- Added `recent_auth_verified_at` so confirming identity refreshes the current
-  session without creating or rotating sessions.
-- Kept sensitive mutations behind recent-auth, including API-key management,
-  account deletion, email change, password removal/set, OAuth connect/disconnect,
-  and session deletion.
-- Made logout and user-managed session deletion operate through authenticated
-  session context instead of re-reading raw cookies.
-
+- Keeps browser sessions opaque, server-side, and hashed at rest.
+- Exposes recent-auth freshness through `GET /api/v1/session` so frontends can gate sensitive controls before submission.
+- Supports recent-auth confirmation with password, magic link, or an already-connected OAuth identity.
+- Tracks recent-auth freshness independently from session creation, allowing identity confirmation without rotating the session.
+- Requires recent auth for sensitive operations including account deletion, email changes, password and OAuth method changes, API-key management, and session deletion.
+- Adds account APIs to list active browser sessions and delete an owned session; deleting the current session also clears its cookie.
+- Uses authenticated session context for logout and session deletion rather than re-reading raw credentials.
+`
 ## API Credentials
 
-- Added account-owned server-to-server API keys for selected machine-safe routes.
-- Added one-time secret display with hashed storage using a separate
-  `API_KEY_HASH_PEPPER`.
-- Added stronger key format with public key ID, base32 secret material, and a
-  checksum for malformed-key rejection.
-- Added action-based grants:
-  - `account:read`
-  - `billing_subscription:read`
-  - `goals:read`
-  - `goals:write`
-- Made API-key authority immutable after creation; changes require creating a
-  new key and revoking the old one.
-- Added route allowlisting so API keys cannot accidentally access session-only
-  account/security routes.
-- Added optional IP allowlists, expiry/not-before controls, usage metadata, and
-  API-key-specific rate limits.
-- Added RFC-style Bearer failure responses where useful.
-- Added public API-key Swagger docs at `/docs/api/`.
+- Adds account-owned server-to-server API keys for explicitly approved product and account-read routes.
+- Displays each raw secret once and stores only an HMAC-SHA256 digest protected by a dedicated `API_KEY_HASH_PEPPER`.
+- Uses a parseable `gbp_<key_id>_<base32_secret>_<checksum>` format for efficient lookup and malformed-key rejection.
+- Supports immutable action grants: `account:read`, `billing_subscription:read`, `goals:read`, and `goals:write` (`goals:write` implies read).
+- Enforces an explicit route allowlist so API keys cannot inherit access to browser-only account and security endpoints.
+- Supports optional IP allowlists, expiry, not-before controls, usage metadata, and per-key/per-user throttling.
+- Returns standard Bearer challenges and Problem Details errors for invalid credentials and insufficient actions.
+- Publishes a dedicated API-key Swagger surface at `/docs/api/`.
 
 ## Request Security And Middleware
 
-- Added explicit client-IP resolution with trusted proxy CIDRs and deployment
-  selectable header strategies.
-- Added support for generic forwarded headers and provider-specific strategies
-  for Cloudflare, Fastly, and CloudFront only after the immediate peer is
-  trusted.
-- Hardened forwarded-header parsing for malformed values, IPv6, host:port,
-  multi-hop chains, obfuscated identifiers, and spoofing attempts.
-- Added credentialed CORS handling for exact frontend origins.
-- Added preflight handling before auth and CSRF so browser CORS failures are
-  deterministic.
-- Hardened CSRF behavior:
-  - browser mutations require `X-CSRF-Token`
-  - verified API-key requests can bypass CSRF only on API-key-capable routes
-  - `/webhooks/*` remains the server-to-server CSRF bypass namespace
-- Added stricter session-only and API-key-capable route policy checks.
-- Added middleware ordering tests for CORS, API-key auth, CSRF, session auth, URL
-  path capture, request context, logging, and security headers.
-- Added session-only rejection for Bearer credentials on sensitive account,
-  auth, checkout, portal, webhook, and API-key management routes.
-- Added safer cookie handling with configurable cookie prefixes for shared parent
-  domains.
-- Added consistent cookie clearing behavior across session, CSRF, login-attempt,
-  password-reset grant, and OAuth state cookies.
-- Added stronger security headers and Swagger-specific CSP handling.
-- Added request-scoped sanitized config, nonce generation, request IDs, and
-  structured request logging.
+- Resolves client IPs through deployment-specific trusted proxy CIDRs; forwarded, Cloudflare, Fastly, and CloudFront headers are ignored unless the immediate peer is trusted.
+- Handles malformed forwarded values, IPv4/IPv6, host-port forms, obfuscated hops, and multi-proxy chains without trusting attacker-selected headers.
+- Enforces exact-origin credentialed CORS and handles preflight before authentication and CSRF.
+- Requires CSRF tokens for browser mutations; verified API keys bypass CSRF only on allowlisted routes, while the reserved `/webhooks/*` namespace relies on provider signature verification.
+- Separates browser-session and API-key authorization so a populated `user_id` cannot accidentally broaden machine access.
+- Rejects Bearer credentials on session-only security, account, checkout, portal, webhook, and API-key management routes.
+- Standardizes secure cookie creation and clearing across sessions, CSRF, login attempts, password-reset grants, and OAuth state.
+- Adds CSP, frame, content-type, referrer, and permissions headers, with a constrained policy for Swagger UI.
+- Adds request IDs, sanitized request-scoped configuration, CSP nonces, and structured request logging without exposing secrets.
 
 ## Rate Limiting
 
-- Added auth rate limiting for password login, magic-link send, login-attempt
-  completion, forgot/reset password, and OAuth start/callback flows.
-- Made general auth rate limiting failure-aware so successful auth flows do not
-  consume failed-auth buckets.
-- Added request-based recent-auth throttles for password confirmation and
-  recent-auth magic-link sends.
-- Added identity-aware buckets where the route has a usable email or
-  login-attempt ID.
-- Added rate-limit headers and `Retry-After` on limited responses.
-- Added API-key rate limits:
-  - per key
-  - per user
-  - failed auth by IP
-  - failed auth by parseable key ID
-- Added an in-memory limiter behind an interface so Redis/shared limiting can be
-  added later without rewriting middleware.
+- Makes general auth throttling failure-aware: successful login, magic-link, reset, and OAuth flows do not consume failed-auth capacity.
+- Adds separate request-based limits for recent-auth password checks and magic-link sends.
+- Uses IP plus available identity signals such as normalized email or login-attempt ID to reduce trivial bucket bypasses.
+- Limits API-key traffic per key and per user, with failed-auth buckets by IP and parseable key ID.
+- Returns `429`, `Retry-After`, and rate-limit metadata consistently.
+- Keeps limiter storage behind an interface so a shared Redis implementation can replace the initial in-memory backend.
 
-## Billing And Subscriptions
+## Billing And Product APIs
 
-- Consolidated billing around Stripe as the production provider.
-- Added stronger subscription models for plans, intervals, status, entitlements,
-  goal limits, and provider metadata.
-- Hardened webhook processing for signed Stripe events, idempotency, stale-event
-  handling, and provider-event ranking.
-- Added provider-event persistence so duplicate and stale Stripe events do not
-  blindly reapply state.
-- Added safer checkout and portal error mapping for unavailable provider state,
-  missing prices, and missing customer IDs.
-- Added API-key-readable subscription access through
-  `billing_subscription:read`.
+- Consolidates production billing on Stripe and removes unnecessary provider abstraction.
+- Models plans, intervals, status, entitlements, goal limits, and provider metadata explicitly.
+- Verifies webhook signatures and handles duplicate, stale, and out-of-order events through persisted event IDs and event ranking.
+- Maps checkout and portal failures cleanly for missing prices, customers, or provider configuration.
+- Makes subscription state available to API keys only through `billing_subscription:read`.
+- Keeps goals as the example product domain, with owner-scoped reads, mutations, entry transitions, and subscription-based limits.
+- Exposes goals to API keys through `goals:read` and `goals:write` without weakening browser ownership checks.
+- Keeps blog, docs, legal, newsletter, robots, and sitemap behavior as backend APIs for frontend-owned rendering.
 
-## Goals And Product APIs
+## Database And Transactions
 
-- Kept goals as the example product domain while making it API-key-capable.
-- Added action-gated server-to-server access for goal reads and mutations.
-- Hardened goal repository ownership scoping so reads, updates, deletes, and
-  entry transitions stay bound to the authenticated user.
-- Added goal limit behavior through subscription entitlements.
-- Added tests around goal creation limits, entry completion/uncompletion rules,
-  update ownership, and repository ordering.
+- Splits migrations by dialect: SQLite stores normalized timestamps as `TEXT`; PostgreSQL uses `TIMESTAMPTZ(0)`.
+- Standardizes application timestamps through `internal/timestamp` as RFC 3339 UTC with second precision.
+- Supplies application-owned timestamps explicitly instead of relying on database `CURRENT_TIMESTAMP` defaults.
+- Adds persistence for email aliases, API keys, login attempts, recent-auth state, and Stripe provider events.
+- Makes account provisioning, email-change verification, password reset, and OAuth/session transitions transactional.
+- Enforces user ownership in repository SQL for sessions, goals, files, profiles, subscriptions, API keys, and account mutations.
+- Keeps database constraints structural while Go owns app-level enum and business validation.
 
-## Content, SEO, And Newsletter
+## API Contracts And Developer Tooling
 
-- Kept markdown-backed blog, docs, and legal content as backend JSON APIs rather
-  than backend-rendered pages.
-- Preserved SEO endpoints for backend-owned public routes:
-  - `GET /robots.txt`
-  - `GET /sitemap.xml`
-- Kept newsletter signup as an API endpoint with normalized email input and
-  `202 Accepted` behavior.
-- Updated docs guidance so external frontend pages own rendering while the
-  backend owns content parsing and API responses.
+- Standardizes API failures on Problem Details JSON with stable `code` values for client behavior.
+- Centralizes strict JSON decoding, content-type enforcement, unknown-field rejection, query parsing, merge-patch constraints, validation, and empty responses.
+- Reports public JSON/query field names and safe messages rather than Go internals or wrapped errors.
+- Splits Swagger into `/docs/api/` for API-key consumers and non-production `/docs/session/` for browser/session development.
+- Verifies OpenAPI and Bruno route coverage, security schemes, merge-patch schemas, multipart uploads, environment secrets, and generated-output stability.
+- Provides Bruno examples for auth, sessions, API keys, billing, goals, content, and SEO flows.
+- Enforces consumer-owned dependency interfaces with a repository analyzer to keep service and handler contracts narrow.
 
-## Email And Storage Boundaries
+## Testing And Operations
 
-- Split email into a clearer service package with production Resend and
-  development no-op/logging behavior.
-- Added dedicated email templates for auth, recent auth, password reset, email
-  change, OAuth notifications, onboarding welcome, and account deletion.
-- Kept newsletter audience configuration optional and surfaced configuration
-  errors through service errors instead of live provider calls in tests.
-- Required S3-compatible storage for avatar/file flows and kept object storage
-  private behind backend routes.
-- Added S3-compatible storage tests with fake clients for put/get/delete and
-  bucket setup behavior.
-
-## Database And Migrations
-
-- Split migrations by dialect:
-  - SQLite uses `TEXT` app timestamps.
-  - PostgreSQL uses `TIMESTAMPTZ(0)` app timestamps.
-- Standardized app-owned timestamps through `internal/timestamp` as RFC 3339 UTC
-  strings with second precision at API boundaries.
-- Removed DB-owned app timestamps such as `CURRENT_TIMESTAMP` defaults in favor
-  of application-supplied normalized timestamps.
-- Enforced canonical email ownership through the unique `users.email`
-  column without duplicate alias persistence.
-- Added API-key persistence, login attempts, recent-auth session state, provider
-  events, and stronger ownership-scoped repository methods.
-- Added transaction-backed auth flows for account provisioning, email-change
-  verification, password reset, and OAuth/session state transitions.
-- Added owner-scoped repository methods for sessions, goals, files, profiles,
-  subscriptions, API keys, and account mutations.
-- Kept database constraints structural; app-owned enum/business values are owned
-  by Go model logic.
-
-## API Contracts, Errors, And Swagger Docs
-
-- Added shared Problem Details JSON infrastructure with stable `code` fields for
-  client behavior.
-- Added request decoding helpers for JSON content type checks, unknown field
-  rejection, malformed JSON, multiple JSON objects, query parsing, and
-  merge-patch constraints.
-- Added consistent response helpers for JSON, empty `202`, `204`, and internal
-  error handling.
-- Added validation that reports public JSON/query field names instead of Go
-  struct internals.
-- Added split Swagger surfaces:
-  - `/docs/api/` for public API-key-capable docs
-  - `/docs/session/` for non-production browser/session development docs
-- Added contract tooling to verify OpenAPI/Bruno route coverage, security
-  schemes, merge-patch schemas, avatar upload contracts, and secret hygiene.
-- Added OpenAPI security scheme normalization for session cookies, CSRF, and
-  Bearer API keys.
-- Added Bruno coverage for auth, API keys, billing, goals, content, SEO, and
-  session flows.
-
-## Testing And Tooling
-
-- Added focused tests around security boundaries, API contracts, repositories,
-  services, external adapters, docs tooling, and rate limiting.
-- Added migration-backed SQLite repository tests and optional Postgres migration
-  compatibility hooks.
-- Added repository integrity coverage for ownership scoping, token consumption,
-  soft revocation, session deletion, webhook idempotency, and migration behavior.
-- Added service business-rule coverage for auth, recent auth, OAuth, user
-  deletion, goals, subscriptions, API keys, models, and rate limiting.
-- Added external-boundary tests for Stripe, S3-compatible storage, and email
-  templates without live provider calls.
-- Added analyzer coverage for consumer-owned dependency interfaces.
-- Added OpenAPI/Bruno contract tests to catch stale routes, missing security
-  schemes, and checked-in secret values.
-- Added `make` targets and lint configuration for repeatable local verification.
-- Added project testing methodology in `AGENTS.md` so future test additions stay
-  bug-hypothesis driven instead of coverage-driven.
-
-## Operational Improvements
-
-- Added stricter production configuration validation for secrets, CORS, cookies,
-  OAuth state encryption, API-key pepper, Stripe, email, and storage.
-- Added production-safe secret handling so sensitive config is not exposed
-  through public config or logs.
-- Added stronger `.env.example` coverage for production-required values and
-  local defaults.
-- Added private S3-compatible avatar storage with backend-streamed file access.
-- Added conditional avatar responses with cache metadata for efficient refetches.
-- Added configurable observability through structured logging, optional Sentry,
-  and optional analytics configuration.
-- Added generated docs verification and contract tooling as part of the normal
-  developer workflow.
-- Added Dockerfile and make-target cleanup so common tasks are discoverable
-  through `make`.
-- Removed backend-rendered UI assumptions; the backend now cleanly supports any
-  external frontend through same-site proxying.
+- Adds bug-hypothesis-driven coverage across middleware security boundaries, API contracts, repositories, services, provider adapters, and tooling.
+- Uses real SQLite migrations for repository tests, with optional environment-gated PostgreSQL compatibility tests.
+- Covers ownership isolation, one-time credential consumption, auth state transitions, rate-limit behavior, webhook idempotency, and migration up/down behavior.
+- Tests Stripe, S3-compatible storage, and email behavior with fakes or local servers instead of live credentials.
+- Validates production configuration for OAuth, cookies, CORS, API-key hashing, Stripe, email, storage, and secrets.
+- Keeps storage private behind backend routes and supports conditional avatar responses for efficient caching.
+- Provides structured logging with optional Sentry and analytics integrations while sanitizing exposed configuration and logs.
+- Documents durable testing and architecture rules in `AGENTS.md` so future changes preserve these invariants.
