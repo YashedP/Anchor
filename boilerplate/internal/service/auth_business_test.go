@@ -45,15 +45,17 @@ func TestAuthServiceLogin(t *testing.T) {
 		}
 	})
 
-	t.Run("unowned email cannot password login to account", func(t *testing.T) {
+	t.Run("pending email cannot password login to account", func(t *testing.T) {
 		t.Parallel()
 
 		fixture := newAuthServiceFixture(t)
 		user := testUser(t, serviceTestUserID, "account@example.com", "correct-password", true)
+		pendingEmail := "pending@example.com"
+		user.PendingEmail = &pendingEmail
 		fixture.userRepo.users[user.ID] = user
 
-		if _, err := fixture.service.Login(context.Background(), "other@example.com", "correct-password"); !errors.Is(err, service.ErrInvalidCredentials) {
-			t.Fatalf("Login() unowned email error = %v, want ErrInvalidCredentials", err)
+		if _, err := fixture.service.Login(context.Background(), pendingEmail, "correct-password"); !errors.Is(err, service.ErrInvalidCredentials) {
+			t.Fatalf("Login() pending email error = %v, want ErrInvalidCredentials", err)
 		}
 	})
 
@@ -641,7 +643,15 @@ func TestAuthServicePasswordResetFlow(t *testing.T) {
 	}
 
 	user := testUser(t, "user-2", "user@example.com", "old-password", true)
+	pendingEmail := "pending@example.com"
+	user.PendingEmail = &pendingEmail
 	fixture.userRepo.users[user.ID] = user
+	if err := fixture.service.SendForgotPasswordLink(context.Background(), pendingEmail); !errors.Is(err, service.ErrForgotPasswordUserNotFound) {
+		t.Fatalf("SendForgotPasswordLink() pending email error = %v, want ErrForgotPasswordUserNotFound", err)
+	}
+	if len(fixture.tokenRepo.tokens) != 0 || len(fixture.email.forgotPasswordEmails) != 0 {
+		t.Fatalf("pending email recovery created tokens/emails = %#v/%#v, want none", fixture.tokenRepo.tokens, fixture.email.forgotPasswordEmails)
+	}
 	if err := fixture.service.SendForgotPasswordLink(context.Background(), user.Email); err != nil {
 		t.Fatalf("SendForgotPasswordLink() error = %v", err)
 	}

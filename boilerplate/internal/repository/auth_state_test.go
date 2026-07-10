@@ -482,6 +482,37 @@ func TestAuthRepositoryRequestEmailChange(t *testing.T) {
 	}
 }
 
+func TestAuthRepositoryRequestEmailChangeReplacesPendingStateAndToken(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	repo := repository.NewAuthRepository(database)
+	now := repositoryTestNow()
+	nowTimestamp := timestamp.From(now)
+	expiresAt := timestamp.From(now.Add(time.Hour))
+
+	seedUserWithEmail(t, database, "user-1", "old@example.com")
+
+	if _, err := repo.RequestEmailChange(context.Background(), "user-1", "session-1", "first@example.com", "first-hash", expiresAt, nowTimestamp); err != nil {
+		t.Fatalf("RequestEmailChange() first error = %v", err)
+	}
+	if _, err := repo.RequestEmailChange(context.Background(), "user-1", "session-1", "first@example.com", "same-email-new-hash", expiresAt, nowTimestamp); err != nil {
+		t.Fatalf("RequestEmailChange() same pending email error = %v", err)
+	}
+	assertPendingEmailAndOnlyToken(t, database, "user-1", "session-1", "first@example.com", "same-email-new-hash")
+
+	if _, err := repo.CompleteEmailChange(context.Background(), "user-1", "session-1", "first-hash", nowTimestamp); !errors.Is(err, repository.ErrTokenNotFound) {
+		t.Fatalf("CompleteEmailChange() replaced same-email token error = %v, want ErrTokenNotFound", err)
+	}
+
+	if _, err := repo.RequestEmailChange(context.Background(), "user-1", "session-2", "second@example.com", "second-hash", expiresAt, nowTimestamp); err != nil {
+		t.Fatalf("RequestEmailChange() different pending email error = %v", err)
+	}
+	assertPendingEmailAndOnlyToken(t, database, "user-1", "session-2", "second@example.com", "second-hash")
+
+	if _, err := repo.CompleteEmailChange(context.Background(), "user-1", "session-1", "same-email-new-hash", nowTimestamp); !errors.Is(err, repository.ErrTokenNotFound) {
+		t.Fatalf("CompleteEmailChange() replaced different-email token error = %v, want ErrTokenNotFound", err)
+	}
+}
+
 func TestAuthRepositoryRequestEmailChangeRollsBackOnTokenInsertFailure(t *testing.T) {
 	database := newRepositoryTestDB(t)
 	repo := repository.NewAuthRepository(database)
@@ -593,6 +624,101 @@ func TestAuthRepositoryCompleteEmailChangeRollsBackOnConflict(t *testing.T) {
 		t.Fatalf("CompleteEmailChange() conflict error = %v, want ErrDuplicateEmail", err)
 	}
 	assertEmailChangeRolledBack(t, database, token.ID, "user-1", "old@example.com", "taken@example.com")
+}
+
+func TestAuthRepositoryPendingEmailClaimedByMagicLinkBlocksCompletion(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	authRepo := repository.NewAuthRepository(database)
+	loginAttemptRepo := repository.NewLoginAttemptRepository(database)
+	now := repositoryTestNow()
+	nowTimestamp := timestamp.From(now)
+
+	seedUserWithEmail(t, database, "changing-user", "old@example.com")
+	if _, err := authRepo.RequestEmailChange(
+		context.Background(),
+		"changing-user",
+		"changing-session",
+		"claimed@example.com",
+		"email-change-hash",
+		timestamp.From(now.Add(time.Hour)),
+		nowTimestamp,
+	); err != nil {
+		t.Fatalf("RequestEmailChange() error = %v", err)
+	}
+	var emailChangeTokenID string
+	if err := database.GetContext(context.Background(), &emailChangeTokenID, `SELECT id FROM tokens WHERE token_hash = $1`, "email-change-hash"); err != nil {
+		t.Fatalf("load email change token ID: %v", err)
+	}
+
+	attempt := &model.LoginAttempt{
+		Email:          "claimed@example.com",
+		Purpose:        model.LoginAttemptPurposeSignIn,
+		SecretHash:     "claim-secret-hash",
+		MagicTokenHash: "claim-magic-hash",
+		ExpiresAt:      timestamp.From(now.Add(time.Hour)),
+	}
+	if err := loginAttemptRepo.Replace(context.Background(), attempt); err != nil {
+		t.Fatalf("Replace() claim attempt error = %v", err)
+	}
+
+	claimedUser := &model.User{ID: "claimed-user", CreatedAt: nowTimestamp}
+	claimedProfile := &model.Profile{ID: "claimed-profile", UserID: claimedUser.ID, Name: "", CreatedAt: nowTimestamp, UpdatedAt: nowTimestamp}
+	claimedSubscription := &model.Subscription{
+		ID:        "claimed-subscription",
+		UserID:    claimedUser.ID,
+		PlanID:    model.SubscriptionPlanFree,
+		Status:    model.SubscriptionStatusActive,
+		Provider:  model.ProviderNone,
+		CreatedAt: nowTimestamp,
+		UpdatedAt: nowTimestamp,
+	}
+	approvedUserID, err := authRepo.ApproveMagicLinkAndProvisionAccount(
+		context.Background(),
+		attempt.MagicTokenHash,
+		claimedUser,
+		claimedProfile,
+		claimedSubscription,
+		nowTimestamp,
+	)
+	if err != nil {
+		t.Fatalf("ApproveMagicLinkAndProvisionAccount() error = %v", err)
+	}
+	if approvedUserID != claimedUser.ID {
+		t.Fatalf("approved user ID = %q, want %q", approvedUserID, claimedUser.ID)
+	}
+
+	if _, err := authRepo.CompleteEmailChange(context.Background(), "changing-user", "changing-session", "email-change-hash", timestamp.From(now.Add(time.Minute))); !errors.Is(err, repository.ErrDuplicateEmail) {
+		t.Fatalf("CompleteEmailChange() claimed email error = %v, want ErrDuplicateEmail", err)
+	}
+	assertEmailChangeRolledBack(t, database, emailChangeTokenID, "changing-user", "old@example.com", "claimed@example.com")
+
+	var ownerID string
+	if err := database.GetContext(context.Background(), &ownerID, `SELECT id FROM users WHERE email = $1`, "claimed@example.com"); err != nil {
+		t.Fatalf("load claimed email owner: %v", err)
+	}
+	if ownerID != claimedUser.ID {
+		t.Fatalf("claimed email owner = %q, want %q", ownerID, claimedUser.ID)
+	}
+
+	if _, err := authRepo.RequestEmailChange(
+		context.Background(),
+		"changing-user",
+		"replacement-session",
+		"replacement@example.com",
+		"replacement-email-change-hash",
+		timestamp.From(now.Add(time.Hour)),
+		nowTimestamp,
+	); err != nil {
+		t.Fatalf("RequestEmailChange() after claimed conflict error = %v", err)
+	}
+	assertPendingEmailAndOnlyToken(
+		t,
+		database,
+		"changing-user",
+		"replacement-session",
+		"replacement@example.com",
+		"replacement-email-change-hash",
+	)
 }
 
 func TestAuthRepositoryCompleteEmailChangeRollsBackWithoutPendingEmail(t *testing.T) {
@@ -1055,6 +1181,34 @@ func assertEmailChangeRolledBack(t *testing.T, database repositoryGetter, tokenI
 		t.Fatalf("rolled back pending_email = %q, want nil", *user.PendingEmail)
 	case pendingEmail != "" && (user.PendingEmail == nil || *user.PendingEmail != pendingEmail):
 		t.Fatalf("rolled back pending_email = %v, want %q", user.PendingEmail, pendingEmail)
+	}
+}
+
+func assertPendingEmailAndOnlyToken(t *testing.T, database repositoryGetter, userID, sessionID, pendingEmail, tokenHash string) {
+	t.Helper()
+
+	var storedPendingEmail string
+	if err := database.GetContext(context.Background(), &storedPendingEmail, `SELECT pending_email FROM users WHERE id = $1`, userID); err != nil {
+		t.Fatalf("load pending email: %v", err)
+	}
+	if storedPendingEmail != pendingEmail {
+		t.Fatalf("pending_email = %q, want %q", storedPendingEmail, pendingEmail)
+	}
+
+	var tokenCount int
+	if err := database.GetContext(context.Background(), &tokenCount, `SELECT COUNT(*) FROM tokens WHERE user_id = $1 AND type = $2`, userID, model.TokenTypeEmailChange); err != nil {
+		t.Fatalf("count email-change tokens: %v", err)
+	}
+	if tokenCount != 1 {
+		t.Fatalf("email-change token count = %d, want 1", tokenCount)
+	}
+
+	var activeTokenCount int
+	if err := database.GetContext(context.Background(), &activeTokenCount, `SELECT COUNT(*) FROM tokens WHERE user_id = $1 AND session_id = $2 AND type = $3 AND token_hash = $4 AND used_at IS NULL`, userID, sessionID, model.TokenTypeEmailChange, tokenHash); err != nil {
+		t.Fatalf("count active replacement tokens: %v", err)
+	}
+	if activeTokenCount != 1 {
+		t.Fatalf("active replacement token count = %d, want 1", activeTokenCount)
 	}
 }
 
