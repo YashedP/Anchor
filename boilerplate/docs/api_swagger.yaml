@@ -145,6 +145,8 @@ components:
       properties:
         amount:
           type: integer
+        cancel_at_period_end:
+          type: boolean
         created_at:
           type: string
         currency:

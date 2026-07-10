@@ -1,7 +1,7 @@
 ---
 title: "Updating"
 description: "Update an application based on Boilerplate"
-order: 33
+order: 35
 ---
 
 # Updating

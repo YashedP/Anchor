@@ -96,6 +96,7 @@ func (h *BillingHandler) APISubscription(w http.ResponseWriter, r *http.Request)
 //	@Failure		400	{object}	api.Problem
 //	@Failure		401	{object}	api.Problem
 //	@Failure		403	{object}	api.Problem
+//	@Failure		409	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/billing/checkout [post]
@@ -115,6 +116,20 @@ func (h *BillingHandler) APICreateCheckout(w http.ResponseWriter, r *http.Reques
 
 	if err := api.Validate(body); err != nil {
 		return err //nolint:wrapcheck
+	}
+
+	subscription, err := h.subscriptionService.Subscription(r.Context(), userID)
+	if err != nil {
+		return fmt.Errorf("load checkout subscription: %w", err)
+	}
+
+	if subscription.HasExistingBillingRelationship() {
+		return api.Error( //nolint:wrapcheck
+			http.StatusConflict,
+			"active_subscription",
+			"Active subscription",
+			"Manage your existing subscription from the billing portal.",
+		)
 	}
 
 	user, err := h.userService.ByID(r.Context(), userID)
@@ -143,6 +158,13 @@ func (h *BillingHandler) APICreateCheckout(w http.ResponseWriter, r *http.Reques
 				"billing_unavailable",
 				"Billing unavailable",
 				"Billing is not configured in this environment.",
+			)
+		case errors.Is(err, payment.ErrActiveSubscription):
+			return api.Error( //nolint:wrapcheck
+				http.StatusConflict,
+				"active_subscription",
+				"Active subscription",
+				"Manage your existing subscription from the billing portal.",
 			)
 		}
 

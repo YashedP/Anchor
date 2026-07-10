@@ -379,6 +379,26 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		}
 	})
 
+	t.Run("email change callback session-required error redirects to auth handoff error", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authService.verifyEmailChangeErr = service.ErrEmailChangeSessionRequired
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(contractConfigCtx(context.Background()), http.MethodGet, "/auth/verify-email-change/token", "", "")
+		request.SetPathValue("token", contractLinkToken)
+		response := httptest.NewRecorder()
+		authHandler.VerifyEmailChange(response, request)
+
+		assertStatus(t, response, http.StatusSeeOther)
+		if authService.verifyEmailChangeCalls != 1 {
+			t.Fatalf("VerifyEmailChange calls = %d, want 1", authService.verifyEmailChangeCalls)
+		}
+		if location := response.Header().Get("Location"); location != contractEmailChangeSessionRequiredURL {
+			t.Fatalf("Location = %q, want email-change session required handoff route", location)
+		}
+	})
+
 	t.Run("email change callback errors redirect to auth handoff route", func(t *testing.T) {
 		t.Parallel()
 
@@ -1086,11 +1106,16 @@ func TestBillingHandlerContracts(t *testing.T) {
 		paymentService := newContractPaymentService()
 		userReader := newContractUserReader()
 		profileReader := newContractProfileReader()
-		billingHandler := handler.NewBillingHandler(newContractSubscriptionReader(), userReader, profileReader, paymentService)
+		subscriptionReader := newContractSubscriptionReader()
+		subscriptionReader.subscription = contractFreeSubscription()
+		billingHandler := handler.NewBillingHandler(subscriptionReader, userReader, profileReader, paymentService)
 		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/billing/checkout", `{"plan_id":"pro"}`, api.JSONContentType)
 		response := serveAPI(request, billingHandler.APICreateCheckout)
 
 		assertStatus(t, response, http.StatusOK)
+		if subscriptionReader.userID != contractUserID {
+			t.Fatalf("Subscription userID = %q, want authenticated user", subscriptionReader.userID)
+		}
 		if paymentService.checkoutProvider != "stripe" || paymentService.checkoutUserID != contractUserID || paymentService.checkoutInterval != model.SubscriptionIntervalMonthly {
 			t.Fatalf("checkout input = provider %q userID %q interval %q", paymentService.checkoutProvider, paymentService.checkoutUserID, paymentService.checkoutInterval)
 		}
@@ -1105,12 +1130,28 @@ func TestBillingHandlerContracts(t *testing.T) {
 
 		paymentService := newContractPaymentService()
 		paymentService.checkoutErr = payment.ErrProviderNotFound
-		billingHandler := handler.NewBillingHandler(newContractSubscriptionReader(), newContractUserReader(), newContractProfileReader(), paymentService)
+		subscriptionReader := newContractSubscriptionReader()
+		subscriptionReader.subscription = contractFreeSubscription()
+		billingHandler := handler.NewBillingHandler(subscriptionReader, newContractUserReader(), newContractProfileReader(), paymentService)
 		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/billing/checkout", `{"plan_id":"pro","provider":"unknown"}`, api.JSONContentType)
 		response := serveAPI(request, billingHandler.APICreateCheckout)
 
 		assertProblemResponse(t, response, http.StatusUnprocessableEntity, "validation_error")
 		assertJSONPath(t, response, "fields.provider", "unsupported payment provider")
+	})
+
+	t.Run("checkout rejects existing provider backed subscription", func(t *testing.T) {
+		t.Parallel()
+
+		paymentService := newContractPaymentService()
+		billingHandler := handler.NewBillingHandler(newContractSubscriptionReader(), newContractUserReader(), newContractProfileReader(), paymentService)
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/billing/checkout", `{"plan_id":"enterprise"}`, api.JSONContentType)
+		response := serveAPI(request, billingHandler.APICreateCheckout)
+
+		assertProblemResponse(t, response, http.StatusConflict, "active_subscription")
+		if paymentService.checkoutProvider != "" {
+			t.Fatalf("CreateCheckoutURL called for active subscription with provider %q", paymentService.checkoutProvider)
+		}
 	})
 
 	t.Run("portal is unavailable before paid provider customer exists", func(t *testing.T) {
@@ -1420,6 +1461,18 @@ func contractSubscription() *model.Subscription {
 		Status:    model.SubscriptionStatusActive,
 		Provider:  model.ProviderStripe,
 		Interval:  &interval,
+		CreatedAt: timestamp.From(contractNow()),
+		UpdatedAt: timestamp.From(contractNow()),
+	}
+}
+
+func contractFreeSubscription() *model.Subscription {
+	return &model.Subscription{
+		ID:        "subscription-contract-free",
+		UserID:    contractUserID,
+		PlanID:    model.SubscriptionPlanFree,
+		Status:    model.SubscriptionStatusActive,
+		Provider:  model.ProviderNone,
 		CreatedAt: timestamp.From(contractNow()),
 		UpdatedAt: timestamp.From(contractNow()),
 	}

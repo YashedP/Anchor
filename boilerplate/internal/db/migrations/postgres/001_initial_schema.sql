@@ -193,6 +193,7 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     provider_customer_id TEXT,
     provider_subscription_id TEXT,
     current_period_end TIMESTAMPTZ(0),
+    cancel_at_period_end BOOLEAN NOT NULL DEFAULT FALSE,
     amount INTEGER,
     currency TEXT,
     interval TEXT,
