@@ -12,15 +12,9 @@ S3-compatible object storage.
 ## Local Setup
 
 Clone the repository, copy the example environment file, fill in any required
-local provider values, and run the backend from the boilerplate app directory:
-
-```bash
-make setup
-make run
-```
-
-The default workflow builds and runs `compose.yaml`. Use `make run-native` when
-you specifically want to run the Go process outside a container.
+local provider values, and run the backend from the boilerplate app directory.
+The default workflow uses Docker Compose, with direct Go execution available for
+developers who do not want to run the container.
 
 For file features, start a local S3-compatible service or point the backend at an
 existing development bucket. Create the configured bucket before starting the

@@ -34,21 +34,10 @@ make lint
 
 ## Dokploy Deployment
 
-Dokploy runs this backend from the Compose resource at `./boilerplate/compose.yaml`.
-The Compose service loads variables configured in Dokploy through `.env`, listens
-on internal port `80`, and exposes that port only to container networking.
-
-Production PostgreSQL, S3-compatible storage, domains, certificates, and proxy
-routing are managed separately. Set `DB_DRIVER=pgx`, provide the external
-`DB_CONNECTION`, and configure the existing production variables from
-`.env.example`. Do not set `PORT` in Dokploy; Compose owns the internal port.
-
-Use `GET /health` as the Dokploy container health check. Schedule the following
-Compose job hourly to remove expired authentication state:
-
-```bash
-./dbcleanup -batch-size=500 -max-batches=10
-```
+Dokploy deploys the backend through its Compose definition. The container loads
+Dokploy-managed configuration, exposes only its internal port, and includes a
+process health check and database cleanup command. PostgreSQL, object storage,
+routing, certificates, and backups remain external deployment concerns.
 
 ## Scheduled Database Cleanup
 
