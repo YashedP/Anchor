@@ -11,7 +11,7 @@ MAX_BATCHES ?= 10
 
 .DEFAULT_GOAL := help
 
-.PHONY: help setup create-bucket deps tools run run-native start stop restart status logs db-cleanup test race coverage build docs govuln verify lint lint-interfaces docker-build docker-run
+.PHONY: help setup create-bucket deps tools run run-native db-cleanup test race coverage build docs govuln verify lint lint-interfaces
 
 help: ## Show available commands
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make <target>\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*##/ {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -97,21 +97,6 @@ run: setup ## Run the Compose service in the foreground
 run-native: ## Start the API server directly with Go
 	$(GO) run ./cmd/server/main.go
 
-start: ## Start the Compose service in the background
-	docker compose up -d --build --remove-orphans
-
-stop: ## Stop the Compose service
-	docker compose stop
-
-restart: ## Restart the Compose service
-	docker compose restart
-
-status: ## Show Compose service status
-	docker compose ps
-
-logs: ## Follow Compose service logs
-	docker compose logs -f
-
 db-cleanup: ## Delete expired database resources in bounded batches
 	$(GO) run ./cmd/dbcleanup -batch-size=$(BATCH_SIZE) -max-batches=$(MAX_BATCHES)
 
@@ -168,8 +153,3 @@ verify: ## Run the local release verification gate
 	@test -s coverage.out
 	@grep -q '^mode:' coverage.out
 	@grep -qv '^mode:' coverage.out
-
-docker-build: ## Build the Docker image
-	docker compose build
-
-docker-run: run ## Run the Docker image through Compose
