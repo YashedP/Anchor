@@ -11,16 +11,19 @@ MAX_BATCHES ?= 10
 
 .DEFAULT_GOAL := help
 
-.PHONY: help setup create-bucket deps tools run run-native db-cleanup test race coverage build docs govuln verify lint lint-interfaces
+.PHONY: help setup compose-smoke create-bucket deps tools run run-native db-cleanup test race coverage build docs govuln verify lint lint-interfaces
 
 help: ## Show available commands
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make <target>\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*##/ {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 setup: ## Prepare configuration, validate Compose, and build the container
 	@command -v docker >/dev/null || { echo "docker is required"; exit 1; }
-	@test -f .env || cp .env.example .env
+	@sh scripts/setup-env.sh "$(ENV_FILE)" .env.example
 	docker compose config --quiet
 	docker compose build
+
+compose-smoke: ## Verify setup, container health, and cleanup from a clean checkout
+	@sh scripts/compose-smoke.sh
 
 create-bucket: ## Create/select an S3 bucket: make create-bucket BUCKET=name
 	@set -eu; \

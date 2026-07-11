@@ -98,22 +98,22 @@ func assertAPIKeyRepositoryUsageUpdates(t *testing.T, repo repository.APIKeyRepo
 
 	usedAt := now.Add(time.Hour)
 
-	updatedUsage, err := repo.UpdateUsageIfStale(context.Background(), key.ID, "127.0.0.1", "agent", usedAt, now)
+	updatedUsage, err := repo.TouchUsageIfActive(context.Background(), key.ID, "127.0.0.1", "agent", usedAt, now)
 	if err != nil {
-		t.Fatalf("UpdateUsageIfStale() error = %v", err)
+		t.Fatalf("TouchUsageIfActive() error = %v", err)
 	}
 
 	if !updatedUsage {
-		t.Fatal("UpdateUsageIfStale() updated = false, want true")
+		t.Fatal("TouchUsageIfActive() active = false, want true")
 	}
 
-	updatedUsage, err = repo.UpdateUsageIfStale(context.Background(), key.ID, "127.0.0.2", "agent", usedAt.Add(time.Minute), usedAt.Add(-time.Minute))
+	updatedUsage, err = repo.TouchUsageIfActive(context.Background(), key.ID, "127.0.0.2", "agent", usedAt.Add(time.Minute), usedAt.Add(-time.Minute))
 	if err != nil {
-		t.Fatalf("UpdateUsageIfStale() second error = %v", err)
+		t.Fatalf("TouchUsageIfActive() second error = %v", err)
 	}
 
-	if updatedUsage {
-		t.Fatal("UpdateUsageIfStale() second updated = true, want false")
+	if !updatedUsage {
+		t.Fatal("TouchUsageIfActive() second active = false, want true")
 	}
 }
 
@@ -131,6 +131,15 @@ func assertAPIKeyRepositoryRevokeIsIdempotent(t *testing.T, repo repository.APIK
 
 	if revoked.Status != model.APIKeyStatusRevoked || revoked.RevokedAt == nil {
 		t.Fatalf("revoked key = %#v", revoked)
+	}
+
+	active, err := repo.TouchUsageIfActive(context.Background(), key.ID, "127.0.0.9", "late-agent", now.Add(time.Hour), now)
+	if err != nil {
+		t.Fatalf("TouchUsageIfActive() revoked error = %v", err)
+	}
+
+	if active {
+		t.Fatal("TouchUsageIfActive() revoked active = true, want false")
 	}
 
 	firstRevokedAt := *revoked.RevokedAt

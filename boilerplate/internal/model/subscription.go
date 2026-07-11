@@ -55,8 +55,15 @@ type BillingSubscriptionResponse struct {
 type SubscriptionStatus string
 
 const (
-	SubscriptionStatusActive    SubscriptionStatus = "active"
-	SubscriptionStatusCancelled SubscriptionStatus = "cancelled"
+	SubscriptionStatusActive            SubscriptionStatus = "active"
+	SubscriptionStatusTrialing          SubscriptionStatus = "trialing"
+	SubscriptionStatusPastDue           SubscriptionStatus = "past_due"
+	SubscriptionStatusIncomplete        SubscriptionStatus = "incomplete"
+	SubscriptionStatusIncompleteExpired SubscriptionStatus = "incomplete_expired"
+	SubscriptionStatusPaused            SubscriptionStatus = "paused"
+	SubscriptionStatusUnpaid            SubscriptionStatus = "unpaid"
+	SubscriptionStatusCanceled          SubscriptionStatus = "canceled"
+	SubscriptionStatusCancelled         SubscriptionStatus = "cancelled"
 )
 
 type SubscriptionProvider string
@@ -94,7 +101,7 @@ const (
 )
 
 func (s *Subscription) IsActive() bool {
-	return s.Status == SubscriptionStatusActive
+	return s.Status == SubscriptionStatusActive || s.Status == SubscriptionStatusTrialing
 }
 
 // IsPaid reports whether the subscription is active on a paid plan.

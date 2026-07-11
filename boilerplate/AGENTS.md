@@ -39,7 +39,7 @@
 - Keep migrations and repository SQL compatible with both SQLite and PostgreSQL unless a change explicitly narrows database support.
 - Do not add DB enum/check constraints for app-owned constants by default; validate user-controlled values at app boundaries.
 - Client-facing bad-request errors should be generic enough to avoid leaking parser or internal details; keep detailed wrapped errors internal for logs/debugging.
-- Do not log sensitive values. Never log raw tokens, secrets, credentials, auth headers, or unsanitized request-derived values. Dev-only workflow logs must be intentional and must not leak into production behavior; internal IDs may be logged only when needed for diagnostics or audit trails.
+- Do not log sensitive values. Never log raw tokens, secrets, credentials, auth headers, or arbitrary unsanitized request-derived values. Normalized account and recipient email addresses are the sole intentional PII exception for authentication and email-delivery diagnostics; production log access and retention must reflect that exposure. Dev-only workflow logs must be intentional and must not leak into production behavior; internal IDs may be logged only when needed for diagnostics or audit trails.
 - Before relying on lint results, run `golangci-lint cache clean && make lint`; stale lint cache can hide or preserve old diagnostics.
 
 ### Testing methodology

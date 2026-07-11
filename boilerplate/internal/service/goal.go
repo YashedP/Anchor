@@ -23,7 +23,6 @@ var (
 const (
 	goalTotalSteps  = 100
 	initialGoalStep = 0
-	unlimitedGoals  = -1
 )
 
 type subscriptionReader interface {
@@ -63,18 +62,7 @@ func (s *GoalService) Create(ctx context.Context, userID, title, description str
 		return nil, fmt.Errorf("load subscription: %w", err)
 	}
 
-	// Check goal limit based on plan
 	limit := subscription.GetGoalLimit()
-	if limit != unlimitedGoals {
-		count, err := s.repo.CountUserGoals(ctx, userID)
-		if err != nil {
-			return nil, fmt.Errorf("count active goals: %w", err)
-		}
-
-		if count >= limit {
-			return nil, ErrGoalLimitReached
-		}
-	}
 
 	now := timestamp.Now()
 	goal := &model.Goal{
@@ -88,8 +76,12 @@ func (s *GoalService) Create(ctx context.Context, userID, title, description str
 		UpdatedAt:   now,
 	}
 
-	err = s.repo.CreateWithEntries(ctx, goal, goalTotalSteps)
+	err = s.repo.CreateWithEntriesWithinLimit(ctx, goal, goalTotalSteps, limit)
 	if err != nil {
+		if errors.Is(err, repository.ErrGoalLimitReached) {
+			return nil, ErrGoalLimitReached
+		}
+
 		return nil, fmt.Errorf("failed to create goal and entries: %w", err)
 	}
 

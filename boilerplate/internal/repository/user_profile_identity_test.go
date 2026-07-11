@@ -4,6 +4,7 @@ package repository_test
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -11,6 +12,46 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
+
+func TestAccountDeletionSerializesWithProviderTransitionPostgres(t *testing.T) {
+	database := newPostgresRepositoryTestDB(t)
+	seedUserWithEmail(t, database, "race-user", "race@example.com")
+	seedSubscription(t, database, "race-subscription", "race-user")
+
+	primePostgresConnectionPool(t, database, 2)
+
+	userRepo := repository.NewUserRepository(database)
+	subscriptionRepo := repository.NewSubscriptionRepository(database)
+	plan := model.SubscriptionPlanPro
+	status := model.SubscriptionStatusActive
+	eventTime := timestamp.From(repositoryTestNow().Add(time.Minute))
+	start := make(chan struct{})
+	applyResult := make(chan error, 1)
+	deleteResult := make(chan error, 1)
+	var wait sync.WaitGroup
+	wait.Go(func() {
+		<-start
+		_, err := subscriptionRepo.ApplyProviderEvent(context.Background(), model.ProviderEvent{
+			Provider: model.ProviderStripe, ID: "race-event", Type: "customer.subscription.updated", CreatedAt: eventTime,
+		}, "race-subscription", 300, model.ProviderSubscriptionUpdate{PlanID: &plan, Status: &status})
+		applyResult <- err
+	})
+	wait.Go(func() {
+		<-start
+		_, err := userRepo.DeleteAccountIfAllowed(context.Background(), "race-user", eventTime)
+		deleteResult <- err
+	})
+	close(start)
+	wait.Wait()
+	applyErr := <-applyResult
+	deleteErr := <-deleteResult
+
+	applyWon := applyErr == nil && errors.Is(deleteErr, repository.ErrAccountDeletionBlocked)
+	deleteWon := deleteErr == nil && errors.Is(applyErr, repository.ErrSubscriptionNotFound)
+	if !applyWon && !deleteWon {
+		t.Fatalf("ApplyProviderEvent/DeleteAccountIfAllowed errors = %v/%v", applyErr, deleteErr)
+	}
+}
 
 func TestUserRepositoryPersistenceAndSentinelErrors(t *testing.T) {
 	database := newRepositoryTestDB(t)

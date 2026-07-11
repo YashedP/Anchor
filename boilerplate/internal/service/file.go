@@ -103,15 +103,26 @@ func (s *FileService) ReplaceAvatar(
 		OriginalName: header.Filename,
 		MimeType:     avatarContentType,
 		Size:         int64(len(processed)),
-		StoragePath:  path.Join("users", userID, "avatar.jpg"),
 	})
+	replacement.StoragePath = path.Join("users", userID, "avatars", replacement.ID+".jpg")
 
 	if err := s.storage.PutObject(ctx, replacement.StoragePath, bytes.NewReader(processed), putOptions(replacement)); err != nil {
 		return nil, fmt.Errorf("save replacement avatar: %w", err)
 	}
 
-	if err := s.fileRepo.ReplaceAvatar(ctx, replacement); err != nil {
+	previous, err := s.fileRepo.ReplaceAvatar(ctx, replacement)
+	if err != nil {
+		if deleteErr := s.storage.DeleteObject(ctx, replacement.StoragePath); deleteErr != nil {
+			slog.WarnContext(ctx, "failed to clean up uncommitted avatar", "storage_path", replacement.StoragePath, "error", deleteErr)
+		}
+
 		return nil, fmt.Errorf("replace avatar record: %w", err)
+	}
+
+	if previous != nil && previous.StoragePath != replacement.StoragePath {
+		if deleteErr := s.storage.DeleteObject(ctx, previous.StoragePath); deleteErr != nil {
+			slog.WarnContext(ctx, "failed to delete replaced avatar", "storage_path", previous.StoragePath, "error", deleteErr)
+		}
 	}
 
 	return replacement, nil

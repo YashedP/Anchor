@@ -319,6 +319,26 @@ func TestAPIKeyServiceUsageMetadataRespectsStaleInterval(t *testing.T) {
 	}
 }
 
+func TestAPIKeyServiceRejectsRevocationBetweenReadAndUsageTouch(t *testing.T) {
+	t.Parallel()
+
+	repo := newMemoryAPIKeyRepo()
+	svc := service.NewAPIKeyService(repo, []byte("01234567890123456789012345678901"), apiKeyTestPrefix, time.Hour)
+	result, err := svc.Create(context.Background(), service.APIKeyCreateInput{
+		UserID: "user-1", Name: "Worker", Actions: []string{string(model.APIActionGoalsRead)},
+	})
+	if err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	repo.beforeTouch = func(key *model.APIKey) {
+		key.Status = model.APIKeyStatusRevoked
+	}
+
+	if _, err := svc.Authenticate(context.Background(), service.APIKeyAuthenticationInput{RawKey: result.Secret}); !errors.Is(err, service.ErrAPIKeyRevoked) {
+		t.Fatalf("Authenticate() concurrent revoke error = %v, want ErrAPIKeyRevoked", err)
+	}
+}
+
 func TestAPIKeyIDFromRaw(t *testing.T) {
 	t.Parallel()
 
@@ -346,6 +366,7 @@ func TestAPIKeyIDFromRaw(t *testing.T) {
 type memoryAPIKeyRepo struct {
 	keys         map[string]*model.APIKey
 	usageUpdates int
+	beforeTouch  func(*model.APIKey)
 }
 
 func newMemoryAPIKeyRepo() *memoryAPIKeyRepo {
@@ -438,14 +459,22 @@ func (r *memoryAPIKeyRepo) Revoke(_ context.Context, userID, id, reason string, 
 	return nil
 }
 
-func (r *memoryAPIKeyRepo) UpdateUsageIfStale(_ context.Context, id, ip, userAgent string, usedAt, staleBefore timestamp.Time) (bool, error) {
+func (r *memoryAPIKeyRepo) TouchUsageIfActive(_ context.Context, id, ip, userAgent string, usedAt, staleBefore timestamp.Time) (bool, error) {
 	key, ok := r.keys[id]
 	if !ok {
 		return false, repository.ErrAPIKeyNotFound
 	}
+	if r.beforeTouch != nil {
+		r.beforeTouch(key)
+		r.beforeTouch = nil
+	}
+
+	if key.Status != model.APIKeyStatusActive {
+		return false, nil
+	}
 
 	if key.LastUsedAt != nil && !key.LastUsedAt.Before(staleBefore.Time) {
-		return false, nil
+		return true, nil
 	}
 
 	key.LastUsedAt = &usedAt

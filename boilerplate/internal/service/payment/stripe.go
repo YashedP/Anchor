@@ -50,17 +50,20 @@ var (
 )
 
 const (
-	stripeEventRankSubscriptionDeleted = 100
-	stripeEventRankSubscriptionUpdated = 200
-	stripeEventRankSubscriptionCreated = 300
-	stripeEventRankInvoiceSucceeded    = 400
+	stripeEventRankInvoiceSucceeded    = 100
+	stripeEventRankSubscriptionCreated = 200
+	stripeEventRankSubscriptionUpdated = 300
+	stripeEventRankSubscriptionDeleted = 400
 )
 
 const (
 	stripeSubscriptionStatusActive            = "active"
 	stripeSubscriptionStatusTrialing          = "trialing"
 	stripeSubscriptionStatusCanceled          = "canceled"
+	stripeSubscriptionStatusIncomplete        = "incomplete"
 	stripeSubscriptionStatusIncompleteExpired = "incomplete_expired"
+	stripeSubscriptionStatusPastDue           = "past_due"
+	stripeSubscriptionStatusPaused            = "paused"
 	stripeSubscriptionStatusUnpaid            = "unpaid"
 
 	stripePriceIntervalMonth = "month"
@@ -738,10 +741,22 @@ func (s *StripeProvider) getLocalPlanID(priceID string) model.SubscriptionPlanID
 
 func (s *StripeProvider) mapStripeStatus(status string) (model.SubscriptionStatus, error) {
 	switch status {
-	case stripeSubscriptionStatusActive, stripeSubscriptionStatusTrialing:
+	case stripeSubscriptionStatusActive:
 		return model.SubscriptionStatusActive, nil
-	case stripeSubscriptionStatusCanceled, stripeSubscriptionStatusIncompleteExpired, stripeSubscriptionStatusUnpaid:
-		return model.SubscriptionStatusCancelled, nil
+	case stripeSubscriptionStatusTrialing:
+		return model.SubscriptionStatusTrialing, nil
+	case stripeSubscriptionStatusPastDue:
+		return model.SubscriptionStatusPastDue, nil
+	case stripeSubscriptionStatusIncomplete:
+		return model.SubscriptionStatusIncomplete, nil
+	case stripeSubscriptionStatusIncompleteExpired:
+		return model.SubscriptionStatusIncompleteExpired, nil
+	case stripeSubscriptionStatusPaused:
+		return model.SubscriptionStatusPaused, nil
+	case stripeSubscriptionStatusUnpaid:
+		return model.SubscriptionStatusUnpaid, nil
+	case stripeSubscriptionStatusCanceled:
+		return model.SubscriptionStatusCanceled, nil
 	default:
 		return "", fmt.Errorf("%w: %s", errUnsupportedStripeSubscriptionStatus, status)
 	}

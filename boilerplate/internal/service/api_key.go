@@ -237,9 +237,13 @@ func (s *APIKeyService) Authenticate(ctx context.Context, input APIKeyAuthentica
 	// do one atomic conditional write instead of racing after this service-level read.
 	staleBefore := now.Add(-s.usageMetadataUpdateInterval)
 
-	_, usageErr := s.repo.UpdateUsageIfStale(ctx, key.ID, input.IPAddress, input.UserAgent, now, staleBefore)
+	active, usageErr := s.repo.TouchUsageIfActive(ctx, key.ID, input.IPAddress, input.UserAgent, now, staleBefore)
 	if usageErr != nil {
 		return nil, fmt.Errorf("update api key usage: %w", usageErr)
+	}
+
+	if !active {
+		return nil, ErrAPIKeyRevoked
 	}
 
 	return key, nil

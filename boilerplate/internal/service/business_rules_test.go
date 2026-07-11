@@ -5,7 +5,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"mime/multipart"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -206,8 +210,8 @@ func TestGoalServiceCreateEnforcesPlanLimits(t *testing.T) {
 			t.Fatalf("Create() error = %v", err)
 		}
 
-		if repo.lastUserID != "" {
-			t.Fatalf("CountUserGoals() user ID = %q, want not called for unlimited plan", repo.lastUserID)
+		if repo.lastCreateLimit != -1 {
+			t.Fatalf("CreateWithEntriesWithinLimit() limit = %d, want unlimited", repo.lastCreateLimit)
 		}
 
 		if goal.UserID != serviceTestUserID ||
@@ -448,7 +452,7 @@ func TestFileServiceBusinessRules(t *testing.T) {
 			avatar.Filename != "avatar.jpg" ||
 			avatar.OriginalName != "avatar.png" ||
 			avatar.MimeType != serviceTestAvatarContentType ||
-			avatar.StoragePath != "users/"+serviceTestUserID+"/avatar.jpg" {
+			avatar.StoragePath != "users/"+serviceTestUserID+"/avatars/"+avatar.ID+".jpg" {
 			t.Fatalf("ReplaceAvatar() avatar = %#v, want user-scoped jpeg avatar", avatar)
 		}
 
@@ -537,12 +541,120 @@ func TestFileServiceReplaceAvatarDatabaseFailure(t *testing.T) {
 	if !errors.Is(err, errStorageDown) {
 		t.Fatalf("ReplaceAvatar() error = %v, want wrapped repository error", err)
 	}
-	if store.putKey != "users/"+serviceTestUserID+"/avatar.jpg" || len(store.putBody) == 0 {
-		t.Fatalf("PutObject() key/body = %q/%d, want deterministic avatar upload", store.putKey, len(store.putBody))
+	if !strings.HasPrefix(store.putKey, "users/"+serviceTestUserID+"/avatars/") || !strings.HasSuffix(store.putKey, ".jpg") || len(store.putBody) == 0 {
+		t.Fatalf("PutObject() key/body = %q/%d, want versioned avatar upload", store.putKey, len(store.putBody))
 	}
-	if len(store.deletedKeys) != 0 {
-		t.Fatalf("ReplaceAvatar() deleted keys = %#v, want uploaded deterministic object retained", store.deletedKeys)
+	if len(store.deletedKeys) != 1 || store.deletedKeys[0] != store.putKey {
+		t.Fatalf("ReplaceAvatar() deleted keys = %#v, want failed upload cleanup", store.deletedKeys)
 	}
+}
+
+func TestFileServiceConcurrentAvatarReplacementKeepsCommittedObject(t *testing.T) {
+	t.Parallel()
+
+	repo := &serializedFileRepo{fakeFileRepo: newFakeFileRepo()}
+	store := &coordinatedStorage{
+		objects:  make(map[string][]byte),
+		uploaded: make(chan struct{}, 2),
+		release:  make(chan struct{}),
+	}
+	svc := service.NewFileService(repo, store)
+	files := make([]multipartUpload, 2)
+	for index := range files {
+		file, header := validPNGMultipartFile(t)
+		files[index] = multipartUpload{file: file, header: header}
+	}
+
+	results := make(chan error, 2)
+	var wait sync.WaitGroup
+	for index := range files {
+		wait.Go(func() {
+			_, err := svc.ReplaceAvatar(context.Background(), serviceTestUserID, files[index].file, files[index].header)
+			results <- err
+		})
+	}
+	<-store.uploaded
+	<-store.uploaded
+	close(store.release)
+	wait.Wait()
+	close(results)
+
+	for err := range results {
+		if err != nil {
+			t.Fatalf("ReplaceAvatar() concurrent error = %v", err)
+		}
+	}
+	current, err := repo.FileByType(context.Background(), serviceTestUserID, "user", serviceTestUserID, model.FileTypeAvatar)
+	if err != nil {
+		t.Fatalf("FileByType() error = %v", err)
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+
+	if _, ok := store.objects[current.StoragePath]; !ok {
+		t.Fatalf("committed avatar object %q is missing", current.StoragePath)
+	}
+	if len(store.objects) != 1 {
+		t.Fatalf("stored avatar objects = %d, want only committed version", len(store.objects))
+	}
+}
+
+type multipartUpload struct {
+	file   multipart.File
+	header *multipart.FileHeader
+}
+
+type serializedFileRepo struct {
+	*fakeFileRepo
+
+	mu sync.Mutex
+}
+
+func (r *serializedFileRepo) ReplaceAvatar(ctx context.Context, file *model.File) (*model.File, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.fakeFileRepo.ReplaceAvatar(ctx, file)
+}
+
+type coordinatedStorage struct {
+	mu       sync.Mutex
+	objects  map[string][]byte
+	uploaded chan struct{}
+	release  chan struct{}
+}
+
+func (s *coordinatedStorage) PutObject(_ context.Context, key string, body io.Reader, _ storage.PutObjectOptions) error {
+	content, err := io.ReadAll(body)
+	if err != nil {
+		return fmt.Errorf("read stored object: %w", err)
+	}
+	s.mu.Lock()
+	s.objects[key] = content
+	s.mu.Unlock()
+	s.uploaded <- struct{}{}
+	<-s.release
+
+	return nil
+}
+
+func (s *coordinatedStorage) GetObject(_ context.Context, key string) (*storage.Object, error) {
+	s.mu.Lock()
+	content, ok := s.objects[key]
+	s.mu.Unlock()
+	if !ok {
+		return nil, errMissingObject
+	}
+
+	return &storage.Object{Body: io.NopCloser(bytes.NewReader(content)), ContentLength: int64(len(content))}, nil
+}
+
+func (s *coordinatedStorage) DeleteObject(_ context.Context, key string) error {
+	s.mu.Lock()
+	delete(s.objects, key)
+	s.mu.Unlock()
+
+	return nil
 }
 
 type fakeUserFileService struct {

@@ -93,6 +93,35 @@ func newPostgresRepositoryTestDB(t *testing.T) *sqlx.DB {
 	return database
 }
 
+func primePostgresConnectionPool(t *testing.T, database *sqlx.DB, count int) {
+	t.Helper()
+
+	var schema string
+	if err := database.GetContext(context.Background(), &schema, `SELECT current_schema()`); err != nil {
+		t.Fatalf("load postgres test schema: %v", err)
+	}
+	database.SetMaxOpenConns(count)
+	database.SetMaxIdleConns(count)
+	connections := make([]*sqlx.Conn, 0, count)
+	for range count {
+		connection, err := database.Connx(context.Background())
+		if err != nil {
+			t.Fatalf("open priming connection: %v", err)
+		}
+		connections = append(connections, connection)
+	}
+	for index, connection := range connections {
+		if _, err := connection.ExecContext(context.Background(), `SET search_path TO "`+schema+`"`); err != nil {
+			t.Fatalf("set connection %d search path: %v", index, err)
+		}
+	}
+	for _, connection := range connections {
+		if err := connection.Close(); err != nil {
+			t.Fatalf("close priming connection: %v", err)
+		}
+	}
+}
+
 func repositoryTestNow() time.Time {
 	return time.Date(2026, 7, 4, 12, 0, 0, 0, time.UTC)
 }

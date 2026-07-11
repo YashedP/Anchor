@@ -61,6 +61,30 @@ func TestNormalizeConnectionSQLitePragmas(t *testing.T) {
 			connection: "file:test.db?_pragma=foreign_keys(ON)",
 			want:       "file:test.db?_pragma=foreign_keys(ON)&_pragma=busy_timeout(5000)",
 		},
+		{
+			name:       "lookalike foreign key does not suppress enforcement",
+			driver:     "sqlite",
+			connection: "file:test.db?not_foreign_keys=1",
+			want:       "file:test.db?not_foreign_keys=1&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)",
+		},
+		{
+			name:       "disabled foreign keys are overridden last",
+			driver:     "sqlite",
+			connection: "file:test.db?_pragma=foreign_keys(0)",
+			want:       "file:test.db?_pragma=foreign_keys(0)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)",
+		},
+		{
+			name:       "encoded case variant is recognized",
+			driver:     "sqlite",
+			connection: "file:test.db?_pragma=FoReIgN_KeYs%28ON%29",
+			want:       "file:test.db?_pragma=FoReIgN_KeYs%28ON%29&_pragma=busy_timeout(5000)",
+		},
+		{
+			name:       "later disabled duplicate is overridden",
+			driver:     "sqlite",
+			connection: "file:test.db?_pragma=foreign_keys(ON)&_pragma=foreign_keys(OFF)",
+			want:       "file:test.db?_pragma=foreign_keys(ON)&_pragma=foreign_keys(OFF)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)",
+		},
 	}
 
 	for _, tt := range tests {
@@ -75,7 +99,7 @@ func TestNormalizeConnectionSQLitePragmas(t *testing.T) {
 
 func TestInitSQLiteEnforcesForeignKeys(t *testing.T) {
 	databasePath := filepath.Join(t.TempDir(), "app.db")
-	database, err := Init(context.Background(), "sqlite", databasePath)
+	database, err := Init(context.Background(), "sqlite", databasePath+"?_pragma=foreign_keys(0)&not_foreign_keys=1")
 	if err != nil {
 		t.Fatalf("Init() error = %v", err)
 	}
@@ -97,6 +121,30 @@ func TestInitSQLiteEnforcesForeignKeys(t *testing.T) {
 	}
 	if busyTimeout != 5000 {
 		t.Fatalf("PRAGMA busy_timeout = %d, want 5000", busyTimeout)
+	}
+
+	if _, err := database.ExecContext(context.Background(), `
+		CREATE TABLE parents (id TEXT PRIMARY KEY);
+		CREATE TABLE children (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL REFERENCES parents(id) ON DELETE CASCADE);
+	`); err != nil {
+		t.Fatalf("create foreign key fixture: %v", err)
+	}
+	if _, err := database.ExecContext(context.Background(), `INSERT INTO children (id, parent_id) VALUES ('orphan', 'missing')`); err == nil {
+		t.Fatal("orphan insert through Init succeeded")
+	}
+	if _, err := database.ExecContext(context.Background(), `
+		INSERT INTO parents (id) VALUES ('parent');
+		INSERT INTO children (id, parent_id) VALUES ('child', 'parent');
+		DELETE FROM parents WHERE id = 'parent';
+	`); err != nil {
+		t.Fatalf("exercise foreign key cascade: %v", err)
+	}
+	var childCount int
+	if err := database.GetContext(context.Background(), &childCount, `SELECT COUNT(*) FROM children WHERE id = 'child'`); err != nil {
+		t.Fatalf("count cascaded child: %v", err)
+	}
+	if childCount != 0 {
+		t.Fatalf("cascaded child count = %d, want 0", childCount)
 	}
 }
 

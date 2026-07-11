@@ -201,10 +201,24 @@ components:
     model.SubscriptionStatus:
       enum:
       - active
+      - trialing
+      - past_due
+      - incomplete
+      - incomplete_expired
+      - paused
+      - unpaid
+      - canceled
       - cancelled
       type: string
       x-enum-varnames:
       - SubscriptionStatusActive
+      - SubscriptionStatusTrialing
+      - SubscriptionStatusPastDue
+      - SubscriptionStatusIncomplete
+      - SubscriptionStatusIncompleteExpired
+      - SubscriptionStatusPaused
+      - SubscriptionStatusUnpaid
+      - SubscriptionStatusCanceled
       - SubscriptionStatusCancelled
     model.UserResponse:
       properties:

@@ -22,7 +22,7 @@ type FileRepository interface {
 	FileByType(ctx context.Context, userID, ownerType, ownerID string, fileType model.FileType) (*model.File, error)
 	AllUserFiles(ctx context.Context, userID string) ([]*model.File, error)
 	Delete(ctx context.Context, userID, id string) error
-	ReplaceAvatar(ctx context.Context, file *model.File) error
+	ReplaceAvatar(ctx context.Context, file *model.File) (*model.File, error)
 }
 
 type fileRepository struct {
@@ -89,19 +89,37 @@ func (r *fileRepository) Delete(ctx context.Context, userID, id string) error {
 	return requireAffectedRows(result, ErrFileNotFound)
 }
 
-func (r *fileRepository) ReplaceAvatar(ctx context.Context, file *model.File) error {
+func (r *fileRepository) ReplaceAvatar(ctx context.Context, file *model.File) (*model.File, error) {
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("begin avatar replacement transaction: %w", err)
+		return nil, fmt.Errorf("begin avatar replacement transaction: %w", err)
 	}
 
 	defer func() { _ = tx.Rollback() }()
+
+	if err := lockUser(ctx, tx, file.UserID, ErrUserNotFound); err != nil {
+		return nil, fmt.Errorf("lock avatar owner: %w", err)
+	}
+
+	previous := &model.File{}
+
+	err = tx.GetContext(ctx, previous, `
+		SELECT `+fileColumns+`
+		FROM files
+		WHERE user_id = $1 AND owner_type = $2 AND owner_id = $3 AND type = $4
+	`, file.UserID, file.OwnerType, file.OwnerID, model.FileTypeAvatar)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		previous = nil
+	case err != nil:
+		return nil, fmt.Errorf("load previous avatar record: %w", err)
+	}
 
 	if _, err := tx.ExecContext(ctx, `
 		DELETE FROM files
 		WHERE user_id = $1 AND owner_type = $2 AND owner_id = $3 AND type = $4
 	`, file.UserID, file.OwnerType, file.OwnerID, model.FileTypeAvatar); err != nil {
-		return fmt.Errorf("delete previous avatar record: %w", err)
+		return nil, fmt.Errorf("delete previous avatar record: %w", err)
 	}
 
 	if _, err := tx.ExecContext(ctx, `
@@ -122,12 +140,12 @@ func (r *fileRepository) ReplaceAvatar(ctx context.Context, file *model.File) er
 		file.StoragePath,
 		file.CreatedAt,
 	); err != nil {
-		return fmt.Errorf("insert replacement avatar: %w", err)
+		return nil, fmt.Errorf("insert replacement avatar: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit avatar replacement transaction: %w", err)
+		return nil, fmt.Errorf("commit avatar replacement transaction: %w", err)
 	}
 
-	return nil
+	return previous, nil
 }

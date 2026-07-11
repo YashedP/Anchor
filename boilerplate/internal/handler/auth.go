@@ -188,7 +188,7 @@ type apiRecentAuthPasswordRequest struct {
 }
 
 type apiResetPasswordRequest struct {
-	NewPassword     string `json:"new_password"     validate:"required,min=12,max=72"`
+	NewPassword     string `json:"new_password"     validate:"required,min=12"`
 	ConfirmPassword string `json:"confirm_password" validate:"required,eqfield=NewPassword"`
 }
 

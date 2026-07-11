@@ -37,6 +37,22 @@ func TestLoadStripePortalConfigurationID(t *testing.T) {
 			t.Fatalf("Load() error = %v, want missing STRIPE_PORTAL_CONFIGURATION_ID", err)
 		}
 	})
+
+	t.Run("allows production AWS S3 without custom endpoint", func(t *testing.T) {
+		setRequiredProductionEnv(t)
+		t.Setenv("S3_ENDPOINT", "")
+		t.Setenv("S3_ACCESS_KEY", "aws-access-key")
+		t.Setenv("S3_SECRET_KEY", "aws-secret-key")
+
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+
+		if cfg.S3Endpoint != "" || cfg.S3Region != "us-east-1" || cfg.S3Bucket != "bucket" {
+			t.Fatalf("S3 config = endpoint %q region %q bucket %q", cfg.S3Endpoint, cfg.S3Region, cfg.S3Bucket)
+		}
+	})
 }
 
 func setRequiredProductionEnv(t *testing.T) {
