@@ -22,6 +22,20 @@ Before production, configure real database, storage, email, billing, OAuth,
 cookie, CORS, and secret values. Production startup should fail rather than run
 with missing provider credentials or unsafe defaults.
 
+## Dokploy Compose
+
+Dokploy deploys the repository through its Compose definition and supplies
+production configuration through its environment editor. The backend exposes
+only its internal port; routing and certificates remain deployment concerns.
+
+Use externally managed PostgreSQL and S3-compatible storage. Configure an
+hourly cleanup job, database and bucket backups, and the deployment-specific
+trusted proxy network.
+
+The process-only health check bypasses application middleware and external
+dependencies. After deployment, verify authentication callbacks, webhooks,
+storage operations, cleanup logs, and client IP resolution.
+
 ## Operational Expectations
 
 Keep object storage private unless the product intentionally supports direct

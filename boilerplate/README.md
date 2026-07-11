@@ -14,7 +14,8 @@ make setup
 make run
 ```
 
-The API server listens on `http://localhost:8090` by default.
+Compose runs the API in the foreground. For a direct Go process instead, use
+`make run-native`; it listens on `http://localhost:8090` by default.
 
 ## API Docs
 
@@ -30,6 +31,13 @@ make build
 make docs
 make lint
 ```
+
+## Dokploy Deployment
+
+Dokploy deploys the backend through its Compose definition. The container loads
+Dokploy-managed configuration, exposes only its internal port, and includes a
+process health check and database cleanup command. PostgreSQL, object storage,
+routing, certificates, and backups remain external deployment concerns.
 
 ## Scheduled Database Cleanup
 

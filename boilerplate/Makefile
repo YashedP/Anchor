@@ -4,8 +4,6 @@ GOVULNCHECK_VERSION ?= v1.6.0
 SWAG ?= $(shell $(GO) env GOPATH)/bin/swag
 GOLANGCI_LINT ?= $(shell $(GO) env GOPATH)/bin/golangci-lint
 APP_BIN ?= server
-DOCKER_IMAGE ?= boilerplate-backend
-PORT ?= 8090
 AWS ?= aws
 ENV_FILE ?= .env
 BATCH_SIZE ?= 500
@@ -13,14 +11,16 @@ MAX_BATCHES ?= 10
 
 .DEFAULT_GOAL := help
 
-.PHONY: help setup create-bucket deps tools run db-cleanup test race coverage build docs govuln verify lint lint-interfaces docker-build docker-run
+.PHONY: help setup create-bucket deps tools run run-native db-cleanup test race coverage build docs govuln verify lint lint-interfaces
 
 help: ## Show available commands
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make <target>\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*##/ {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-setup: ## Create .env from .env.example if missing
+setup: ## Prepare configuration, validate Compose, and build the container
+	@command -v docker >/dev/null || { echo "docker is required"; exit 1; }
 	@test -f .env || cp .env.example .env
-	@echo ".env is ready"
+	docker compose config --quiet
+	docker compose build
 
 create-bucket: ## Create/select an S3 bucket: make create-bucket BUCKET=name
 	@set -eu; \
@@ -91,7 +91,10 @@ tools: ## Install local CLI tools used by Make targets
 	$(GO) install github.com/swaggo/swag/v2/cmd/swag@v2.0.0-rc5
 	$(GO) install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.11.4
 
-run: setup ## Start the API server
+run: setup ## Run the Compose service in the foreground
+	docker compose up --build --remove-orphans
+
+run-native: ## Start the API server directly with Go
 	$(GO) run ./cmd/server/main.go
 
 db-cleanup: ## Delete expired database resources in bounded batches
@@ -150,13 +153,3 @@ verify: ## Run the local release verification gate
 	@test -s coverage.out
 	@grep -q '^mode:' coverage.out
 	@grep -qv '^mode:' coverage.out
-
-docker-build: ## Build the Docker image
-	docker build -t $(DOCKER_IMAGE) .
-
-docker-run: setup ## Run the Docker image on PORT
-	mkdir -p data
-	docker run --rm --env-file .env \
-		-v "$(CURDIR)/.env:/app/.env:ro" \
-		-v "$(CURDIR)/data:/app/data" \
-		-p $(PORT):$(PORT) $(DOCKER_IMAGE)

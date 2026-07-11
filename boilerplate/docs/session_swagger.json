@@ -5076,6 +5076,27 @@
                 ]
             }
         },
+        "/health": {
+            "get": {
+                "description": "Returns OK when the HTTP process is accepting requests.",
+                "responses": {
+                    "200": {
+                        "content": {
+                            "text/plain": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        },
+                        "description": "ok"
+                    }
+                },
+                "summary": "Service health check",
+                "tags": [
+                    "operations"
+                ]
+            }
+        },
         "/robots.txt": {
             "get": {
                 "description": "Returns robots.txt content from static files or a default fallback.",

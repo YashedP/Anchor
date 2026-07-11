@@ -41,6 +41,9 @@ func SetupRoutes(app *app.App) http.Handler {
 	router.HandleFunc("GET /robots.txt", seo.Robots)
 	router.HandleFunc("GET /sitemap.xml", seo.Sitemap)
 
+	// Operations
+	router.HandleFunc("GET /health", handler.Health)
+
 	// Swagger
 	registerSwaggerRoutes(router, app.Cfg.IsProduction())
 
@@ -122,7 +125,7 @@ func SetupRoutes(app *app.App) http.Handler {
 	router.HandleFallback("/{path...}", http.NotFound)
 
 	// Global middleware - executed in order (top to bottom)
-	handler := middleware.Chain(
+	applicationHandler := middleware.Chain(
 		router.Handler(),
 		middleware.CORS(app.Cfg),
 		middleware.RequestContext,
@@ -136,5 +139,17 @@ func SetupRoutes(app *app.App) http.Handler {
 		middleware.WithURLPath,
 	)
 
-	return handler
+	return withHealthCheckFastPath(applicationHandler)
+}
+
+func withHealthCheckFastPath(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/health" {
+			handler.Health(w, r)
+
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
 }

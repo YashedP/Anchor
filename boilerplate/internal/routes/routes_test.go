@@ -143,6 +143,24 @@ func TestSetupRoutesRejectsBearerOnKnownPublicRoute(t *testing.T) {
 	}
 }
 
+func TestSetupRoutesServesPublicHealthCheck(t *testing.T) {
+	t.Parallel()
+
+	handler := routes.SetupRoutes(newSecurityRouteTestApp(t))
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/health", nil)
+	response := httptest.NewRecorder()
+
+	handler.ServeHTTP(response, request)
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusOK)
+	}
+
+	if body := response.Body.String(); body != "ok\n" {
+		t.Fatalf("body = %q, want %q", body, "ok\n")
+	}
+}
+
 func TestSetupRoutesEmailChangeCallbackRequiresBrowserSession(t *testing.T) {
 	t.Parallel()
 
