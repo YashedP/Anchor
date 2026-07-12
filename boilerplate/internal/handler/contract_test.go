@@ -1086,6 +1086,18 @@ func TestGoalHandlerContracts(t *testing.T) {
 		}
 	})
 
+	t.Run("create maps subscription change to conflict", func(t *testing.T) {
+		t.Parallel()
+
+		goalService := newContractGoalService()
+		goalService.createErr = service.ErrGoalCreationConflict
+		goalHandler := handler.NewGoalHandler(goalService)
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/goals", `{"title":"Launch"}`, api.JSONContentType)
+		response := serveAPI(request, goalHandler.APICreate)
+
+		assertProblemResponse(t, response, http.StatusConflict, "goal_creation_conflict")
+	})
+
 	t.Run("update rejects server managed fields before mutation", func(t *testing.T) {
 		t.Parallel()
 
@@ -1969,6 +1981,7 @@ type contractGoalService struct {
 	createUserID      string
 	createTitle       string
 	createDescription string
+	createErr         error
 
 	byIDUserID string
 	byIDGoalID string
@@ -2022,6 +2035,9 @@ func (s *contractGoalService) Create(_ context.Context, userID, title, descripti
 	s.createUserID = userID
 	s.createTitle = title
 	s.createDescription = description
+	if s.createErr != nil {
+		return nil, s.createErr
+	}
 	goal := contractGoal(title)
 	goal.Description = description
 

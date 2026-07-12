@@ -14,6 +14,7 @@ import (
 
 var (
 	ErrGoalLimitReached     = errors.New("free plan goal limit reached")
+	ErrGoalCreationConflict = errors.New("subscription changed while creating goal")
 	ErrInvalidStep          = errors.New("invalid step: must complete previous steps first")
 	ErrGoalAlreadyCompleted = errors.New("goal already completed")
 	ErrEntryIncomplete      = errors.New("cannot update incomplete entry")
@@ -62,8 +63,6 @@ func (s *GoalService) Create(ctx context.Context, userID, title, description str
 		return nil, fmt.Errorf("load subscription: %w", err)
 	}
 
-	limit := subscription.GetGoalLimit()
-
 	now := timestamp.Now()
 	goal := &model.Goal{
 		ID:          uuid.New().String(),
@@ -76,16 +75,24 @@ func (s *GoalService) Create(ctx context.Context, userID, title, description str
 		UpdatedAt:   now,
 	}
 
-	err = s.repo.CreateWithEntriesWithinLimit(ctx, goal, goalTotalSteps, limit)
-	if err != nil {
-		if errors.Is(err, repository.ErrGoalLimitReached) {
-			return nil, ErrGoalLimitReached
-		}
-
-		return nil, fmt.Errorf("failed to create goal and entries: %w", err)
+	constraint := repository.GoalCreationConstraint{
+		SubscriptionID: subscription.ID,
+		PlanID:         subscription.PlanID,
+		Status:         subscription.Status,
+		Limit:          subscription.GetGoalLimit(),
 	}
 
-	return goal, nil
+	err = s.repo.CreateWithEntriesWithinLimit(ctx, goal, goalTotalSteps, constraint)
+	switch {
+	case err == nil:
+		return goal, nil
+	case errors.Is(err, repository.ErrSubscriptionChanged):
+		return nil, ErrGoalCreationConflict
+	case errors.Is(err, repository.ErrGoalLimitReached):
+		return nil, ErrGoalLimitReached
+	default:
+		return nil, fmt.Errorf("failed to create goal and entries: %w", err)
+	}
 }
 
 func (s *GoalService) Goals(ctx context.Context, userID, sortBy string, limit, offset int) ([]*model.Goal, error) {

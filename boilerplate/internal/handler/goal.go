@@ -195,6 +195,7 @@ func (h *GoalHandler) APIGoal(w http.ResponseWriter, r *http.Request) error {
 //	@Failure		400	{object}	api.Problem
 //	@Failure		401	{object}	api.Problem
 //	@Failure		403	{object}	api.Problem
+//	@Failure		409	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/goals [post]
@@ -479,6 +480,8 @@ func mapGoalAPIError(err error) error {
 		return api.Error(http.StatusNotFound, "entry_not_found", "Entry not found", "The requested goal entry was not found.") //nolint:wrapcheck
 	case errors.Is(err, service.ErrGoalLimitReached):
 		return api.Error(http.StatusUnprocessableEntity, "goal_limit_reached", "Goal limit reached", "Your current plan has reached its active goal limit.") //nolint:wrapcheck
+	case errors.Is(err, service.ErrGoalCreationConflict):
+		return api.Error(http.StatusConflict, "goal_creation_conflict", "Goal creation conflict", "Your subscription changed while creating the goal. Retry the request.") //nolint:wrapcheck
 	case errors.Is(err, service.ErrInvalidStep):
 		return api.Error(http.StatusUnprocessableEntity, "invalid_step", "Invalid step", "Complete goal entries in order.") //nolint:wrapcheck
 	case errors.Is(err, service.ErrGoalAlreadyCompleted):

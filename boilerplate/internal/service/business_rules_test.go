@@ -221,6 +221,27 @@ func TestGoalServiceCreateEnforcesPlanLimits(t *testing.T) {
 			t.Fatalf("Create() goal = %#v entryCount=%d, want active user goal with 100 entries", goal, repo.lastEntryCount)
 		}
 	})
+
+	t.Run("returns conflict without retrying when subscription changes", func(t *testing.T) {
+		t.Parallel()
+
+		repo := newFakeGoalRepo()
+		repo.createErr = repository.ErrSubscriptionChanged
+		reader := &fakeSubscriptionReader{sub: &model.Subscription{
+			ID: "sub-1", PlanID: model.SubscriptionPlanEnterprise, Status: model.SubscriptionStatusActive,
+		}}
+		svc := service.NewGoalService(repo, &fakeGoalEntryRepo{}, reader)
+
+		if _, err := svc.Create(context.Background(), serviceTestUserID, "Goal", "Description"); !errors.Is(err, service.ErrGoalCreationConflict) {
+			t.Fatalf("Create() error = %v, want ErrGoalCreationConflict", err)
+		}
+		if reader.readCalls != 1 || len(repo.createConstraints) != 1 {
+			t.Fatalf("Create() attempts = subscription:%d repository:%d, want 1 each", reader.readCalls, len(repo.createConstraints))
+		}
+		if repo.lastCreated != nil {
+			t.Fatalf("Create() created goal %#v despite subscription conflict", repo.lastCreated)
+		}
+	})
 }
 
 func TestGoalServiceScopeAndTransitions(t *testing.T) {
@@ -336,50 +357,7 @@ func TestSubscriptionServiceBusinessRules(t *testing.T) {
 
 	providerSubID := "stripe-sub"
 	customerID := "stripe-customer"
-	periodEnd := timestamp.Ptr(time.Now().Add(24 * time.Hour))
-	amount := 2900
-	interval := model.SubscriptionIntervalMonthly
-	sub := &model.Subscription{
-		ID:                     "sub-1",
-		UserID:                 serviceTestUserID,
-		PlanID:                 model.SubscriptionPlanPro,
-		Status:                 model.SubscriptionStatusActive,
-		Provider:               model.ProviderStripe,
-		ProviderCustomerID:     &customerID,
-		ProviderSubscriptionID: &providerSubID,
-		CurrentPeriodEnd:       periodEnd,
-		CancelAtPeriodEnd:      true,
-		Amount:                 &amount,
-		Currency:               "usd",
-		Interval:               &interval,
-		UpdatedAt:              timestamp.From(time.Now().Add(-time.Hour)),
-	}
-	previousUpdatedAt := sub.UpdatedAt
-
-	if err := svc.UpdateSubscription(context.Background(), sub); err != nil {
-		t.Fatalf("UpdateSubscription() error = %v", err)
-	}
-
-	if !repo.updated.UpdatedAt.After(previousUpdatedAt.Time) {
-		t.Fatalf("UpdateSubscription() UpdatedAt = %v, want after %v", repo.updated.UpdatedAt, previousUpdatedAt)
-	}
-
-	if err := svc.DowngradeToFree(context.Background(), sub); err != nil {
-		t.Fatalf("DowngradeToFree() error = %v", err)
-	}
-
-	if repo.updated.PlanID != model.SubscriptionPlanFree ||
-		repo.updated.Status != model.SubscriptionStatusActive ||
-		repo.updated.Provider != model.ProviderNone ||
-		repo.updated.ProviderCustomerID != nil ||
-		repo.updated.ProviderSubscriptionID != nil ||
-		repo.updated.CurrentPeriodEnd != nil ||
-		repo.updated.CancelAtPeriodEnd ||
-		repo.updated.Amount != nil ||
-		repo.updated.Currency != "" ||
-		repo.updated.Interval != nil {
-		t.Fatalf("DowngradeToFree() updated subscription = %#v, want cleared provider and billing fields", repo.updated)
-	}
+	sub := &model.Subscription{PlanID: model.SubscriptionPlanPro}
 
 	event := model.ProviderEvent{Provider: model.ProviderStripe, ID: "evt_1", CreatedAt: timestamp.Now()}
 	recorded, err := svc.RecordProviderEvent(context.Background(), event, "sub-1")

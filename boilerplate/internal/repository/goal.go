@@ -24,18 +24,24 @@ const (
 var (
 	ErrGoalNotFound           = errors.New("goal not found")
 	ErrGoalLimitReached       = errors.New("goal limit reached")
+	ErrSubscriptionChanged    = errors.New("subscription changed")
 	ErrGoalAlreadyCompleted   = errors.New("goal already completed")
 	ErrGoalTransitionConflict = errors.New("goal transition conflict")
 )
 
+type GoalCreationConstraint struct {
+	SubscriptionID string
+	PlanID         model.SubscriptionPlanID
+	Status         model.SubscriptionStatus
+	Limit          int
+}
+
 // GoalRepository defines persistence operations for goals.
 // consumeriface:ignore
 type GoalRepository interface {
-	Create(ctx context.Context, goal *model.Goal) error
-	CreateWithEntriesWithinLimit(ctx context.Context, goal *model.Goal, entryCount, limit int) error
+	CreateWithEntriesWithinLimit(ctx context.Context, goal *model.Goal, entryCount int, constraint GoalCreationConstraint) error
 	ByID(ctx context.Context, userID, goalID string) (*model.Goal, error)
 	Goals(ctx context.Context, userID, sortBy string, limit, offset int) ([]*model.Goal, error)
-	CountUserGoals(ctx context.Context, userID string) (int, error)
 	Update(ctx context.Context, goal *model.Goal) (*model.Goal, error)
 	Delete(ctx context.Context, userID, goalID string) error
 	CompleteEntry(ctx context.Context, userID, goalID string, step, totalSteps int) (*model.Goal, error)
@@ -52,28 +58,12 @@ func NewGoalRepository(db *sqlx.DB) *goalRepository {
 	return &goalRepository{db: db}
 }
 
-func (r *goalRepository) Create(ctx context.Context, goal *model.Goal) error {
-	query := `INSERT INTO goals (id, user_id, title, description, status, current_step, created_at, updated_at)
-	          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`
-
-	_, err := r.db.ExecContext(ctx, query,
-		goal.ID,
-		goal.UserID,
-		goal.Title,
-		goal.Description,
-		goal.Status,
-		goal.CurrentStep,
-		goal.CreatedAt,
-		goal.UpdatedAt,
-	)
-	if err != nil {
-		return fmt.Errorf("create goal: %w", err)
-	}
-
-	return nil
-}
-
-func (r *goalRepository) CreateWithEntriesWithinLimit(ctx context.Context, goal *model.Goal, entryCount, limit int) error {
+func (r *goalRepository) CreateWithEntriesWithinLimit(
+	ctx context.Context,
+	goal *model.Goal,
+	entryCount int,
+	constraint GoalCreationConstraint,
+) error {
 	if entryCount <= 0 || entryCount > 100 {
 		return fmt.Errorf("%w: %d", ErrInvalidGoalEntryCount, entryCount)
 	}
@@ -89,7 +79,25 @@ func (r *goalRepository) CreateWithEntriesWithinLimit(ctx context.Context, goal 
 		return fmt.Errorf("lock goal owner: %w", err)
 	}
 
-	if limit != -1 {
+	var current struct {
+		ID     string                   `db:"id"`
+		PlanID model.SubscriptionPlanID `db:"plan_id"`
+		Status model.SubscriptionStatus `db:"status"`
+	}
+
+	err = tx.GetContext(ctx, &current, `SELECT id, plan_id, status FROM subscriptions WHERE user_id = $1`, goal.UserID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return ErrSubscriptionNotFound
+	case err != nil:
+		return fmt.Errorf("load goal creation subscription: %w", err)
+	}
+
+	if current.ID != constraint.SubscriptionID || current.PlanID != constraint.PlanID || current.Status != constraint.Status {
+		return ErrSubscriptionChanged
+	}
+
+	if constraint.Limit != -1 {
 		var count int
 		if err := tx.QueryRowContext(ctx,
 			`SELECT COUNT(*) FROM goals WHERE user_id = $1 AND status = $2`,
@@ -99,7 +107,7 @@ func (r *goalRepository) CreateWithEntriesWithinLimit(ctx context.Context, goal 
 			return fmt.Errorf("count active goals: %w", err)
 		}
 
-		if count >= limit {
+		if count >= constraint.Limit {
 			return ErrGoalLimitReached
 		}
 	}
@@ -165,19 +173,6 @@ func (r *goalRepository) Goals(ctx context.Context, userID, sortBy string, limit
 	}
 
 	return goals, nil
-}
-
-func (r *goalRepository) CountUserGoals(ctx context.Context, userID string) (int, error) {
-	var count int
-
-	query := `SELECT COUNT(*) FROM goals WHERE user_id = $1 AND status = $2`
-
-	err := r.db.QueryRowContext(ctx, query, userID, model.GoalStatusActive).Scan(&count)
-	if err != nil {
-		return 0, fmt.Errorf("count user goals: %w", err)
-	}
-
-	return count, nil
 }
 
 func (r *goalRepository) Update(ctx context.Context, goal *model.Goal) (*model.Goal, error) {

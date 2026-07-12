@@ -12,7 +12,7 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
-func TestSubscriptionRepositoryCRUDProviderLookupsAndUniqueness(t *testing.T) {
+func TestSubscriptionRepositoryCreateProviderLookupsAndUniqueness(t *testing.T) {
 	database := newRepositoryTestDB(t)
 	seedUser(t, database, "user-1")
 	seedUser(t, database, "user-2")
@@ -100,33 +100,6 @@ func TestSubscriptionRepositoryCRUDProviderLookupsAndUniqueness(t *testing.T) {
 	}
 	if err := repo.Create(context.Background(), duplicateCustomer); err == nil {
 		t.Fatal("Create() duplicate provider customer error = nil, want unique constraint error")
-	}
-
-	sub.PlanID = model.SubscriptionPlanEnterprise
-	sub.Status = model.SubscriptionStatusCanceled
-	sub.ProviderCustomerID = nil
-	sub.ProviderSubscriptionID = nil
-	sub.CurrentPeriodEnd = nil
-	sub.CancelAtPeriodEnd = false
-	sub.Amount = nil
-	sub.Currency = ""
-	sub.Interval = nil
-	sub.UpdatedAt = timestamp.From(now.Add(time.Hour))
-	if err := repo.Update(context.Background(), sub); err != nil {
-		t.Fatalf("Update() error = %v", err)
-	}
-
-	updated, err := repo.ByID(context.Background(), "user-1", sub.ID)
-	if err != nil {
-		t.Fatalf("ByID() after update error = %v", err)
-	}
-	if updated.PlanID != model.SubscriptionPlanEnterprise || updated.Status != model.SubscriptionStatusCanceled ||
-		updated.ProviderCustomerID != nil || updated.CancelAtPeriodEnd || updated.Amount != nil || updated.Currency != "" {
-		t.Fatalf("updated subscription = %#v", updated)
-	}
-
-	if err := repo.Update(context.Background(), &model.Subscription{ID: "missing-subscription"}); !errors.Is(err, repository.ErrSubscriptionNotFound) {
-		t.Fatalf("Update() missing error = %v, want ErrSubscriptionNotFound", err)
 	}
 }
 

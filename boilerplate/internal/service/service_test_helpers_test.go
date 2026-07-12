@@ -1166,13 +1166,15 @@ func (s *fakeEmailService) SendAccountDeletedEmail(_ context.Context, email, nam
 }
 
 type fakeSubscriptionReader struct {
-	sub    *model.Subscription
-	err    error
-	userID string
+	sub       *model.Subscription
+	err       error
+	userID    string
+	readCalls int
 }
 
 func (r *fakeSubscriptionReader) Subscription(_ context.Context, userID string) (*model.Subscription, error) {
 	r.userID = userID
+	r.readCalls++
 	if r.err != nil {
 		return nil, r.err
 	}
@@ -1190,14 +1192,12 @@ type fakeSubscriptionRepo struct {
 	byProviderSub           *model.Subscription
 	byProviderCustomerSub   *model.Subscription
 	err                     error
-	updateErr               error
 	recordApplied           bool
 	recordErr               error
 	reconcileApplied        bool
 	reconcileErr            error
 	applyApplied            bool
 	applyErr                error
-	updated                 *model.Subscription
 	lastByIDUserID          string
 	lastByIDSubscriptionID  string
 	lastProvider            model.SubscriptionProvider
@@ -1268,16 +1268,6 @@ func (r *fakeSubscriptionRepo) ByProviderCustomerID(_ context.Context, provider 
 	return cloneSubscription(r.byProviderCustomerSub), nil
 }
 
-func (r *fakeSubscriptionRepo) Update(_ context.Context, sub *model.Subscription) error {
-	if r.updateErr != nil {
-		return r.updateErr
-	}
-
-	r.updated = cloneSubscription(sub)
-
-	return nil
-}
-
 func (r *fakeSubscriptionRepo) RecordProviderEvent(_ context.Context, event model.ProviderEvent, subscriptionID string) (bool, error) {
 	r.lastEvent = event
 	r.lastEventSubscriptionID = subscriptionID
@@ -1311,7 +1301,6 @@ type fakeGoalRepo struct {
 	goals                 map[string]*model.Goal
 	count                 int
 	err                   error
-	countErr              error
 	createErr             error
 	updateErr             error
 	deleteErr             error
@@ -1325,6 +1314,7 @@ type fakeGoalRepo struct {
 	lastCreated           *model.Goal
 	lastEntryCount        int
 	lastCreateLimit       int
+	createConstraints     []repository.GoalCreationConstraint
 	lastUpdated           *model.Goal
 	lastDeletedUserID     string
 	lastDeletedGoalID     string
@@ -1341,28 +1331,24 @@ func newFakeGoalRepo() *fakeGoalRepo {
 	return &fakeGoalRepo{goals: map[string]*model.Goal{}}
 }
 
-func (r *fakeGoalRepo) Create(_ context.Context, goal *model.Goal) error {
+func (r *fakeGoalRepo) CreateWithEntriesWithinLimit(
+	_ context.Context,
+	goal *model.Goal,
+	entryCount int,
+	constraint repository.GoalCreationConstraint,
+) error {
+	r.lastUserID = goal.UserID
+	r.lastCreateLimit = constraint.Limit
+	r.createConstraints = append(r.createConstraints, constraint)
 	if r.createErr != nil {
 		return r.createErr
 	}
-
-	r.goals[goal.ID] = cloneGoal(goal)
-
-	return nil
-}
-
-func (r *fakeGoalRepo) CreateWithEntriesWithinLimit(_ context.Context, goal *model.Goal, entryCount, limit int) error {
-	r.lastUserID = goal.UserID
-	r.lastCreateLimit = limit
-	if limit != -1 && r.count >= limit {
+	if constraint.Limit != -1 && r.count >= constraint.Limit {
 		return repository.ErrGoalLimitReached
 	}
 
 	r.lastCreated = cloneGoal(goal)
 	r.lastEntryCount = entryCount
-	if r.createErr != nil {
-		return r.createErr
-	}
 
 	r.goals[goal.ID] = cloneGoal(goal)
 
@@ -1401,15 +1387,6 @@ func (r *fakeGoalRepo) Goals(_ context.Context, userID, sortBy string, limit, of
 	}
 
 	return goals, nil
-}
-
-func (r *fakeGoalRepo) CountUserGoals(_ context.Context, userID string) (int, error) {
-	r.lastUserID = userID
-	if r.countErr != nil {
-		return 0, r.countErr
-	}
-
-	return r.count, nil
 }
 
 func (r *fakeGoalRepo) Update(_ context.Context, goal *model.Goal) (*model.Goal, error) {

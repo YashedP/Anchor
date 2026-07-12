@@ -24,7 +24,6 @@ type SubscriptionRepository interface {
 	ByUserID(ctx context.Context, userID string) (*model.Subscription, error)
 	ByProviderSubscriptionID(ctx context.Context, provider model.SubscriptionProvider, providerSubID string) (*model.Subscription, error)
 	ByProviderCustomerID(ctx context.Context, provider model.SubscriptionProvider, providerCustomerID string) (*model.Subscription, error)
-	Update(ctx context.Context, sub *model.Subscription) error
 	RecordProviderEvent(ctx context.Context, event model.ProviderEvent, subscriptionID string) (bool, error)
 	ReconcileProviderIdentifiers(ctx context.Context, event model.ProviderEvent, subscriptionID, providerCustomerID, providerSubscriptionID string) (bool, error)
 	ApplyProviderEvent(ctx context.Context, event model.ProviderEvent, subscriptionID string, rank int, update model.ProviderSubscriptionUpdate) (bool, error)
@@ -132,54 +131,6 @@ func (r *subscriptionRepository) ByProviderCustomerID(ctx context.Context, provi
 	}
 
 	return sub, nil
-}
-
-func (r *subscriptionRepository) Update(ctx context.Context, sub *model.Subscription) error {
-	query := `
-		UPDATE subscriptions
-		SET plan_id = $1,
-		    status = $2,
-		    provider = $3,
-		    provider_customer_id = $4,
-		    provider_subscription_id = $5,
-		    current_period_end = $6,
-		    cancel_at_period_end = $7,
-		    amount = $8,
-		    currency = $9,
-		    interval = $10,
-		    updated_at = $11
-		WHERE id = $12
-	`
-
-	result, err := r.db.ExecContext(ctx,
-		query,
-		sub.PlanID,
-		sub.Status,
-		sub.Provider,
-		sub.ProviderCustomerID,
-		sub.ProviderSubscriptionID,
-		sub.CurrentPeriodEnd,
-		sub.CancelAtPeriodEnd,
-		sub.Amount,
-		sub.Currency,
-		sub.Interval,
-		sub.UpdatedAt,
-		sub.ID,
-	)
-	if err != nil {
-		return fmt.Errorf("update subscription: %w", err)
-	}
-
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("check updated subscription rows: %w", err)
-	}
-
-	if rows == 0 {
-		return ErrSubscriptionNotFound
-	}
-
-	return nil
 }
 
 func (r *subscriptionRepository) ReconcileProviderIdentifiers(
