@@ -86,7 +86,7 @@ func TestSubscriptionEntitlements(t *testing.T) {
 			name: "inactive paid plan falls back to free entitlements",
 			subscription: model.Subscription{
 				PlanID: model.SubscriptionPlanPro,
-				Status: model.SubscriptionStatusCancelled,
+				Status: model.SubscriptionStatusCanceled,
 			},
 			goalLimit: 3,
 		},
@@ -293,7 +293,7 @@ func TestSubscriptionBlocksAccountDeletionAt(t *testing.T) {
 			name: "paid cancelled with future period blocks",
 			subscription: model.Subscription{
 				PlanID:           model.SubscriptionPlanPro,
-				Status:           model.SubscriptionStatusCancelled,
+				Status:           model.SubscriptionStatusCanceled,
 				CurrentPeriodEnd: future,
 			},
 			want: true,
@@ -302,14 +302,14 @@ func TestSubscriptionBlocksAccountDeletionAt(t *testing.T) {
 			name: "paid cancelled with nil period does not block",
 			subscription: model.Subscription{
 				PlanID: model.SubscriptionPlanPro,
-				Status: model.SubscriptionStatusCancelled,
+				Status: model.SubscriptionStatusCanceled,
 			},
 		},
 		{
 			name: "paid cancelled with past period does not block",
 			subscription: model.Subscription{
 				PlanID:           model.SubscriptionPlanPro,
-				Status:           model.SubscriptionStatusCancelled,
+				Status:           model.SubscriptionStatusCanceled,
 				CurrentPeriodEnd: past,
 			},
 		},
@@ -317,7 +317,7 @@ func TestSubscriptionBlocksAccountDeletionAt(t *testing.T) {
 			name: "paid cancelled with exact current period end does not block",
 			subscription: model.Subscription{
 				PlanID:           model.SubscriptionPlanPro,
-				Status:           model.SubscriptionStatusCancelled,
+				Status:           model.SubscriptionStatusCanceled,
 				CurrentPeriodEnd: exact,
 			},
 		},

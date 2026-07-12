@@ -307,8 +307,7 @@
                     "incomplete_expired",
                     "paused",
                     "unpaid",
-                    "canceled",
-                    "cancelled"
+                    "canceled"
                 ],
                 "type": "string",
                 "x-enum-varnames": [
@@ -319,8 +318,7 @@
                     "SubscriptionStatusIncompleteExpired",
                     "SubscriptionStatusPaused",
                     "SubscriptionStatusUnpaid",
-                    "SubscriptionStatusCanceled",
-                    "SubscriptionStatusCancelled"
+                    "SubscriptionStatusCanceled"
                 ]
             },
             "model.UserResponse": {

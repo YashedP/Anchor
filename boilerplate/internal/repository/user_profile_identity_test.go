@@ -195,7 +195,7 @@ func TestUserRepositoryDeleteAccountIfAllowed(t *testing.T) {
 		database,
 		`UPDATE subscriptions SET plan_id = $1, status = $2, current_period_end = $3 WHERE id = $4`,
 		model.SubscriptionPlanPro,
-		model.SubscriptionStatusCancelled,
+		model.SubscriptionStatusCanceled,
 		timestamp.From(now.Add(time.Hour)),
 		"subscription-future-paid",
 	)

@@ -63,7 +63,6 @@ const (
 	SubscriptionStatusPaused            SubscriptionStatus = "paused"
 	SubscriptionStatusUnpaid            SubscriptionStatus = "unpaid"
 	SubscriptionStatusCanceled          SubscriptionStatus = "canceled"
-	SubscriptionStatusCancelled         SubscriptionStatus = "cancelled"
 )
 
 type SubscriptionProvider string

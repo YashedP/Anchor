@@ -103,7 +103,7 @@ func TestSubscriptionRepositoryCRUDProviderLookupsAndUniqueness(t *testing.T) {
 	}
 
 	sub.PlanID = model.SubscriptionPlanEnterprise
-	sub.Status = model.SubscriptionStatusCancelled
+	sub.Status = model.SubscriptionStatusCanceled
 	sub.ProviderCustomerID = nil
 	sub.ProviderSubscriptionID = nil
 	sub.CurrentPeriodEnd = nil
@@ -120,7 +120,7 @@ func TestSubscriptionRepositoryCRUDProviderLookupsAndUniqueness(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ByID() after update error = %v", err)
 	}
-	if updated.PlanID != model.SubscriptionPlanEnterprise || updated.Status != model.SubscriptionStatusCancelled ||
+	if updated.PlanID != model.SubscriptionPlanEnterprise || updated.Status != model.SubscriptionStatusCanceled ||
 		updated.ProviderCustomerID != nil || updated.CancelAtPeriodEnd || updated.Amount != nil || updated.Currency != "" {
 		t.Fatalf("updated subscription = %#v", updated)
 	}
@@ -275,7 +275,7 @@ func TestSubscriptionRepositoryApplyProviderEventIdempotencyOrderingAndClear(t *
 		t.Fatalf("initial applied subscription = %#v", loaded)
 	}
 
-	cancelled := model.SubscriptionStatusCancelled
+	cancelled := model.SubscriptionStatusCanceled
 	replayed, err := repo.ApplyProviderEvent(
 		context.Background(),
 		model.ProviderEvent{Provider: model.ProviderStripe, ID: "evt_apply_initial", Type: "customer.subscription.updated", CreatedAt: nowTimestamp},
@@ -342,7 +342,7 @@ func TestSubscriptionRepositoryApplyProviderEventIdempotencyOrderingAndClear(t *
 	if err != nil {
 		t.Fatalf("ByID() after higher-rank apply error = %v", err)
 	}
-	if loaded.Status != model.SubscriptionStatusCancelled || loaded.LatestProviderEventRank != 2 {
+	if loaded.Status != model.SubscriptionStatusCanceled || loaded.LatestProviderEventRank != 2 {
 		t.Fatalf("higher-rank subscription = %#v", loaded)
 	}
 

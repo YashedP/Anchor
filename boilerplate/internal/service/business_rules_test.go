@@ -91,7 +91,7 @@ func TestUserServiceDeleteAccount(t *testing.T) {
 			},
 			{
 				name: "cancelled future paid period",
-				sub:  &model.Subscription{PlanID: model.SubscriptionPlanPro, Status: model.SubscriptionStatusCancelled, CurrentPeriodEnd: future},
+				sub:  &model.Subscription{PlanID: model.SubscriptionPlanPro, Status: model.SubscriptionStatusCanceled, CurrentPeriodEnd: future},
 			},
 		} {
 			t.Run(tt.name, func(t *testing.T) {

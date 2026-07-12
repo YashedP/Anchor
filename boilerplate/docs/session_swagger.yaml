@@ -693,7 +693,6 @@ components:
       - paused
       - unpaid
       - canceled
-      - cancelled
       type: string
       x-enum-varnames:
       - SubscriptionStatusActive
@@ -704,7 +703,6 @@ components:
       - SubscriptionStatusPaused
       - SubscriptionStatusUnpaid
       - SubscriptionStatusCanceled
-      - SubscriptionStatusCancelled
     model.UserResponse:
       properties:
         created_at:
