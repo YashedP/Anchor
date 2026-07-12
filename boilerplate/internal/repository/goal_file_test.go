@@ -4,6 +4,7 @@ package repository_test
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -11,6 +12,93 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
+
+func TestGoalRepositoryCreateWithinLimitIsAtomic(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	database.SetMaxOpenConns(4)
+	seedUser(t, database, "user-1")
+	seedGoal(t, database, "goal-existing-1", "user-1", "Existing 1", 0, model.GoalStatusActive)
+	seedGoal(t, database, "goal-existing-2", "user-1", "Existing 2", 0, model.GoalStatusActive)
+	repo := repository.NewGoalRepository(database)
+
+	start := make(chan struct{})
+	errorsByCreate := make(chan error, 2)
+	goalIDs := []string{"goal-concurrent-a", "goal-concurrent-b"}
+	var wait sync.WaitGroup
+	for index := range 2 {
+		wait.Go(func() {
+			<-start
+			now := timestamp.From(repositoryTestNow())
+			goal := &model.Goal{
+				ID: goalIDs[index], UserID: "user-1", Title: "Concurrent",
+				Status: model.GoalStatusActive, CreatedAt: now, UpdatedAt: now,
+			}
+			errorsByCreate <- repo.CreateWithEntriesWithinLimit(context.Background(), goal, 1, 3)
+		})
+	}
+	close(start)
+	wait.Wait()
+	close(errorsByCreate)
+
+	var succeeded, limited int
+	for err := range errorsByCreate {
+		switch {
+		case err == nil:
+			succeeded++
+		case errors.Is(err, repository.ErrGoalLimitReached):
+			limited++
+		default:
+			t.Fatalf("CreateWithEntriesWithinLimit() error = %v", err)
+		}
+	}
+	if succeeded != 1 || limited != 1 {
+		t.Fatalf("concurrent creates succeeded/limited = %d/%d, want 1/1", succeeded, limited)
+	}
+	count, err := repo.CountUserGoals(context.Background(), "user-1")
+	if err != nil || count != 3 {
+		t.Fatalf("CountUserGoals() = %d, %v, want 3", count, err)
+	}
+}
+
+func TestGoalRepositoryCreateWithinLimitIsAtomicPostgres(t *testing.T) {
+	database := newPostgresRepositoryTestDB(t)
+	primePostgresConnectionPool(t, database, 2)
+	seedUser(t, database, "user-1")
+	seedGoal(t, database, "goal-existing-1", "user-1", "Existing 1", 0, model.GoalStatusActive)
+	seedGoal(t, database, "goal-existing-2", "user-1", "Existing 2", 0, model.GoalStatusActive)
+	repo := repository.NewGoalRepository(database)
+
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	goalIDs := []string{"goal-postgres-a", "goal-postgres-b"}
+	var wait sync.WaitGroup
+	for index := range goalIDs {
+		wait.Go(func() {
+			<-start
+			now := timestamp.From(repositoryTestNow())
+			goal := &model.Goal{ID: goalIDs[index], UserID: "user-1", Title: "Concurrent", Status: model.GoalStatusActive, CreatedAt: now, UpdatedAt: now}
+			results <- repo.CreateWithEntriesWithinLimit(context.Background(), goal, 1, 3)
+		})
+	}
+	close(start)
+	wait.Wait()
+	close(results)
+
+	var succeeded, limited int
+	for err := range results {
+		switch {
+		case err == nil:
+			succeeded++
+		case errors.Is(err, repository.ErrGoalLimitReached):
+			limited++
+		default:
+			t.Fatalf("CreateWithEntriesWithinLimit() error = %v", err)
+		}
+	}
+	if succeeded != 1 || limited != 1 {
+		t.Fatalf("concurrent creates succeeded/limited = %d/%d, want 1/1", succeeded, limited)
+	}
+}
 
 func TestGoalRepositoryOwnershipSortingAndDeletion(t *testing.T) {
 	database := newRepositoryTestDB(t)
@@ -22,11 +110,11 @@ func TestGoalRepositoryOwnershipSortingAndDeletion(t *testing.T) {
 	nowTimestamp := timestamp.From(now)
 
 	invalidGoal := &model.Goal{ID: "goal-invalid", UserID: "user-1", Title: "Invalid", Status: model.GoalStatusActive, CreatedAt: nowTimestamp, UpdatedAt: nowTimestamp}
-	if err := repo.CreateWithEntries(context.Background(), invalidGoal, 0); !errors.Is(err, repository.ErrInvalidGoalEntryCount) {
-		t.Fatalf("CreateWithEntries() zero entries error = %v, want ErrInvalidGoalEntryCount", err)
+	if err := repo.CreateWithEntriesWithinLimit(context.Background(), invalidGoal, 0, -1); !errors.Is(err, repository.ErrInvalidGoalEntryCount) {
+		t.Fatalf("CreateWithEntriesWithinLimit() zero entries error = %v, want ErrInvalidGoalEntryCount", err)
 	}
-	if err := repo.CreateWithEntries(context.Background(), invalidGoal, 101); !errors.Is(err, repository.ErrInvalidGoalEntryCount) {
-		t.Fatalf("CreateWithEntries() too many entries error = %v, want ErrInvalidGoalEntryCount", err)
+	if err := repo.CreateWithEntriesWithinLimit(context.Background(), invalidGoal, 101, -1); !errors.Is(err, repository.ErrInvalidGoalEntryCount) {
+		t.Fatalf("CreateWithEntriesWithinLimit() too many entries error = %v, want ErrInvalidGoalEntryCount", err)
 	}
 
 	created := &model.Goal{
@@ -38,8 +126,8 @@ func TestGoalRepositoryOwnershipSortingAndDeletion(t *testing.T) {
 		CreatedAt:   nowTimestamp,
 		UpdatedAt:   nowTimestamp,
 	}
-	if err := repo.CreateWithEntries(context.Background(), created, 3); err != nil {
-		t.Fatalf("CreateWithEntries() error = %v", err)
+	if err := repo.CreateWithEntriesWithinLimit(context.Background(), created, 3, -1); err != nil {
+		t.Fatalf("CreateWithEntriesWithinLimit() error = %v", err)
 	}
 
 	entries, err := entryRepo.Entries(context.Background(), "user-1", created.ID)
@@ -142,8 +230,8 @@ func TestGoalRepositoryEntryTransitions(t *testing.T) {
 		CreatedAt:   nowTimestamp,
 		UpdatedAt:   nowTimestamp,
 	}
-	if err := repo.CreateWithEntries(context.Background(), goal, 3); err != nil {
-		t.Fatalf("CreateWithEntries() error = %v", err)
+	if err := repo.CreateWithEntriesWithinLimit(context.Background(), goal, 3, -1); err != nil {
+		t.Fatalf("CreateWithEntriesWithinLimit() error = %v", err)
 	}
 
 	if _, err := repo.CompleteEntry(context.Background(), "user-1", goal.ID, 2, 3); !errors.Is(err, repository.ErrGoalTransitionConflict) {
@@ -274,8 +362,12 @@ func TestFileRepositoryOwnershipAndAvatarReplacement(t *testing.T) {
 		StoragePath:  "avatars/replacement.png",
 		CreatedAt:    timestamp.From(now.Add(3 * time.Minute)),
 	}
-	if err := repo.ReplaceAvatar(context.Background(), replacement); err != nil {
+	previous, err := repo.ReplaceAvatar(context.Background(), replacement)
+	if err != nil {
 		t.Fatalf("ReplaceAvatar() error = %v", err)
+	}
+	if previous == nil || previous.ID != oldAvatar.ID {
+		t.Fatalf("ReplaceAvatar() previous = %#v, want %q", previous, oldAvatar.ID)
 	}
 	if got := mustCount(t, database, `SELECT COUNT(*) FROM files WHERE user_id = $1 AND owner_type = $2 AND owner_id = $3 AND type = $4`, "user-1", "user", "user-1", model.FileTypeAvatar); got != 1 {
 		t.Fatalf("user-1 avatar count = %d, want 1", got)

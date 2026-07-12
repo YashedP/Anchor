@@ -178,6 +178,10 @@ func (r *userRepository) DeleteAccountIfAllowed(ctx context.Context, userID stri
 
 	defer func() { _ = tx.Rollback() }()
 
+	if err := lockUser(ctx, tx, userID, ErrUserNotFound); err != nil {
+		return nil, fmt.Errorf("lock account deletion user: %w", err)
+	}
+
 	user := &model.User{}
 
 	err = tx.GetContext(ctx, user, `SELECT `+userSelectColumns+` FROM users WHERE id = $1`, userID)

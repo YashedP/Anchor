@@ -1324,6 +1324,7 @@ type fakeGoalRepo struct {
 	lastOffset            int
 	lastCreated           *model.Goal
 	lastEntryCount        int
+	lastCreateLimit       int
 	lastUpdated           *model.Goal
 	lastDeletedUserID     string
 	lastDeletedGoalID     string
@@ -1350,7 +1351,13 @@ func (r *fakeGoalRepo) Create(_ context.Context, goal *model.Goal) error {
 	return nil
 }
 
-func (r *fakeGoalRepo) CreateWithEntries(_ context.Context, goal *model.Goal, entryCount int) error {
+func (r *fakeGoalRepo) CreateWithEntriesWithinLimit(_ context.Context, goal *model.Goal, entryCount, limit int) error {
+	r.lastUserID = goal.UserID
+	r.lastCreateLimit = limit
+	if limit != -1 && r.count >= limit {
+		return repository.ErrGoalLimitReached
+	}
+
 	r.lastCreated = cloneGoal(goal)
 	r.lastEntryCount = entryCount
 	if r.createErr != nil {
@@ -1568,15 +1575,23 @@ func (r *fakeFileRepo) Delete(_ context.Context, userID, id string) error {
 	return nil
 }
 
-func (r *fakeFileRepo) ReplaceAvatar(_ context.Context, file *model.File) error {
+func (r *fakeFileRepo) ReplaceAvatar(_ context.Context, file *model.File) (*model.File, error) {
 	r.replaced = cloneFile(file)
 	if r.replaceErr != nil {
-		return r.replaceErr
+		return nil, r.replaceErr
+	}
+
+	var previous *model.File
+	for id, existing := range r.files {
+		if existing.UserID == file.UserID && existing.OwnerType == file.OwnerType && existing.OwnerID == file.OwnerID && existing.Type == model.FileTypeAvatar {
+			previous = cloneFile(existing)
+			delete(r.files, id)
+		}
 	}
 
 	r.files[file.ID] = cloneFile(file)
 
-	return nil
+	return previous, nil
 }
 
 type fakeStorage struct {

@@ -486,7 +486,7 @@ func TestStripeHandleSubscriptionCreated(t *testing.T) {
 
 		update := service.lastApplySubscriptionData
 		assertPtr(t, update.PlanID, model.SubscriptionPlanPro)
-		assertPtr(t, update.Status, model.SubscriptionStatusActive)
+		assertPtr(t, update.Status, model.SubscriptionStatusTrialing)
 		assertPtr(t, update.ProviderCustomerID, stripeTestCustomerID)
 		assertPtr(t, update.ProviderSubscriptionID, stripeTestProviderSubID)
 		assertPtr(t, update.Currency, "usd")
@@ -522,7 +522,7 @@ func TestStripeHandleSubscriptionCreated(t *testing.T) {
 		payload, headers := signedStripeEvent(t, "evt_created_unknown_status", "customer.subscription.created", stripeSubscriptionObject(
 			stripeTestProviderSubID,
 			stripeTestCustomerID,
-			"paused",
+			"future_status",
 			"price_pro_monthly",
 			"month",
 			2900,
@@ -664,6 +664,92 @@ func TestStripeHandleSubscriptionUpdatedAndDeleted(t *testing.T) {
 			t.Fatalf("delete update rank/clear = %d/%v", service.lastApplyRank, service.lastApplySubscriptionData.ClearProviderData)
 		}
 	})
+}
+
+func TestStripeSubscriptionStatusesPersistWithExplicitEntitlements(t *testing.T) {
+	statuses := []struct {
+		stripe   string
+		internal model.SubscriptionStatus
+		entitled bool
+	}{
+		{stripe: "active", internal: model.SubscriptionStatusActive, entitled: true},
+		{stripe: "trialing", internal: model.SubscriptionStatusTrialing, entitled: true},
+		{stripe: "past_due", internal: model.SubscriptionStatusPastDue},
+		{stripe: "incomplete", internal: model.SubscriptionStatusIncomplete},
+		{stripe: "incomplete_expired", internal: model.SubscriptionStatusIncompleteExpired},
+		{stripe: "paused", internal: model.SubscriptionStatusPaused},
+		{stripe: "unpaid", internal: model.SubscriptionStatusUnpaid},
+		{stripe: "canceled", internal: model.SubscriptionStatusCanceled},
+	}
+
+	for _, eventType := range []string{"customer.subscription.created", "customer.subscription.updated"} {
+		for _, status := range statuses {
+			t.Run(eventType+"/"+status.stripe, func(t *testing.T) {
+				service := newStripeSubscriptionFake()
+				provider := newStripeProviderForTest(service)
+				object := stripeSubscriptionObject(
+					stripeTestProviderSubID,
+					stripeTestCustomerID,
+					status.stripe,
+					"price_pro_monthly",
+					"month",
+					2900,
+					map[string]string{"user_id": stripeTestUserID, "subscription_id": stripeTestSubscriptionID},
+				)
+				payload, headers := signedStripeEvent(t, "evt_"+strings.ReplaceAll(eventType, ".", "_")+"_"+status.stripe, eventType, object)
+
+				if err := provider.HandleWebhook(context.Background(), payload, headers); err != nil {
+					t.Fatalf("HandleWebhook() error = %v", err)
+				}
+				assertPtr(t, service.lastApplySubscriptionData.Status, status.internal)
+				subscription := &model.Subscription{PlanID: model.SubscriptionPlanPro, Status: status.internal}
+				if subscription.IsPaid() != status.entitled || (subscription.GetGoalLimit() > 3) != status.entitled {
+					t.Fatalf("status %q entitlement paid/limit = %v/%d", status.stripe, subscription.IsPaid(), subscription.GetGoalLimit())
+				}
+			})
+		}
+	}
+}
+
+func TestStripeSameTimestampRanksMakeDeletionTerminal(t *testing.T) {
+	type rankedEvent struct {
+		name string
+		rank int
+	}
+	events := []rankedEvent{
+		{name: "invoice", rank: stripeEventRankInvoiceSucceeded},
+		{name: "created", rank: stripeEventRankSubscriptionCreated},
+		{name: "updated", rank: stripeEventRankSubscriptionUpdated},
+		{name: "deleted", rank: stripeEventRankSubscriptionDeleted},
+	}
+
+	permutations := 0
+	var visit func([]rankedEvent, []rankedEvent)
+	visit = func(prefix, remaining []rankedEvent) {
+		if len(remaining) == 0 {
+			permutations++
+			winner := prefix[0]
+			for _, event := range prefix[1:] {
+				if event.rank > winner.rank {
+					winner = event
+				}
+			}
+			if winner.name != "deleted" {
+				t.Fatalf("permutation %#v winner = %s", prefix, winner.name)
+			}
+
+			return
+		}
+
+		for index, event := range remaining {
+			next := append(append([]rankedEvent{}, remaining[:index]...), remaining[index+1:]...)
+			visit(append(prefix, event), next)
+		}
+	}
+	visit(nil, events)
+	if permutations != 24 {
+		t.Fatalf("permutations = %d, want 24", permutations)
+	}
 }
 
 func TestStripeHandleInvoiceEvents(t *testing.T) {

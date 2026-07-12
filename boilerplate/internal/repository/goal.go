@@ -23,6 +23,7 @@ const (
 
 var (
 	ErrGoalNotFound           = errors.New("goal not found")
+	ErrGoalLimitReached       = errors.New("goal limit reached")
 	ErrGoalAlreadyCompleted   = errors.New("goal already completed")
 	ErrGoalTransitionConflict = errors.New("goal transition conflict")
 )
@@ -31,7 +32,7 @@ var (
 // consumeriface:ignore
 type GoalRepository interface {
 	Create(ctx context.Context, goal *model.Goal) error
-	CreateWithEntries(ctx context.Context, goal *model.Goal, entryCount int) error
+	CreateWithEntriesWithinLimit(ctx context.Context, goal *model.Goal, entryCount, limit int) error
 	ByID(ctx context.Context, userID, goalID string) (*model.Goal, error)
 	Goals(ctx context.Context, userID, sortBy string, limit, offset int) ([]*model.Goal, error)
 	CountUserGoals(ctx context.Context, userID string) (int, error)
@@ -72,7 +73,7 @@ func (r *goalRepository) Create(ctx context.Context, goal *model.Goal) error {
 	return nil
 }
 
-func (r *goalRepository) CreateWithEntries(ctx context.Context, goal *model.Goal, entryCount int) error {
+func (r *goalRepository) CreateWithEntriesWithinLimit(ctx context.Context, goal *model.Goal, entryCount, limit int) error {
 	if entryCount <= 0 || entryCount > 100 {
 		return fmt.Errorf("%w: %d", ErrInvalidGoalEntryCount, entryCount)
 	}
@@ -83,6 +84,25 @@ func (r *goalRepository) CreateWithEntries(ctx context.Context, goal *model.Goal
 	}
 
 	defer func() { _ = tx.Rollback() }()
+
+	if err := lockUser(ctx, tx, goal.UserID, ErrUserNotFound); err != nil {
+		return fmt.Errorf("lock goal owner: %w", err)
+	}
+
+	if limit != -1 {
+		var count int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM goals WHERE user_id = $1 AND status = $2`,
+			goal.UserID,
+			model.GoalStatusActive,
+		).Scan(&count); err != nil {
+			return fmt.Errorf("count active goals: %w", err)
+		}
+
+		if count >= limit {
+			return ErrGoalLimitReached
+		}
+	}
 
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO goals (id, user_id, title, description, status, current_step, created_at, updated_at)

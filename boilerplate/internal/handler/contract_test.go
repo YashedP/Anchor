@@ -867,6 +867,82 @@ func TestAccountHandlerContracts(t *testing.T) {
 	})
 }
 
+func TestPasswordRequestByteLimitContracts(t *testing.T) {
+	t.Parallel()
+
+	overLimit := strings.Repeat("🙂", 19)
+	atLimit := strings.Repeat("🙂", 18)
+	requestBody := func(currentPassword, password string) string {
+		body := map[string]string{"new_password": password, "confirm_password": password}
+		if currentPassword != "" {
+			body["current_password"] = currentPassword
+		}
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal password request: %v", err)
+		}
+
+		return string(encoded)
+	}
+
+	tests := []struct {
+		name       string
+		password   string
+		wantStatus int
+		serve      func(string) *httptest.ResponseRecorder
+	}{
+		{name: "change rejects multibyte over limit", password: overLimit, wantStatus: http.StatusUnprocessableEntity, serve: func(password string) *httptest.ResponseRecorder {
+			h := handler.NewAccountHandler(newContractAuthService(), newContractUserReader(), &contractFileService{}, contractAuthCookies())
+
+			return serveAPI(newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/account/password", requestBody("old", password), api.JSONContentType), h.APIChangePassword)
+		}},
+		{name: "change accepts exact byte limit", password: atLimit, wantStatus: http.StatusNoContent, serve: func(password string) *httptest.ResponseRecorder {
+			h := handler.NewAccountHandler(newContractAuthService(), newContractUserReader(), &contractFileService{}, contractAuthCookies())
+
+			return serveAPI(newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/account/password", requestBody("old", password), api.JSONContentType), h.APIChangePassword)
+		}},
+		{name: "set rejects multibyte over limit", password: overLimit, wantStatus: http.StatusUnprocessableEntity, serve: func(password string) *httptest.ResponseRecorder {
+			h := handler.NewAccountHandler(newContractAuthService(), newContractUserReader(), &contractFileService{}, contractAuthCookies())
+
+			return serveAPI(newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/account/password/set", requestBody("", password), api.JSONContentType), h.APISetPassword)
+		}},
+		{name: "set accepts exact byte limit", password: atLimit, wantStatus: http.StatusNoContent, serve: func(password string) *httptest.ResponseRecorder {
+			h := handler.NewAccountHandler(newContractAuthService(), newContractUserReader(), &contractFileService{}, contractAuthCookies())
+
+			return serveAPI(newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/account/password/set", requestBody("", password), api.JSONContentType), h.APISetPassword)
+		}},
+		{name: "reset rejects multibyte over limit", password: overLimit, wantStatus: http.StatusUnprocessableEntity, serve: func(password string) *httptest.ResponseRecorder {
+			h := newContractAuthHandler(newContractAuthService(), newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+			request := newAPIRequest(context.Background(), http.MethodPost, "/api/v1/auth/reset-password", requestBody("", password), api.JSONContentType)
+			request.AddCookie(&http.Cookie{Name: "password_reset_grant", Value: "reset-grant-secret"})
+
+			return serveAPI(request, h.APIResetPassword)
+		}},
+		{name: "reset accepts exact byte limit", password: atLimit, wantStatus: http.StatusOK, serve: func(password string) *httptest.ResponseRecorder {
+			h := newContractAuthHandler(newContractAuthService(), newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+			request := newAPIRequest(context.Background(), http.MethodPost, "/api/v1/auth/reset-password", requestBody("", password), api.JSONContentType)
+			request.AddCookie(&http.Cookie{Name: "password_reset_grant", Value: "reset-grant-secret"})
+
+			return serveAPI(request, h.APIResetPassword)
+		}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			response := test.serve(test.password)
+			if test.wantStatus == http.StatusUnprocessableEntity {
+				assertProblemResponse(t, response, test.wantStatus, "validation_error")
+				assertJSONPath(t, response, "fields.new_password", "password must be at most 72 bytes")
+
+				return
+			}
+
+			assertStatus(t, response, test.wantStatus)
+		})
+	}
+}
+
 func TestProfileSessionAndMeHandlerContracts(t *testing.T) {
 	t.Parallel()
 

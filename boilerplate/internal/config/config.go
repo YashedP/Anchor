@@ -148,7 +148,7 @@ func Load() (*Config, error) {
 	appURL := envURLRequired(&missing, "APP_URL")
 	frontendURL := envURLStringRequiredIfProduction(&missing, isProduction, "FRONTEND_URL", appURL)
 	corsAllowedOrigins := envStringListRequiredIfProduction(&missing, isProduction, "CORS_ALLOWED_ORIGINS")
-	s3Endpoint := envURLStringRequiredIfProduction(&missing, isProduction, "S3_ENDPOINT", "")
+	s3Endpoint := envURL("S3_ENDPOINT", "")
 	oauthStateKey, oauthStateKeyErr := envBase64KeyRequired(&missing, "OAUTH_STATE_ENCRYPTION_KEY", oauthStateKeyBytes, ErrInvalidOAuthStateKey)
 	apiKeyHashPepper, apiKeyPepperErr := envBase64KeyRequired(&missing, "API_KEY_HASH_PEPPER", apiKeyPepperBytes, ErrInvalidAPIKeyPepper)
 

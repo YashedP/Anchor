@@ -1242,16 +1242,16 @@ func brunoEnvironment(extraVars string) string {
 	return `vars {
   password: password
   new_password: password2
-  csrf_token: 
-  magic_link_token: 
+  csrf_token:
+  magic_link_token:
   recent_auth_magic_link_token:
-  login_attempt_id: 
-  forgot_password_token: 
-  email_change_token: 
-  api_key: 
-  api_key_id: 
+  login_attempt_id:
+  forgot_password_token:
+  email_change_token:
+  api_key:
+  api_key_id:
   account_session_id:
-  goal_id: 
+  goal_id:
 ` + extraVars + `
 }
 

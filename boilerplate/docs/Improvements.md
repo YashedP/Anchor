@@ -63,7 +63,7 @@ This branch turns the original project into a production-oriented SaaS API boile
 
 ## Billing And Product APIs
 
-- Consolidates production billing on Stripe and removes unnecessary provider abstraction.
+- Consolidates production billing on Stripe while retaining the provider interface and registry as an infrastructure boundary.
 - Models plans, intervals, status, entitlements, goal limits, and provider metadata explicitly.
 - Verifies webhook signatures and handles duplicate, stale, and out-of-order events through persisted event IDs and event ranking.
 - Maps checkout and portal failures cleanly for missing prices, customers, or provider configuration.

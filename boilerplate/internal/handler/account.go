@@ -25,10 +25,11 @@ import (
 const bytesPerMegabyte = 1 << 20
 
 const (
-	avatarMaxMegabytes int64 = 5
-	avatarMaxBytes           = avatarMaxMegabytes * bytesPerMegabyte
-	avatarCacheControl       = "private, max-age=3600"
-	contentSniffBytes        = 512
+	bcryptPasswordMaxBytes       = 72
+	avatarMaxMegabytes     int64 = 5
+	avatarMaxBytes               = avatarMaxMegabytes * bytesPerMegabyte
+	avatarCacheControl           = "private, max-age=3600"
+	contentSniffBytes            = 512
 )
 
 type apiChangeEmailRequest struct {
@@ -40,7 +41,7 @@ type apiChangeEmailRequest struct {
 // bcrypt silently truncates passwords longer than 72 bytes, which is a security risk
 type apiChangePasswordRequest struct {
 	CurrentPassword string `json:"current_password" validate:"required"`
-	NewPassword     string `json:"new_password"     validate:"required,min=12,max=72"`
+	NewPassword     string `json:"new_password"     validate:"required,min=12"`
 	ConfirmPassword string `json:"confirm_password" validate:"required,eqfield=NewPassword"`
 }
 
@@ -52,7 +53,7 @@ func (r apiChangePasswordRequest) Validate() error {
 // Maximum length: 72 bytes (bcrypt limitation)
 // bcrypt silently truncates passwords longer than 72 bytes, which is a security risk
 type apiSetPasswordRequest struct {
-	NewPassword     string `json:"new_password"     validate:"required,min=12,max=72"`
+	NewPassword     string `json:"new_password"     validate:"required,min=12"`
 	ConfirmPassword string `json:"confirm_password" validate:"required,eqfield=NewPassword"`
 }
 
@@ -61,6 +62,10 @@ func (r apiSetPasswordRequest) Validate() error {
 }
 
 func validateNewPassword(password string) error {
+	if len([]byte(password)) > bcryptPasswordMaxBytes {
+		return api.ValidationField("new_password", "password must be at most 72 bytes") //nolint:wrapcheck
+	}
+
 	lower := strings.ToLower(password)
 	for _, pattern := range []string{
 		"password",

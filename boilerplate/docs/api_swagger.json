@@ -301,12 +301,24 @@
             "model.SubscriptionStatus": {
                 "enum": [
                     "active",
-                    "cancelled"
+                    "trialing",
+                    "past_due",
+                    "incomplete",
+                    "incomplete_expired",
+                    "paused",
+                    "unpaid",
+                    "canceled"
                 ],
                 "type": "string",
                 "x-enum-varnames": [
                     "SubscriptionStatusActive",
-                    "SubscriptionStatusCancelled"
+                    "SubscriptionStatusTrialing",
+                    "SubscriptionStatusPastDue",
+                    "SubscriptionStatusIncomplete",
+                    "SubscriptionStatusIncompleteExpired",
+                    "SubscriptionStatusPaused",
+                    "SubscriptionStatusUnpaid",
+                    "SubscriptionStatusCanceled"
                 ]
             },
             "model.UserResponse": {

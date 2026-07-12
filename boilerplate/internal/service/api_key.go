@@ -232,14 +232,14 @@ func (s *APIKeyService) Authenticate(ctx context.Context, input APIKeyAuthentica
 		return nil, err
 	}
 
-	// Usage metadata is intentionally sampled instead of rewritten on every authenticated
-	// request. The repository keeps the stale check in the UPDATE so concurrent requests
-	// do one atomic conditional write instead of racing after this service-level read.
 	staleBefore := now.Add(-s.usageMetadataUpdateInterval)
-
-	_, usageErr := s.repo.UpdateUsageIfStale(ctx, key.ID, input.IPAddress, input.UserAgent, now, staleBefore)
-	if usageErr != nil {
-		return nil, fmt.Errorf("update api key usage: %w", usageErr)
+	if key.LastUsedAt == nil || key.LastUsedAt.Before(staleBefore.Time) {
+		// The loaded key is the authorization decision for this request. A concurrent
+		// revocation affects later requests; the conditional repository update avoids
+		// recording usage after revocation or overwriting a fresher concurrent touch.
+		if err := s.repo.TouchUsageIfStale(ctx, key.ID, input.IPAddress, input.UserAgent, now, staleBefore); err != nil {
+			return nil, fmt.Errorf("update api key usage: %w", err)
+		}
 	}
 
 	return key, nil

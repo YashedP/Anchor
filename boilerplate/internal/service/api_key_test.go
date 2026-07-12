@@ -291,8 +291,8 @@ func TestAPIKeyServiceUsageMetadataRespectsStaleInterval(t *testing.T) {
 		t.Fatalf("Authenticate() first error = %v", err)
 	}
 
-	if repo.usageUpdates != 1 {
-		t.Fatalf("usage update count after first verify = %d, want 1", repo.usageUpdates)
+	if repo.usageTouches != 1 || repo.usageUpdates != 1 {
+		t.Fatalf("usage calls/updates after first verify = %d/%d, want 1/1", repo.usageTouches, repo.usageUpdates)
 	}
 
 	firstUsedAt := *repo.keys[result.APIKey.ID].LastUsedAt
@@ -300,8 +300,8 @@ func TestAPIKeyServiceUsageMetadataRespectsStaleInterval(t *testing.T) {
 		t.Fatalf("Authenticate() second error = %v", err)
 	}
 
-	if repo.usageUpdates != 1 {
-		t.Fatalf("usage update count after immediate verify = %d, want still 1", repo.usageUpdates)
+	if repo.usageTouches != 1 || repo.usageUpdates != 1 {
+		t.Fatalf("usage calls/updates after immediate verify = %d/%d, want still 1/1", repo.usageTouches, repo.usageUpdates)
 	}
 
 	if !repo.keys[result.APIKey.ID].LastUsedAt.Equal(firstUsedAt.Time) || repo.keys[result.APIKey.ID].LastUsedIP != "127.0.0.1" {
@@ -314,8 +314,34 @@ func TestAPIKeyServiceUsageMetadataRespectsStaleInterval(t *testing.T) {
 		t.Fatalf("Authenticate() stale error = %v", err)
 	}
 
-	if repo.usageUpdates != 2 || repo.keys[result.APIKey.ID].LastUsedIP != "127.0.0.3" {
-		t.Fatalf("usage metadata after stale verify count/ip = %d/%q, want 2/127.0.0.3", repo.usageUpdates, repo.keys[result.APIKey.ID].LastUsedIP)
+	if repo.usageTouches != 2 || repo.usageUpdates != 2 || repo.keys[result.APIKey.ID].LastUsedIP != "127.0.0.3" {
+		t.Fatalf("usage metadata after stale verify calls/updates/ip = %d/%d/%q, want 2/2/127.0.0.3", repo.usageTouches, repo.usageUpdates, repo.keys[result.APIKey.ID].LastUsedIP)
+	}
+}
+
+func TestAPIKeyServiceAllowsAuthorizedRequestDuringConcurrentRevocation(t *testing.T) {
+	t.Parallel()
+
+	repo := newMemoryAPIKeyRepo()
+	svc := service.NewAPIKeyService(repo, []byte("01234567890123456789012345678901"), apiKeyTestPrefix, time.Hour)
+	result, err := svc.Create(context.Background(), service.APIKeyCreateInput{
+		UserID: "user-1", Name: "Worker", Actions: []string{string(model.APIActionGoalsRead)},
+	})
+	if err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	repo.beforeTouch = func(key *model.APIKey) {
+		key.Status = model.APIKeyStatusRevoked
+	}
+
+	if _, err := svc.Authenticate(context.Background(), service.APIKeyAuthenticationInput{RawKey: result.Secret}); err != nil {
+		t.Fatalf("Authenticate() concurrent revoke error = %v", err)
+	}
+	if repo.usageUpdates != 0 {
+		t.Fatalf("usage updates after concurrent revoke = %d, want 0", repo.usageUpdates)
+	}
+	if _, err := svc.Authenticate(context.Background(), service.APIKeyAuthenticationInput{RawKey: result.Secret}); !errors.Is(err, service.ErrAPIKeyRevoked) {
+		t.Fatalf("Authenticate() after revoke error = %v, want ErrAPIKeyRevoked", err)
 	}
 }
 
@@ -345,7 +371,9 @@ func TestAPIKeyIDFromRaw(t *testing.T) {
 
 type memoryAPIKeyRepo struct {
 	keys         map[string]*model.APIKey
+	usageTouches int
 	usageUpdates int
+	beforeTouch  func(*model.APIKey)
 }
 
 func newMemoryAPIKeyRepo() *memoryAPIKeyRepo {
@@ -438,14 +466,24 @@ func (r *memoryAPIKeyRepo) Revoke(_ context.Context, userID, id, reason string, 
 	return nil
 }
 
-func (r *memoryAPIKeyRepo) UpdateUsageIfStale(_ context.Context, id, ip, userAgent string, usedAt, staleBefore timestamp.Time) (bool, error) {
+func (r *memoryAPIKeyRepo) TouchUsageIfStale(_ context.Context, id, ip, userAgent string, usedAt, staleBefore timestamp.Time) error {
+	r.usageTouches++
+
 	key, ok := r.keys[id]
 	if !ok {
-		return false, repository.ErrAPIKeyNotFound
+		return repository.ErrAPIKeyNotFound
+	}
+	if r.beforeTouch != nil {
+		r.beforeTouch(key)
+		r.beforeTouch = nil
+	}
+
+	if key.Status != model.APIKeyStatusActive {
+		return nil
 	}
 
 	if key.LastUsedAt != nil && !key.LastUsedAt.Before(staleBefore.Time) {
-		return false, nil
+		return nil
 	}
 
 	key.LastUsedAt = &usedAt
@@ -453,5 +491,5 @@ func (r *memoryAPIKeyRepo) UpdateUsageIfStale(_ context.Context, id, ip, userAge
 	key.LastUsedUserAgent = userAgent
 	r.usageUpdates++
 
-	return true, nil
+	return nil
 }

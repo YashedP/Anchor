@@ -5,7 +5,6 @@ SWAG ?= $(shell $(GO) env GOPATH)/bin/swag
 GOLANGCI_LINT ?= $(shell $(GO) env GOPATH)/bin/golangci-lint
 APP_BIN ?= server
 AWS ?= aws
-ENV_FILE ?= .env
 BATCH_SIZE ?= 500
 MAX_BATCHES ?= 10
 
@@ -18,7 +17,36 @@ help: ## Show available commands
 
 setup: ## Prepare configuration, validate Compose, and build the container
 	@command -v docker >/dev/null || { echo "docker is required"; exit 1; }
-	@test -f .env || cp .env.example .env
+	@set -eu; \
+	if [ ! -f .env ]; then \
+		cp .env.example .env; \
+	fi; \
+	read_value() { \
+		awk -v key="$$1" 'index($$0, key "=") == 1 { value = substr($$0, length(key) + 2) } END { print value }' .env; \
+	}; \
+	set_value() { \
+		key="$$1"; \
+		value="$$2"; \
+		tmp=$$(mktemp ".env.tmp.XXXXXX"); \
+		trap 'rm -f "$$tmp"' 0 1 2 15; \
+		awk -v key="$$key" -v value="$$value" ' \
+			BEGIN { updated = 0 } \
+			index($$0, key "=") == 1 { if (!updated) print key "=" value; updated = 1; next } \
+			{ print } \
+			END { if (!updated) print key "=" value } \
+		' .env > "$$tmp"; \
+		mv "$$tmp" .env; \
+		trap - 0 1 2 15; \
+	}; \
+	if [ -z "$$(read_value OAUTH_STATE_ENCRYPTION_KEY)" ] || [ -z "$$(read_value API_KEY_HASH_PEPPER)" ]; then \
+		command -v openssl >/dev/null 2>&1 || { echo "openssl is required to generate development secrets" >&2; exit 1; }; \
+	fi; \
+	if [ -z "$$(read_value OAUTH_STATE_ENCRYPTION_KEY)" ]; then \
+		set_value OAUTH_STATE_ENCRYPTION_KEY "$$(openssl rand -base64 32 | tr -d '\n')"; \
+	fi; \
+	if [ -z "$$(read_value API_KEY_HASH_PEPPER)" ]; then \
+		set_value API_KEY_HASH_PEPPER "$$(openssl rand -base64 32 | tr -d '\n')"; \
+	fi
 	docker compose config --quiet
 	docker compose build
 
@@ -28,8 +56,8 @@ create-bucket: ## Create/select an S3 bucket: make create-bucket BUCKET=name
 		echo "BUCKET is required: make create-bucket BUCKET=my-app-dev" >&2; \
 		exit 1; \
 	fi; \
-	if [ ! -f "$(ENV_FILE)" ]; then \
-		echo "$(ENV_FILE) does not exist; run make setup first" >&2; \
+	if [ ! -f .env ]; then \
+		echo ".env does not exist; run make setup first" >&2; \
 		exit 1; \
 	fi; \
 	if ! command -v "$(AWS)" >/dev/null 2>&1; then \
@@ -37,7 +65,7 @@ create-bucket: ## Create/select an S3 bucket: make create-bucket BUCKET=name
 		exit 1; \
 	fi; \
 	read_env() { \
-		awk -v key="$$1" 'index($$0, key "=") == 1 { value = substr($$0, length(key) + 2) } END { print value }' "$(ENV_FILE)"; \
+		awk -v key="$$1" 'index($$0, key "=") == 1 { value = substr($$0, length(key) + 2) } END { print value }' .env; \
 	}; \
 	strip_quotes() { \
 		value="$$1"; \
@@ -52,7 +80,7 @@ create-bucket: ## Create/select an S3 bucket: make create-bucket BUCKET=name
 	secret_key=$$(strip_quotes "$$(read_env S3_SECRET_KEY)"); \
 	endpoint=$$(strip_quotes "$$(read_env S3_ENDPOINT)"); \
 	if [ -z "$$region" ] || [ -z "$$access_key" ] || [ -z "$$secret_key" ]; then \
-		echo "$(ENV_FILE) must define S3_REGION, S3_ACCESS_KEY, and S3_SECRET_KEY" >&2; \
+		echo ".env must define S3_REGION, S3_ACCESS_KEY, and S3_SECRET_KEY" >&2; \
 		exit 1; \
 	fi; \
 	run_s3() { \
@@ -72,17 +100,17 @@ create-bucket: ## Create/select an S3 bucket: make create-bucket BUCKET=name
 		run_s3 create-bucket --bucket "$(BUCKET)" \
 			--create-bucket-configuration "LocationConstraint=$$region"; \
 	fi; \
-	tmp=$$(mktemp "$(ENV_FILE).tmp.XXXXXX"); \
+	tmp=$$(mktemp ".env.tmp.XXXXXX"); \
 	trap 'rm -f "$$tmp"' 0 1 2 15; \
 	awk -v bucket="$(BUCKET)" ' \
 		BEGIN { updated = 0 } \
 		/^S3_BUCKET=/ { if (!updated) print "S3_BUCKET=" bucket; updated = 1; next } \
 		{ print } \
 		END { if (!updated) print "S3_BUCKET=" bucket } \
-	' "$(ENV_FILE)" > "$$tmp"; \
-	mv "$$tmp" "$(ENV_FILE)"; \
+	' .env > "$$tmp"; \
+	mv "$$tmp" .env; \
 	trap - 0 1 2 15; \
-	echo "S3_BUCKET=$(BUCKET) saved to $(ENV_FILE)"
+	echo "S3_BUCKET=$(BUCKET) saved to .env"
 
 deps: ## Download Go module dependencies
 	$(GO) mod download
