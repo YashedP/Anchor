@@ -98,22 +98,31 @@ func assertAPIKeyRepositoryUsageUpdates(t *testing.T, repo repository.APIKeyRepo
 
 	usedAt := now.Add(time.Hour)
 
-	updatedUsage, err := repo.TouchUsageIfActive(context.Background(), key.ID, "127.0.0.1", "agent", usedAt, now)
+	if err := repo.TouchUsageIfStale(context.Background(), key.ID, "127.0.0.1", "agent", usedAt, now); err != nil {
+		t.Fatalf("TouchUsageIfStale() error = %v", err)
+	}
+
+	first, err := repo.ByID(context.Background(), key.UserID, key.ID)
 	if err != nil {
-		t.Fatalf("TouchUsageIfActive() error = %v", err)
+		t.Fatalf("ByID() after usage touch error = %v", err)
 	}
 
-	if !updatedUsage {
-		t.Fatal("TouchUsageIfActive() active = false, want true")
+	if first.LastUsedAt == nil || !first.LastUsedAt.Equal(usedAt.Time) || first.LastUsedIP != "127.0.0.1" || first.LastUsedUserAgent != "agent" {
+		t.Fatalf("usage after first touch = %#v", first)
 	}
 
-	updatedUsage, err = repo.TouchUsageIfActive(context.Background(), key.ID, "127.0.0.2", "agent", usedAt.Add(time.Minute), usedAt.Add(-time.Minute))
+	if err := repo.TouchUsageIfStale(context.Background(), key.ID, "127.0.0.2", "new-agent", usedAt.Add(time.Minute), usedAt.Add(-time.Minute)); err != nil {
+		t.Fatalf("TouchUsageIfStale() fresh error = %v", err)
+	}
+
+	fresh, err := repo.ByID(context.Background(), key.UserID, key.ID)
 	if err != nil {
-		t.Fatalf("TouchUsageIfActive() second error = %v", err)
+		t.Fatalf("ByID() after fresh touch error = %v", err)
 	}
 
-	if !updatedUsage {
-		t.Fatal("TouchUsageIfActive() second active = false, want true")
+	if fresh.LastUsedAt == nil || !fresh.LastUsedAt.Equal(usedAt.Time) || fresh.LastUsedIP != first.LastUsedIP ||
+		fresh.LastUsedUserAgent != first.LastUsedUserAgent || !fresh.UpdatedAt.Equal(first.UpdatedAt.Time) {
+		t.Fatalf("fresh usage touch changed metadata: before=%#v after=%#v", first, fresh)
 	}
 }
 
@@ -133,13 +142,8 @@ func assertAPIKeyRepositoryRevokeIsIdempotent(t *testing.T, repo repository.APIK
 		t.Fatalf("revoked key = %#v", revoked)
 	}
 
-	active, err := repo.TouchUsageIfActive(context.Background(), key.ID, "127.0.0.9", "late-agent", now.Add(time.Hour), now)
-	if err != nil {
-		t.Fatalf("TouchUsageIfActive() revoked error = %v", err)
-	}
-
-	if active {
-		t.Fatal("TouchUsageIfActive() revoked active = true, want false")
+	if err := repo.TouchUsageIfStale(context.Background(), key.ID, "127.0.0.9", "late-agent", now.Add(time.Hour), now); err != nil {
+		t.Fatalf("TouchUsageIfStale() revoked error = %v", err)
 	}
 
 	firstRevokedAt := *revoked.RevokedAt

@@ -29,7 +29,7 @@ type APIKeyRepository interface {
 	ListByUserID(ctx context.Context, userID, status string, limit, offset int) ([]*model.APIKey, error)
 	Update(ctx context.Context, key *model.APIKey) (*model.APIKey, error)
 	Revoke(ctx context.Context, userID, id, reason string, revokedAt timestamp.Time) error
-	TouchUsageIfActive(ctx context.Context, id, ip, userAgent string, usedAt, staleBefore timestamp.Time) (bool, error)
+	TouchUsageIfStale(ctx context.Context, id, ip, userAgent string, usedAt, staleBefore timestamp.Time) error
 }
 
 type apiKeyRepository struct {
@@ -212,27 +212,21 @@ func (r *apiKeyRepository) Revoke(ctx context.Context, userID, id, reason string
 	return ErrAPIKeyNotFound
 }
 
-func (r *apiKeyRepository) TouchUsageIfActive(ctx context.Context, id, ip, userAgent string, usedAt, staleBefore timestamp.Time) (bool, error) {
+func (r *apiKeyRepository) TouchUsageIfStale(ctx context.Context, id, ip, userAgent string, usedAt, staleBefore timestamp.Time) error {
 	query := `
 		UPDATE api_keys
-		SET last_used_at = CASE WHEN last_used_at IS NULL OR last_used_at < $6 THEN $1 ELSE last_used_at END,
-		    last_used_ip = CASE WHEN last_used_at IS NULL OR last_used_at < $6 THEN $2 ELSE last_used_ip END,
-		    last_used_user_agent = CASE WHEN last_used_at IS NULL OR last_used_at < $6 THEN $3 ELSE last_used_user_agent END,
-		    updated_at = CASE WHEN last_used_at IS NULL OR last_used_at < $6 THEN $4 ELSE updated_at END
+		SET last_used_at = $1,
+		    last_used_ip = $2,
+		    last_used_user_agent = $3,
+		    updated_at = $4
 		WHERE id = $5
 		  AND status = $7
-		RETURNING id
+		  AND (last_used_at IS NULL OR last_used_at < $6)
 	`
 
-	var matchedID string
-
-	err := r.db.QueryRowContext(ctx, query, usedAt, ip, userAgent, usedAt, id, staleBefore, model.APIKeyStatusActive).Scan(&matchedID)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return false, nil
-	case err != nil:
-		return false, fmt.Errorf("update api key usage: %w", err)
+	if _, err := r.db.ExecContext(ctx, query, usedAt, ip, userAgent, usedAt, id, staleBefore, model.APIKeyStatusActive); err != nil {
+		return fmt.Errorf("update stale api key usage: %w", err)
 	}
 
-	return true, nil
+	return nil
 }
