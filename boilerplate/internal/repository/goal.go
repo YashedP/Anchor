@@ -32,7 +32,6 @@ var (
 // consumeriface:ignore
 type GoalRepository interface {
 	Create(ctx context.Context, goal *model.Goal) error
-	CreateWithEntries(ctx context.Context, goal *model.Goal, entryCount int) error
 	CreateWithEntriesWithinLimit(ctx context.Context, goal *model.Goal, entryCount, limit int) error
 	ByID(ctx context.Context, userID, goalID string) (*model.Goal, error)
 	Goals(ctx context.Context, userID, sortBy string, limit, offset int) ([]*model.Goal, error)
@@ -72,10 +71,6 @@ func (r *goalRepository) Create(ctx context.Context, goal *model.Goal) error {
 	}
 
 	return nil
-}
-
-func (r *goalRepository) CreateWithEntries(ctx context.Context, goal *model.Goal, entryCount int) error {
-	return r.CreateWithEntriesWithinLimit(ctx, goal, entryCount, -1)
 }
 
 func (r *goalRepository) CreateWithEntriesWithinLimit(ctx context.Context, goal *model.Goal, entryCount, limit int) error {

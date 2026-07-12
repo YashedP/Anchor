@@ -1351,7 +1351,13 @@ func (r *fakeGoalRepo) Create(_ context.Context, goal *model.Goal) error {
 	return nil
 }
 
-func (r *fakeGoalRepo) CreateWithEntries(_ context.Context, goal *model.Goal, entryCount int) error {
+func (r *fakeGoalRepo) CreateWithEntriesWithinLimit(_ context.Context, goal *model.Goal, entryCount, limit int) error {
+	r.lastUserID = goal.UserID
+	r.lastCreateLimit = limit
+	if limit != -1 && r.count >= limit {
+		return repository.ErrGoalLimitReached
+	}
+
 	r.lastCreated = cloneGoal(goal)
 	r.lastEntryCount = entryCount
 	if r.createErr != nil {
@@ -1361,16 +1367,6 @@ func (r *fakeGoalRepo) CreateWithEntries(_ context.Context, goal *model.Goal, en
 	r.goals[goal.ID] = cloneGoal(goal)
 
 	return nil
-}
-
-func (r *fakeGoalRepo) CreateWithEntriesWithinLimit(ctx context.Context, goal *model.Goal, entryCount, limit int) error {
-	r.lastUserID = goal.UserID
-	r.lastCreateLimit = limit
-	if limit != -1 && r.count >= limit {
-		return repository.ErrGoalLimitReached
-	}
-
-	return r.CreateWithEntries(ctx, goal, entryCount)
 }
 
 func (r *fakeGoalRepo) ByID(_ context.Context, userID, goalID string) (*model.Goal, error) {

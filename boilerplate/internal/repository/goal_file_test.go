@@ -110,11 +110,11 @@ func TestGoalRepositoryOwnershipSortingAndDeletion(t *testing.T) {
 	nowTimestamp := timestamp.From(now)
 
 	invalidGoal := &model.Goal{ID: "goal-invalid", UserID: "user-1", Title: "Invalid", Status: model.GoalStatusActive, CreatedAt: nowTimestamp, UpdatedAt: nowTimestamp}
-	if err := repo.CreateWithEntries(context.Background(), invalidGoal, 0); !errors.Is(err, repository.ErrInvalidGoalEntryCount) {
-		t.Fatalf("CreateWithEntries() zero entries error = %v, want ErrInvalidGoalEntryCount", err)
+	if err := repo.CreateWithEntriesWithinLimit(context.Background(), invalidGoal, 0, -1); !errors.Is(err, repository.ErrInvalidGoalEntryCount) {
+		t.Fatalf("CreateWithEntriesWithinLimit() zero entries error = %v, want ErrInvalidGoalEntryCount", err)
 	}
-	if err := repo.CreateWithEntries(context.Background(), invalidGoal, 101); !errors.Is(err, repository.ErrInvalidGoalEntryCount) {
-		t.Fatalf("CreateWithEntries() too many entries error = %v, want ErrInvalidGoalEntryCount", err)
+	if err := repo.CreateWithEntriesWithinLimit(context.Background(), invalidGoal, 101, -1); !errors.Is(err, repository.ErrInvalidGoalEntryCount) {
+		t.Fatalf("CreateWithEntriesWithinLimit() too many entries error = %v, want ErrInvalidGoalEntryCount", err)
 	}
 
 	created := &model.Goal{
@@ -126,8 +126,8 @@ func TestGoalRepositoryOwnershipSortingAndDeletion(t *testing.T) {
 		CreatedAt:   nowTimestamp,
 		UpdatedAt:   nowTimestamp,
 	}
-	if err := repo.CreateWithEntries(context.Background(), created, 3); err != nil {
-		t.Fatalf("CreateWithEntries() error = %v", err)
+	if err := repo.CreateWithEntriesWithinLimit(context.Background(), created, 3, -1); err != nil {
+		t.Fatalf("CreateWithEntriesWithinLimit() error = %v", err)
 	}
 
 	entries, err := entryRepo.Entries(context.Background(), "user-1", created.ID)
@@ -230,8 +230,8 @@ func TestGoalRepositoryEntryTransitions(t *testing.T) {
 		CreatedAt:   nowTimestamp,
 		UpdatedAt:   nowTimestamp,
 	}
-	if err := repo.CreateWithEntries(context.Background(), goal, 3); err != nil {
-		t.Fatalf("CreateWithEntries() error = %v", err)
+	if err := repo.CreateWithEntriesWithinLimit(context.Background(), goal, 3, -1); err != nil {
+		t.Fatalf("CreateWithEntriesWithinLimit() error = %v", err)
 	}
 
 	if _, err := repo.CompleteEntry(context.Background(), "user-1", goal.ID, 2, 3); !errors.Is(err, repository.ErrGoalTransitionConflict) {
