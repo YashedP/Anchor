@@ -45,21 +45,21 @@ func newAuthServiceFixture(t *testing.T) *authServiceFixture {
 	t.Helper()
 
 	fixture := &authServiceFixture{
-		authRepo:         newFakeAuthRepo(),
-		userRepo:         newFakeUserRepo(),
-		identityRepo:     newFakeAuthIdentityRepo(),
-		profileRepo:      newFakeProfileRepo(),
-		tokenRepo:        newFakeTokenRepo(),
-		sessionRepo:      newFakeSessionRepo(),
-		loginAttemptRepo: newFakeLoginAttemptRepo(),
-		email:            &fakeEmailService{},
+		authRepo:           newFakeAuthRepo(),
+		userRepo:           newFakeUserRepo(),
+		identityRepo:       newFakeAuthIdentityRepo(),
+		profileRepo:        newFakeProfileRepo(),
+		tokenRepo:          newFakeTokenRepo(),
+		sessionRepo:        newFakeSessionRepo(),
+		emailChallengeRepo: newFakeEmailAuthChallengeRepo(),
+		email:              &fakeEmailService{},
 	}
 	fixture.authRepo.identityRepo = fixture.identityRepo
 	fixture.authRepo.userRepo = fixture.userRepo
 	fixture.authRepo.tokenRepo = fixture.tokenRepo
 	fixture.authRepo.profileRepo = fixture.profileRepo
-	fixture.authRepo.loginAttemptRepo = fixture.loginAttemptRepo
-	fixture.loginAttemptRepo.sessionRepo = fixture.sessionRepo
+	fixture.authRepo.emailChallengeRepo = fixture.emailChallengeRepo
+	fixture.authRepo.sessionRepo = fixture.sessionRepo
 	fixture.service = service.NewAuthService(
 		fixture.authRepo,
 		fixture.userRepo,
@@ -67,7 +67,7 @@ func newAuthServiceFixture(t *testing.T) *authServiceFixture {
 		fixture.profileRepo,
 		fixture.tokenRepo,
 		fixture.sessionRepo,
-		fixture.loginAttemptRepo,
+		fixture.emailChallengeRepo,
 		fixture.email,
 		24*time.Hour,
 		time.Hour,
@@ -77,15 +77,15 @@ func newAuthServiceFixture(t *testing.T) *authServiceFixture {
 }
 
 type authServiceFixture struct {
-	service          *service.AuthService
-	authRepo         *fakeAuthRepo
-	userRepo         *fakeUserRepo
-	identityRepo     *fakeAuthIdentityRepo
-	profileRepo      *fakeProfileRepo
-	tokenRepo        *fakeTokenRepo
-	sessionRepo      *fakeSessionRepo
-	loginAttemptRepo *fakeLoginAttemptRepo
-	email            *fakeEmailService
+	service            *service.AuthService
+	authRepo           *fakeAuthRepo
+	userRepo           *fakeUserRepo
+	identityRepo       *fakeAuthIdentityRepo
+	profileRepo        *fakeProfileRepo
+	tokenRepo          *fakeTokenRepo
+	sessionRepo        *fakeSessionRepo
+	emailChallengeRepo *fakeEmailAuthChallengeRepo
+	email              *fakeEmailService
 }
 
 type fakeUserRepo struct {
@@ -432,7 +432,8 @@ type fakeAuthRepo struct {
 	userRepo                      *fakeUserRepo
 	tokenRepo                     *fakeTokenRepo
 	profileRepo                   *fakeProfileRepo
-	loginAttemptRepo              *fakeLoginAttemptRepo
+	emailChallengeRepo            *fakeEmailAuthChallengeRepo
+	sessionRepo                   *fakeSessionRepo
 	grant                         *model.AuthGrant
 	updatePasswordUserID          string
 	updatePasswordSessionID       string
@@ -447,69 +448,74 @@ func newFakeAuthRepo() *fakeAuthRepo {
 	return &fakeAuthRepo{completePasswordResetUser: serviceTestUserID}
 }
 
-func (r *fakeAuthRepo) ApproveMagicLinkAndProvisionAccount(
+func (r *fakeAuthRepo) CompleteEmailSignIn(
 	ctx context.Context,
-	magicTokenHash string,
+	challengeID, browserSecretHash, codeHash string,
+	_ int,
 	user *model.User,
 	profile *model.Profile,
 	subscription *model.Subscription,
-	approvedAt timestamp.Time,
-) (string, error) {
+	session *model.Session,
+	now timestamp.Time,
+) (*model.User, error) {
 	if r.provisionErr != nil {
-		return "", r.provisionErr
+		return nil, r.provisionErr
 	}
 
-	if r.loginAttemptRepo == nil {
-		return "", repository.ErrLoginAttemptNotFound
+	if r.emailChallengeRepo == nil {
+		return nil, repository.ErrEmailAuthChallengeNotFound
 	}
 
-	var attempt *model.LoginAttempt
-	for _, candidate := range r.loginAttemptRepo.attempts {
-		if candidate.MagicTokenHash == magicTokenHash &&
-			candidate.Purpose == model.LoginAttemptPurposeSignIn &&
-			candidate.Status == model.LoginAttemptStatusPending &&
-			candidate.ExpiresAt.After(approvedAt.Time) {
-			attempt = candidate
-
-			break
-		}
+	challenge, ok := r.emailChallengeRepo.challenges[challengeID]
+	if !ok || challenge.BrowserSecretHash != browserSecretHash || challenge.Purpose != model.EmailAuthChallengePurposeSignIn || !challenge.ExpiresAt.After(now.Time) {
+		return nil, repository.ErrEmailAuthChallengeNotFound
 	}
-	if attempt == nil {
-		return "", repository.ErrLoginAttemptNotFound
+	if challenge.CodeHash != codeHash {
+		challenge.FailedAttempts++
+
+		return nil, repository.ErrEmailAuthCodeInvalid
 	}
+	delete(r.emailChallengeRepo.challenges, challengeID)
 
-	attempt.Status = model.LoginAttemptStatusApproved
-	attempt.ApprovedAt = &approvedAt
-
-	if attempt.UserID != nil {
-		return *attempt.UserID, nil
+	var authenticated *model.User
+	if challenge.UserID != nil {
+		authenticated, _ = r.userRepo.ByID(ctx, *challenge.UserID)
 	}
-
 	if r.userRepo != nil {
-		if existing, err := r.userRepo.ByEmail(ctx, attempt.Email); err == nil {
-			attempt.UserID = &existing.ID
-
-			return existing.ID, nil
+		if existing, err := r.userRepo.ByEmail(ctx, challenge.Email); err == nil {
+			authenticated = existing
 		} else if !errors.Is(err, repository.ErrUserNotFound) {
-			return "", err
+			return nil, err
 		}
 	}
 
-	user.Email = attempt.Email
-	r.provisionedUser = cloneUser(user)
-	r.provisionedProfile = cloneProfile(profile)
-	r.provisionedSubscription = cloneSubscription(subscription)
-
-	if r.userRepo != nil {
+	if authenticated == nil {
+		user.Email = challenge.Email
+		r.provisionedUser = cloneUser(user)
+		r.provisionedProfile = cloneProfile(profile)
+		r.provisionedSubscription = cloneSubscription(subscription)
 		r.userRepo.users[user.ID] = cloneUser(user)
-	}
-	if r.profileRepo != nil {
 		r.profileRepo.profiles[profile.UserID] = cloneProfile(profile)
+		authenticated = cloneUser(user)
 	}
 
-	attempt.UserID = &user.ID
+	session.UserID = authenticated.ID
+	if r.sessionRepo != nil {
+		r.sessionRepo.sessionsByID[session.ID] = cloneSession(session)
+		r.sessionRepo.sessionsByHash[session.TokenHash] = cloneSession(session)
+	}
 
-	return user.ID, nil
+	return authenticated, nil
+}
+
+func (r *fakeAuthRepo) CompleteRecentEmailAuth(ctx context.Context, challengeID, browserSecretHash, codeHash, userID, sessionID string, _ int, now timestamp.Time) error {
+	challenge, ok := r.emailChallengeRepo.challenges[challengeID]
+	if !ok || challenge.BrowserSecretHash != browserSecretHash || challenge.CodeHash != codeHash || challenge.Purpose != model.EmailAuthChallengePurposeRecentAuth || challenge.UserID == nil || *challenge.UserID != userID || challenge.SessionID == nil || *challenge.SessionID != sessionID || !challenge.ExpiresAt.After(now.Time) {
+		return repository.ErrEmailAuthChallengeNotFound
+	}
+	delete(r.emailChallengeRepo.challenges, challengeID)
+
+	return r.sessionRepo.UpdateRecentAuthVerifiedAt(ctx, sessionID, userID, now)
 }
 
 func (r *fakeAuthRepo) ProvisionOAuthAccount(_ context.Context, user *model.User, profile *model.Profile, subscription *model.Subscription, identity *model.AuthIdentity) error {
@@ -944,147 +950,50 @@ func (r *fakeAuthIdentityRepo) add(identity *model.AuthIdentity) error {
 	return nil
 }
 
-type fakeLoginAttemptRepo struct {
-	attempts         map[string]*model.LoginAttempt
-	sessionRepo      *fakeSessionRepo
-	replaceErr       error
-	byIDErr          error
-	approveErr       error
-	completeErr      error
-	approvedHash     string
-	approvedPurpose  model.LoginAttemptPurpose
-	completedID      string
-	completedSecret  string
-	completedPurpose model.LoginAttemptPurpose
+type fakeEmailAuthChallengeRepo struct {
+	challenges map[string]*model.EmailAuthChallenge
+	createErr  error
 }
 
-func newFakeLoginAttemptRepo() *fakeLoginAttemptRepo {
-	return &fakeLoginAttemptRepo{attempts: map[string]*model.LoginAttempt{}}
+func newFakeEmailAuthChallengeRepo() *fakeEmailAuthChallengeRepo {
+	return &fakeEmailAuthChallengeRepo{challenges: map[string]*model.EmailAuthChallenge{}}
 }
 
-func (r *fakeLoginAttemptRepo) Replace(_ context.Context, attempt *model.LoginAttempt) error {
-	if r.replaceErr != nil {
-		return r.replaceErr
+func (r *fakeEmailAuthChallengeRepo) Create(_ context.Context, challenge *model.EmailAuthChallenge) error {
+	if r.createErr != nil {
+		return r.createErr
 	}
-
-	if attempt.ID == "" {
-		attempt.ID = fmt.Sprintf("login-attempt-%d", len(r.attempts)+1)
+	if challenge.ID == "" {
+		challenge.ID = fmt.Sprintf("00000000-0000-4000-8000-%012d", len(r.challenges)+1)
 	}
-
-	for id, existing := range r.attempts {
-		if existing.Email == attempt.Email && existing.Purpose == attempt.Purpose {
-			delete(r.attempts, id)
-
-			break
-		}
-	}
-
-	r.attempts[attempt.ID] = cloneLoginAttempt(attempt)
+	r.challenges[challenge.ID] = cloneEmailAuthChallenge(challenge)
 
 	return nil
 }
 
-func (r *fakeLoginAttemptRepo) ByIDAndSecretHash(_ context.Context, id, secretHash string) (*model.LoginAttempt, error) {
-	if r.byIDErr != nil {
-		return nil, r.byIDErr
-	}
-
-	attempt, ok := r.attempts[id]
-	if !ok || attempt.SecretHash != secretHash {
-		return nil, repository.ErrLoginAttemptNotFound
-	}
-
-	return cloneLoginAttempt(attempt), nil
-}
-
-func (r *fakeLoginAttemptRepo) ApproveByMagicTokenHash(_ context.Context, magicTokenHash string, purpose model.LoginAttemptPurpose, approvedAt timestamp.Time) (*model.LoginAttempt, error) {
-	r.approvedHash = magicTokenHash
-	r.approvedPurpose = purpose
-	if r.approveErr != nil {
-		return nil, r.approveErr
-	}
-
-	for _, attempt := range r.attempts {
-		if attempt.MagicTokenHash == magicTokenHash && attempt.Purpose == purpose && attempt.Status == model.LoginAttemptStatusPending && attempt.ExpiresAt.After(approvedAt.Time) {
-			attempt.Status = model.LoginAttemptStatusApproved
-			attempt.ApprovedAt = &approvedAt
-
-			return cloneLoginAttempt(attempt), nil
-		}
-	}
-
-	return nil, repository.ErrLoginAttemptNotFound
-}
-
-func (r *fakeLoginAttemptRepo) Complete(_ context.Context, id, secretHash string, purpose model.LoginAttemptPurpose, completedAt timestamp.Time) (*model.LoginAttempt, error) {
-	r.completedID = id
-	r.completedSecret = secretHash
-	r.completedPurpose = purpose
-	if r.completeErr != nil {
-		return nil, r.completeErr
-	}
-
-	attempt, ok := r.attempts[id]
-	if !ok || attempt.SecretHash != secretHash || attempt.Purpose != purpose || attempt.Status != model.LoginAttemptStatusApproved || !attempt.ExpiresAt.After(completedAt.Time) {
-		return nil, repository.ErrLoginAttemptNotFound
-	}
-
-	completed := cloneLoginAttempt(attempt)
-	delete(r.attempts, id)
-
-	return completed, nil
-}
-
-func (r *fakeLoginAttemptRepo) CompleteForSessionAndRefreshRecentAuth(ctx context.Context, id, secretHash string, purpose model.LoginAttemptPurpose, userID, sessionID string, completedAt timestamp.Time) (*model.LoginAttempt, error) {
-	r.completedID = id
-	r.completedSecret = secretHash
-	r.completedPurpose = purpose
-	if r.completeErr != nil {
-		return nil, r.completeErr
-	}
-
-	attempt, ok := r.attempts[id]
-	if !ok ||
-		attempt.SecretHash != secretHash ||
-		attempt.Purpose != purpose ||
-		attempt.UserID == nil ||
-		*attempt.UserID != userID ||
-		attempt.SessionID == nil ||
-		*attempt.SessionID != sessionID ||
-		attempt.Status != model.LoginAttemptStatusApproved ||
-		!attempt.ExpiresAt.After(completedAt.Time) {
-		return nil, repository.ErrLoginAttemptNotFound
-	}
-
-	if r.sessionRepo != nil {
-		if err := r.sessionRepo.UpdateRecentAuthVerifiedAt(ctx, sessionID, userID, completedAt); err != nil {
-			return nil, repository.ErrLoginAttemptNotFound
-		}
-	}
-
-	completed := cloneLoginAttempt(attempt)
-	delete(r.attempts, id)
-
-	return completed, nil
-}
-
 type fakeEmailService struct {
-	forgotPasswordEmails      []emailTokenCall
-	magicLinkEmails           []emailTokenCall
-	recentAuthMagicLinkEmails []emailTokenCall
-	welcomeEmails             []emailNameCall
-	emailVerifications        []emailVerificationCall
-	emailNotifications        []emailChangeNotificationCall
-	oauthConnected            []oauthNotificationCall
-	oauthDisconnected         []oauthNotificationCall
-	accountDeleted            []emailNameCall
-	err                       error
-	notificationErr           error
+	forgotPasswordEmails []emailTokenCall
+	signInCodeEmails     []emailCodeCall
+	recentAuthCodeEmails []emailCodeCall
+	welcomeEmails        []emailNameCall
+	emailVerifications   []emailVerificationCall
+	emailNotifications   []emailChangeNotificationCall
+	oauthConnected       []oauthNotificationCall
+	oauthDisconnected    []oauthNotificationCall
+	accountDeleted       []emailNameCall
+	err                  error
+	notificationErr      error
 }
 
 type emailTokenCall struct {
 	email string
 	token string
+}
+
+type emailCodeCall struct {
+	email  string
+	code   string
+	expiry time.Duration
 }
 
 type emailNameCall struct {
@@ -1117,14 +1026,14 @@ func (s *fakeEmailService) SendForgotPasswordEmail(_ context.Context, email, tok
 	return s.err
 }
 
-func (s *fakeEmailService) SendMagicLinkEmail(_ context.Context, email, token string) error {
-	s.magicLinkEmails = append(s.magicLinkEmails, emailTokenCall{email: email, token: token})
+func (s *fakeEmailService) SendSignInCodeEmail(_ context.Context, email, code string, expiry time.Duration) error {
+	s.signInCodeEmails = append(s.signInCodeEmails, emailCodeCall{email: email, code: code, expiry: expiry})
 
 	return s.err
 }
 
-func (s *fakeEmailService) SendRecentAuthMagicLinkEmail(_ context.Context, email, token string) error {
-	s.recentAuthMagicLinkEmails = append(s.recentAuthMagicLinkEmails, emailTokenCall{email: email, token: token})
+func (s *fakeEmailService) SendRecentAuthCodeEmail(_ context.Context, email, code string, expiry time.Duration) error {
+	s.recentAuthCodeEmails = append(s.recentAuthCodeEmails, emailCodeCall{email: email, code: code, expiry: expiry})
 
 	return s.err
 }
@@ -1710,12 +1619,12 @@ func cloneAuthIdentity(identity *model.AuthIdentity) *model.AuthIdentity {
 	return &cloned
 }
 
-func cloneLoginAttempt(attempt *model.LoginAttempt) *model.LoginAttempt {
-	if attempt == nil {
+func cloneEmailAuthChallenge(challenge *model.EmailAuthChallenge) *model.EmailAuthChallenge {
+	if challenge == nil {
 		return nil
 	}
 
-	cloned := *attempt
+	cloned := *challenge
 
 	return &cloned
 }

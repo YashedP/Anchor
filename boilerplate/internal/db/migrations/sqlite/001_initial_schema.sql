@@ -4,7 +4,7 @@
 
 -- ============================================================================
 -- USERS TABLE
--- Core user accounts with optional password (supports OAuth/magic link)
+-- Core user accounts with optional password (supports OAuth/email codes)
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
@@ -37,7 +37,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_identities_user_provider
 ON auth_identities(user_id, provider);
 -- ============================================================================
 -- TOKENS TABLE
--- Verification tokens, password reset tokens, magic links
+-- Verification tokens for password reset and email changes
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS tokens (
     id TEXT PRIMARY KEY,
@@ -76,30 +76,29 @@ CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
 
 -- ============================================================================
--- LOGIN ATTEMPTS TABLE
--- Browser-bound login attempts for cross-device magic-link handoff
+-- EMAIL AUTH CHALLENGES TABLE
+-- Browser-bound code challenges for email sign-in and recent authentication
 -- ============================================================================
-CREATE TABLE IF NOT EXISTS login_attempts (
+CREATE TABLE IF NOT EXISTS email_auth_challenges (
     id TEXT PRIMARY KEY,
     user_id TEXT NULL,
     session_id TEXT NULL,
     email TEXT NOT NULL,
     purpose TEXT NOT NULL DEFAULT 'sign_in',
-    secret_hash TEXT UNIQUE NOT NULL,
-    magic_token_hash TEXT UNIQUE NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending',
+    browser_secret_hash TEXT UNIQUE NOT NULL,
+    code_hash TEXT NOT NULL,
+    failed_attempts INTEGER NOT NULL DEFAULT 0,
     expires_at TEXT NOT NULL,
-    approved_at TEXT NULL,
     created_at TEXT NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
     FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
 );
 
-CREATE INDEX IF NOT EXISTS idx_login_attempts_user_id ON login_attempts(user_id);
-CREATE INDEX IF NOT EXISTS idx_login_attempts_session_id ON login_attempts(session_id);
-CREATE INDEX IF NOT EXISTS idx_login_attempts_expires_at ON login_attempts(expires_at);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_login_attempts_email_purpose
-ON login_attempts(email, purpose);
+CREATE INDEX IF NOT EXISTS idx_email_auth_challenges_user_id ON email_auth_challenges(user_id);
+CREATE INDEX IF NOT EXISTS idx_email_auth_challenges_session_id ON email_auth_challenges(session_id);
+CREATE INDEX IF NOT EXISTS idx_email_auth_challenges_expires_at ON email_auth_challenges(expires_at);
+CREATE INDEX IF NOT EXISTS idx_email_auth_challenges_email_purpose
+ON email_auth_challenges(email, purpose);
 
 -- ============================================================================
 -- AUTH GRANTS TABLE
@@ -288,11 +287,11 @@ DROP INDEX IF EXISTS idx_auth_grants_expires_at;
 DROP INDEX IF EXISTS idx_auth_grants_user_type;
 DROP TABLE IF EXISTS auth_grants;
 
-DROP INDEX IF EXISTS idx_login_attempts_expires_at;
-DROP INDEX IF EXISTS idx_login_attempts_email_purpose;
-DROP INDEX IF EXISTS idx_login_attempts_session_id;
-DROP INDEX IF EXISTS idx_login_attempts_user_id;
-DROP TABLE IF EXISTS login_attempts;
+DROP INDEX IF EXISTS idx_email_auth_challenges_expires_at;
+DROP INDEX IF EXISTS idx_email_auth_challenges_email_purpose;
+DROP INDEX IF EXISTS idx_email_auth_challenges_session_id;
+DROP INDEX IF EXISTS idx_email_auth_challenges_user_id;
+DROP TABLE IF EXISTS email_auth_challenges;
 
 DROP INDEX IF EXISTS idx_tokens_session_id;
 DROP INDEX IF EXISTS idx_tokens_expires_at;

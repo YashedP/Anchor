@@ -1,6 +1,9 @@
 package email
 
-import "fmt"
+import (
+	"fmt"
+	"time"
+)
 
 func forgotPasswordEmailTemplate(signInURL, appName string) (string, string) {
 	subject := "Reset your password for " + appName
@@ -19,38 +22,49 @@ The %s Team`, signInURL, appName)
 	return subject, body
 }
 
-func magicLinkEmailTemplate(magicURL, appName string) (string, string) {
-	subject := "Sign in to " + appName
-	body := fmt.Sprintf(`Open this link to approve the sign-in request:
+func signInCodeEmailTemplate(code, appName string, expiry time.Duration) (string, string) {
+	subject := "Your sign-in code for " + appName
+	body := fmt.Sprintf(`Enter this code in the browser where you requested to sign in:
+
 %s
 
-This link expires in 10 minutes and can only be used once.
+This code expires in %s, can only be used once, and works only in the browser that requested it.
 
-The link does not sign in the browser that opens it. It approves only the browser or device that requested the email.
-
-If you didn't request this, do not open the link. You can safely ignore this email.
+If you didn't request this code, ignore this email. Support will never ask you for this code; do not share it with anyone.
 
 Best,
-The %s Team`, magicURL, appName)
+The %s Team`, code, emailExpiryDescription(expiry), appName)
 
 	return subject, body
 }
 
-func recentAuthMagicLinkEmailTemplate(magicURL, appName string) (string, string) {
+func recentAuthCodeEmailTemplate(code, appName string, expiry time.Duration) (string, string) {
 	subject := "Confirm your identity for " + appName
-	body := fmt.Sprintf(`Open this link to confirm your identity:
+	body := fmt.Sprintf(`Enter this code in the browser where you requested to confirm your identity:
+
 %s
 
-This link expires in 10 minutes and can only be used once from the browser session that requested it.
+This code expires in %s, can only be used once, and works only in the browser session that requested it.
 
-Only open this link if you are trying to confirm your identity. Opening it can approve the browser session that requested it to continue sensitive account actions.
-
-If you didn't request this, do not open the link. You can safely ignore this email.
+If you didn't request this code, ignore this email. Support will never ask you for this code; do not share it with anyone.
 
 Best,
-The %s Team`, magicURL, appName)
+The %s Team`, code, emailExpiryDescription(expiry), appName)
 
 	return subject, body
+}
+
+func emailExpiryDescription(expiry time.Duration) string {
+	if expiry > 0 && expiry%time.Minute == 0 {
+		minutes := int(expiry / time.Minute)
+		if minutes == 1 {
+			return "1 minute"
+		}
+
+		return fmt.Sprintf("%d minutes", minutes)
+	}
+
+	return expiry.String()
 }
 
 func welcomeEmailTemplate(name, dashboardURL, appName string) (string, string) {

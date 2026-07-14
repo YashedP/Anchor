@@ -49,12 +49,12 @@ func SetupRoutes(app *app.App) http.Handler {
 
 	// API
 	router.HandleAPI("GET /api/v1/session", apiSession.Session)
-	router.HandleAPI("POST /api/v1/auth/magic-link", auth.APISendMagicLink, authRateLimiter.LimitMagicLinkSend)
-	router.HandleAPI("GET /api/v1/auth/login-attempts/{id}", auth.APILoginAttempt)
-	router.HandleAPI("POST /api/v1/auth/login-attempts/{id}/complete", auth.APICompleteLoginAttempt, authRateLimiter.LimitLoginAttemptCompletion)
+	router.HandleAPI("POST /api/v1/auth/email-challenges", auth.APIStartEmailChallenge, authRateLimiter.LimitEmailChallengeSend)
+	router.HandleAPI("POST /api/v1/auth/email-challenges/{id}/verify", auth.APIVerifyEmailChallenge, authRateLimiter.LimitEmailCodeVerification)
 	router.HandleAPI("POST /api/v1/auth/password", auth.APIPasswordAuth, authRateLimiter.LimitPasswordLogin)
 	router.HandleAPI("POST /api/v1/auth/recent/password", auth.APIConfirmRecentAuthPassword, authRateLimiter.LimitRecentAuthPassword, middleware.RequireAPISessionAuth)
-	router.HandleAPI("POST /api/v1/auth/recent/magic-link", auth.APISendRecentAuthMagicLink, authRateLimiter.LimitRecentAuthMagicLinkSend, middleware.RequireAPISessionAuth)
+	router.HandleAPI("POST /api/v1/auth/recent/email-challenges", auth.APIStartRecentEmailChallenge, authRateLimiter.LimitRecentEmailChallengeSend, middleware.RequireAPISessionAuth)
+	router.HandleAPI("POST /api/v1/auth/recent/email-challenges/{id}/verify", auth.APIVerifyRecentEmailChallenge, authRateLimiter.LimitEmailCodeVerification, middleware.RequireAPISessionAuth)
 	router.HandleAPI("POST /api/v1/auth/recent/oauth/{provider}", auth.APIStartRecentAuthOAuth, authRateLimiter.LimitRecentAuthOAuthStart, middleware.RequireAPISessionAuth)
 	router.HandleAPI("POST /api/v1/auth/logout", auth.APILogout, middleware.RequireAPIAuth)
 	router.HandleAPI("POST /api/v1/auth/onboarding", auth.APICompleteOnboarding, middleware.RequireAPIAuth)
@@ -105,8 +105,6 @@ func SetupRoutes(app *app.App) http.Handler {
 	router.HandleFunc("GET /auth/github/callback", authRateLimiter.OAuthCallbackMiddleware(auth.GitHubCallback))
 
 	// Token Verifications
-	router.HandleFunc("GET /auth/magic-link/{token}", auth.VerifyMagicLink)
-	router.HandleFunc("GET /auth/recent/magic-link/{token}", auth.VerifyRecentAuthMagicLink)
 	router.HandleFunc("GET /auth/forgot-password/{token}", auth.VerifyForgotPassword)
 	router.HandleFunc("GET /auth/verify-email-change/{token}", middleware.RequireBrowserSessionAuth(authredirect.ErrorEmailChangeSessionRequired, auth.VerifyEmailChange))
 

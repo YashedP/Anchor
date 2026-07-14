@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/resend/resend-go/v2"
 
@@ -58,9 +59,8 @@ func (s *ResendEmailService) SendForgotPasswordEmail(ctx context.Context, email,
 	return nil
 }
 
-func (s *ResendEmailService) SendMagicLinkEmail(ctx context.Context, email, token string) error {
-	magicURL := fmt.Sprintf("%s/auth/magic-link/%s", s.appURL, token)
-	subject, body := magicLinkEmailTemplate(magicURL, s.appName)
+func (s *ResendEmailService) SendSignInCodeEmail(ctx context.Context, email, code string, expiry time.Duration) error {
+	subject, body := signInCodeEmailTemplate(code, s.appName, expiry)
 
 	params := &resend.SendEmailRequest{
 		From:    s.fromEmail,
@@ -71,19 +71,18 @@ func (s *ResendEmailService) SendMagicLinkEmail(ctx context.Context, email, toke
 
 	_, err := s.client.Emails.SendWithContext(ctx, params)
 	if err == nil {
-		slog.InfoContext(ctx, "email sent", "type", "magic_link", "to", email)
+		slog.InfoContext(ctx, "email sent", "type", "sign_in_code", "to", email)
 	}
 
 	if err != nil {
-		return fmt.Errorf("send magic link email: %w", err)
+		return fmt.Errorf("send sign-in code email: %w", err)
 	}
 
 	return nil
 }
 
-func (s *ResendEmailService) SendRecentAuthMagicLinkEmail(ctx context.Context, email, token string) error {
-	magicURL := fmt.Sprintf("%s/auth/recent/magic-link/%s", s.appURL, token)
-	subject, body := recentAuthMagicLinkEmailTemplate(magicURL, s.appName)
+func (s *ResendEmailService) SendRecentAuthCodeEmail(ctx context.Context, email, code string, expiry time.Duration) error {
+	subject, body := recentAuthCodeEmailTemplate(code, s.appName, expiry)
 
 	params := &resend.SendEmailRequest{
 		From:    s.fromEmail,
@@ -94,11 +93,11 @@ func (s *ResendEmailService) SendRecentAuthMagicLinkEmail(ctx context.Context, e
 
 	_, err := s.client.Emails.SendWithContext(ctx, params)
 	if err == nil {
-		slog.InfoContext(ctx, "email sent", "type", "recent_auth_magic_link", "to", email)
+		slog.InfoContext(ctx, "email sent", "type", "recent_auth_code", "to", email)
 	}
 
 	if err != nil {
-		return fmt.Errorf("send recent auth magic link email: %w", err)
+		return fmt.Errorf("send recent auth code email: %w", err)
 	}
 
 	return nil

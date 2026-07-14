@@ -17,10 +17,10 @@ type DatabaseCleanupResourceResult struct {
 }
 
 type DatabaseCleanupResult struct {
-	Tokens        DatabaseCleanupResourceResult
-	AuthGrants    DatabaseCleanupResourceResult
-	LoginAttempts DatabaseCleanupResourceResult
-	Sessions      DatabaseCleanupResourceResult
+	Tokens              DatabaseCleanupResourceResult
+	AuthGrants          DatabaseCleanupResourceResult
+	EmailAuthChallenges DatabaseCleanupResourceResult
+	Sessions            DatabaseCleanupResourceResult
 }
 
 type DatabaseCleanupService struct {
@@ -49,7 +49,7 @@ func (s *DatabaseCleanupService) Run(
 	}{
 		{name: "tokens", delete: s.repo.DeleteExpiredTokens, result: &result.Tokens},
 		{name: "auth grants", delete: s.repo.DeleteExpiredAuthGrants, result: &result.AuthGrants},
-		{name: "login attempts", delete: s.repo.DeleteExpiredLoginAttempts, result: &result.LoginAttempts},
+		{name: "email auth challenges", delete: s.repo.DeleteExpiredEmailAuthChallenges, result: &result.EmailAuthChallenges},
 		{name: "sessions", delete: s.repo.DeleteExpiredSessions, result: &result.Sessions},
 	}
 

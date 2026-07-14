@@ -83,8 +83,8 @@ func TestAuthRateLimiterPasswordLoginResetClearsOnlyIdentityBucket(t *testing.T)
 
 	assertAuthRateLimited(t, limiter, request, limiter.CheckPasswordLogin(request, "user@example.com"))
 
-	if err := limiter.CheckMagicLinkSend(request, "user@example.com"); err != nil {
-		t.Fatalf("CheckMagicLinkSend() was affected by password bucket: %v", err)
+	if err := limiter.CheckEmailChallengeSend(request, "user@example.com"); err != nil {
+		t.Fatalf("CheckEmailChallengeSend() was affected by password bucket: %v", err)
 	}
 
 	limiter.ResetPasswordLogin(request, "user@example.com")
@@ -97,7 +97,7 @@ func TestAuthRateLimiterPasswordLoginResetClearsOnlyIdentityBucket(t *testing.T)
 	}
 }
 
-func TestAuthRateLimiterMagicLinkSendIsRequestCountedByIPAndIdentity(t *testing.T) {
+func TestAuthRateLimiterEmailChallengeSendIsRequestCountedByIPAndIdentity(t *testing.T) {
 	t.Parallel()
 
 	t.Run("same IP is limited after successful sends", func(t *testing.T) {
@@ -109,12 +109,12 @@ func TestAuthRateLimiterMagicLinkSendIsRequestCountedByIPAndIdentity(t *testing.
 		for i := range 5 {
 			email := "user" + strconv.Itoa(i) + "@example.com"
 
-			if err := limiter.CheckMagicLinkSend(request, email); err != nil {
-				t.Fatalf("CheckMagicLinkSend(%d) error = %v", i, err)
+			if err := limiter.CheckEmailChallengeSend(request, email); err != nil {
+				t.Fatalf("CheckEmailChallengeSend(%d) error = %v", i, err)
 			}
 		}
 
-		err := limiter.CheckMagicLinkSend(request, "fresh@example.com")
+		err := limiter.CheckEmailChallengeSend(request, "fresh@example.com")
 		assertAuthRateLimited(t, limiter, request, err)
 	})
 
@@ -126,18 +126,18 @@ func TestAuthRateLimiterMagicLinkSendIsRequestCountedByIPAndIdentity(t *testing.
 		for i := range 5 {
 			request := authRateLimitRequest("203.0.113." + strconv.Itoa(30+i))
 
-			if err := limiter.CheckMagicLinkSend(request, "target@example.com"); err != nil {
-				t.Fatalf("CheckMagicLinkSend(%d) error = %v", i, err)
+			if err := limiter.CheckEmailChallengeSend(request, "target@example.com"); err != nil {
+				t.Fatalf("CheckEmailChallengeSend(%d) error = %v", i, err)
 			}
 		}
 
 		request := authRateLimitRequest("203.0.113.99")
-		err := limiter.CheckMagicLinkSend(request, "target@example.com")
+		err := limiter.CheckEmailChallengeSend(request, "target@example.com")
 		assertAuthRateLimited(t, limiter, request, err)
 	})
 }
 
-func TestAuthRateLimiterMagicLinkReservationIsAtomicForConcurrentRequests(t *testing.T) {
+func TestAuthRateLimiterEmailChallengeReservationIsAtomicForConcurrentRequests(t *testing.T) {
 	t.Parallel()
 
 	limiter := middleware.NewAuthRateLimiter(requestIPResolver{})
@@ -154,7 +154,7 @@ func TestAuthRateLimiterMagicLinkReservationIsAtomicForConcurrentRequests(t *tes
 			<-start
 
 			request := authRateLimitRequest("203.0.113.10")
-			results <- limiter.CheckMagicLinkSend(request, "user"+strconv.Itoa(i)+"@example.com")
+			results <- limiter.CheckEmailChallengeSend(request, "user"+strconv.Itoa(i)+"@example.com")
 		}(i)
 	}
 
@@ -180,45 +180,45 @@ func TestAuthRateLimiterMagicLinkReservationIsAtomicForConcurrentRequests(t *tes
 	}
 }
 
-func TestAuthRateLimiterMagicLinkReservationDenialDoesNotConsumeAllowedBucket(t *testing.T) {
+func TestAuthRateLimiterEmailChallengeReservationDenialDoesNotConsumeAllowedBucket(t *testing.T) {
 	t.Parallel()
 
 	limiter := middleware.NewAuthRateLimiter(requestIPResolver{})
 
 	for i := range 5 {
 		request := authRateLimitRequest("203.0.113." + strconv.Itoa(20+i))
-		if err := limiter.CheckMagicLinkSend(request, "target@example.com"); err != nil {
-			t.Fatalf("CheckMagicLinkSend(%d) setup error = %v", i, err)
+		if err := limiter.CheckEmailChallengeSend(request, "target@example.com"); err != nil {
+			t.Fatalf("CheckEmailChallengeSend(%d) setup error = %v", i, err)
 		}
 	}
 
 	freshIP := authRateLimitRequest("203.0.113.200")
-	assertAuthRateLimited(t, limiter, freshIP, limiter.CheckMagicLinkSend(freshIP, "target@example.com"))
+	assertAuthRateLimited(t, limiter, freshIP, limiter.CheckEmailChallengeSend(freshIP, "target@example.com"))
 
 	for i := range 5 {
-		if err := limiter.CheckMagicLinkSend(freshIP, "fresh"+strconv.Itoa(i)+"@example.com"); err != nil {
-			t.Fatalf("CheckMagicLinkSend(%d) after denied reservation error = %v", i, err)
+		if err := limiter.CheckEmailChallengeSend(freshIP, "fresh"+strconv.Itoa(i)+"@example.com"); err != nil {
+			t.Fatalf("CheckEmailChallengeSend(%d) after denied reservation error = %v", i, err)
 		}
 	}
 
-	assertAuthRateLimited(t, limiter, freshIP, limiter.CheckMagicLinkSend(freshIP, "another@example.com"))
+	assertAuthRateLimited(t, limiter, freshIP, limiter.CheckEmailChallengeSend(freshIP, "another@example.com"))
 }
 
-func TestAuthRateLimiterLoginAttemptCompletionDoesNotLimitStatusPolling(t *testing.T) {
+func TestAuthRateLimiterEmailCodeVerificationDoesNotLimitStatusPolling(t *testing.T) {
 	t.Parallel()
 
 	limiter := middleware.NewAuthRateLimiter(requestIPResolver{})
 	request := authRateLimitRequest("203.0.113.10")
 
 	for range 5 {
-		if err := limiter.CheckLoginAttemptCompletion(request, "00000000-0000-4000-8000-000000000001"); err != nil {
-			t.Fatalf("CheckLoginAttemptCompletion() setup error = %v", err)
+		if err := limiter.CheckEmailCodeVerification(request, "00000000-0000-4000-8000-000000000001"); err != nil {
+			t.Fatalf("CheckEmailCodeVerification() setup error = %v", err)
 		}
 
-		limiter.RecordLoginAttemptCompletionFailure(request, "00000000-0000-4000-8000-000000000001")
+		limiter.RecordEmailCodeVerificationFailure(request, "00000000-0000-4000-8000-000000000001")
 	}
 
-	assertAuthRateLimited(t, limiter, request, limiter.CheckLoginAttemptCompletion(request, "00000000-0000-4000-8000-000000000001"))
+	assertAuthRateLimited(t, limiter, request, limiter.CheckEmailCodeVerification(request, "00000000-0000-4000-8000-000000000001"))
 	// There is intentionally no status-polling limiter method; this test locks
 	// the completion-only surface while status remains unmetered by this controller.
 }
@@ -278,9 +278,9 @@ func TestAuthRateLimiterRequestWrappersDoNotCallHandlerWhenLimited(t *testing.T)
 	t.Parallel()
 
 	limiter := middleware.NewAuthRateLimiter(requestIPResolver{})
-	request := authRateLimitJSONRequest("203.0.113.10", "/api/v1/auth/magic-link", `{"email":" user@example.com "}`)
+	request := authRateLimitJSONRequest("203.0.113.10", "/api/v1/auth/email-challenges", `{"email":" user@example.com "}`)
 	calls := 0
-	handler := api.Handle(limiter.LimitMagicLinkSend(func(w http.ResponseWriter, _ *http.Request) error {
+	handler := api.Handle(limiter.LimitEmailChallengeSend(func(w http.ResponseWriter, _ *http.Request) error {
 		calls++
 
 		w.WriteHeader(http.StatusAccepted)
@@ -403,11 +403,11 @@ func TestAuthRateLimiterEmailExtractionRejectsUnusableIdentity(t *testing.T) {
 			t.Parallel()
 
 			limiter := middleware.NewAuthRateLimiter(requestIPResolver{})
-			request := authRateLimitJSONRequest("203.0.113.10", "/api/v1/auth/magic-link", test.body)
+			request := authRateLimitJSONRequest("203.0.113.10", "/api/v1/auth/email-challenges", test.body)
 			request.Header.Set("Content-Type", test.contentType)
 
 			calls := 0
-			handler := api.Handle(limiter.LimitMagicLinkSend(func(w http.ResponseWriter, _ *http.Request) error {
+			handler := api.Handle(limiter.LimitEmailChallengeSend(func(w http.ResponseWriter, _ *http.Request) error {
 				calls++
 
 				w.WriteHeader(http.StatusAccepted)
@@ -431,15 +431,15 @@ func TestAuthRateLimiterEmailExtractionRejectsUnusableIdentity(t *testing.T) {
 	}
 }
 
-func TestAuthRateLimiterLoginAttemptWrapperRecordsUnauthorizedFailures(t *testing.T) {
+func TestAuthRateLimiterEmailCodeWrapperRecordsUnauthorizedFailures(t *testing.T) {
 	t.Parallel()
 
 	limiter := middleware.NewAuthRateLimiter(requestIPResolver{})
 	request := authRateLimitRequest("203.0.113.10")
 	request.SetPathValue("id", "00000000-0000-4000-8000-000000000001")
 
-	handler := api.Handle(limiter.LimitLoginAttemptCompletion(func(http.ResponseWriter, *http.Request) error {
-		return api.Unauthorized()
+	handler := api.Handle(limiter.LimitEmailCodeVerification(func(http.ResponseWriter, *http.Request) error {
+		return api.Error(http.StatusUnauthorized, "invalid_email_code", "Invalid email code", "The email code is invalid.")
 	}))
 
 	for range 5 {
@@ -513,7 +513,7 @@ func TestAuthRateLimiterCountsOnlyAuthFailures(t *testing.T) {
 	t.Parallel()
 
 	tests := []authRateLimitScenario{
-		{name: "success", status: http.StatusAccepted, path: "/api/v1/auth/magic-link"},
+		{name: "success", status: http.StatusAccepted, path: "/api/v1/auth/email-challenges"},
 		{name: "validation", status: http.StatusUnprocessableEntity, path: "/api/v1/auth/password"},
 		{name: "oauth success redirect", status: http.StatusSeeOther, location: "https://app.example.test/auth/complete?auth=oauth", path: "/auth/google/callback"},
 		{name: "unauthorized failure", status: http.StatusUnauthorized, path: "/api/v1/auth/password", limited: true},
@@ -598,10 +598,10 @@ func TestRecentAuthRateLimitersDenySixthRequest(t *testing.T) {
 			},
 		},
 		{
-			name: "magic link",
-			path: "/api/v1/auth/recent/magic-link",
+			name: "email challenge",
+			path: "/api/v1/auth/recent/email-challenges",
 			limiter: func(resolver fakeClientIPResolver) func(http.HandlerFunc) http.HandlerFunc {
-				return middleware.RateLimitRecentAuthMagicLink(resolver)
+				return middleware.RateLimitRecentEmailAuth(resolver)
 			},
 		},
 	}
@@ -658,9 +658,9 @@ func TestRecentAuthRateLimitersUseIndependentBuckets(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 
-	magicLinkCalls := 0
-	magicLinkHandler := middleware.RateLimitRecentAuthMagicLink(fakeClientIPResolver{ip: middlewareTestDeniedIP})(func(w http.ResponseWriter, _ *http.Request) {
-		magicLinkCalls++
+	emailChallengeCalls := 0
+	emailChallengeHandler := middleware.RateLimitRecentEmailAuth(fakeClientIPResolver{ip: middlewareTestDeniedIP})(func(w http.ResponseWriter, _ *http.Request) {
+		emailChallengeCalls++
 
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -675,10 +675,10 @@ func TestRecentAuthRateLimitersUseIndependentBuckets(t *testing.T) {
 	}
 
 	magicResponse := httptest.NewRecorder()
-	magicLinkHandler(magicResponse, httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/auth/recent/magic-link", nil))
+	emailChallengeHandler(magicResponse, httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/auth/recent/email-challenges", nil))
 
 	if magicResponse.Code != http.StatusNoContent {
-		t.Fatalf("magic link status = %d, want %d", magicResponse.Code, http.StatusNoContent)
+		t.Fatalf("email challenge status = %d, want %d", magicResponse.Code, http.StatusNoContent)
 	}
 
 	passwordResponse := httptest.NewRecorder()
@@ -688,7 +688,7 @@ func TestRecentAuthRateLimitersUseIndependentBuckets(t *testing.T) {
 		t.Fatalf("sixth password status = %d, want %d", passwordResponse.Code, http.StatusTooManyRequests)
 	}
 
-	if passwordCalls != 5 || magicLinkCalls != 1 {
-		t.Fatalf("handler calls = password %d magic %d, want 5 and 1", passwordCalls, magicLinkCalls)
+	if passwordCalls != 5 || emailChallengeCalls != 1 {
+		t.Fatalf("handler calls = password %d magic %d, want 5 and 1", passwordCalls, emailChallengeCalls)
 	}
 }

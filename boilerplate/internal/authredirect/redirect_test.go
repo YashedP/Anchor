@@ -18,11 +18,6 @@ func TestRedirectURLs(t *testing.T) {
 		want string
 	}{
 		{
-			name: "regular auth success",
-			got:  authredirect.Success(cfg, authredirect.ResultMagicLink),
-			want: "https://app.example.test/auth/complete?auth=magic_link",
-		},
-		{
 			name: "regular auth error",
 			got:  authredirect.Error(cfg, authredirect.ErrorOAuthExchangeFailed),
 			want: "https://app.example.test/auth/complete?auth_error=oauth_exchange_failed",

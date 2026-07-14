@@ -75,7 +75,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	profileRepository := repository.NewProfileRepository(database)
 	tokenRepository := repository.NewTokenRepository(database)
 	sessionRepository := repository.NewSessionRepository(database)
-	loginAttemptRepository := repository.NewLoginAttemptRepository(database)
+	emailAuthChallengeRepository := repository.NewEmailAuthChallengeRepository(database)
 	fileRepository := repository.NewFileRepository(database)
 	subscriptionRepository := repository.NewSubscriptionRepository(database)
 	goalRepository := repository.NewGoalRepository(database)
@@ -144,7 +144,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		profileRepository,
 		tokenRepository,
 		sessionRepository,
-		loginAttemptRepository,
+		emailAuthChallengeRepository,
 		emailService,
 		cfg.SessionExpiry,
 		cfg.EmailTokenExpiry,

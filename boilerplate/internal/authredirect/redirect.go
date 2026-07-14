@@ -19,17 +19,14 @@ const (
 type AuthResult string
 
 const (
-	ResultMagicLinkApproved AuthResult = "magic_link_approved"
-	ResultMagicLink         AuthResult = "magic_link"
-	ResultOAuth             AuthResult = "oauth"
-	ResultOAuthConnect      AuthResult = "oauth_connect"
-	ResultEmailChange       AuthResult = "email_change"
+	ResultOAuth        AuthResult = "oauth"
+	ResultOAuthConnect AuthResult = "oauth_connect"
+	ResultEmailChange  AuthResult = "email_change"
 )
 
 type ErrorCode string
 
 const (
-	ErrorInvalidMagicLink           ErrorCode = "invalid_magic_link"
 	ErrorInvalidResetToken          ErrorCode = "invalid_reset_token"
 	ErrorInvalidEmailChange         ErrorCode = "invalid_email_change"
 	ErrorEmailChangeSessionRequired ErrorCode = "email_change_session_required"

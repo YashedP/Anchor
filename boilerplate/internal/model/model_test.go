@@ -507,38 +507,6 @@ func TestSessionIsActive(t *testing.T) {
 	}
 }
 
-func TestLoginAttemptEffectiveStatus(t *testing.T) {
-	t.Parallel()
-
-	now := time.Date(2026, 7, 4, 12, 0, 0, 0, time.UTC)
-	tests := []struct {
-		name    string
-		attempt model.LoginAttempt
-		want    model.LoginAttemptStatus
-	}{
-		{
-			name:    "pending before expiry",
-			attempt: model.LoginAttempt{Status: model.LoginAttemptStatusPending, ExpiresAt: timestamp.From(now.Add(time.Minute))},
-			want:    model.LoginAttemptStatusPending,
-		},
-		{
-			name:    "approved after expiry",
-			attempt: model.LoginAttempt{Status: model.LoginAttemptStatusApproved, ExpiresAt: timestamp.From(now.Add(-time.Minute))},
-			want:    model.LoginAttemptStatusExpired,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			if got := tt.attempt.EffectiveStatus(now); got != tt.want {
-				t.Fatalf("EffectiveStatus() = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
 func TestUserPasswordHelpers(t *testing.T) {
 	t.Parallel()
 

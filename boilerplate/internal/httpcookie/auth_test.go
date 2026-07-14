@@ -23,7 +23,8 @@ func TestAuthCookiesProductionNamesUseHostPrefix(t *testing.T) {
 	}{
 		{name: "session", got: cookies.SessionCookieName(), want: "__Host-session_id"},
 		{name: "csrf", got: cookies.CSRFCookieName(), want: "__Host-csrf_token"},
-		{name: "login attempt", got: cookies.LoginAttemptCookieName(), want: "__Host-login_attempt_secret"},
+		{name: "email sign-in challenge", got: cookies.EmailSignInChallengeCookieName(), want: "__Host-email_sign_in_challenge_secret"},
+		{name: "recent email challenge", got: cookies.RecentEmailChallengeCookieName(), want: "__Host-recent_auth_email_challenge_secret"},
 		{name: "password reset", got: cookies.PasswordResetCookieName(), want: "__Host-password_reset_grant"},
 		{name: "oauth state", got: cookies.OAuthStateCookieName(), want: "__Host-oauth_state"},
 	}
@@ -127,7 +128,8 @@ func TestAuthCookiesClearMethodsExpireCookies(t *testing.T) {
 		clear      func(*httpcookie.AuthCookies, http.ResponseWriter)
 	}{
 		{name: "session", cookieName: (*httpcookie.AuthCookies).SessionCookieName, clear: func(c *httpcookie.AuthCookies, w http.ResponseWriter) { c.ClearSession(w) }},
-		{name: "login attempt", cookieName: (*httpcookie.AuthCookies).LoginAttemptCookieName, clear: func(c *httpcookie.AuthCookies, w http.ResponseWriter) { c.ClearLoginAttempt(w) }},
+		{name: "email sign-in challenge", cookieName: (*httpcookie.AuthCookies).EmailSignInChallengeCookieName, clear: func(c *httpcookie.AuthCookies, w http.ResponseWriter) { c.ClearEmailSignInChallenge(w) }},
+		{name: "recent email challenge", cookieName: (*httpcookie.AuthCookies).RecentEmailChallengeCookieName, clear: func(c *httpcookie.AuthCookies, w http.ResponseWriter) { c.ClearRecentEmailChallenge(w) }},
 		{name: "password reset", cookieName: (*httpcookie.AuthCookies).PasswordResetCookieName, clear: func(c *httpcookie.AuthCookies, w http.ResponseWriter) { c.ClearPasswordReset(w) }},
 		{name: "oauth state", cookieName: (*httpcookie.AuthCookies).OAuthStateCookieName, clear: func(c *httpcookie.AuthCookies, w http.ResponseWriter) { c.ClearOAuthState(w) }},
 	}
@@ -185,13 +187,15 @@ func TestAuthCookiesReadersReturnValues(t *testing.T) {
 	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/session", nil)
 	request.AddCookie(&http.Cookie{Name: cookies.SessionCookieName(), Value: "session-token"})
 	request.AddCookie(&http.Cookie{Name: cookies.CSRFCookieName(), Value: "csrf-token"})
-	request.AddCookie(&http.Cookie{Name: cookies.LoginAttemptCookieName(), Value: "login-secret"})
+	request.AddCookie(&http.Cookie{Name: cookies.EmailSignInChallengeCookieName(), Value: "sign-in-secret"})
+	request.AddCookie(&http.Cookie{Name: cookies.RecentEmailChallengeCookieName(), Value: "recent-secret"})
 	request.AddCookie(&http.Cookie{Name: cookies.PasswordResetCookieName(), Value: "reset-secret"})
 	request.AddCookie(&http.Cookie{Name: cookies.OAuthStateCookieName(), Value: "oauth-state"})
 
 	assertCookieValue(t, "SessionToken", cookies.SessionToken, request, "session-token")
 	assertCookieValue(t, "CSRFToken", cookies.CSRFToken, request, "csrf-token")
-	assertCookieValue(t, "LoginAttemptSecret", cookies.LoginAttemptSecret, request, "login-secret")
+	assertCookieValue(t, "EmailSignInChallengeSecret", cookies.EmailSignInChallengeSecret, request, "sign-in-secret")
+	assertCookieValue(t, "RecentEmailChallengeSecret", cookies.RecentEmailChallengeSecret, request, "recent-secret")
 	assertCookieValue(t, "PasswordResetSecret", cookies.PasswordResetSecret, request, "reset-secret")
 	assertCookieValue(t, "OAuthState", cookies.OAuthState, request, "oauth-state")
 }

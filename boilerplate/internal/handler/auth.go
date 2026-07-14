@@ -46,6 +46,7 @@ const (
 	oauthModeSignIn         = "sign_in"
 	oauthModeConnect        = "connect"
 	oauthModeRecentAuth     = "recent_auth"
+	emailAuthCodeLength     = 8
 )
 
 var (
@@ -70,11 +71,11 @@ type authHandler struct {
 
 //nolint:interfacebloat
 type authAuthService interface {
-	VerifyMagicLink(ctx context.Context, token string) (*model.User, error)
-	CompleteRecentAuthMagicLink(ctx context.Context, token string) error
 	VerifyForgotPassword(ctx context.Context, token string) (*service.PasswordResetStart, error)
-	SendMagicLink(ctx context.Context, email string) (*service.MagicLinkStart, error)
-	SendRecentAuthMagicLink(ctx context.Context, userID, sessionID string) (*service.MagicLinkStart, error)
+	StartEmailSignIn(ctx context.Context, email string) (*service.EmailAuthChallengeStart, error)
+	StartRecentEmailAuth(ctx context.Context, userID, sessionID string) (*service.EmailAuthChallengeStart, error)
+	CompleteEmailSignIn(ctx context.Context, challengeID, browserSecret, code string, info service.SessionRequestInfo) (*service.EmailSignInCompletion, error)
+	CompleteRecentEmailAuth(ctx context.Context, challengeID, browserSecret, code, userID, sessionID string) error
 	VerifyEmailChange(ctx context.Context, userID, sessionID, token string) (*model.User, error)
 	SendForgotPasswordLink(ctx context.Context, email string) error
 	ResetPassword(ctx context.Context, grantSecret, newPassword string, info service.SessionRequestInfo) (*service.PasswordResetCompletion, error)
@@ -85,8 +86,6 @@ type authAuthService interface {
 	ConnectOAuthIdentity(ctx context.Context, userID, sessionID string, input service.OAuthIdentityInput) error
 	DisconnectOAuthIdentity(ctx context.Context, userID string, provider model.OAuthProvider) error
 	SignInMethods(ctx context.Context, userID string) (*model.SignInMethods, error)
-	LoginAttemptStatus(ctx context.Context, id, secret string) (model.LoginAttemptStatus, error)
-	CompleteLoginAttempt(ctx context.Context, id, secret, currentUserID, currentSessionID string) (*service.LoginAttemptCompletion, error)
 	CreateSession(ctx context.Context, userID string, info service.SessionRequestInfo) (*service.SessionStart, error)
 	RecentAuthState(ctx context.Context, sessionID string) (*model.RecentAuthState, error)
 	DeleteUserSession(ctx context.Context, userID, sessionID string) error
@@ -152,14 +151,88 @@ func NewAuthHandler(
 	}
 }
 
-type apiMagicLinkResponse struct {
-	Status         string         `json:"status"`
-	LoginAttemptID string         `json:"login_attempt_id"`
-	ExpiresAt      timestamp.Time `json:"expires_at"`
+type apiEmailChallengeResponse struct {
+	Status      string         `json:"status"`
+	ChallengeID string         `json:"challenge_id"`
+	ExpiresAt   timestamp.Time `json:"expires_at"`
 }
 
-type apiLoginAttemptPathRequest struct {
+type apiEmailChallengePathRequest struct {
 	ID string `json:"id" validate:"required,uuid4"`
+}
+
+type apiEmailSignInVerifyRequest struct {
+	Code string `json:"code" validate:"required"`
+}
+
+func (r apiEmailSignInVerifyRequest) Validate() error {
+	return validateEmailCode(r.Code)
+}
+
+type apiRecentEmailVerifyRequest struct {
+	Code string `json:"code" validate:"required"`
+}
+
+func (r apiRecentEmailVerifyRequest) Validate() error {
+	return validateEmailCode(r.Code)
+}
+
+func validateEmailCode(code string) error {
+	if len(code) != emailAuthCodeLength {
+		return validation.Field("code", "Enter a valid email code.") //nolint:wrapcheck
+	}
+
+	for _, character := range code {
+		if !strings.ContainsRune("0123456789ABCDEFGHJKMNPQRSTVWXYZ", character) {
+			return validation.Field("code", "Enter a valid email code.") //nolint:wrapcheck
+		}
+	}
+
+	return nil
+}
+
+func decodeEmailSignInCode(r *http.Request) (apiEmailSignInVerifyRequest, error) {
+	var body apiEmailSignInVerifyRequest
+	if err := api.DecodeJSON(r, &body); err != nil {
+		return body, err //nolint:wrapcheck
+	}
+
+	body.Code = normalizeEmailCode(body.Code)
+	if err := api.Validate(body); err != nil {
+		return body, err //nolint:wrapcheck
+	}
+
+	return body, nil
+}
+
+func decodeRecentEmailCode(r *http.Request) (apiRecentEmailVerifyRequest, error) {
+	var body apiRecentEmailVerifyRequest
+	if err := api.DecodeJSON(r, &body); err != nil {
+		return body, err //nolint:wrapcheck
+	}
+
+	body.Code = normalizeEmailCode(body.Code)
+	if err := api.Validate(body); err != nil {
+		return body, err //nolint:wrapcheck
+	}
+
+	return body, nil
+}
+
+func normalizeEmailCode(code string) string {
+	code = strings.ToUpper(strings.TrimSpace(code))
+	code = strings.ReplaceAll(code, "-", "")
+
+	return strings.ReplaceAll(code, " ", "")
+}
+
+func invalidEmailCodeError() error {
+	return api.Error( //nolint:wrapcheck
+		http.StatusUnauthorized,
+		"invalid_email_code",
+		"Invalid email code",
+		"The email code or challenge is invalid or expired.",
+	)
 }
 
 type authTokenPathRequest struct {
@@ -342,75 +415,6 @@ func (h *authHandler) VerifyEmailChange(w http.ResponseWriter, r *http.Request) 
 
 	slog.InfoContext(r.Context(), "email changed", "user_id", user.ID, "new_email", user.Email)
 	http.Redirect(w, r, authSuccessRedirectURL(cfg, authredirect.ResultEmailChange), http.StatusSeeOther)
-}
-
-// VerifyMagicLink verifies a magic-link token.
-//
-//	@Summary		Verify magic link token
-//	@Description	Consumes a magic-link token, approves the browser-bound login attempt
-//	@Tags			auth
-//	@Produce		plain
-//	@Param			token	path	string	true	"64-character lowercase hex magic link token"
-//	@Success		303		"Redirect to frontend auth handoff"
-//	@Failure		303		"Redirect to frontend auth handoff error"
-//	@Router			/auth/magic-link/{token} [get]
-func (h *authHandler) VerifyMagicLink(w http.ResponseWriter, r *http.Request) {
-	cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
-
-	path := authTokenPathRequest{Token: r.PathValue("token")}
-	if err := api.Validate(path); err != nil {
-		slog.WarnContext(r.Context(), "magic link verification token rejected", "error", err)
-		http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorInvalidMagicLink), http.StatusSeeOther)
-
-		return
-	}
-
-	user, err := h.authService.VerifyMagicLink(r.Context(), path.Token)
-	if err != nil {
-		slog.WarnContext(r.Context(), "magic link verification failed", "error", err)
-		http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorInvalidMagicLink), http.StatusSeeOther)
-
-		return
-	}
-
-	if user.RequiresOnboarding() {
-		slog.InfoContext(r.Context(), "magic link approved for new user", "user_id", user.ID)
-	} else {
-		slog.InfoContext(r.Context(), "magic link approved", "user_id", user.ID)
-	}
-
-	http.Redirect(w, r, authSuccessRedirectURL(cfg, authredirect.ResultMagicLinkApproved), http.StatusSeeOther)
-}
-
-// VerifyRecentAuthMagicLink verifies a session-bound recent-auth magic-link token.
-//
-//	@Summary		Verify recent-auth magic link
-//	@Description	Consumes a session-bound recent-auth magic-link token and redirects to the frontend recent-auth handoff route.
-//	@Tags			auth
-//	@Produce		plain
-//	@Param			token	path	string	true	"64-character lowercase hex recent-auth magic link token"
-//	@Success		303		"Redirect to frontend recent-auth handoff"
-//	@Failure		303		"Redirect to frontend recent-auth handoff error"
-//	@Router			/auth/recent/magic-link/{token} [get]
-func (h *authHandler) VerifyRecentAuthMagicLink(w http.ResponseWriter, r *http.Request) {
-	cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
-
-	path := authTokenPathRequest{Token: r.PathValue("token")}
-	if err := api.Validate(path); err != nil {
-		slog.WarnContext(r.Context(), "recent auth magic link verification token rejected", "error", err)
-		http.Redirect(w, r, recentAuthErrorRedirectURL(cfg, authredirect.ErrorInvalidMagicLink), http.StatusSeeOther)
-
-		return
-	}
-
-	if err := h.authService.CompleteRecentAuthMagicLink(r.Context(), path.Token); err != nil {
-		slog.WarnContext(r.Context(), "recent auth magic link verification failed", "error", err)
-		http.Redirect(w, r, recentAuthErrorRedirectURL(cfg, authredirect.ErrorInvalidMagicLink), http.StatusSeeOther)
-
-		return
-	}
-
-	http.Redirect(w, r, recentAuthSuccessRedirectURL(cfg, authredirect.ResultMagicLink), http.StatusSeeOther)
 }
 
 // GoogleAuth starts Google OAuth sign-in.
@@ -1035,7 +1039,7 @@ func validateProviderEmail(email string) error {
 // APISignInMethods returns the current account's configured sign-in methods.
 //
 //	@Summary		Get sign-in methods
-//	@Description	Returns password, magic-link, and connected OAuth sign-in methods for the authenticated account.
+//	@Description	Returns password, email-code, and connected OAuth sign-in methods for the authenticated account.
 //	@Tags			account
 //	@Produce		json
 //	@Security		SessionCookie
@@ -1094,34 +1098,87 @@ func (h *authHandler) APIConfirmRecentAuthPassword(w http.ResponseWriter, r *htt
 	return nil
 }
 
-// APISendRecentAuthMagicLink sends a session-bound magic link for recent-auth confirmation.
+// APIStartRecentEmailChallenge sends a browser-bound code for recent-auth confirmation.
 //
-//	@Summary		Send recent-auth magic link
-//	@Description	Sends a magic link to the current account email and creates a browser-bound login attempt for polling recent-auth completion.
+//	@Summary		Start recent-auth email challenge
+//	@Description	Sends a code to the current account email and binds it to this browser and session.
 //	@Tags			auth
 //	@Produce		json
 //	@Security		SessionCookie && CSRFToken
-//	@Success		202	{object}	apiMagicLinkResponse
+//	@Success		202	{object}	apiEmailChallengeResponse
 //	@Failure		401	{object}	api.Problem
 //	@Failure		403	{object}	api.Problem
 //	@Failure		429	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/auth/recent/magic-link [post]
-func (h *authHandler) APISendRecentAuthMagicLink(w http.ResponseWriter, r *http.Request) error {
+//	@Router			/api/v1/auth/recent/email-challenges [post]
+func (h *authHandler) APIStartRecentEmailChallenge(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
 
-	start, err := h.authService.SendRecentAuthMagicLink(r.Context(), userID, sessionID)
+	start, err := h.authService.StartRecentEmailAuth(r.Context(), userID, sessionID)
 	if err != nil {
 		return mapRecentAuthError(err)
 	}
 
-	h.authCookies.SetLoginAttempt(w, start.LoginAttemptSecret, start.ExpiresAt.Time)
-	api.WriteJSON(r.Context(), w, http.StatusAccepted, apiMagicLinkResponse{
-		Status:         "sent",
-		LoginAttemptID: start.LoginAttemptID,
-		ExpiresAt:      start.ExpiresAt,
+	h.authCookies.SetRecentEmailChallenge(w, start.BrowserSecret, start.ExpiresAt.Time)
+	api.WriteJSON(r.Context(), w, http.StatusAccepted, apiEmailChallengeResponse{
+		Status:      "accepted",
+		ChallengeID: start.ChallengeID,
+		ExpiresAt:   start.ExpiresAt,
 	})
+
+	return nil
+}
+
+// APIVerifyRecentEmailChallenge verifies a browser- and session-bound recent-auth code.
+//
+//	@Summary	Verify recent-auth email challenge
+//	@Tags		auth
+//	@Accept		json
+//	@Security	SessionCookie && CSRFToken
+//	@Param		id		path	string						true	"Email challenge ID"
+//	@Param		request	body	apiRecentEmailVerifyRequest	true	"Recent-auth email code"
+//	@Success	204
+//	@Failure	401	{object}	api.Problem
+//	@Failure	403	{object}	api.Problem
+//	@Failure	422	{object}	api.Problem
+//	@Failure	429	{object}	api.Problem
+//	@Router		/api/v1/auth/recent/email-challenges/{id}/verify [post]
+func (h *authHandler) APIVerifyRecentEmailChallenge(w http.ResponseWriter, r *http.Request) error {
+	path := apiEmailChallengePathRequest{ID: r.PathValue("id")}
+	if err := api.Validate(path); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	body, err := decodeRecentEmailCode(r)
+	if err != nil {
+		return err
+	}
+
+	secret, ok := h.authCookies.RecentEmailChallengeSecret(r)
+	if !ok {
+		h.authCookies.ClearRecentEmailChallenge(w)
+
+		return invalidEmailCodeError()
+	}
+
+	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
+
+	if err := h.authService.CompleteRecentEmailAuth(r.Context(), path.ID, secret, body.Code, userID, sessionID); err != nil {
+		if errors.Is(err, service.ErrEmailAuthChallengeInvalid) {
+			h.authCookies.ClearRecentEmailChallenge(w)
+		}
+
+		if errors.Is(err, service.ErrEmailAuthCodeInvalid) || errors.Is(err, service.ErrEmailAuthChallengeInvalid) {
+			return invalidEmailCodeError()
+		}
+
+		return fmt.Errorf("verify recent email challenge: %w", err)
+	}
+
+	h.authCookies.ClearRecentEmailChallenge(w)
+	api.WriteNoContent(w)
 
 	return nil
 }
@@ -1230,22 +1287,22 @@ func (h *authHandler) APIDisconnectOAuth(w http.ResponseWriter, r *http.Request)
 	return nil
 }
 
-// APISendMagicLink sends a magic link for login or signup.
+// APIStartEmailChallenge sends a browser-bound code for sign-in or sign-up.
 //
-//	@Summary		Send magic link
-//	@Description	Sends a magic link to an existing or new user email address.
+//	@Summary		Start email sign-in challenge
+//	@Description	Sends a code to an email address without revealing whether an account exists.
 //	@Tags			auth
 //	@Produce		json
-//	@Param			request	body	apiEmailRequest	true	"Magic link request"
+//	@Param			request	body	apiEmailRequest	true	"Email challenge request"
 //	@Security		CSRFToken
-//	@Success		202	{object}	apiMagicLinkResponse
+//	@Success		202	{object}	apiEmailChallengeResponse
 //	@Failure		400	{object}	api.Problem
 //	@Failure		403	{object}	api.Problem
 //	@Failure		429	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/auth/magic-link [post]
-func (h *authHandler) APISendMagicLink(w http.ResponseWriter, r *http.Request) error {
+//	@Router			/api/v1/auth/email-challenges [post]
+func (h *authHandler) APIStartEmailChallenge(w http.ResponseWriter, r *http.Request) error {
 	var body apiEmailRequest
 	if err := api.DecodeJSON(r, &body); err != nil {
 		return err //nolint:wrapcheck
@@ -1256,123 +1313,75 @@ func (h *authHandler) APISendMagicLink(w http.ResponseWriter, r *http.Request) e
 		return err //nolint:wrapcheck
 	}
 
-	start, err := h.authService.SendMagicLink(r.Context(), body.Email)
+	start, err := h.authService.StartEmailSignIn(r.Context(), body.Email)
 	if err != nil {
-		slog.WarnContext(r.Context(), "api magic link send failed", "error", err, "email", body.Email)
+		slog.WarnContext(r.Context(), "api email challenge send failed", "error", err, "email", body.Email)
 
-		return fmt.Errorf("send magic link: %w", err)
+		return fmt.Errorf("start email challenge: %w", err)
 	}
 
-	h.authCookies.SetLoginAttempt(w, start.LoginAttemptSecret, start.ExpiresAt.Time)
-	api.WriteJSON(r.Context(), w, http.StatusAccepted, apiMagicLinkResponse{
-		Status:         "accepted",
-		LoginAttemptID: start.LoginAttemptID,
-		ExpiresAt:      start.ExpiresAt,
+	h.authCookies.SetEmailSignInChallenge(w, start.BrowserSecret, start.ExpiresAt.Time)
+	api.WriteJSON(r.Context(), w, http.StatusAccepted, apiEmailChallengeResponse{
+		Status:      "accepted",
+		ChallengeID: start.ChallengeID,
+		ExpiresAt:   start.ExpiresAt,
 	})
 
 	return nil
 }
 
-// APILoginAttempt returns a browser-bound magic-link login attempt status.
+// APIVerifyEmailChallenge verifies a browser-bound sign-in code.
 //
-//	@Summary		Get login attempt status
-//	@Description	Returns the status of a browser-bound magic-link login attempt. Requires the HttpOnly login attempt cookie set by the magic-link request.
+//	@Summary		Verify email sign-in challenge
+//	@Description	Consumes the code and browser proof, provisions an unknown account if necessary, and creates a session.
 //	@Tags			auth
+//	@Accept			json
 //	@Produce		json
-//	@Param			id	path	string	true	"Login attempt ID"
-//	@Success		200	{object}	api.StatusResponse
-//	@Failure		401	{object}	api.Problem
-//	@Failure		422	{object}	api.Problem
-//	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/auth/login-attempts/{id} [get]
-func (h *authHandler) APILoginAttempt(w http.ResponseWriter, r *http.Request) error {
-	secret, ok := h.authCookies.LoginAttemptSecret(r)
-	if !ok {
-		return api.Unauthorized() //nolint:wrapcheck
-	}
-
-	path := apiLoginAttemptPathRequest{ID: r.PathValue("id")}
-	if err := api.Validate(path); err != nil {
-		return err //nolint:wrapcheck
-	}
-
-	status, err := h.authService.LoginAttemptStatus(r.Context(), path.ID, secret)
-	if err != nil {
-		slog.WarnContext(r.Context(), "api login attempt status failed", "error", err, "login_attempt_id", path.ID)
-
-		if errors.Is(err, service.ErrLoginAttemptMissing) {
-			return api.Unauthorized() //nolint:wrapcheck
-		}
-
-		return fmt.Errorf("load login attempt status: %w", err)
-	}
-
-	api.WriteJSON(r.Context(), w, http.StatusOK, api.StatusResponse{Status: string(status)})
-
-	return nil
-}
-
-// APICompleteLoginAttempt completes a browser-bound magic-link login attempt.
-//
-//	@Summary		Complete login attempt
-//	@Description	Completes a browser-bound login attempt. Sign-in attempts create a session response; recent-auth attempts refresh recent-auth state and return no content.
-//	@Tags			auth
-//	@Produce		json
-//	@Param			id	path		string	true	"Login attempt ID"
+//	@Param			id		path	string						true	"Email challenge ID"
+//	@Param			request	body	apiEmailSignInVerifyRequest	true	"Sign-in email code"
 //	@Security		CSRFToken
 //	@Success		200	{object}	model.SessionResponse
-//	@Success		204
 //	@Failure		401	{object}	api.Problem
 //	@Failure		403	{object}	api.Problem
 //	@Failure		429	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/auth/login-attempts/{id}/complete [post]
-func (h *authHandler) APICompleteLoginAttempt(w http.ResponseWriter, r *http.Request) error {
-	path := apiLoginAttemptPathRequest{ID: r.PathValue("id")}
+//	@Router			/api/v1/auth/email-challenges/{id}/verify [post]
+func (h *authHandler) APIVerifyEmailChallenge(w http.ResponseWriter, r *http.Request) error {
+	path := apiEmailChallengePathRequest{ID: r.PathValue("id")}
 	if err := api.Validate(path); err != nil {
 		return err //nolint:wrapcheck
 	}
 
-	secret, ok := h.authCookies.LoginAttemptSecret(r)
-	if !ok {
-		return api.Unauthorized() //nolint:wrapcheck
+	body, err := decodeEmailSignInCode(r)
+	if err != nil {
+		return err
 	}
 
-	currentUserID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
-	currentSessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
+	secret, ok := h.authCookies.EmailSignInChallengeSecret(r)
+	if !ok {
+		h.authCookies.ClearEmailSignInChallenge(w)
 
-	completion, err := h.authService.CompleteLoginAttempt(r.Context(), path.ID, secret, currentUserID, currentSessionID)
+		return invalidEmailCodeError()
+	}
+
+	completion, err := h.authService.CompleteEmailSignIn(r.Context(), path.ID, secret, body.Code, h.sessionRequestInfo(r))
 	if err != nil {
-		slog.WarnContext(r.Context(), "api login attempt completion failed", "error", err, "login_attempt_id", path.ID)
-
-		if errors.Is(err, service.ErrLoginAttemptMissing) {
-			return api.Unauthorized() //nolint:wrapcheck
+		if errors.Is(err, service.ErrEmailAuthChallengeInvalid) {
+			h.authCookies.ClearEmailSignInChallenge(w)
 		}
 
-		return fmt.Errorf("complete login attempt: %w", err)
+		if errors.Is(err, service.ErrEmailAuthCodeInvalid) || errors.Is(err, service.ErrEmailAuthChallengeInvalid) {
+			return invalidEmailCodeError()
+		}
+
+		return fmt.Errorf("verify email challenge: %w", err)
 	}
 
-	h.authCookies.ClearLoginAttempt(w)
+	h.authCookies.ClearEmailSignInChallenge(w)
+	h.authCookies.SetSession(w, completion.SessionStart.Token, completion.SessionStart.Session.ExpiresAt.Time)
 
-	if completion.Purpose == model.LoginAttemptPurposeRecentAuth {
-		// The same endpoint completes both magic-link sign-in and recent-auth
-		// handoff. Recent-auth has already refreshed the current session.
-		api.WriteNoContent(w)
-
-		return nil
-	}
-
-	sessionStart, err := h.authService.CreateSession(r.Context(), completion.UserID, h.sessionRequestInfo(r))
-	if err != nil {
-		slog.ErrorContext(r.Context(), "api login attempt session create failed", "error", err, "user_id", completion.UserID)
-
-		return fmt.Errorf("create login attempt session: %w", err)
-	}
-
-	h.authCookies.SetSession(w, sessionStart.Token, sessionStart.Session.ExpiresAt.Time)
-
-	return h.apiSessionForUser(w, r, http.StatusOK, completion.UserID, sessionStart.Session.ID)
+	return h.apiSessionForKnownUser(w, r, http.StatusOK, completion.User, completion.SessionStart.Session.ID)
 }
 
 // APIPasswordAuth signs in with email and password.

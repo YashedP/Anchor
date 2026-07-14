@@ -2,6 +2,7 @@ package email
 
 import (
 	"context"
+	"time"
 )
 
 // EmailService defines the interface that all email services must implement.
@@ -9,9 +10,9 @@ import (
 type EmailService interface {
 	SendForgotPasswordEmail(ctx context.Context, email, token string) error
 
-	SendMagicLinkEmail(ctx context.Context, email, token string) error
+	SendSignInCodeEmail(ctx context.Context, email, code string, expiry time.Duration) error
 
-	SendRecentAuthMagicLinkEmail(ctx context.Context, email, token string) error
+	SendRecentAuthCodeEmail(ctx context.Context, email, code string, expiry time.Duration) error
 
 	SubscribeNewsletter(ctx context.Context, email string) error
 

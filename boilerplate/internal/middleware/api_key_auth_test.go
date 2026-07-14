@@ -36,10 +36,9 @@ func TestAPIKeyAuthMiddlewareRejectsBearerOnKnownNonAPIKeyRoute(t *testing.T) {
 		path   string
 	}{
 		{name: "session", method: http.MethodGet, path: "/api/v1/session"},
-		{name: "magic link", method: http.MethodPost, path: "/api/v1/auth/magic-link"},
+		{name: "email challenge", method: http.MethodPost, path: "/api/v1/auth/email-challenges"},
 		{name: "password auth", method: http.MethodPost, path: "/api/v1/auth/password"},
-		{name: "login attempt", method: http.MethodGet, path: "/api/v1/auth/login-attempts/login-1"},
-		{name: "login attempt complete", method: http.MethodPost, path: "/api/v1/auth/login-attempts/login-1/complete"},
+		{name: "email challenge verify", method: http.MethodPost, path: "/api/v1/auth/email-challenges/00000000-0000-4000-8000-000000000001/verify"},
 		{name: "logout", method: http.MethodPost, path: "/api/v1/auth/logout"},
 		{name: "onboarding", method: http.MethodPost, path: "/api/v1/auth/onboarding"},
 		{name: "forgot password", method: http.MethodPost, path: "/api/v1/auth/forgot-password"},
@@ -66,7 +65,6 @@ func TestAPIKeyAuthMiddlewareRejectsBearerOnKnownNonAPIKeyRoute(t *testing.T) {
 		{name: "google oauth callback", method: http.MethodGet, path: "/auth/google/callback"},
 		{name: "github oauth start", method: http.MethodGet, path: "/auth/github"},
 		{name: "github oauth callback", method: http.MethodGet, path: "/auth/github/callback"},
-		{name: "magic link token verification", method: http.MethodGet, path: "/auth/magic-link/token-1"},
 		{name: "forgot password token verification", method: http.MethodGet, path: "/auth/forgot-password/token-1"},
 		{name: "email change token verification", method: http.MethodGet, path: "/auth/verify-email-change/token-1"},
 		{name: "public content", method: http.MethodGet, path: "/api/v1/content/blog/posts"},
@@ -912,9 +910,8 @@ func testAPIKeyRoutePolicy() *routes.Router {
 	}
 
 	router.HandleFunc("GET /api/v1/session", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("POST /api/v1/auth/magic-link", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("GET /api/v1/auth/login-attempts/{id}", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("POST /api/v1/auth/login-attempts/{id}/complete", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("POST /api/v1/auth/email-challenges", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("POST /api/v1/auth/email-challenges/{id}/verify", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("POST /api/v1/auth/password", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("POST /api/v1/auth/logout", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("POST /api/v1/auth/onboarding", func(http.ResponseWriter, *http.Request) {})
@@ -942,7 +939,6 @@ func testAPIKeyRoutePolicy() *routes.Router {
 	router.HandleFunc("GET /auth/google/callback", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("GET /auth/github", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("GET /auth/github/callback", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("GET /auth/magic-link/{token}", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("GET /auth/forgot-password/{token}", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("GET /auth/verify-email-change/{token}", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("GET /api/v1/content/blog/posts", func(http.ResponseWriter, *http.Request) {})

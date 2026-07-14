@@ -10,12 +10,12 @@ This branch turns the original project into a production-oriented SaaS API boile
 
 ## Authentication And Identity
 
-- Provisions accounts only after magic-link or OAuth email proof succeeds; requesting a magic link no longer creates an unverified user.
+- Provisions accounts only after browser-bound email-code or OAuth email proof succeeds; requesting a code does not create an unverified user.
 - Uses `users.email` as the sole email authentication and ownership boundary; OAuth provider email remains metadata and never becomes an email login alias.
 - Keeps OAuth identity bound to the provider's stable subject rather than its mutable email.
 - Verifies Google identity from a signed OIDC ID token and requires GitHub's verified primary email before account creation or linking.
-- Resolves concurrent magic-link, OAuth, and email-change claims transactionally so one email cannot silently belong to multiple accounts.
-- Supports browser-bound, cross-device magic-link completion through one-time login attempts without exposing whether an account exists.
+- Resolves concurrent email-code, OAuth, and email-change claims transactionally so one email cannot silently belong to multiple accounts.
+- Uses code-only email challenges that require an HttpOnly initiating-browser secret, preventing scanners or email contents alone from authenticating.
 - Routes callback outcomes through stable frontend handoffs (`/auth/complete` and `/auth/recent/complete`) with typed, client-safe error codes.
 - Simplifies mutation contracts: onboarding and password changes return `204`; email-change initiation returns `202`.
 
@@ -23,7 +23,7 @@ This branch turns the original project into a production-oriented SaaS API boile
 
 - Keeps browser sessions opaque, server-side, and hashed at rest.
 - Exposes recent-auth freshness through `GET /api/v1/session` so frontends can gate sensitive controls before submission.
-- Supports recent-auth confirmation with password, magic link, or an already-connected OAuth identity.
+- Supports recent-auth confirmation with password, a session-bound email code, or an already-connected OAuth identity.
 - Tracks recent-auth freshness independently from session creation, allowing identity confirmation without rotating the session.
 - Requires recent auth for sensitive operations including account deletion, email changes, password and OAuth method changes, API-key management, and session deletion.
 - Adds account APIs to list active browser sessions and delete an owned session; deleting the current session also clears its cookie.
@@ -48,15 +48,15 @@ This branch turns the original project into a production-oriented SaaS API boile
 - Requires CSRF tokens for browser mutations; verified API keys bypass CSRF only on allowlisted routes, while the reserved `/webhooks/*` namespace relies on provider signature verification.
 - Separates browser-session and API-key authorization so a populated `user_id` cannot accidentally broaden machine access.
 - Rejects Bearer credentials on session-only security, account, checkout, portal, webhook, and API-key management routes.
-- Standardizes secure cookie creation and clearing across sessions, CSRF, login attempts, password-reset grants, and OAuth state.
+- Standardizes secure cookie creation and clearing across sessions, CSRF, email challenges, password-reset grants, and OAuth state.
 - Adds CSP, frame, content-type, referrer, and permissions headers, with a constrained policy for Swagger UI.
 - Adds request IDs, sanitized request-scoped configuration, CSP nonces, and structured request logging without exposing secrets.
 
 ## Rate Limiting
 
-- Makes general auth throttling failure-aware: successful login, magic-link, reset, and OAuth flows do not consume failed-auth capacity.
-- Adds separate request-based limits for recent-auth password checks and magic-link sends.
-- Uses IP plus available identity signals such as normalized email or login-attempt ID to reduce trivial bucket bypasses.
+- Makes general auth throttling failure-aware: successful password, email-code, reset, and OAuth flows do not consume failed-auth capacity.
+- Adds separate request-based limits for recent-auth password checks and email-code sends.
+- Uses IP plus available identity signals such as normalized email or challenge ID to reduce trivial bucket bypasses.
 - Limits API-key traffic per key and per user, with failed-auth buckets by IP and parseable key ID.
 - Returns `429`, `Retry-After`, and rate-limit metadata consistently.
 - Keeps limiter storage behind an interface so a shared Redis implementation can replace the initial in-memory backend.
@@ -77,7 +77,7 @@ This branch turns the original project into a production-oriented SaaS API boile
 - Splits migrations by dialect: SQLite stores normalized timestamps as `TEXT`; PostgreSQL uses `TIMESTAMPTZ(0)`.
 - Standardizes application timestamps through `internal/timestamp` as RFC 3339 UTC with second precision.
 - Supplies application-owned timestamps explicitly instead of relying on database `CURRENT_TIMESTAMP` defaults.
-- Adds persistence for OAuth identities, API keys, login attempts, recent-auth state, and Stripe provider events.
+- Adds persistence for OAuth identities, API keys, browser-bound email challenges, recent-auth state, and Stripe provider events.
 - Makes account provisioning, email-change verification, password reset, and OAuth/session transitions transactional.
 - Enforces user ownership in repository SQL for sessions, goals, files, profiles, subscriptions, API keys, and account mutations.
 - Keeps database constraints structural while Go owns app-level enum and business validation.

@@ -15,6 +15,8 @@ import (
 
 var (
 	ErrAuthGrantNotFound          = errors.New("auth grant not found")
+	ErrEmailAuthChallengeNotFound = errors.New("email auth challenge not found")
+	ErrEmailAuthCodeInvalid       = errors.New("email auth code invalid")
 	ErrPasswordStateChanged       = errors.New("password changed concurrently")
 	ErrEmailChangeSessionMismatch = errors.New("email change session mismatch")
 	ErrPendingEmailMissing        = errors.New("pending email missing")
@@ -25,7 +27,8 @@ var (
 //
 //nolint:interfacebloat // Cross-table auth transactions intentionally share this cohesive persistence boundary.
 type AuthRepository interface {
-	ApproveMagicLinkAndProvisionAccount(ctx context.Context, magicTokenHash string, user *model.User, profile *model.Profile, subscription *model.Subscription, approvedAt timestamp.Time) (string, error)
+	CompleteEmailSignIn(ctx context.Context, challengeID, browserSecretHash, codeHash string, maxAttempts int, user *model.User, profile *model.Profile, subscription *model.Subscription, session *model.Session, now timestamp.Time) (*model.User, error)
+	CompleteRecentEmailAuth(ctx context.Context, challengeID, browserSecretHash, codeHash, userID, sessionID string, maxAttempts int, now timestamp.Time) error
 	ProvisionOAuthAccount(ctx context.Context, user *model.User, profile *model.Profile, subscription *model.Subscription, identity *model.AuthIdentity) error
 	ConnectOAuthIdentity(ctx context.Context, identity *model.AuthIdentity) error
 	RequestEmailChange(ctx context.Context, userID, sessionID, newEmail, tokenHash string, expiresAt, now timestamp.Time) (*EmailChangeRequest, error)
@@ -326,108 +329,210 @@ func (r *authRepository) ConsumeTokenAndCreateAuthGrant(
 	return nil
 }
 
-func (r *authRepository) ApproveMagicLinkAndProvisionAccount(
+func (r *authRepository) CompleteEmailSignIn(
 	ctx context.Context,
-	magicTokenHash string,
+	challengeID, browserSecretHash, codeHash string,
+	maxAttempts int,
 	user *model.User,
 	profile *model.Profile,
 	subscription *model.Subscription,
-	approvedAt timestamp.Time,
-) (string, error) {
+	session *model.Session,
+	now timestamp.Time,
+) (*model.User, error) {
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
-		return "", fmt.Errorf("begin magic link account transaction: %w", err)
+		return nil, fmt.Errorf("begin email sign-in transaction: %w", err)
 	}
 
 	defer func() { _ = tx.Rollback() }()
 
-	var attempt struct {
-		Email  string  `db:"email"`
-		UserID *string `db:"user_id"`
+	challenge, verification, err := consumeEmailAuthChallenge(
+		ctx, tx, challengeID, browserSecretHash, codeHash,
+		model.EmailAuthChallengePurposeSignIn, "", "", maxAttempts, now,
+	)
+	if err != nil {
+		return nil, err
 	}
 
-	err = tx.GetContext(ctx, &attempt, `
-		UPDATE login_attempts
-		SET status = $1, approved_at = $2
-		WHERE magic_token_hash = $3
-		AND purpose = $4
-		AND status = $5
-		AND expires_at > $2
-		RETURNING email, user_id
-	`, model.LoginAttemptStatusApproved, approvedAt, magicTokenHash, model.LoginAttemptPurposeSignIn, model.LoginAttemptStatusPending)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return "", ErrLoginAttemptNotFound
-	case err != nil:
-		return "", fmt.Errorf("approve magic link login attempt: %w", err)
-	}
-
-	// Existing-email sign-ins are already bound when the link is sent, so
-	// approval only needs to mark the login attempt as ready to complete.
-	if attempt.UserID != nil {
+	if verification != emailAuthChallengeVerified {
 		if err := tx.Commit(); err != nil {
-			return "", fmt.Errorf("commit existing-user magic link approval: %w", err)
+			return nil, fmt.Errorf("commit failed email-code attempt: %w", err)
 		}
 
-		return *attempt.UserID, nil
+		if verification == emailAuthChallengeRetryableFailure {
+			return nil, ErrEmailAuthCodeInvalid
+		}
+
+		return nil, ErrEmailAuthChallengeNotFound
 	}
 
-	var existingUserID string
+	var authenticated model.User
 
-	// The email may have been claimed after the link was sent, for example by a
-	// concurrent OAuth signup. Rebind to that owner instead of creating another
-	// account for the same verified email.
-	err = tx.GetContext(ctx, &existingUserID, `SELECT id FROM users WHERE email = $1`, attempt.Email)
+	err = tx.GetContext(ctx, &authenticated, `SELECT `+userSelectColumns+` FROM users WHERE email = $1`, challenge.Email)
 	switch {
 	case err == nil:
-		if _, err := tx.ExecContext(ctx, `UPDATE login_attempts SET user_id = $1 WHERE magic_token_hash = $2`, existingUserID, magicTokenHash); err != nil {
-			return "", fmt.Errorf("bind magic link attempt to existing user: %w", err)
+		// Resolve the current email owner at consumption time. This prevents a
+		// challenge from authenticating a stale user after an email change and
+		// safely reuses an owner created by a concurrent verified flow.
+	case errors.Is(err, sql.ErrNoRows):
+		user.Email = challenge.Email
+		if _, err := tx.ExecContext(ctx, `
+				INSERT INTO users (id, email, password_hash, onboarded_at, created_at)
+				VALUES ($1, $2, $3, $4, $5)
+			`, user.ID, user.Email, user.PasswordHash, user.OnboardedAt, user.CreatedAt); err != nil {
+			if classified := classifyUserWriteError(err); errors.Is(classified, ErrDuplicateEmail) {
+				return nil, classified
+			}
+
+			return nil, fmt.Errorf("create email-code user: %w", err)
 		}
 
-		if err := tx.Commit(); err != nil {
-			return "", fmt.Errorf("commit rebound magic link approval: %w", err)
+		if _, err := tx.ExecContext(ctx, `
+				INSERT INTO profiles (id, user_id, name, created_at, updated_at)
+				VALUES ($1, $2, $3, $4, $5)
+			`, profile.ID, profile.UserID, profile.Name, profile.CreatedAt, profile.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("create email-code profile: %w", err)
 		}
 
-		return existingUserID, nil
-	case !errors.Is(err, sql.ErrNoRows):
-		return "", fmt.Errorf("lookup magic link email owner: %w", err)
-	}
-
-	// No user owns the verified email yet. Create the full account now so
-	// unverified magic-link requests never leave half-provisioned users behind.
-	user.Email = attempt.Email
-
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO users (id, email, password_hash, onboarded_at, created_at)
-		VALUES ($1, $2, $3, $4, $5)
-	`, user.ID, user.Email, user.PasswordHash, user.OnboardedAt, user.CreatedAt); err != nil {
-		if classified := classifyUserWriteError(err); errors.Is(classified, ErrDuplicateEmail) {
-			return "", classified
+		if err := insertSubscription(ctx, tx, subscription); err != nil {
+			return nil, fmt.Errorf("create email-code subscription: %w", err)
 		}
 
-		return "", fmt.Errorf("create magic link user: %w", err)
+		authenticated = *user
+	default:
+		return nil, fmt.Errorf("lookup email-code owner: %w", err)
 	}
 
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO profiles (id, user_id, name, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5)
-	`, profile.ID, profile.UserID, profile.Name, profile.CreatedAt, profile.UpdatedAt); err != nil {
-		return "", fmt.Errorf("create magic link profile: %w", err)
-	}
-
-	if err := insertSubscription(ctx, tx, subscription); err != nil {
-		return "", fmt.Errorf("create magic link subscription: %w", err)
-	}
-
-	if _, err := tx.ExecContext(ctx, `UPDATE login_attempts SET user_id = $1 WHERE magic_token_hash = $2`, user.ID, magicTokenHash); err != nil {
-		return "", fmt.Errorf("bind magic link attempt to provisioned user: %w", err)
+	session.UserID = authenticated.ID
+	if err := insertSession(ctx, tx, session); err != nil {
+		return nil, err
 	}
 
 	if err := tx.Commit(); err != nil {
-		return "", fmt.Errorf("commit magic link account transaction: %w", err)
+		return nil, fmt.Errorf("commit email sign-in transaction: %w", err)
 	}
 
-	return user.ID, nil
+	return &authenticated, nil
+}
+
+func (r *authRepository) CompleteRecentEmailAuth(
+	ctx context.Context,
+	challengeID, browserSecretHash, codeHash, userID, sessionID string,
+	maxAttempts int,
+	now timestamp.Time,
+) error {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin recent email auth transaction: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	_, verification, err := consumeEmailAuthChallenge(
+		ctx, tx, challengeID, browserSecretHash, codeHash,
+		model.EmailAuthChallengePurposeRecentAuth, userID, sessionID, maxAttempts, now,
+	)
+	if err != nil {
+		return err
+	}
+
+	if verification != emailAuthChallengeVerified {
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("commit failed recent email-code attempt: %w", err)
+		}
+
+		if verification == emailAuthChallengeRetryableFailure {
+			return ErrEmailAuthCodeInvalid
+		}
+
+		return ErrEmailAuthChallengeNotFound
+	}
+
+	result, err := tx.ExecContext(ctx, `
+		UPDATE sessions SET recent_auth_verified_at = $1
+		WHERE id = $2 AND user_id = $3
+	`, now, sessionID, userID)
+	if err != nil {
+		return fmt.Errorf("refresh recent email auth session: %w", err)
+	}
+
+	if err := requireAffectedRows(result, ErrEmailAuthChallengeNotFound); err != nil {
+		return err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit recent email auth transaction: %w", err)
+	}
+
+	return nil
+}
+
+type emailAuthChallengeVerification uint8
+
+const (
+	emailAuthChallengeVerified emailAuthChallengeVerification = iota
+	emailAuthChallengeRetryableFailure
+	emailAuthChallengeTerminalFailure
+)
+
+const emailAuthChallengeColumns = "id, user_id, session_id, email, purpose, browser_secret_hash, code_hash, failed_attempts, expires_at, created_at"
+
+func consumeEmailAuthChallenge(
+	ctx context.Context,
+	tx *sqlx.Tx,
+	challengeID, browserSecretHash, codeHash string,
+	purpose model.EmailAuthChallengePurpose,
+	userID, sessionID string,
+	maxAttempts int,
+	now timestamp.Time,
+) (*model.EmailAuthChallenge, emailAuthChallengeVerification, error) {
+	var challenge model.EmailAuthChallenge
+
+	err := tx.GetContext(ctx, &challenge, `
+		DELETE FROM email_auth_challenges
+		WHERE id = $1
+		  AND browser_secret_hash = $2
+		  AND code_hash = $3
+		  AND purpose = $4
+		  AND expires_at > $5
+		  AND failed_attempts < $6
+		  AND ($7 = '' OR user_id = $7)
+		  AND ($8 = '' OR session_id = $8)
+		RETURNING `+emailAuthChallengeColumns,
+		challengeID, browserSecretHash, codeHash, purpose, now, maxAttempts, userID, sessionID)
+	if err == nil {
+		return &challenge, emailAuthChallengeVerified, nil
+	}
+
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, emailAuthChallengeTerminalFailure, fmt.Errorf("consume email auth challenge: %w", err)
+	}
+
+	var failedAttempts int
+
+	err = tx.GetContext(ctx, &failedAttempts, `
+		UPDATE email_auth_challenges
+		SET failed_attempts = failed_attempts + 1
+		WHERE id = $1
+		  AND browser_secret_hash = $2
+		  AND code_hash <> $3
+		  AND purpose = $4
+		  AND expires_at > $5
+		  AND failed_attempts < $6
+		  AND ($7 = '' OR user_id = $7)
+		  AND ($8 = '' OR session_id = $8)
+		RETURNING failed_attempts
+	`, challengeID, browserSecretHash, codeHash, purpose, now, maxAttempts, userID, sessionID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, emailAuthChallengeTerminalFailure, nil
+	case err != nil:
+		return nil, emailAuthChallengeTerminalFailure, fmt.Errorf("record failed email auth challenge: %w", err)
+	case failedAttempts >= maxAttempts:
+		return nil, emailAuthChallengeTerminalFailure, nil
+	default:
+		return nil, emailAuthChallengeRetryableFailure, nil
+	}
 }
 
 func (r *authRepository) ProvisionOAuthAccount(

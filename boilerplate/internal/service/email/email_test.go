@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
@@ -25,28 +26,28 @@ func TestEmailTemplatesRenderRequiredValues(t *testing.T) {
 			contains: []string{"Reset your password for Acme", "https://app.example.com/auth/forgot-password/token-1", "The Acme Team"},
 		},
 		{
-			name: "magic link",
+			name: "sign-in code",
 			render: func() (string, string) {
-				return magicLinkEmailTemplate("https://app.example.com/auth/magic-link/token-1", "Acme")
+				return signInCodeEmailTemplate("ABCD-EFGH", "Acme", 10*time.Minute)
 			},
 			contains: []string{
-				"Sign in to Acme",
-				"https://app.example.com/auth/magic-link/token-1",
-				"It approves only the browser or device that requested the email.",
-				"If you didn't request this, do not open the link.",
+				"Your sign-in code for Acme",
+				"ABCD-EFGH",
+				"10 minutes",
+				"Support will never ask you for this code",
 				"The Acme Team",
 			},
 		},
 		{
-			name: "recent auth magic link",
+			name: "recent auth code",
 			render: func() (string, string) {
-				return recentAuthMagicLinkEmailTemplate("https://app.example.com/auth/recent/magic-link/token-1", "Acme")
+				return recentAuthCodeEmailTemplate("JKMN-PQRS", "Acme", 10*time.Minute)
 			},
 			contains: []string{
 				"Confirm your identity for Acme",
-				"https://app.example.com/auth/recent/magic-link/token-1",
-				"Opening it can approve the browser session that requested it to continue sensitive account actions.",
-				"If you didn't request this, do not open the link.",
+				"JKMN-PQRS",
+				"10 minutes",
+				"Support will never ask you for this code",
 				"The Acme Team",
 			},
 		},
@@ -107,6 +108,10 @@ func TestEmailTemplatesRenderRequiredValues(t *testing.T) {
 					t.Fatalf("template output missing %q:\n%s", want, combined)
 				}
 			}
+
+			if (tt.name == "sign-in code" || tt.name == "recent auth code") && strings.Contains(body, "http") {
+				t.Fatalf("email-code template contains a scanner-followable URL: %s", body)
+			}
 		})
 	}
 }
@@ -123,7 +128,10 @@ func TestDevEmailServiceMethodsAreLocalNoOps(t *testing.T) {
 		call func() error
 	}{
 		{name: "forgot password", call: func() error { return service.SendForgotPasswordEmail(ctx, "ada@example.com", "token-1") }},
-		{name: "magic link", call: func() error { return service.SendMagicLinkEmail(ctx, "ada@example.com", "token-1") }},
+		{name: "sign-in code", call: func() error { return service.SendSignInCodeEmail(ctx, "ada@example.com", "ABCD-EFGH", 10*time.Minute) }},
+		{name: "recent-auth code", call: func() error {
+			return service.SendRecentAuthCodeEmail(ctx, "ada@example.com", "JKMN-PQRS", 10*time.Minute)
+		}},
 		{name: "newsletter", call: func() error { return service.SubscribeNewsletter(ctx, "ada@example.com") }},
 		{name: "welcome", call: func() error { return service.SendWelcomeEmail(ctx, "ada@example.com", "Ada") }},
 		{name: "email change verification", call: func() error { return service.SendEmailChangeVerification(ctx, "new@example.com", "token-1", "Ada") }},

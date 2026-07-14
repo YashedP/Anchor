@@ -11,8 +11,8 @@ server-side browser sessions.
 
 ## Sign-In Methods
 
-Users can sign in with magic link, password, Google, or GitHub. Magic link is
-the durable fallback because every persisted account has a verified email.
+Users can sign in with a browser-bound email code, password, Google, or GitHub.
+Email code is the durable fallback because every persisted account has a verified email.
 Password and OAuth methods are optional sign-in methods attached to that
 same account.
 
@@ -34,8 +34,21 @@ authenticate to the existing account first and then connect the provider. This
 prevents silent account linking.
 
 If a connected provider reports an email different from the account's
-email, proving that address through a magic link creates or signs in to the
+email, proving that address through an email code creates or signs in to the
 separate account that owns it. Accounts are never merged implicitly.
+
+## Email Codes
+
+Starting email authentication creates a ten-minute challenge and stores a
+private browser secret in an HttpOnly cookie. The email contains an eight-character
+Crockford Base32 code displayed as `XXXX-XXXX`, but no authentication link.
+Verification requires the challenge ID, the code, and the initiating browser's
+cookie. A mailbox scanner or another browser cannot authenticate from the email
+alone. Unknown email addresses are provisioned only after valid verification.
+
+Each challenge allows five failed submissions. Failures, expiry, wrong browser
+binding, and replay share the `invalid_email_code` response so the API does not
+expose challenge state or account existence.
 
 ## Password Recovery
 
@@ -47,7 +60,8 @@ reset completes.
 ## Recent Auth
 
 Sensitive account changes require the current browser session to be freshly
-confirmed. Recent auth can be satisfied through supported sign-in methods
+confirmed. Recent auth can be satisfied with password, a session-bound email
+code, or an already-connected OAuth identity
 without switching accounts or creating a new session.
 
 ## Browser Sessions

@@ -8,11 +8,12 @@ import (
 )
 
 const (
-	sessionCookieName       = "session_id"
-	loginAttemptCookieName  = "login_attempt_secret"
-	passwordResetCookieName = "password_reset_grant"
-	csrfCookieName          = "csrf_token"
-	oauthStateCookieName    = "oauth_state"
+	sessionCookieName              = "session_id"
+	emailSignInChallengeCookieName = "email_sign_in_challenge_secret"
+	recentEmailChallengeCookieName = "recent_auth_email_challenge_secret"
+	passwordResetCookieName        = "password_reset_grant"
+	csrfCookieName                 = "csrf_token"
+	oauthStateCookieName           = "oauth_state"
 )
 
 type AuthCookies struct {
@@ -40,8 +41,12 @@ func (c *AuthCookies) CSRFCookieName() string {
 	return c.cookieName(csrfCookieName)
 }
 
-func (c *AuthCookies) LoginAttemptCookieName() string {
-	return c.cookieName(loginAttemptCookieName)
+func (c *AuthCookies) EmailSignInChallengeCookieName() string {
+	return c.cookieName(emailSignInChallengeCookieName)
+}
+
+func (c *AuthCookies) RecentEmailChallengeCookieName() string {
+	return c.cookieName(recentEmailChallengeCookieName)
 }
 
 func (c *AuthCookies) PasswordResetCookieName() string {
@@ -60,8 +65,12 @@ func (c *AuthCookies) CSRFToken(r *http.Request) (string, bool) {
 	return cookieValue(r, c.CSRFCookieName())
 }
 
-func (c *AuthCookies) LoginAttemptSecret(r *http.Request) (string, bool) {
-	return cookieValue(r, c.LoginAttemptCookieName())
+func (c *AuthCookies) EmailSignInChallengeSecret(r *http.Request) (string, bool) {
+	return cookieValue(r, c.EmailSignInChallengeCookieName())
+}
+
+func (c *AuthCookies) RecentEmailChallengeSecret(r *http.Request) (string, bool) {
+	return cookieValue(r, c.RecentEmailChallengeCookieName())
 }
 
 func (c *AuthCookies) PasswordResetSecret(r *http.Request) (string, bool) {
@@ -91,17 +100,20 @@ func (c *AuthCookies) SetCSRF(w http.ResponseWriter, token string, maxAge int) {
 	http.SetCookie(w, cookie)
 }
 
-func (c *AuthCookies) SetLoginAttempt(w http.ResponseWriter, secret string, expiry time.Time) {
-	cookie := c.authCookie(c.LoginAttemptCookieName(), secret)
-	cookie.Expires = expiry
-	http.SetCookie(w, cookie)
+func (c *AuthCookies) SetEmailSignInChallenge(w http.ResponseWriter, secret string, expiry time.Time) {
+	c.setExpiringSecret(w, c.EmailSignInChallengeCookieName(), secret, expiry)
 }
 
-func (c *AuthCookies) ClearLoginAttempt(w http.ResponseWriter) {
-	cookie := c.authCookie(c.LoginAttemptCookieName(), "")
-	cookie.Expires = time.Unix(0, 0)
-	cookie.MaxAge = -1
-	http.SetCookie(w, cookie)
+func (c *AuthCookies) ClearEmailSignInChallenge(w http.ResponseWriter) {
+	c.clear(w, c.EmailSignInChallengeCookieName())
+}
+
+func (c *AuthCookies) SetRecentEmailChallenge(w http.ResponseWriter, secret string, expiry time.Time) {
+	c.setExpiringSecret(w, c.RecentEmailChallengeCookieName(), secret, expiry)
+}
+
+func (c *AuthCookies) ClearRecentEmailChallenge(w http.ResponseWriter) {
+	c.clear(w, c.RecentEmailChallengeCookieName())
 }
 
 func (c *AuthCookies) SetPasswordReset(w http.ResponseWriter, secret string, expiry time.Time) {
@@ -143,6 +155,19 @@ func (c *AuthCookies) authCookie(name, value string) *http.Cookie {
 
 func (c *AuthCookies) cookieName(name string) string {
 	return c.prefix + name
+}
+
+func (c *AuthCookies) setExpiringSecret(w http.ResponseWriter, name, value string, expiry time.Time) {
+	cookie := c.authCookie(name, value)
+	cookie.Expires = expiry
+	http.SetCookie(w, cookie)
+}
+
+func (c *AuthCookies) clear(w http.ResponseWriter, name string) {
+	cookie := c.authCookie(name, "")
+	cookie.Expires = time.Unix(0, 0)
+	cookie.MaxAge = -1
+	http.SetCookie(w, cookie)
 }
 
 func cookieValue(r *http.Request, name string) (string, bool) {

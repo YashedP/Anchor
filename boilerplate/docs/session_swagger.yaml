@@ -108,6 +108,15 @@ components:
       required:
       - delete_confirmation
       type: object
+    handler.apiEmailChallengeResponse:
+      properties:
+        challenge_id:
+          type: string
+        expires_at:
+          type: string
+        status:
+          type: string
+      type: object
     handler.apiEmailRequest:
       properties:
         email:
@@ -115,6 +124,13 @@ components:
           type: string
       required:
       - email
+      type: object
+    handler.apiEmailSignInVerifyRequest:
+      properties:
+        code:
+          type: string
+      required:
+      - code
       type: object
     handler.apiGoalEntryRequest:
       properties:
@@ -176,15 +192,6 @@ components:
         not_before:
           type: string
       type: object
-    handler.apiMagicLinkResponse:
-      properties:
-        expires_at:
-          type: string
-        login_attempt_id:
-          type: string
-        status:
-          type: string
-      type: object
     handler.apiNameRequest:
       properties:
         name:
@@ -226,6 +233,13 @@ components:
           type: string
       required:
       - password
+      type: object
+    handler.apiRecentEmailVerifyRequest:
+      properties:
+        code:
+          type: string
+      required:
+      - code
       type: object
     handler.apiResetPasswordRequest:
       properties:
@@ -465,6 +479,11 @@ components:
         title:
           type: string
       type: object
+    model.EmailCodeSignInMethod:
+      properties:
+        email:
+          type: string
+      type: object
     model.Goal:
       properties:
         created_at:
@@ -518,11 +537,6 @@ components:
         slug:
           type: string
         title:
-          type: string
-      type: object
-    model.MagicLinkSignInMethod:
-      properties:
-        email:
           type: string
       type: object
     model.MeResponse:
@@ -616,8 +630,8 @@ components:
       type: object
     model.SignInMethods:
       properties:
-        magic_link:
-          $ref: '#/components/schemas/model.MagicLinkSignInMethod'
+        email_code:
+          $ref: '#/components/schemas/model.EmailCodeSignInMethod'
         oauth_identities:
           items:
             $ref: '#/components/schemas/model.AuthIdentity'
@@ -1497,7 +1511,7 @@ paths:
       - account
   /api/v1/account/sign-in-methods:
     get:
-      description: Returns password, magic-link, and connected OAuth sign-in methods
+      description: Returns password, email-code, and connected OAuth sign-in methods
         for the authenticated account.
       responses:
         "200":
@@ -1523,6 +1537,123 @@ paths:
       summary: Get sign-in methods
       tags:
       - account
+  /api/v1/auth/email-challenges:
+    post:
+      description: Sends a code to an email address without revealing whether an account
+        exists.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/handler.apiEmailRequest'
+              description: Email challenge request
+              summary: request
+        description: Email challenge request
+        required: true
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/handler.apiEmailChallengeResponse'
+          description: Accepted
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Too Many Requests
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+      summary: Start email sign-in challenge
+      tags:
+      - auth
+  /api/v1/auth/email-challenges/{id}/verify:
+    post:
+      description: Consumes the code and browser proof, provisions an unknown account
+        if necessary, and creates a session.
+      parameters:
+      - description: Email challenge ID
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/handler.apiEmailSignInVerifyRequest'
+              description: Sign-in email code
+              summary: request
+        description: Sign-in email code
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.SessionResponse'
+          description: OK
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Too Many Requests
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+      summary: Verify email sign-in challenge
+      tags:
+      - auth
   /api/v1/auth/forgot-password:
     post:
       description: Sends a password reset link when possible and always returns accepted
@@ -1572,101 +1703,6 @@ paths:
       summary: Send forgot password link
       tags:
       - auth
-  /api/v1/auth/login-attempts/{id}:
-    get:
-      description: Returns the status of a browser-bound magic-link login attempt.
-        Requires the HttpOnly login attempt cookie set by the magic-link request.
-      parameters:
-      - description: Login attempt ID
-        in: path
-        name: id
-        required: true
-        schema:
-          type: string
-      responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/api.StatusResponse'
-          description: OK
-        "401":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/api.Problem'
-          description: Unauthorized
-        "422":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/api.Problem'
-          description: Unprocessable Entity
-        "500":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/api.Problem'
-          description: Internal Server Error
-      summary: Get login attempt status
-      tags:
-      - auth
-  /api/v1/auth/login-attempts/{id}/complete:
-    post:
-      description: Completes a browser-bound login attempt. Sign-in attempts create
-        a session response; recent-auth attempts refresh recent-auth state and return
-        no content.
-      parameters:
-      - description: Login attempt ID
-        in: path
-        name: id
-        required: true
-        schema:
-          type: string
-      responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/model.SessionResponse'
-          description: OK
-        "204":
-          description: No Content
-        "401":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/api.Problem'
-          description: Unauthorized
-        "403":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/api.Problem'
-          description: Forbidden
-        "422":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/api.Problem'
-          description: Unprocessable Entity
-        "429":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/api.Problem'
-          description: Too Many Requests
-        "500":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/api.Problem'
-          description: Internal Server Error
-      security:
-      - CSRFToken: []
-      summary: Complete login attempt
-      tags:
-      - auth
   /api/v1/auth/logout:
     post:
       description: Deletes the active server-side session and clears the session cookie.
@@ -1683,60 +1719,6 @@ paths:
       - CSRFToken: []
         SessionCookie: []
       summary: Logout
-      tags:
-      - auth
-  /api/v1/auth/magic-link:
-    post:
-      description: Sends a magic link to an existing or new user email address.
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/handler.apiEmailRequest'
-              description: Magic link request
-              summary: request
-        description: Magic link request
-        required: true
-      responses:
-        "202":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/handler.apiMagicLinkResponse'
-          description: Accepted
-        "400":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/api.Problem'
-          description: Bad Request
-        "403":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/api.Problem'
-          description: Forbidden
-        "422":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/api.Problem'
-          description: Unprocessable Entity
-        "429":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/api.Problem'
-          description: Too Many Requests
-        "500":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/api.Problem'
-          description: Internal Server Error
-      security:
-      - CSRFToken: []
-      summary: Send magic link
       tags:
       - auth
   /api/v1/auth/onboarding:
@@ -1839,16 +1821,16 @@ paths:
       summary: Password login
       tags:
       - auth
-  /api/v1/auth/recent/magic-link:
+  /api/v1/auth/recent/email-challenges:
     post:
-      description: Sends a magic link to the current account email and creates a browser-bound
-        login attempt for polling recent-auth completion.
+      description: Sends a code to the current account email and binds it to this
+        browser and session.
       responses:
         "202":
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/handler.apiMagicLinkResponse'
+                $ref: '#/components/schemas/handler.apiEmailChallengeResponse'
           description: Accepted
         "401":
           content:
@@ -1877,7 +1859,58 @@ paths:
       security:
       - CSRFToken: []
         SessionCookie: []
-      summary: Send recent-auth magic link
+      summary: Start recent-auth email challenge
+      tags:
+      - auth
+  /api/v1/auth/recent/email-challenges/{id}/verify:
+    post:
+      parameters:
+      - description: Email challenge ID
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/handler.apiRecentEmailVerifyRequest'
+              description: Recent-auth email code
+              summary: request
+        description: Recent-auth email code
+        required: true
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Too Many Requests
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      summary: Verify recent-auth email challenge
       tags:
       - auth
   /api/v1/auth/recent/oauth/{provider}:
@@ -3166,39 +3199,6 @@ paths:
                 type: string
           description: Too many requests
       summary: Handle Google OAuth callback
-      tags:
-      - auth
-  /auth/magic-link/{token}:
-    get:
-      description: Consumes a magic-link token, approves the browser-bound login attempt
-      parameters:
-      - description: 64-character lowercase hex magic link token
-        in: path
-        name: token
-        required: true
-        schema:
-          type: string
-      responses:
-        "303":
-          description: Redirect to frontend auth handoff error
-      summary: Verify magic link token
-      tags:
-      - auth
-  /auth/recent/magic-link/{token}:
-    get:
-      description: Consumes a session-bound recent-auth magic-link token and redirects
-        to the frontend recent-auth handoff route.
-      parameters:
-      - description: 64-character lowercase hex recent-auth magic link token
-        in: path
-        name: token
-        required: true
-        schema:
-          type: string
-      responses:
-        "303":
-          description: Redirect to frontend recent-auth handoff error
-      summary: Verify recent-auth magic link
       tags:
       - auth
   /auth/verify-email-change/{token}:

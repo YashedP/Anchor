@@ -36,11 +36,11 @@ const (
 	authRateLimitPurposeLegacyAuth       = "auth"
 	authRateLimitPurposePassword         = "password"
 	authRateLimitPurposeRecentPassword   = "recent_password"
-	authRateLimitPurposeMagicLink        = "magic_link"
-	authRateLimitPurposeRecentMagicLink  = "recent_magic_link"
+	authRateLimitPurposeEmailChallenge   = "email_challenge"
+	authRateLimitPurposeRecentEmail      = "recent_email_challenge"
 	authRateLimitPurposeForgotPassword   = "forgot_password"
 	authRateLimitPurposeResetPassword    = "reset_password"
-	authRateLimitPurposeLoginAttempt     = "login_attempt"
+	authRateLimitPurposeEmailCode        = "email_code"
 	authRateLimitPurposeOAuthStart       = "oauth_start"
 	authRateLimitPurposeOAuthCallback    = "oauth_callback"
 	authRateLimitPurposeRecentOAuthStart = "recent_oauth_start"
@@ -245,11 +245,11 @@ type AuthRateLimiter struct {
 
 	passwordLogin    *RateLimiter
 	recentPassword   *RateLimiter
-	magicLink        *RateLimiter
-	recentMagicLink  *RateLimiter
+	emailChallenge   *RateLimiter
+	recentEmail      *RateLimiter
 	forgotPassword   *RateLimiter
 	resetPassword    *RateLimiter
-	loginAttempt     *RateLimiter
+	emailCode        *RateLimiter
 	oauthStart       *RateLimiter
 	oauthCallback    *RateLimiter
 	recentOAuthStart *RateLimiter
@@ -270,11 +270,11 @@ func NewAuthRateLimiter(resolver clientIPResolver, passwordResetCookies ...passw
 		passwordResetCookies: resetCookies,
 		passwordLogin:        NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
 		recentPassword:       NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		magicLink:            NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		recentMagicLink:      NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		emailChallenge:       NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		recentEmail:          NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
 		forgotPassword:       NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
 		resetPassword:        NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		loginAttempt:         NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		emailCode:            NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
 		oauthStart:           NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
 		oauthCallback:        NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
 		recentOAuthStart:     NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
@@ -494,7 +494,7 @@ func invalidRateLimitEmail() error {
 	return api.Validation(map[string]string{"email": "Enter a valid email address."}) //nolint:wrapcheck
 }
 
-func validateRateLimitAttemptID(id string) error {
+func validateRateLimitChallengeID(id string) error {
 	parsed, err := uuid.Parse(id)
 	if err != nil || parsed.Version() != 4 {
 		return api.Validation(map[string]string{"id": "Enter a valid identifier."}) //nolint:wrapcheck
@@ -521,8 +521,8 @@ func RateLimitRecentAuthPassword(resolver clientIPResolver) func(http.HandlerFun
 	return NewAuthRateLimiter(resolver).RequestMiddleware(authRateLimitPurposeRecentPassword, NewRateLimiter(authRateLimitRequests, authRateLimitWindow))
 }
 
-func RateLimitRecentAuthMagicLink(resolver clientIPResolver) func(http.HandlerFunc) http.HandlerFunc {
-	return NewAuthRateLimiter(resolver).RequestMiddleware(authRateLimitPurposeRecentMagicLink, NewRateLimiter(authRateLimitRequests, authRateLimitWindow))
+func RateLimitRecentEmailAuth(resolver clientIPResolver) func(http.HandlerFunc) http.HandlerFunc {
+	return NewAuthRateLimiter(resolver).RequestMiddleware(authRateLimitPurposeRecentEmail, NewRateLimiter(authRateLimitRequests, authRateLimitWindow))
 }
 
 func (l *AuthRateLimiter) CheckPasswordLogin(r *http.Request, email string) error {
@@ -549,12 +549,12 @@ func (l *AuthRateLimiter) ResetRecentAuthPassword(r *http.Request, userID string
 	l.resetIdentity(l.recentPassword, authRateLimitPurposeRecentPassword, identityKey("user", userID))
 }
 
-func (l *AuthRateLimiter) CheckMagicLinkSend(r *http.Request, email string) error {
-	return l.checkRequest(r, l.magicLink, l.keys(r, authRateLimitPurposeMagicLink, identityKey("email", email))...)
+func (l *AuthRateLimiter) CheckEmailChallengeSend(r *http.Request, email string) error {
+	return l.checkRequest(r, l.emailChallenge, l.keys(r, authRateLimitPurposeEmailChallenge, identityKey("email", email))...)
 }
 
-func (l *AuthRateLimiter) CheckRecentAuthMagicLinkSend(r *http.Request, userID string) error {
-	return l.checkRequest(r, l.recentMagicLink, l.keys(r, authRateLimitPurposeRecentMagicLink, identityKey("user", userID))...)
+func (l *AuthRateLimiter) CheckRecentEmailChallengeSend(r *http.Request, userID string) error {
+	return l.checkRequest(r, l.recentEmail, l.keys(r, authRateLimitPurposeRecentEmail, identityKey("user", userID))...)
 }
 
 func (l *AuthRateLimiter) CheckForgotPasswordSend(r *http.Request, email string) error {
@@ -573,16 +573,16 @@ func (l *AuthRateLimiter) ResetResetPassword(r *http.Request, grantSecret string
 	l.resetIdentity(l.resetPassword, authRateLimitPurposeResetPassword, identityKey("grant", grantSecret))
 }
 
-func (l *AuthRateLimiter) CheckLoginAttemptCompletion(r *http.Request, attemptID string) error {
-	return l.checkFailure(r, l.loginAttempt, l.keys(r, authRateLimitPurposeLoginAttempt, identityKey("attempt", attemptID))...)
+func (l *AuthRateLimiter) CheckEmailCodeVerification(r *http.Request, challengeID string) error {
+	return l.checkFailure(r, l.emailCode, l.keys(r, authRateLimitPurposeEmailCode, identityKey("challenge", challengeID))...)
 }
 
-func (l *AuthRateLimiter) RecordLoginAttemptCompletionFailure(r *http.Request, attemptID string) {
-	l.recordFailure(r, l.loginAttempt, l.keys(r, authRateLimitPurposeLoginAttempt, identityKey("attempt", attemptID))...)
+func (l *AuthRateLimiter) RecordEmailCodeVerificationFailure(r *http.Request, challengeID string) {
+	l.recordFailure(r, l.emailCode, l.keys(r, authRateLimitPurposeEmailCode, identityKey("challenge", challengeID))...)
 }
 
-func (l *AuthRateLimiter) ResetLoginAttemptCompletion(r *http.Request, attemptID string) {
-	l.resetIdentity(l.loginAttempt, authRateLimitPurposeLoginAttempt, identityKey("attempt", attemptID))
+func (l *AuthRateLimiter) ResetEmailCodeVerification(r *http.Request, challengeID string) {
+	l.resetIdentity(l.emailCode, authRateLimitPurposeEmailCode, identityKey("challenge", challengeID))
 }
 
 func (l *AuthRateLimiter) CheckRecentAuthOAuthStart(r *http.Request, userID string) error {
@@ -635,14 +635,14 @@ func (l *AuthRateLimiter) LimitRecentAuthPassword(next api.HandlerFunc) api.Hand
 	}
 }
 
-func (l *AuthRateLimiter) LimitMagicLinkSend(next api.HandlerFunc) api.HandlerFunc {
+func (l *AuthRateLimiter) LimitEmailChallengeSend(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
 		email, err := extractReplayableEmail(r)
 		if err != nil {
 			return err
 		}
 
-		if err := l.CheckMagicLinkSend(r, email); err != nil {
+		if err := l.CheckEmailChallengeSend(r, email); err != nil {
 			l.WriteExceeded(w, r, err)
 
 			return nil
@@ -652,10 +652,10 @@ func (l *AuthRateLimiter) LimitMagicLinkSend(next api.HandlerFunc) api.HandlerFu
 	}
 }
 
-func (l *AuthRateLimiter) LimitRecentAuthMagicLinkSend(next api.HandlerFunc) api.HandlerFunc {
+func (l *AuthRateLimiter) LimitRecentEmailChallengeSend(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
 		userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
-		if err := l.CheckRecentAuthMagicLinkSend(r, userID); err != nil {
+		if err := l.CheckRecentEmailChallengeSend(r, userID); err != nil {
 			l.WriteExceeded(w, r, err)
 
 			return nil
@@ -711,14 +711,14 @@ func (l *AuthRateLimiter) LimitResetPassword(next api.HandlerFunc) api.HandlerFu
 	}
 }
 
-func (l *AuthRateLimiter) LimitLoginAttemptCompletion(next api.HandlerFunc) api.HandlerFunc {
+func (l *AuthRateLimiter) LimitEmailCodeVerification(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		attemptID := r.PathValue("id")
-		if err := validateRateLimitAttemptID(attemptID); err != nil {
+		challengeID := r.PathValue("id")
+		if err := validateRateLimitChallengeID(challengeID); err != nil {
 			return err
 		}
 
-		if err := l.CheckLoginAttemptCompletion(r, attemptID); err != nil {
+		if err := l.CheckEmailCodeVerification(r, challengeID); err != nil {
 			l.WriteExceeded(w, r, err)
 
 			return nil
@@ -727,9 +727,9 @@ func (l *AuthRateLimiter) LimitLoginAttemptCompletion(next api.HandlerFunc) api.
 		err := next(w, r)
 		switch {
 		case err == nil:
-			l.ResetLoginAttemptCompletion(r, attemptID)
-		case api.IsProblem(err, http.StatusUnauthorized, "unauthorized"):
-			l.RecordLoginAttemptCompletionFailure(r, attemptID)
+			l.ResetEmailCodeVerification(r, challengeID)
+		case api.IsProblem(err, http.StatusUnauthorized, "invalid_email_code"):
+			l.RecordEmailCodeVerificationFailure(r, challengeID)
 		}
 
 		return err
