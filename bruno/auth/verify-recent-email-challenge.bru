@@ -1,0 +1,33 @@
+meta {
+  name: Verify Recent Email Challenge
+  type: http
+  seq: 12
+}
+
+post {
+  url: {{base_url}}/api/v1/auth/recent/email-challenges/{{recent_email_challenge_id}}/verify
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+  X-CSRF-Token: {{csrf_token}}
+}
+
+body:json {
+  {
+    "code": "{{recent_auth_email_code}}"
+  }
+}
+
+assert {
+  res.status: eq 204
+}
+
+docs {
+  # Verify Recent Email Challenge
+
+  Consumes the browser- and session-bound code and refreshes recent auth for
+  the current session only.
+}

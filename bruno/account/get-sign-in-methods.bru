@@ -13,13 +13,13 @@ get {
 assert {
   res.status: eq 200
   res.body.password.enabled: isBoolean
-  res.body.magic_link.email: isString
+  res.body.email_code.email: isString
   res.body.oauth_identities: isArray
 }
 
 docs {
   # Get Sign-In Methods
 
-  Returns password, magic-link, and connected OAuth sign-in methods for the
+  Returns password, email-code, and connected OAuth sign-in methods for the
   authenticated account.
 }

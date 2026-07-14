@@ -1,0 +1,37 @@
+meta {
+  name: Start Email Challenge
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{base_url}}/api/v1/auth/email-challenges
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+  X-CSRF-Token: {{csrf_token}}
+}
+
+body:json {
+  {
+    "email": "{{email}}"
+  }
+}
+
+assert {
+  res.status: eq 202
+  res.body.status: eq accepted
+  res.body.challenge_id: isString
+  res.body.expires_at: isString
+}
+
+docs {
+  # Start Email Challenge
+
+  Sends a sign-in code and stores the browser proof in the Bruno cookie jar.
+  Copy `challenge_id` into `email_challenge_id`; in development, copy the
+  logged code into the secret `email_code` environment value.
+}
