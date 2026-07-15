@@ -1142,10 +1142,30 @@ func TestBillingHandlerContracts(t *testing.T) {
 		subscriptionReader.subscription = contractSubscription()
 		subscriptionReader.subscription.Provider = model.ProviderNone
 		billingHandler := handler.NewBillingHandler(subscriptionReader, newContractUserReader(), newContractProfileReader(), newContractPaymentService())
-		request := newAPIRequest(contractCtx(), http.MethodGet, "/api/v1/billing/portal", "", "")
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/billing/portal", "", "")
 		response := serveAPI(request, billingHandler.APICustomerPortal)
 
 		assertProblemResponse(t, response, http.StatusUnprocessableEntity, "billing_portal_unavailable")
+	})
+
+	t.Run("portal creation uses authenticated subscription provider", func(t *testing.T) {
+		t.Parallel()
+
+		paymentService := newContractPaymentService()
+		billingHandler := handler.NewBillingHandler(
+			newContractSubscriptionReader(),
+			newContractUserReader(),
+			newContractProfileReader(),
+			paymentService,
+		)
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/billing/portal", "", "")
+		response := serveAPI(request, billingHandler.APICustomerPortal)
+
+		assertStatus(t, response, http.StatusOK)
+		assertJSONPath(t, response, "url", "https://billing.example/portal")
+		if paymentService.portalProvider != string(model.ProviderStripe) || paymentService.portalUserID != contractUserID {
+			t.Fatalf("portal input = provider %q userID %q, want stripe/%s", paymentService.portalProvider, paymentService.portalUserID, contractUserID)
+		}
 	})
 
 	t.Run("webhook maps provider errors and preserves payload", func(t *testing.T) {

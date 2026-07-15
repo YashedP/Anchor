@@ -211,7 +211,7 @@ func TestGenerateAPIDocsKeepsOnlyBearerOperations(t *testing.T) {
 		{Method: "PATCH", Path: "/api/v1/account/profile"},
 		{Method: "POST", Path: "/api/v1/account/avatar"},
 		{Method: "POST", Path: "/api/v1/billing/checkout"},
-		{Method: "GET", Path: "/api/v1/billing/portal"},
+		{Method: "POST", Path: "/api/v1/billing/portal"},
 		{Method: "POST", Path: "/webhooks/payment/{provider}"},
 	} {
 		if _, err := getOperation(apiSpec, key); err == nil {
@@ -672,7 +672,7 @@ func newContractFixture(t *testing.T) *contractFixture {
 		{Method: "DELETE", Path: "/api/v1/account/password"},
 		{Method: "GET", Path: "/api/v1/me"},
 		{Method: "GET", Path: "/api/v1/billing/subscription"},
-		{Method: "GET", Path: "/api/v1/billing/portal"},
+		{Method: "POST", Path: "/api/v1/billing/portal"},
 		{Method: "POST", Path: "/api/v1/billing/checkout"},
 		{Method: "POST", Path: "/api/v1/examples/enums"},
 		{Method: "POST", Path: "/api/v1/examples/upload"},
@@ -861,7 +861,7 @@ func addSharedVerifiedOperations(spec map[string]any) {
 	})
 	putOperation(spec, operationKey{Method: "DELETE", Path: "/api/v1/account/avatar"}, basicOperation("204"))
 	putOperation(spec, operationKey{Method: "DELETE", Path: "/api/v1/account/password"}, basicOperation("204"))
-	putOperation(spec, operationKey{Method: "GET", Path: "/api/v1/billing/portal"}, basicOperation("200", "422"))
+	putOperation(spec, operationKey{Method: "POST", Path: "/api/v1/billing/portal"}, basicOperation("200", "422"))
 	putOperation(spec, operationKey{Method: "POST", Path: "/api/v1/billing/checkout"}, basicOperation("200"))
 	putOperation(spec, operationKey{Method: "DELETE", Path: "/api/v1/goals/{id}/entries/{step}"}, operationWithPathParameters(
 		bearerOperation("204"),
@@ -1232,7 +1232,7 @@ func writeBrunoFixture(t *testing.T, root string) {
 		"account/delete-password.bru":    {"delete", "/api/v1/account/password"},
 		"account/get-me.bru":             {"get", "/api/v1/me"},
 		"billing/get-subscription.bru":   {"get", "/api/v1/billing/subscription"},
-		"billing/get-portal.bru":         {"get", "/api/v1/billing/portal"},
+		"billing/create-portal.bru":      {"post", "/api/v1/billing/portal"},
 		"billing/create-checkout.bru":    {"post", "/api/v1/billing/checkout"},
 		"billing/payment-webhook.bru":    {"post", "/webhooks/payment/{{payment_provider}}"},
 		"examples/enums.bru":             {"post", "/api/v1/examples/enums"},

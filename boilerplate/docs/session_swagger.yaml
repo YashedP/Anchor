@@ -2139,7 +2139,7 @@ paths:
       tags:
       - billing
   /api/v1/billing/portal:
-    get:
+    post:
       description: Creates a customer portal session using the provider associated
         with the current subscription.
       responses:

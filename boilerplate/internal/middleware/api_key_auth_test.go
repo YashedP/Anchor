@@ -60,7 +60,7 @@ func TestAPIKeyAuthMiddlewareRejectsBearerOnKnownNonAPIKeyRoute(t *testing.T) {
 		{name: "api key update", method: http.MethodPatch, path: "/api/v1/account/api-keys/4b7358f0-2b63-4b2c-9cf4-c108f3db69f5"},
 		{name: "api key revoke", method: http.MethodDelete, path: "/api/v1/account/api-keys/4b7358f0-2b63-4b2c-9cf4-c108f3db69f5"},
 		{name: "checkout", method: http.MethodPost, path: "/api/v1/billing/checkout"},
-		{name: "billing portal", method: http.MethodGet, path: "/api/v1/billing/portal"},
+		{name: "billing portal", method: http.MethodPost, path: "/api/v1/billing/portal"},
 		{name: "google oauth start", method: http.MethodGet, path: "/auth/google"},
 		{name: "google oauth callback", method: http.MethodGet, path: "/auth/google/callback"},
 		{name: "github oauth start", method: http.MethodGet, path: "/auth/github"},
@@ -934,7 +934,7 @@ func testAPIKeyRoutePolicy() *routes.Router {
 	router.HandleFunc("PATCH /api/v1/account/api-keys/{id}", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("DELETE /api/v1/account/api-keys/{id}", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("POST /api/v1/billing/checkout", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("GET /api/v1/billing/portal", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("POST /api/v1/billing/portal", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("GET /auth/google", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("GET /auth/google/callback", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("GET /auth/github", func(http.ResponseWriter, *http.Request) {})

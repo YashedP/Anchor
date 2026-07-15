@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -219,6 +220,98 @@ func TestRequireAPISessionAuth(t *testing.T) {
 
 			if called != test.wantCalled {
 				t.Fatalf("handler called = %t, want %t", called, test.wantCalled)
+			}
+		})
+	}
+}
+
+func TestAPIAuthGuardsSetPrivateResponseCachePolicy(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name               string
+		ctx                func() context.Context
+		guard              func(api.HandlerFunc) api.HandlerFunc
+		existingVary       string
+		wantStatus         int
+		wantCredentialVary string
+		wantPrivate        bool
+	}{
+		{
+			name:               "session through general auth",
+			ctx:                sessionAuthContext,
+			guard:              middleware.RequireAPIAuth,
+			existingVary:       "Cookie",
+			wantStatus:         http.StatusNoContent,
+			wantCredentialVary: "Cookie",
+			wantPrivate:        true,
+		},
+		{
+			name:               "api key through general auth",
+			ctx:                apiKeyAuthContext,
+			guard:              middleware.RequireAPIAuth,
+			wantStatus:         http.StatusNoContent,
+			wantCredentialVary: "Authorization",
+			wantPrivate:        true,
+		},
+		{
+			name:               "session through session auth",
+			ctx:                sessionAuthContext,
+			guard:              middleware.RequireAPISessionAuth,
+			wantStatus:         http.StatusNoContent,
+			wantCredentialVary: "Cookie",
+			wantPrivate:        true,
+		},
+		{
+			name:       "unauthenticated rejection",
+			ctx:        context.Background,
+			guard:      middleware.RequireAPIAuth,
+			wantStatus: http.StatusUnauthorized,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			handler := api.Handle(test.guard(func(w http.ResponseWriter, _ *http.Request) error {
+				w.WriteHeader(http.StatusNoContent)
+
+				return nil
+			}))
+			request := httptest.NewRequestWithContext(test.ctx(), http.MethodGet, "/api/v1/private", nil)
+			response := httptest.NewRecorder()
+			response.Header().Add("Vary", "Origin")
+
+			if test.existingVary != "" {
+				response.Header().Add("Vary", test.existingVary)
+			}
+
+			handler.ServeHTTP(response, request)
+
+			if response.Code != test.wantStatus {
+				t.Fatalf("status = %d, want %d", response.Code, test.wantStatus)
+			}
+
+			if test.wantPrivate {
+				if got := response.Header().Get("Cache-Control"); got != "private, no-store" {
+					t.Fatalf("Cache-Control = %q, want private, no-store", got)
+				}
+
+				if got := response.Header().Get("Pragma"); got != "no-cache" {
+					t.Fatalf("Pragma = %q, want no-cache", got)
+				}
+			} else if got := response.Header().Get("Cache-Control"); got != "" {
+				t.Fatalf("Cache-Control = %q, want empty", got)
+			}
+
+			vary := strings.Join(response.Header().Values("Vary"), ",")
+			if !strings.Contains(vary, "Origin") {
+				t.Fatalf("Vary = %q, want preserved Origin", vary)
+			}
+
+			if test.wantCredentialVary != "" && strings.Count(vary, test.wantCredentialVary) != 1 {
+				t.Fatalf("Vary = %q, want one %s", vary, test.wantCredentialVary)
 			}
 		})
 	}
