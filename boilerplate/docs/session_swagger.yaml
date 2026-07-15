@@ -1708,6 +1708,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/api.Problem'
           description: Unauthorized
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
       security:
       - CSRFToken: []
         SessionCookie: []
