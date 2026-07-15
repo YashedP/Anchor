@@ -2,6 +2,8 @@ package repository
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -10,6 +12,8 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
+
+var ErrEmailAuthChallengeOwnerChanged = errors.New("email auth challenge owner changed")
 
 // EmailAuthChallengeRepository owns creation of browser-bound email challenges.
 // Cross-table verification and consumption are owned by AuthRepository.
@@ -37,7 +41,36 @@ func (r *emailAuthChallengeRepository) Create(ctx context.Context, challenge *mo
 		challenge.CreatedAt = timestamp.Now()
 	}
 
-	_, err := r.db.ExecContext(ctx, `
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin email auth challenge creation: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	if challenge.UserID != nil {
+		if err := lockUser(ctx, tx, *challenge.UserID, ErrUserNotFound); err != nil {
+			return fmt.Errorf("lock email auth challenge owner: %w", err)
+		}
+
+		var currentEmail string
+
+		err := tx.GetContext(ctx, &currentEmail, `SELECT email FROM users WHERE id = $1`, *challenge.UserID)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return ErrUserNotFound
+		case err != nil:
+			return fmt.Errorf("load email auth challenge owner: %w", err)
+		}
+
+		if challenge.Purpose == model.EmailAuthChallengePurposeRecentAuth {
+			challenge.Email = currentEmail
+		} else if challenge.Email != currentEmail {
+			return ErrEmailAuthChallengeOwnerChanged
+		}
+	}
+
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO email_auth_challenges (
 			id, user_id, session_id, email, purpose, browser_secret_hash,
 			code_hash, failed_attempts, expires_at, created_at
@@ -47,6 +80,10 @@ func (r *emailAuthChallengeRepository) Create(ctx context.Context, challenge *mo
 		challenge.ExpiresAt, challenge.CreatedAt)
 	if err != nil {
 		return fmt.Errorf("create email auth challenge: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit email auth challenge creation: %w", err)
 	}
 
 	return nil

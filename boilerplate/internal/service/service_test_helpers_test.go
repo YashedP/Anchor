@@ -382,7 +382,7 @@ func newFakeTokenRepo() *fakeTokenRepo {
 	return &fakeTokenRepo{}
 }
 
-func (r *fakeTokenRepo) ReplaceByUserAndType(_ context.Context, token *model.Token) error {
+func (r *fakeTokenRepo) ReplaceByUserAndType(_ context.Context, token *model.Token, _ string) error {
 	if r.replaceErr != nil {
 		return r.replaceErr
 	}
@@ -951,8 +951,10 @@ func (r *fakeAuthIdentityRepo) add(identity *model.AuthIdentity) error {
 }
 
 type fakeEmailAuthChallengeRepo struct {
-	challenges map[string]*model.EmailAuthChallenge
-	createErr  error
+	challenges       map[string]*model.EmailAuthChallenge
+	createErr        error
+	createErrors     []error
+	currentUserEmail string
 }
 
 func newFakeEmailAuthChallengeRepo() *fakeEmailAuthChallengeRepo {
@@ -960,8 +962,18 @@ func newFakeEmailAuthChallengeRepo() *fakeEmailAuthChallengeRepo {
 }
 
 func (r *fakeEmailAuthChallengeRepo) Create(_ context.Context, challenge *model.EmailAuthChallenge) error {
+	if len(r.createErrors) > 0 {
+		err := r.createErrors[0]
+		r.createErrors = r.createErrors[1:]
+		if err != nil {
+			return err
+		}
+	}
 	if r.createErr != nil {
 		return r.createErr
+	}
+	if challenge.Purpose == model.EmailAuthChallengePurposeRecentAuth && r.currentUserEmail != "" {
+		challenge.Email = r.currentUserEmail
 	}
 	if challenge.ID == "" {
 		challenge.ID = fmt.Sprintf("00000000-0000-4000-8000-%012d", len(r.challenges)+1)

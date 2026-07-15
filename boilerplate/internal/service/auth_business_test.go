@@ -557,6 +557,64 @@ func TestAuthServicePasswordResetFlow(t *testing.T) {
 	}
 }
 
+func TestAuthServicePasswordRecoveryTreatsChangedEmailOwnerAsUnknown(t *testing.T) {
+	t.Parallel()
+
+	fixture := newAuthServiceFixture(t)
+	user := testUser(t, serviceTestUserID, "old@example.com", "old-password", true)
+	fixture.userRepo.users[user.ID] = user
+	fixture.tokenRepo.replaceErr = repository.ErrTokenOwnerChanged
+
+	err := fixture.service.SendForgotPasswordLink(context.Background(), user.Email)
+	if !errors.Is(err, service.ErrForgotPasswordUserNotFound) {
+		t.Fatalf("SendForgotPasswordLink() error = %v, want ErrForgotPasswordUserNotFound", err)
+	}
+	if len(fixture.tokenRepo.tokens) != 0 || len(fixture.email.forgotPasswordEmails) != 0 {
+		t.Fatalf("changed-owner recovery tokens/emails = %#v/%#v, want none", fixture.tokenRepo.tokens, fixture.email.forgotPasswordEmails)
+	}
+}
+
+func TestAuthServiceEmailChallengesUsePostLockOwnership(t *testing.T) {
+	t.Parallel()
+
+	t.Run("sign-in reclassifies an address moved from its observed owner", func(t *testing.T) {
+		t.Parallel()
+
+		fixture := newAuthServiceFixture(t)
+		user := testUser(t, serviceTestUserID, "old@example.com", "old-password", true)
+		fixture.userRepo.users[user.ID] = user
+		fixture.emailChallengeRepo.createErrors = []error{repository.ErrEmailAuthChallengeOwnerChanged, nil}
+
+		start, err := fixture.service.StartEmailSignIn(context.Background(), user.Email)
+		if err != nil {
+			t.Fatalf("StartEmailSignIn() error = %v", err)
+		}
+		challenge := fixture.emailChallengeRepo.challenges[start.ChallengeID]
+		if challenge == nil || challenge.UserID != nil || challenge.Email != user.Email {
+			t.Fatalf("reclassified challenge = %#v, want unbound requested email", challenge)
+		}
+		if len(fixture.email.signInCodeEmails) != 1 || fixture.email.signInCodeEmails[0].email != user.Email {
+			t.Fatalf("sign-in emails = %#v, want requested email", fixture.email.signInCodeEmails)
+		}
+	})
+
+	t.Run("recent auth sends to the email loaded under the repository lock", func(t *testing.T) {
+		t.Parallel()
+
+		fixture := newAuthServiceFixture(t)
+		user := testUser(t, serviceTestUserID, "old@example.com", "old-password", true)
+		fixture.userRepo.users[user.ID] = user
+		fixture.emailChallengeRepo.currentUserEmail = "new@example.com"
+
+		if _, err := fixture.service.StartRecentEmailAuth(context.Background(), user.ID, serviceTestSessionID); err != nil {
+			t.Fatalf("StartRecentEmailAuth() error = %v", err)
+		}
+		if len(fixture.email.recentAuthCodeEmails) != 1 || fixture.email.recentAuthCodeEmails[0].email != "new@example.com" {
+			t.Fatalf("recent-auth emails = %#v, want current locked email", fixture.email.recentAuthCodeEmails)
+		}
+	})
+}
+
 func TestAuthServiceVerifyForgotPasswordMapsMissingToken(t *testing.T) {
 	t.Parallel()
 

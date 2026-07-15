@@ -487,7 +487,19 @@ func (s *AuthService) StartEmailSignIn(ctx context.Context, email string) (*Emai
 		ExpiresAt:         expiresAt,
 	}
 	if err := s.emailAuthChallengeRepository.Create(ctx, challenge); err != nil {
-		return nil, fmt.Errorf("create email sign-in challenge: %w", err)
+		if !errors.Is(err, repository.ErrEmailAuthChallengeOwnerChanged) {
+			return nil, fmt.Errorf("create email sign-in challenge: %w", err)
+		}
+
+		// The requested address moved away from the initially observed owner.
+		// Preserve sign-up semantics without allowing the challenge to authenticate
+		// that former owner.
+		challenge.ID = ""
+		challenge.UserID = nil
+
+		if err := s.emailAuthChallengeRepository.Create(ctx, challenge); err != nil {
+			return nil, fmt.Errorf("create unbound email sign-in challenge: %w", err)
+		}
 	}
 
 	if err := s.emailService.SendSignInCodeEmail(ctx, email, formatEmailAuthCode(code), s.emailTokenExpiry); err != nil {
@@ -536,7 +548,7 @@ func (s *AuthService) StartRecentEmailAuth(ctx context.Context, userID, sessionI
 		return nil, fmt.Errorf("create recent email auth challenge: %w", err)
 	}
 
-	if err := s.emailService.SendRecentAuthCodeEmail(ctx, user.Email, formatEmailAuthCode(code), s.emailTokenExpiry); err != nil {
+	if err := s.emailService.SendRecentAuthCodeEmail(ctx, challenge.Email, formatEmailAuthCode(code), s.emailTokenExpiry); err != nil {
 		return nil, fmt.Errorf("send recent auth code email: %w", err)
 	}
 
@@ -581,7 +593,11 @@ func (s *AuthService) SendForgotPasswordLink(ctx context.Context, email string) 
 		ExpiresAt: timestamp.Now().Add(s.emailTokenExpiry),
 	}
 
-	if err := s.tokenRepository.ReplaceByUserAndType(ctx, token); err != nil {
+	if err := s.tokenRepository.ReplaceByUserAndType(ctx, token, email); err != nil {
+		if errors.Is(err, repository.ErrTokenOwnerChanged) {
+			return fmt.Errorf("forgot password email owner changed: %w", ErrForgotPasswordUserNotFound)
+		}
+
 		return fmt.Errorf("replace forgot password token: %w", err)
 	}
 

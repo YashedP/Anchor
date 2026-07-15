@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jmoiron/sqlx"
 
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/repository"
@@ -247,7 +248,7 @@ func TestTokenRepositoryReplaceByUserAndType(t *testing.T) {
 		ExpiresAt: timestamp.From(future),
 		CreatedAt: timestamp.From(now),
 	}
-	if err := repo.ReplaceByUserAndType(context.Background(), conflicting); err == nil {
+	if err := repo.ReplaceByUserAndType(context.Background(), conflicting, "user-1@example.com"); err == nil {
 		t.Fatal("ReplaceByUserAndType() duplicate token hash error = nil, want transaction failure")
 	}
 	if got := mustCount(t, database, `SELECT COUNT(*) FROM tokens WHERE id = $1`, oldToken.ID); got != 1 {
@@ -262,7 +263,7 @@ func TestTokenRepositoryReplaceByUserAndType(t *testing.T) {
 		ExpiresAt: timestamp.From(future),
 		CreatedAt: timestamp.From(now),
 	}
-	if err := repo.ReplaceByUserAndType(context.Background(), replacement); err != nil {
+	if err := repo.ReplaceByUserAndType(context.Background(), replacement, "user-1@example.com"); err != nil {
 		t.Fatalf("ReplaceByUserAndType() error = %v", err)
 	}
 	if got := mustCount(t, database, `SELECT COUNT(*) FROM tokens WHERE id = $1`, oldToken.ID); got != 0 {
@@ -273,6 +274,26 @@ func TestTokenRepositoryReplaceByUserAndType(t *testing.T) {
 	}
 	if got := mustCount(t, database, `SELECT COUNT(*) FROM tokens WHERE id = $1`, otherType.ID); got != 1 {
 		t.Fatalf("other-type token count = %d, want preserved", got)
+	}
+}
+
+func TestTokenRepositoryRejectsChangedOwnerEmail(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	seedUserWithEmail(t, database, "user-1", "new@example.com")
+	repo := repository.NewTokenRepository(database)
+
+	token := &model.Token{ //nolint:gosec // Test-only opaque token fixture.
+		ID:        "stale-reset-token",
+		UserID:    "user-1",
+		Type:      model.TokenTypeForgotPassword,
+		TokenHash: "stale-reset-hash",
+		ExpiresAt: timestamp.From(repositoryTestNow().Add(time.Hour)),
+	}
+	if err := repo.ReplaceByUserAndType(context.Background(), token, "old@example.com"); !errors.Is(err, repository.ErrTokenOwnerChanged) {
+		t.Fatalf("ReplaceByUserAndType() error = %v, want ErrTokenOwnerChanged", err)
+	}
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM tokens WHERE id = $1`, token.ID); got != 0 {
+		t.Fatalf("stale recovery token count = %d, want 0", got)
 	}
 }
 
@@ -291,7 +312,7 @@ func TestTokenRepositoryConcurrentReplacementLeavesOneActiveToken(t *testing.T) 
 				Type:      model.TokenTypeForgotPassword,
 				TokenHash: id + "-hash",
 				ExpiresAt: timestamp.From(repositoryTestNow().Add(time.Hour)),
-			})
+			}, "user-1@example.com")
 		})
 	}
 	waitGroup.Wait()
@@ -466,6 +487,100 @@ func TestAuthRepositoryCompleteEmailChange(t *testing.T) {
 	}
 }
 
+func TestAuthRepositoryCompleteEmailChangeInvalidatesOldAddressCredentials(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	authRepo := repository.NewAuthRepository(database)
+	challengeRepo := repository.NewEmailAuthChallengeRepository(database)
+	now := repositoryTestNow()
+	nowTimestamp := timestamp.From(now)
+	completeAt := timestamp.From(now.Add(time.Minute))
+	userID, otherUserID := "credential-user", "other-user"
+	sessionID := "credential-session"
+
+	seedUserWithEmail(t, database, userID, "old@example.com")
+	seedUserWithEmail(t, database, otherUserID, "other@example.com")
+	seedSession(t, database, sessionID, userID, "credential-session-hash")
+	seedSession(t, database, "credential-other-session", userID, "credential-other-session-hash")
+	seedSession(t, database, "other-session", otherUserID, "other-session-hash")
+	mustExec(t, database, `UPDATE users SET pending_email = $1 WHERE id = $2`, "new@example.com", userID)
+	emailChangeToken := seedTokenWithSession(t, database, "credential-email-change", userID, sessionID, model.TokenTypeEmailChange, "credential-email-change-hash", now.Add(time.Hour))
+	resetToken := seedToken(t, database, "credential-reset-token", userID, model.TokenTypeForgotPassword, "credential-reset-token-hash", now.Add(time.Hour))
+	resetGrant := seedAuthGrant(t, database, "credential-reset-grant", userID, "credential-reset-grant-hash")
+
+	signInChallenge := newEmailAuthChallenge("credential-sign-in", "old@example.com", &userID, nil, model.EmailAuthChallengePurposeSignIn, nowTimestamp)
+	recentChallenge := newEmailAuthChallenge("credential-recent", "old@example.com", &userID, &sessionID, model.EmailAuthChallengePurposeRecentAuth, nowTimestamp)
+	recentChallenge.BrowserSecretHash = "credential-recent-browser-hash"
+	recentChallenge.CodeHash = "credential-recent-code-hash"
+	for _, challenge := range []*model.EmailAuthChallenge{signInChallenge, recentChallenge} {
+		if err := challengeRepo.Create(context.Background(), challenge); err != nil {
+			t.Fatalf("Create(%s) error = %v", challenge.ID, err)
+		}
+	}
+
+	otherToken := seedToken(t, database, "other-reset-token", otherUserID, model.TokenTypeForgotPassword, "other-reset-token-hash", now.Add(time.Hour))
+	otherGrant := seedAuthGrant(t, database, "other-reset-grant", otherUserID, "other-reset-grant-hash")
+	otherChallenge := newEmailAuthChallenge("other-sign-in", "other@example.com", &otherUserID, nil, model.EmailAuthChallengePurposeSignIn, nowTimestamp)
+	if err := challengeRepo.Create(context.Background(), otherChallenge); err != nil {
+		t.Fatalf("Create(other challenge) error = %v", err)
+	}
+
+	user, err := authRepo.CompleteEmailChange(context.Background(), userID, sessionID, emailChangeToken.TokenHash, completeAt)
+	if err != nil {
+		t.Fatalf("CompleteEmailChange() error = %v", err)
+	}
+	if user.Email != "new@example.com" || user.PendingEmail != nil {
+		t.Fatalf("CompleteEmailChange() user = %#v, want promoted email", user)
+	}
+
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM tokens WHERE user_id = $1`, userID); got != 0 {
+		t.Fatalf("old-address token count = %d, want 0", got)
+	}
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM auth_grants WHERE user_id = $1`, userID); got != 0 {
+		t.Fatalf("old-address grant count = %d, want 0", got)
+	}
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM email_auth_challenges WHERE user_id = $1`, userID); got != 0 {
+		t.Fatalf("old-address challenge count = %d, want 0", got)
+	}
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM sessions WHERE user_id = $1`, userID); got != 2 {
+		t.Fatalf("preserved session count = %d, want 2", got)
+	}
+	for table, id := range map[string]string{
+		"tokens":                otherToken.ID,
+		"auth_grants":           otherGrant.ID,
+		"email_auth_challenges": otherChallenge.ID,
+	} {
+		if got := mustCount(t, database, `SELECT COUNT(*) FROM `+table+` WHERE id = $1`, id); got != 1 {
+			t.Fatalf("other user %s credential count = %d, want 1", table, got)
+		}
+	}
+
+	newGrant := &model.AuthGrant{ID: "stale-token-grant", Type: model.AuthGrantTypePasswordReset, TokenHash: "stale-token-grant-hash", ExpiresAt: nowTimestamp.Add(time.Hour), CreatedAt: completeAt}
+	if err := authRepo.ConsumeTokenAndCreateAuthGrant(context.Background(), resetToken.TokenHash, model.TokenTypeForgotPassword, newGrant, completeAt); !errors.Is(err, repository.ErrTokenNotFound) {
+		t.Fatalf("ConsumeTokenAndCreateAuthGrant() stale token error = %v, want ErrTokenNotFound", err)
+	}
+	resetSession := &model.Session{ //nolint:gosec // Test-only opaque session fixture.
+		ID:                   "stale-reset-session",
+		TokenHash:            "stale-reset-session-hash",
+		ExpiresAt:            completeAt.Add(time.Hour),
+		CreatedAt:            completeAt,
+		LastSeenAt:           completeAt,
+		RecentAuthVerifiedAt: completeAt,
+	}
+	if _, err := authRepo.CompletePasswordReset(context.Background(), resetGrant.TokenHash, "attacker-password-hash", resetSession, completeAt); !errors.Is(err, repository.ErrAuthGrantNotFound) {
+		t.Fatalf("CompletePasswordReset() stale grant error = %v, want ErrAuthGrantNotFound", err)
+	}
+	provisionedUser, profile, subscription, signInSession := newEmailAuthProvisioning("stale-sign-in-user", completeAt)
+	if _, err := authRepo.CompleteEmailSignIn(context.Background(), signInChallenge.ID, signInChallenge.BrowserSecretHash, signInChallenge.CodeHash, 5, provisionedUser, profile, subscription, signInSession, completeAt); !errors.Is(err, repository.ErrEmailAuthChallengeNotFound) {
+		t.Fatalf("CompleteEmailSignIn() stale challenge error = %v, want ErrEmailAuthChallengeNotFound", err)
+	}
+	if err := authRepo.CompleteRecentEmailAuth(context.Background(), recentChallenge.ID, recentChallenge.BrowserSecretHash, recentChallenge.CodeHash, userID, sessionID, 5, completeAt); !errors.Is(err, repository.ErrEmailAuthChallengeNotFound) {
+		t.Fatalf("CompleteRecentEmailAuth() stale challenge error = %v, want ErrEmailAuthChallengeNotFound", err)
+	}
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM users WHERE id = $1 AND password_hash = $2`, userID, "hash-"+userID); got != 1 {
+		t.Fatalf("unchanged password owner count = %d, want 1", got)
+	}
+}
+
 func TestAuthRepositoryCompleteEmailChangeRejectsMissingUserBeforeTokenConsumption(t *testing.T) {
 	database := newRepositoryTestDB(t)
 	repo := repository.NewAuthRepository(database)
@@ -591,6 +706,124 @@ func TestAuthRepositoryCompleteEmailChangePostgresLockOrder(t *testing.T) {
 	}
 }
 
+func TestAuthRepositoryEmailChangeWinsAgainstOldCredentialConsumersPostgres(t *testing.T) {
+	database := newPostgresRepositoryTestDB(t)
+	primePostgresConnectionPool(t, database, 7)
+	authRepo := repository.NewAuthRepository(database)
+	challengeRepo := repository.NewEmailAuthChallengeRepository(database)
+	now := repositoryTestNow()
+	nowTimestamp := timestamp.From(now)
+	completeAt := timestamp.From(now.Add(time.Minute))
+	userID, sessionID := "credential-race-user", "credential-race-session"
+
+	seedUserWithEmail(t, database, userID, "old@example.com")
+	seedSession(t, database, sessionID, userID, "credential-race-session-hash")
+	mustExec(t, database, `UPDATE users SET pending_email = $1 WHERE id = $2`, "new@example.com", userID)
+	emailChangeToken := seedTokenWithSession(t, database, "credential-race-email-change", userID, sessionID, model.TokenTypeEmailChange, "credential-race-email-change-hash", now.Add(time.Hour))
+	resetToken := seedToken(t, database, "credential-race-reset-token", userID, model.TokenTypeForgotPassword, "credential-race-reset-token-hash", now.Add(time.Hour))
+	resetGrant := seedAuthGrant(t, database, "credential-race-reset-grant", userID, "credential-race-reset-grant-hash")
+	recentChallenge := newEmailAuthChallenge("credential-race-recent", "old@example.com", &userID, &sessionID, model.EmailAuthChallengePurposeRecentAuth, nowTimestamp)
+	if err := challengeRepo.Create(context.Background(), recentChallenge); err != nil {
+		t.Fatalf("Create(recent challenge) error = %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	locker, err := database.BeginTxx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin credential lock transaction: %v", err)
+	}
+	defer func() { _ = locker.Rollback() }()
+	if _, err := locker.ExecContext(ctx, `SELECT id FROM tokens WHERE id = $1 FOR UPDATE`, resetToken.ID); err != nil {
+		t.Fatalf("lock reset token: %v", err)
+	}
+	if _, err := locker.ExecContext(ctx, `SELECT id FROM auth_grants WHERE id = $1 FOR UPDATE`, resetGrant.ID); err != nil {
+		t.Fatalf("lock reset grant: %v", err)
+	}
+	if _, err := locker.ExecContext(ctx, `SELECT id FROM email_auth_challenges WHERE id = $1 FOR UPDATE`, recentChallenge.ID); err != nil {
+		t.Fatalf("lock recent challenge: %v", err)
+	}
+
+	emailChangeResult := make(chan error, 1)
+	go func() {
+		_, completionErr := authRepo.CompleteEmailChange(ctx, userID, sessionID, emailChangeToken.TokenHash, completeAt)
+		emailChangeResult <- completionErr
+	}()
+
+	probe, err := database.Connx(ctx)
+	if err != nil {
+		t.Fatalf("open user-lock probe: %v", err)
+	}
+	if _, err := probe.ExecContext(ctx, `SET lock_timeout = '100ms'`); err != nil {
+		_ = probe.Close()
+		t.Fatalf("set user-lock probe timeout: %v", err)
+	}
+	lockObserved := false
+	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); {
+		_, updateErr := probe.ExecContext(ctx, `UPDATE users SET id = id WHERE id = $1`, userID)
+		if isPostgresLockTimeout(updateErr) {
+			lockObserved = true
+
+			break
+		}
+		if updateErr != nil {
+			_ = probe.Close()
+			t.Fatalf("probe email change user lock: %v", updateErr)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	_ = probe.Close()
+	if !lockObserved {
+		t.Fatal("email change did not acquire the user lock before credential invalidation")
+	}
+
+	resetTokenResult := make(chan error, 1)
+	go func() {
+		grant := &model.AuthGrant{ //nolint:gosec // Test-only opaque grant fixture.
+			ID:        "credential-race-new-grant",
+			Type:      model.AuthGrantTypePasswordReset,
+			TokenHash: "credential-race-new-grant-hash",
+			ExpiresAt: completeAt.Add(time.Hour),
+			CreatedAt: completeAt,
+		}
+		resetTokenResult <- authRepo.ConsumeTokenAndCreateAuthGrant(ctx, resetToken.TokenHash, model.TokenTypeForgotPassword, grant, completeAt)
+	}()
+	resetGrantResult := make(chan error, 1)
+	go func() {
+		session := &model.Session{ //nolint:gosec // Test-only opaque session fixture.
+			ID:                   "credential-race-reset-session",
+			TokenHash:            "credential-race-reset-session-hash",
+			ExpiresAt:            completeAt.Add(time.Hour),
+			CreatedAt:            completeAt,
+			LastSeenAt:           completeAt,
+			RecentAuthVerifiedAt: completeAt,
+		}
+		_, resetErr := authRepo.CompletePasswordReset(ctx, resetGrant.TokenHash, "credential-race-password-hash", session, completeAt)
+		resetGrantResult <- resetErr
+	}()
+	recentResult := make(chan error, 1)
+	go func() {
+		recentResult <- authRepo.CompleteRecentEmailAuth(ctx, recentChallenge.ID, recentChallenge.BrowserSecretHash, recentChallenge.CodeHash, userID, sessionID, 5, completeAt)
+	}()
+
+	if err := locker.Rollback(); err != nil {
+		t.Fatalf("release credential locks: %v", err)
+	}
+	if err := <-emailChangeResult; err != nil {
+		t.Fatalf("CompleteEmailChange() error = %v", err)
+	}
+	if err := <-resetTokenResult; !errors.Is(err, repository.ErrTokenNotFound) {
+		t.Fatalf("racing reset token error = %v, want ErrTokenNotFound", err)
+	}
+	if err := <-resetGrantResult; !errors.Is(err, repository.ErrAuthGrantNotFound) {
+		t.Fatalf("racing reset grant error = %v, want ErrAuthGrantNotFound", err)
+	}
+	if err := <-recentResult; !errors.Is(err, repository.ErrEmailAuthChallengeNotFound) {
+		t.Fatalf("racing recent challenge error = %v, want ErrEmailAuthChallengeNotFound", err)
+	}
+}
+
 type repositoryTestConnection interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
@@ -624,13 +857,21 @@ func TestAuthRepositoryCompleteEmailChangeRollsBackOnConflict(t *testing.T) {
 
 	seedUserWithEmail(t, database, "user-1", "old@example.com")
 	seedUserWithEmail(t, database, "user-2", "taken@example.com")
+	challengeRepo := repository.NewEmailAuthChallengeRepository(database)
 	mustExec(t, database, `UPDATE users SET pending_email = $1 WHERE id = $2`, "taken@example.com", "user-1")
 	token := seedTokenWithSession(t, database, "token-email-change-conflict", "user-1", "session-1", model.TokenTypeEmailChange, "email-change-conflict-hash", now.Add(time.Hour))
+	resetToken := seedToken(t, database, "reset-token-email-change-conflict", "user-1", model.TokenTypeForgotPassword, "reset-token-email-change-conflict-hash", now.Add(time.Hour))
+	resetGrant := seedAuthGrant(t, database, "reset-grant-email-change-conflict", "user-1", "reset-grant-email-change-conflict-hash")
+	challenge := newEmailAuthChallenge("challenge-email-change-conflict", "old@example.com", ptr("user-1"), nil, model.EmailAuthChallengePurposeSignIn, timestamp.From(now))
+	if err := challengeRepo.Create(context.Background(), challenge); err != nil {
+		t.Fatalf("Create(conflict challenge) error = %v", err)
+	}
 
 	if _, err := repo.CompleteEmailChange(context.Background(), "user-1", "session-1", token.TokenHash, completeAt); !errors.Is(err, repository.ErrDuplicateEmail) {
 		t.Fatalf("CompleteEmailChange() conflict error = %v, want ErrDuplicateEmail", err)
 	}
 	assertEmailChangeRolledBack(t, database, token.ID, "user-1", "old@example.com", "taken@example.com")
+	assertCredentialRowsPreserved(t, database, resetToken.ID, resetGrant.ID, challenge.ID)
 }
 
 func TestAuthRepositoryCompleteEmailChangeRollsBackWithoutPendingEmail(t *testing.T) {
@@ -640,12 +881,38 @@ func TestAuthRepositoryCompleteEmailChangeRollsBackWithoutPendingEmail(t *testin
 	completeAt := timestamp.From(now.Add(time.Minute))
 
 	seedUserWithEmail(t, database, "user-1", "old@example.com")
+	challengeRepo := repository.NewEmailAuthChallengeRepository(database)
 	token := seedTokenWithSession(t, database, "token-email-change-missing-pending", "user-1", "session-1", model.TokenTypeEmailChange, "email-change-missing-pending-hash", now.Add(time.Hour))
+	resetToken := seedToken(t, database, "reset-token-email-change-missing", "user-1", model.TokenTypeForgotPassword, "reset-token-email-change-missing-hash", now.Add(time.Hour))
+	resetGrant := seedAuthGrant(t, database, "reset-grant-email-change-missing", "user-1", "reset-grant-email-change-missing-hash")
+	challenge := newEmailAuthChallenge("challenge-email-change-missing", "old@example.com", ptr("user-1"), nil, model.EmailAuthChallengePurposeSignIn, timestamp.From(now))
+	if err := challengeRepo.Create(context.Background(), challenge); err != nil {
+		t.Fatalf("Create(missing-pending challenge) error = %v", err)
+	}
 
 	if _, err := repo.CompleteEmailChange(context.Background(), "user-1", "session-1", token.TokenHash, completeAt); !errors.Is(err, repository.ErrPendingEmailMissing) {
 		t.Fatalf("CompleteEmailChange() missing pending error = %v, want ErrPendingEmailMissing", err)
 	}
 	assertEmailChangeRolledBack(t, database, token.ID, "user-1", "old@example.com", "")
+	assertCredentialRowsPreserved(t, database, resetToken.ID, resetGrant.ID, challenge.ID)
+}
+
+func assertCredentialRowsPreserved(t *testing.T, database *sqlx.DB, tokenID, grantID, challengeID string) {
+	t.Helper()
+
+	for table, id := range map[string]string{
+		"tokens":                tokenID,
+		"auth_grants":           grantID,
+		"email_auth_challenges": challengeID,
+	} {
+		if got := mustCount(t, database, `SELECT COUNT(*) FROM `+table+` WHERE id = $1`, id); got != 1 {
+			t.Fatalf("rolled-back %s credential count = %d, want 1", table, got)
+		}
+	}
+}
+
+func ptr(value string) *string {
+	return &value
 }
 
 func TestAuthRepositoryMarkOAuthIdentityUsed(t *testing.T) {

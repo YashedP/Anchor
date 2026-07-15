@@ -239,6 +239,10 @@ func (r *authRepository) CompleteEmailChange(ctx context.Context, userID, sessio
 		return nil, fmt.Errorf("complete email change user update: %w", err)
 	}
 
+	if err := invalidateEmailDeliveredCredentials(ctx, tx, user.ID); err != nil {
+		return nil, err
+	}
+
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit email change transaction: %w", err)
 	}
@@ -303,13 +307,34 @@ func (r *authRepository) ConsumeTokenAndCreateAuthGrant(
 
 	defer func() { _ = tx.Rollback() }()
 
+	var userID string
+
+	err = tx.GetContext(ctx, &userID, `
+		SELECT user_id
+		FROM tokens
+		WHERE token_hash = $1
+		  AND type = $2
+		  AND expires_at > $3
+	`, tokenHash, expectedType, now)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return ErrTokenNotFound
+	case err != nil:
+		return fmt.Errorf("load reset verification owner: %w", err)
+	}
+
+	if err := lockUser(ctx, tx, userID, ErrUserNotFound); err != nil {
+		return fmt.Errorf("lock reset verification owner: %w", err)
+	}
+
 	err = tx.QueryRowxContext(ctx, `
 		DELETE FROM tokens
 		WHERE token_hash = $1
 		  AND type = $2
 		  AND expires_at > $3
+		  AND user_id = $4
 		RETURNING user_id
-	`, tokenHash, expectedType, now).Scan(&grant.UserID)
+	`, tokenHash, expectedType, now, userID).Scan(&grant.UserID)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return ErrTokenNotFound
@@ -355,6 +380,13 @@ func (r *authRepository) CompleteEmailSignIn(
 	}
 
 	defer func() { _ = tx.Rollback() }()
+
+	if err := lockEmailAuthChallengeOwner(
+		ctx, tx, challengeID, browserSecretHash,
+		model.EmailAuthChallengePurposeSignIn, now,
+	); err != nil {
+		return nil, err
+	}
 
 	challenge, verification, err := consumeEmailAuthChallenge(
 		ctx, tx, challengeID, browserSecretHash, codeHash,
@@ -437,6 +469,10 @@ func (r *authRepository) CompleteRecentEmailAuth(
 	}
 
 	defer func() { _ = tx.Rollback() }()
+
+	if err := lockUser(ctx, tx, userID, ErrEmailAuthChallengeNotFound); err != nil {
+		return fmt.Errorf("lock recent email auth owner: %w", err)
+	}
 
 	_, verification, err := consumeEmailAuthChallenge(
 		ctx, tx, challengeID, browserSecretHash, codeHash,
@@ -774,11 +810,27 @@ func (r *authRepository) CompletePasswordReset(
 
 	var userID string
 
+	err = tx.GetContext(ctx, &userID, `
+		SELECT user_id
+		FROM auth_grants
+		WHERE token_hash = $1 AND type = $2 AND expires_at > $3
+	`, grantHash, model.AuthGrantTypePasswordReset, now)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return "", ErrAuthGrantNotFound
+	case err != nil:
+		return "", fmt.Errorf("load auth grant owner: %w", err)
+	}
+
+	if err := lockUser(ctx, tx, userID, ErrUserNotFound); err != nil {
+		return "", fmt.Errorf("lock password reset owner: %w", err)
+	}
+
 	err = tx.QueryRowxContext(ctx, `
 		DELETE FROM auth_grants
-		WHERE token_hash = $1 AND type = $2 AND expires_at > $3
+		WHERE token_hash = $1 AND type = $2 AND expires_at > $3 AND user_id = $4
 		RETURNING user_id
-	`, grantHash, model.AuthGrantTypePasswordReset, now).Scan(&userID)
+	`, grantHash, model.AuthGrantTypePasswordReset, now, userID).Scan(&userID)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return "", ErrAuthGrantNotFound
@@ -830,6 +882,61 @@ func invalidatePasswordRecovery(ctx context.Context, tx *sqlx.Tx, userID string)
 		WHERE user_id = $1 AND type = $2
 	`, userID, model.AuthGrantTypePasswordReset); err != nil {
 		return fmt.Errorf("invalidate password recovery grants: %w", err)
+	}
+
+	return nil
+}
+
+func invalidateEmailDeliveredCredentials(ctx context.Context, tx *sqlx.Tx, userID string) error {
+	if err := invalidatePasswordRecovery(ctx, tx, userID); err != nil {
+		return err
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM tokens
+		WHERE user_id = $1 AND type = $2
+	`, userID, model.TokenTypeEmailChange); err != nil {
+		return fmt.Errorf("invalidate email change tokens: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM email_auth_challenges
+		WHERE user_id = $1
+	`, userID); err != nil {
+		return fmt.Errorf("invalidate email auth challenges: %w", err)
+	}
+
+	return nil
+}
+
+func lockEmailAuthChallengeOwner(
+	ctx context.Context,
+	tx *sqlx.Tx,
+	challengeID, browserSecretHash string,
+	purpose model.EmailAuthChallengePurpose,
+	now timestamp.Time,
+) error {
+	var userID sql.NullString
+
+	err := tx.GetContext(ctx, &userID, `
+		SELECT user_id
+		FROM email_auth_challenges
+		WHERE id = $1
+		  AND browser_secret_hash = $2
+		  AND purpose = $3
+		  AND expires_at > $4
+	`, challengeID, browserSecretHash, purpose, now)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("load email auth challenge owner: %w", err)
+	case !userID.Valid:
+		return nil
+	}
+
+	if err := lockUser(ctx, tx, userID.String, ErrEmailAuthChallengeNotFound); err != nil {
+		return fmt.Errorf("lock email auth challenge owner: %w", err)
 	}
 
 	return nil

@@ -12,12 +12,15 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
-var ErrTokenNotFound = errors.New("token not found")
+var (
+	ErrTokenNotFound     = errors.New("token not found")
+	ErrTokenOwnerChanged = errors.New("token owner changed")
+)
 
 // TokenRepository defines persistence operations for tokens.
 // consumeriface:ignore
 type TokenRepository interface {
-	ReplaceByUserAndType(ctx context.Context, token *model.Token) error
+	ReplaceByUserAndType(ctx context.Context, token *model.Token, expectedEmail string) error
 }
 
 type tokenRepository struct {
@@ -60,7 +63,7 @@ func insertToken(ctx context.Context, executor sqlExecutor, token *model.Token) 
 	return nil
 }
 
-func (r *tokenRepository) ReplaceByUserAndType(ctx context.Context, token *model.Token) error {
+func (r *tokenRepository) ReplaceByUserAndType(ctx context.Context, token *model.Token, expectedEmail string) error {
 	if token.CreatedAt.IsZero() {
 		token.CreatedAt = timestamp.Now()
 	}
@@ -74,6 +77,15 @@ func (r *tokenRepository) ReplaceByUserAndType(ctx context.Context, token *model
 
 	if err := lockUser(ctx, tx, token.UserID, ErrUserNotFound); err != nil {
 		return fmt.Errorf("lock token owner: %w", err)
+	}
+
+	var currentEmail string
+	if err := tx.GetContext(ctx, &currentEmail, `SELECT email FROM users WHERE id = $1`, token.UserID); err != nil {
+		return fmt.Errorf("load token owner email: %w", err)
+	}
+
+	if currentEmail != expectedEmail {
+		return ErrTokenOwnerChanged
 	}
 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM tokens WHERE user_id = $1 AND type = $2`, token.UserID, token.Type); err != nil {
