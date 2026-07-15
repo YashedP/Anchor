@@ -5,8 +5,10 @@ import "github.com/YashedP/go-boilerplate/internal/timestamp"
 type EmailAuthChallengePurpose string
 
 const (
-	EmailAuthChallengePurposeSignIn     EmailAuthChallengePurpose = "sign_in"
-	EmailAuthChallengePurposeRecentAuth EmailAuthChallengePurpose = "recent_auth"
+	EmailAuthChallengePurposeSignIn        EmailAuthChallengePurpose = "sign_in"
+	EmailAuthChallengePurposeRecentAuth    EmailAuthChallengePurpose = "recent_auth"
+	EmailAuthChallengePurposePasswordReset EmailAuthChallengePurpose = "password_reset"
+	EmailAuthChallengePurposeEmailChange   EmailAuthChallengePurpose = "email_change"
 )
 
 type EmailAuthChallenge struct {
@@ -20,4 +22,10 @@ type EmailAuthChallenge struct {
 	FailedAttempts    int                       `db:"failed_attempts"`
 	ExpiresAt         timestamp.Time            `db:"expires_at"`
 	CreatedAt         timestamp.Time            `db:"created_at"`
+}
+
+type EmailChallengeResponse struct {
+	Status      string         `json:"status"`
+	ChallengeID string         `json:"challenge_id"`
+	ExpiresAt   timestamp.Time `json:"expires_at"`
 }

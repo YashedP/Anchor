@@ -8,7 +8,7 @@ import (
 // EmailService defines the interface that all email services must implement.
 // consumeriface:ignore
 type EmailService interface {
-	SendForgotPasswordEmail(ctx context.Context, email, token string) error
+	SendPasswordResetCodeEmail(ctx context.Context, email, code string, expiry time.Duration) error
 
 	SendSignInCodeEmail(ctx context.Context, email, code string, expiry time.Duration) error
 
@@ -18,7 +18,7 @@ type EmailService interface {
 
 	SendWelcomeEmail(ctx context.Context, email, name string) error
 
-	SendEmailChangeVerification(ctx context.Context, newEmail, token, userName string) error
+	SendEmailChangeCodeEmail(ctx context.Context, newEmail, code, userName string, expiry time.Duration) error
 
 	SendEmailChangeNotification(ctx context.Context, oldEmail, newEmail, userName string) error
 

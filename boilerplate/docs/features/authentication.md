@@ -52,10 +52,17 @@ expose challenge state or account existence.
 
 ## Password Recovery
 
-Password recovery sends a short-lived email link. Opening the link proves access
-to the mailbox and creates a browser-bound reset grant. The password changes
-only after the user submits a new password. Old sessions are revoked after the
-reset completes.
+Password recovery uses the same browser-bound code pattern. Starting recovery
+returns an indistinguishable challenge for valid, unknown, and passwordless
+addresses. Verification requires the challenge ID, emailed code, and initiating
+browser cookie; only then does the backend issue a short-lived reset grant. The
+password changes after the user submits a new password, and old sessions are
+revoked when the reset completes.
+
+Email changes also require a code delivered to the pending address plus the
+initiating authenticated user and session. Promoting the new address atomically
+invalidates password-recovery challenges and grants delivered to the former
+address.
 
 ## Recent Auth
 

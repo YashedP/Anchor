@@ -71,13 +71,12 @@ type authHandler struct {
 
 //nolint:interfacebloat
 type authAuthService interface {
-	VerifyForgotPassword(ctx context.Context, token string) (*service.PasswordResetStart, error)
 	StartEmailSignIn(ctx context.Context, email string) (*service.EmailAuthChallengeStart, error)
 	StartRecentEmailAuth(ctx context.Context, userID, sessionID string) (*service.EmailAuthChallengeStart, error)
+	StartPasswordReset(ctx context.Context, email string) (*service.EmailAuthChallengeStart, error)
 	CompleteEmailSignIn(ctx context.Context, challengeID, browserSecret, code string, info service.SessionRequestInfo) (*service.EmailSignInCompletion, error)
 	CompleteRecentEmailAuth(ctx context.Context, challengeID, browserSecret, code, userID, sessionID string) error
-	VerifyEmailChange(ctx context.Context, userID, sessionID, token string) (*model.User, error)
-	SendForgotPasswordLink(ctx context.Context, email string) error
+	CompletePasswordResetChallenge(ctx context.Context, challengeID, browserSecret, code string) (*service.PasswordResetStart, error)
 	ResetPassword(ctx context.Context, grantSecret, newPassword string, info service.SessionRequestInfo) (*service.PasswordResetCompletion, error)
 	ConfirmRecentAuthPassword(ctx context.Context, userID, sessionID, password string) error
 	AuthenticateOAuth(ctx context.Context, input service.OAuthIdentityInput) (*model.User, error)
@@ -151,12 +150,6 @@ func NewAuthHandler(
 	}
 }
 
-type apiEmailChallengeResponse struct {
-	Status      string         `json:"status"`
-	ChallengeID string         `json:"challenge_id"`
-	ExpiresAt   timestamp.Time `json:"expires_at"`
-}
-
 type apiEmailChallengePathRequest struct {
 	ID string `json:"id" validate:"required,uuid4"`
 }
@@ -188,18 +181,6 @@ func normalizeEmailCode(code string) string {
 	code = strings.ReplaceAll(code, "-", "")
 
 	return strings.ReplaceAll(code, " ", "")
-}
-
-type authTokenPathRequest struct {
-	Token string `json:"token" validate:"required"`
-}
-
-func (r authTokenPathRequest) Validate() error {
-	if !service.IsAuthLinkTokenFormat(r.Token) {
-		return validation.Field("token", "Enter a valid token.") //nolint:wrapcheck
-	}
-
-	return nil
 }
 
 type apiEmailRequest struct {
@@ -294,82 +275,6 @@ func (v oauthCallbackStateValidation) Validate() error {
 	default:
 		return validation.Field("mode", "oauth state mode is invalid") //nolint:wrapcheck
 	}
-}
-
-// VerifyForgotPassword verifies a forgot-password token.
-//
-//	@Summary		Verify forgot password token
-//	@Description	Consumes a forgot-password token, creates a short-lived reset grant, and redirects to the frontend reset form.
-//	@Tags			auth
-//	@Produce		plain
-//	@Param			token	path	string	true	"64-character lowercase hex forgot password token"
-//	@Success		303		"Redirect to frontend"
-//	@Failure		303		"Redirect to frontend auth handoff error"
-//	@Router			/auth/forgot-password/{token} [get]
-func (h *authHandler) VerifyForgotPassword(w http.ResponseWriter, r *http.Request) {
-	cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
-
-	path := authTokenPathRequest{Token: r.PathValue("token")}
-	if err := api.Validate(path); err != nil {
-		slog.WarnContext(r.Context(), "forgot password verification token rejected", "error", err)
-		http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorInvalidResetToken), http.StatusSeeOther)
-
-		return
-	}
-
-	start, err := h.authService.VerifyForgotPassword(r.Context(), path.Token)
-	if err != nil {
-		slog.WarnContext(r.Context(), "forgot password verification failed", "error", err)
-		http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorInvalidResetToken), http.StatusSeeOther)
-
-		return
-	}
-
-	h.authCookies.SetPasswordReset(w, start.GrantSecret, start.ExpiresAt.Time)
-	http.Redirect(w, r, cfg.FrontendURLFor(cfg.FrontendResetPath), http.StatusSeeOther)
-}
-
-// VerifyEmailChange verifies an email-change token.
-//
-//	@Summary		Verify email change token
-//	@Description	Consumes an email-change token from the same browser session that requested the change and redirects to the frontend auth handoff route.
-//	@Tags			auth
-//	@Produce		plain
-//	@Param			token	path	string	true	"64-character lowercase hex email change token"
-//	@Success		303		"Redirect to frontend auth handoff"
-//	@Failure		303		"Redirect to frontend auth handoff error"
-//	@Router			/auth/verify-email-change/{token} [get]
-func (h *authHandler) VerifyEmailChange(w http.ResponseWriter, r *http.Request) {
-	cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
-
-	path := authTokenPathRequest{Token: r.PathValue("token")}
-	if err := api.Validate(path); err != nil {
-		slog.WarnContext(r.Context(), "email change verification token rejected", "error", err)
-		http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorInvalidEmailChange), http.StatusSeeOther)
-
-		return
-	}
-
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
-	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
-
-	user, err := h.authService.VerifyEmailChange(r.Context(), userID, sessionID, path.Token)
-	if err != nil {
-		slog.WarnContext(r.Context(), "email change verification failed", "error", err)
-
-		if errors.Is(err, service.ErrEmailChangeSessionRequired) {
-			http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorEmailChangeSessionRequired), http.StatusSeeOther)
-
-			return
-		}
-
-		http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorInvalidEmailChange), http.StatusSeeOther)
-
-		return
-	}
-
-	slog.InfoContext(r.Context(), "email changed", "user_id", user.ID, "new_email", user.Email)
-	http.Redirect(w, r, authSuccessRedirectURL(cfg, authredirect.ResultEmailChange), http.StatusSeeOther)
 }
 
 // GoogleAuth starts Google OAuth sign-in.
@@ -1060,7 +965,7 @@ func (h *authHandler) APIConfirmRecentAuthPassword(w http.ResponseWriter, r *htt
 //	@Tags			auth
 //	@Produce		json
 //	@Security		SessionCookie && CSRFToken
-//	@Success		202	{object}	apiEmailChallengeResponse
+//	@Success		202	{object}	model.EmailChallengeResponse
 //	@Failure		401	{object}	api.Problem
 //	@Failure		403	{object}	api.Problem
 //	@Failure		429	{object}	api.Problem
@@ -1076,7 +981,7 @@ func (h *authHandler) APIStartRecentEmailChallenge(w http.ResponseWriter, r *htt
 	}
 
 	h.authCookies.SetRecentEmailChallenge(w, start.BrowserSecret, start.ExpiresAt.Time)
-	api.WriteJSON(r.Context(), w, http.StatusAccepted, apiEmailChallengeResponse{
+	api.WriteJSON(r.Context(), w, http.StatusAccepted, model.EmailChallengeResponse{
 		Status:      "accepted",
 		ChallengeID: start.ChallengeID,
 		ExpiresAt:   start.ExpiresAt,
@@ -1255,7 +1160,7 @@ func (h *authHandler) APIDisconnectOAuth(w http.ResponseWriter, r *http.Request)
 //	@Produce		json
 //	@Param			request	body	apiEmailRequest	true	"Email challenge request"
 //	@Security		CSRFToken
-//	@Success		202	{object}	apiEmailChallengeResponse
+//	@Success		202	{object}	model.EmailChallengeResponse
 //	@Failure		400	{object}	api.Problem
 //	@Failure		403	{object}	api.Problem
 //	@Failure		429	{object}	api.Problem
@@ -1281,7 +1186,7 @@ func (h *authHandler) APIStartEmailChallenge(w http.ResponseWriter, r *http.Requ
 	}
 
 	h.authCookies.SetEmailSignInChallenge(w, start.BrowserSecret, start.ExpiresAt.Time)
-	api.WriteJSON(r.Context(), w, http.StatusAccepted, apiEmailChallengeResponse{
+	api.WriteJSON(r.Context(), w, http.StatusAccepted, model.EmailChallengeResponse{
 		Status:      "accepted",
 		ChallengeID: start.ChallengeID,
 		ExpiresAt:   start.ExpiresAt,
@@ -1507,21 +1412,21 @@ func (h *authHandler) APICompleteOnboarding(w http.ResponseWriter, r *http.Reque
 	return nil
 }
 
-// APIForgotPassword sends a password reset link.
+// APIStartPasswordResetChallenge sends a browser-bound password reset code.
 //
-//	@Summary		Send forgot password link
-//	@Description	Sends a password reset link when possible and always returns accepted for valid email format.
+//	@Summary		Start password reset email challenge
+//	@Description	Sends a browser-bound password reset code without revealing whether the account exists.
 //	@Tags			auth
 //	@Produce		json
-//	@Param			request	body	apiEmailRequest	true	"Forgot password request"
+//	@Param			request	body	apiEmailRequest	true	"Password reset challenge request"
 //	@Security		CSRFToken
-//	@Success		202	{object}	api.StatusResponse
+//	@Success		202	{object}	model.EmailChallengeResponse
 //	@Failure		400	{object}	api.Problem
 //	@Failure		429	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/auth/forgot-password [post]
-func (h *authHandler) APIForgotPassword(w http.ResponseWriter, r *http.Request) error {
+//	@Router			/api/v1/auth/password-reset/email-challenges [post]
+func (h *authHandler) APIStartPasswordResetChallenge(w http.ResponseWriter, r *http.Request) error {
 	var body apiEmailRequest
 	if err := api.DecodeJSON(r, &body); err != nil {
 		return err //nolint:wrapcheck
@@ -1535,21 +1440,78 @@ func (h *authHandler) APIForgotPassword(w http.ResponseWriter, r *http.Request) 
 	startedAt := time.Now()
 	defer paceForgotPasswordResponse(r.Context(), startedAt)
 
-	if err := h.authService.SendForgotPasswordLink(r.Context(), body.Email); err != nil {
-		slog.WarnContext(r.Context(), "api forgot password failed", "error", err)
-
-		if errors.Is(err, service.ErrForgotPasswordUserNotFound) ||
-			errors.Is(err, service.ErrForgotPasswordPasswordlessAccount) ||
-			errors.Is(err, service.ErrForgotPasswordDelivery) {
-			api.WriteJSON(r.Context(), w, http.StatusAccepted, api.StatusResponse{Status: "accepted"})
-
-			return nil
-		}
-
-		return fmt.Errorf("send forgot password link: %w", err)
+	start, err := h.authService.StartPasswordReset(r.Context(), body.Email)
+	if err != nil && !errors.Is(err, service.ErrForgotPasswordDelivery) {
+		return fmt.Errorf("start password reset challenge: %w", err)
 	}
 
-	api.WriteJSON(r.Context(), w, http.StatusAccepted, api.StatusResponse{Status: "accepted"})
+	if err != nil {
+		slog.WarnContext(r.Context(), "password reset code delivery failed", "error", err)
+	}
+
+	h.authCookies.SetPasswordResetChallenge(w, start.BrowserSecret, start.ExpiresAt.Time)
+	api.WriteJSON(r.Context(), w, http.StatusAccepted, model.EmailChallengeResponse{
+		Status:      "accepted",
+		ChallengeID: start.ChallengeID,
+		ExpiresAt:   start.ExpiresAt,
+	})
+
+	return nil
+}
+
+// APIVerifyPasswordResetChallenge verifies a browser-bound password reset code.
+//
+//	@Summary	Verify password reset email challenge
+//	@Tags		auth
+//	@Accept		json
+//	@Param		id		path	string						true	"Email challenge ID"
+//	@Param		request	body	apiEmailCodeVerifyRequest	true	"Password reset email code"
+//	@Security	CSRFToken
+//	@Success	204
+//	@Failure	401	{object}	api.Problem
+//	@Failure	422	{object}	api.Problem
+//	@Failure	429	{object}	api.Problem
+//	@Failure	500	{object}	api.Problem
+//	@Router		/api/v1/auth/password-reset/email-challenges/{id}/verify [post]
+func (h *authHandler) APIVerifyPasswordResetChallenge(w http.ResponseWriter, r *http.Request) error {
+	path := apiEmailChallengePathRequest{ID: r.PathValue("id")}
+	if err := api.Validate(path); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	var body apiEmailCodeVerifyRequest
+	if err := api.DecodeJSON(r, &body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	body.Code = normalizeEmailCode(body.Code)
+	if err := api.Validate(body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	secret, ok := h.authCookies.PasswordResetChallengeSecret(r)
+	if !ok {
+		h.authCookies.ClearPasswordResetChallenge(w)
+
+		return invalidEmailCodeError()
+	}
+
+	start, err := h.authService.CompletePasswordResetChallenge(r.Context(), path.ID, secret, body.Code)
+	if err != nil {
+		if errors.Is(err, service.ErrEmailAuthChallengeInvalid) {
+			h.authCookies.ClearPasswordResetChallenge(w)
+		}
+
+		if errors.Is(err, service.ErrEmailAuthCodeInvalid) || errors.Is(err, service.ErrEmailAuthChallengeInvalid) {
+			return invalidEmailCodeError()
+		}
+
+		return fmt.Errorf("verify password reset challenge: %w", err)
+	}
+
+	h.authCookies.ClearPasswordResetChallenge(w)
+	h.authCookies.SetPasswordReset(w, start.GrantSecret, start.ExpiresAt.Time)
+	api.WriteNoContent(w)
 
 	return nil
 }
