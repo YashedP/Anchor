@@ -161,19 +161,11 @@ type apiEmailChallengePathRequest struct {
 	ID string `json:"id" validate:"required,uuid4"`
 }
 
-type apiEmailSignInVerifyRequest struct {
+type apiEmailCodeVerifyRequest struct {
 	Code string `json:"code" validate:"required"`
 }
 
-func (r apiEmailSignInVerifyRequest) Validate() error {
-	return validateEmailCode(r.Code)
-}
-
-type apiRecentEmailVerifyRequest struct {
-	Code string `json:"code" validate:"required"`
-}
-
-func (r apiRecentEmailVerifyRequest) Validate() error {
+func (r apiEmailCodeVerifyRequest) Validate() error {
 	return validateEmailCode(r.Code)
 }
 
@@ -191,48 +183,11 @@ func validateEmailCode(code string) error {
 	return nil
 }
 
-func decodeEmailSignInCode(r *http.Request) (apiEmailSignInVerifyRequest, error) {
-	var body apiEmailSignInVerifyRequest
-	if err := api.DecodeJSON(r, &body); err != nil {
-		return body, err //nolint:wrapcheck
-	}
-
-	body.Code = normalizeEmailCode(body.Code)
-	if err := api.Validate(body); err != nil {
-		return body, err //nolint:wrapcheck
-	}
-
-	return body, nil
-}
-
-func decodeRecentEmailCode(r *http.Request) (apiRecentEmailVerifyRequest, error) {
-	var body apiRecentEmailVerifyRequest
-	if err := api.DecodeJSON(r, &body); err != nil {
-		return body, err //nolint:wrapcheck
-	}
-
-	body.Code = normalizeEmailCode(body.Code)
-	if err := api.Validate(body); err != nil {
-		return body, err //nolint:wrapcheck
-	}
-
-	return body, nil
-}
-
 func normalizeEmailCode(code string) string {
 	code = strings.ToUpper(strings.TrimSpace(code))
 	code = strings.ReplaceAll(code, "-", "")
 
 	return strings.ReplaceAll(code, " ", "")
-}
-
-func invalidEmailCodeError() error {
-	return api.Error( //nolint:wrapcheck
-		http.StatusUnauthorized,
-		"invalid_email_code",
-		"Invalid email code",
-		"The email code or challenge is invalid or expired.",
-	)
 }
 
 type authTokenPathRequest struct {
@@ -1137,7 +1092,7 @@ func (h *authHandler) APIStartRecentEmailChallenge(w http.ResponseWriter, r *htt
 //	@Accept		json
 //	@Security	SessionCookie && CSRFToken
 //	@Param		id		path	string						true	"Email challenge ID"
-//	@Param		request	body	apiRecentEmailVerifyRequest	true	"Recent-auth email code"
+//	@Param		request	body	apiEmailCodeVerifyRequest	true	"Recent-auth email code"
 //	@Success	204
 //	@Failure	401	{object}	api.Problem
 //	@Failure	403	{object}	api.Problem
@@ -1150,9 +1105,14 @@ func (h *authHandler) APIVerifyRecentEmailChallenge(w http.ResponseWriter, r *ht
 		return err //nolint:wrapcheck
 	}
 
-	body, err := decodeRecentEmailCode(r)
-	if err != nil {
-		return err
+	var body apiEmailCodeVerifyRequest
+	if err := api.DecodeJSON(r, &body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	body.Code = normalizeEmailCode(body.Code)
+	if err := api.Validate(body); err != nil {
+		return err //nolint:wrapcheck
 	}
 
 	secret, ok := h.authCookies.RecentEmailChallengeSecret(r)
@@ -1338,7 +1298,7 @@ func (h *authHandler) APIStartEmailChallenge(w http.ResponseWriter, r *http.Requ
 //	@Accept			json
 //	@Produce		json
 //	@Param			id		path	string						true	"Email challenge ID"
-//	@Param			request	body	apiEmailSignInVerifyRequest	true	"Sign-in email code"
+//	@Param			request	body	apiEmailCodeVerifyRequest	true	"Sign-in email code"
 //	@Security		CSRFToken
 //	@Success		200	{object}	model.SessionResponse
 //	@Failure		401	{object}	api.Problem
@@ -1353,9 +1313,14 @@ func (h *authHandler) APIVerifyEmailChallenge(w http.ResponseWriter, r *http.Req
 		return err //nolint:wrapcheck
 	}
 
-	body, err := decodeEmailSignInCode(r)
-	if err != nil {
-		return err
+	var body apiEmailCodeVerifyRequest
+	if err := api.DecodeJSON(r, &body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	body.Code = normalizeEmailCode(body.Code)
+	if err := api.Validate(body); err != nil {
+		return err //nolint:wrapcheck
 	}
 
 	secret, ok := h.authCookies.EmailSignInChallengeSecret(r)
@@ -1427,6 +1392,15 @@ func (h *authHandler) APIPasswordAuth(w http.ResponseWriter, r *http.Request) er
 	h.authCookies.SetSession(w, sessionStart.Token, sessionStart.Session.ExpiresAt.Time)
 
 	return h.apiSessionForKnownUser(w, r, http.StatusOK, user, sessionStart.Session.ID)
+}
+
+func invalidEmailCodeError() error {
+	return api.Error( //nolint:wrapcheck
+		http.StatusUnauthorized,
+		"invalid_email_code",
+		"Invalid email code",
+		"The email code or challenge is invalid or expired.",
+	)
 }
 
 func mapPasswordLoginError(err error) error {

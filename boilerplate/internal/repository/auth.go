@@ -47,6 +47,16 @@ type EmailChangeRequest struct {
 	DisplayName string
 }
 
+type emailAuthChallengeVerification uint8
+
+const (
+	emailAuthChallengeVerified emailAuthChallengeVerification = iota
+	emailAuthChallengeRetryableFailure
+	emailAuthChallengeTerminalFailure
+)
+
+const emailAuthChallengeColumns = "id, user_id, session_id, email, purpose, browser_secret_hash, code_hash, failed_attempts, expires_at, created_at"
+
 type authRepository struct {
 	db *sqlx.DB
 }
@@ -466,16 +476,6 @@ func (r *authRepository) CompleteRecentEmailAuth(
 
 	return nil
 }
-
-type emailAuthChallengeVerification uint8
-
-const (
-	emailAuthChallengeVerified emailAuthChallengeVerification = iota
-	emailAuthChallengeRetryableFailure
-	emailAuthChallengeTerminalFailure
-)
-
-const emailAuthChallengeColumns = "id, user_id, session_id, email, purpose, browser_secret_hash, code_hash, failed_attempts, expires_at, created_at"
 
 func consumeEmailAuthChallenge(
 	ctx context.Context,

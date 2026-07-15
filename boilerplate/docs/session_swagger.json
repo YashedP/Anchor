@@ -178,6 +178,17 @@
                 },
                 "type": "object"
             },
+            "handler.apiEmailCodeVerifyRequest": {
+                "properties": {
+                    "code": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "code"
+                ],
+                "type": "object"
+            },
             "handler.apiEmailRequest": {
                 "properties": {
                     "email": {
@@ -187,17 +198,6 @@
                 },
                 "required": [
                     "email"
-                ],
-                "type": "object"
-            },
-            "handler.apiEmailSignInVerifyRequest": {
-                "properties": {
-                    "code": {
-                        "type": "string"
-                    }
-                },
-                "required": [
-                    "code"
                 ],
                 "type": "object"
             },
@@ -349,17 +349,6 @@
                 },
                 "required": [
                     "password"
-                ],
-                "type": "object"
-            },
-            "handler.apiRecentEmailVerifyRequest": {
-                "properties": {
-                    "code": {
-                        "type": "string"
-                    }
-                },
-                "required": [
-                    "code"
                 ],
                 "type": "object"
             },
@@ -2492,7 +2481,7 @@
                     "content": {
                         "application/json": {
                             "schema": {
-                                "$ref": "#/components/schemas/handler.apiEmailSignInVerifyRequest",
+                                "$ref": "#/components/schemas/handler.apiEmailCodeVerifyRequest",
                                 "description": "Sign-in email code",
                                 "summary": "request"
                             }
@@ -2929,7 +2918,7 @@
                     "content": {
                         "application/json": {
                             "schema": {
-                                "$ref": "#/components/schemas/handler.apiRecentEmailVerifyRequest",
+                                "$ref": "#/components/schemas/handler.apiEmailCodeVerifyRequest",
                                 "description": "Recent-auth email code",
                                 "summary": "request"
                             }

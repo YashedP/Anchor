@@ -117,6 +117,13 @@ components:
         status:
           type: string
       type: object
+    handler.apiEmailCodeVerifyRequest:
+      properties:
+        code:
+          type: string
+      required:
+      - code
+      type: object
     handler.apiEmailRequest:
       properties:
         email:
@@ -124,13 +131,6 @@ components:
           type: string
       required:
       - email
-      type: object
-    handler.apiEmailSignInVerifyRequest:
-      properties:
-        code:
-          type: string
-      required:
-      - code
       type: object
     handler.apiGoalEntryRequest:
       properties:
@@ -233,13 +233,6 @@ components:
           type: string
       required:
       - password
-      type: object
-    handler.apiRecentEmailVerifyRequest:
-      properties:
-        code:
-          type: string
-      required:
-      - code
       type: object
     handler.apiResetPasswordRequest:
       properties:
@@ -1607,7 +1600,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/handler.apiEmailSignInVerifyRequest'
+              $ref: '#/components/schemas/handler.apiEmailCodeVerifyRequest'
               description: Sign-in email code
               summary: request
         description: Sign-in email code
@@ -1875,7 +1868,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/handler.apiRecentEmailVerifyRequest'
+              $ref: '#/components/schemas/handler.apiEmailCodeVerifyRequest'
               description: Recent-auth email code
               summary: request
         description: Recent-auth email code
