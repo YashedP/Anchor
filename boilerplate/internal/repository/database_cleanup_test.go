@@ -83,13 +83,13 @@ func runDatabaseCleanupRepositoryContract(t *testing.T, database *sqlx.DB) {
 		t.Fatalf("active auth grant count = %d, want 1", got)
 	}
 
-	seedCleanupLoginAttempts(t, database, now)
-	assertCleanupBatches(t, "login attempts", func(limit int) (int64, error) {
-		return repo.DeleteExpiredLoginAttempts(ctx, cutoff, limit)
+	seedCleanupEmailAuthChallenges(t, database, now)
+	assertCleanupBatches(t, "email auth challenges", func(limit int) (int64, error) {
+		return repo.DeleteExpiredEmailAuthChallenges(ctx, cutoff, limit)
 	})
 
-	if got := mustCount(t, database, `SELECT COUNT(*) FROM login_attempts WHERE expires_at > $1`, cutoff); got != 1 {
-		t.Fatalf("active login attempt count = %d, want 1", got)
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM email_auth_challenges WHERE expires_at > $1`, cutoff); got != 1 {
+		t.Fatalf("active email auth challenge count = %d, want 1", got)
 	}
 
 	seedCleanupSessions(t, database, now)
@@ -145,28 +145,25 @@ func seedCleanupAuthGrants(t *testing.T, database *sqlx.DB, now time.Time) {
 	}
 }
 
-func seedCleanupLoginAttempts(t *testing.T, database *sqlx.DB, now time.Time) {
+func seedCleanupEmailAuthChallenges(t *testing.T, database *sqlx.DB, now time.Time) {
 	t.Helper()
 
 	for index := 1; index <= 4; index++ {
 		suffix := strconv.Itoa(index)
-		userID := "cleanup-attempt-user-" + suffix
-		seedUser(t, database, userID)
-		attempt := seedLoginAttempt(
-			t,
-			database,
-			"cleanup-attempt-"+suffix,
-			userID,
-			"cleanup-attempt-secret-"+suffix,
-			"cleanup-attempt-magic-"+suffix,
-		)
 
 		expiresAt := now.Add(-time.Duration(5-index) * time.Hour)
 		if index == 4 {
 			expiresAt = now.Add(time.Hour)
 		}
 
-		mustExec(t, database, `UPDATE login_attempts SET expires_at = $1 WHERE id = $2`, timestamp.From(expiresAt), attempt.ID)
+		mustExec(t, database, `
+			INSERT INTO email_auth_challenges (
+				id, email, purpose, browser_secret_hash, code_hash,
+				failed_attempts, expires_at, created_at
+			) VALUES ($1, $2, $3, $4, $5, 0, $6, $7)
+		`, "cleanup-challenge-"+suffix, "cleanup-"+suffix+"@example.com",
+			model.EmailAuthChallengePurposeSignIn, "cleanup-browser-hash-"+suffix,
+			"cleanup-code-hash-"+suffix, timestamp.From(expiresAt), timestamp.From(now))
 	}
 }
 

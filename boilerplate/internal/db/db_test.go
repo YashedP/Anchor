@@ -164,7 +164,7 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 		"sessions",
 		"tokens",
 		"auth_grants",
-		"login_attempts",
+		"email_auth_challenges",
 		"subscriptions",
 		"provider_events",
 		"goals",
@@ -181,7 +181,7 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 		"idx_files_owner_type",
 		"idx_subscriptions_provider_subscription",
 		"idx_api_keys_user_status",
-		"idx_login_attempts_expires_at",
+		"idx_email_auth_challenges_expires_at",
 		"idx_tokens_user_type",
 	} {
 		assertSQLiteObjectExists(t, database, "index", index)
@@ -286,7 +286,7 @@ func TestMigrateDownSQLiteInitialSchemaWithTokenAndSession(t *testing.T) {
 		INSERT INTO tokens (
 			id, user_id, type, token_hash, expires_at, created_at
 		) VALUES (
-			'down-token', 'down-user', 'recent_auth_magic_link',
+			'down-token', 'down-user', 'forgot_password',
 			'down-token-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:19:23Z'
 		);
 	`)
@@ -341,7 +341,7 @@ func TestRunMigrationsPostgresCompatibility(t *testing.T) {
 	assertPostgresTableExists(t, database, schema, "api_keys")
 	assertPostgresColumnExists(t, database, schema, "users", "email")
 	assertPostgresIndexExists(t, database, schema, "idx_api_keys_user_status")
-	assertPostgresIndexExists(t, database, schema, "idx_login_attempts_expires_at")
+	assertPostgresIndexExists(t, database, schema, "idx_email_auth_challenges_expires_at")
 	assertPostgresTimestampColumn(t, database, schema, "users", "created_at")
 	assertPostgresTimestampColumn(t, database, schema, "sessions", "expires_at")
 	assertPostgresTimestampColumn(t, database, schema, "api_keys", "created_at")

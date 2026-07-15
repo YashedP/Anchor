@@ -115,11 +115,46 @@ func Normalize(jsonPath, yamlPath, handlerDir string) error {
 	if err := normalizeMultipartUploads(spec, contracts.MultipartUploads); err != nil {
 		return err
 	}
+	if err := normalizeEmptyObjectRequestBodyOneOfs(spec); err != nil {
+		return err
+	}
 	if err := normalizeSecurity(spec); err != nil {
 		return err
 	}
 	if err := writeSpecs(spec, jsonPath, yamlPath); err != nil {
 		return err
+	}
+
+	return nil
+}
+
+func normalizeEmptyObjectRequestBodyOneOfs(spec map[string]any) error {
+	operations, err := specOperations(spec)
+	if err != nil {
+		return err
+	}
+	for key := range operations {
+		operation, err := getOperation(spec, key)
+		if err != nil {
+			return err
+		}
+		requestBody, _ := object(operation["requestBody"])
+		content, _ := object(requestBody["content"])
+		for _, value := range content {
+			media, _ := object(value)
+			schema, _ := object(media["schema"])
+			if !isEmptyObjectRefOneOf(schema) {
+				continue
+			}
+			for _, candidate := range schema["oneOf"].([]any) { //nolint:forcetypeassert // Shape was verified above.
+				item, _ := object(candidate)
+				if _, ok := item["$ref"]; ok {
+					media["schema"] = item
+
+					break
+				}
+			}
+		}
 	}
 
 	return nil
@@ -1479,20 +1514,19 @@ func parseBrunoRequest(data []byte) (string, string, bool) {
 	rawURL = brunoURLVar.ReplaceAllStringFunc(rawURL, func(value string) string {
 		name := strings.TrimSuffix(strings.TrimPrefix(value, "{{"), "}}")
 		aliases := map[string]string{
-			"account_session_id":           "id",
-			"blog_slug":                    "slug",
-			"blog_tag":                     "tag",
-			"docs_page":                    "path",
-			"email_change_token":           "token",
-			"api_key_id":                   "id",
-			"forgot_password_token":        "token",
-			"goal_id":                      "id",
-			"goal_step":                    "step",
-			"legal_page":                   "page",
-			"login_attempt_id":             "id",
-			"magic_link_token":             "token",
-			"recent_auth_magic_link_token": "token",
-			"payment_provider":             "provider",
+			"account_session_id":        "id",
+			"blog_slug":                 "slug",
+			"blog_tag":                  "tag",
+			"docs_page":                 "path",
+			"email_change_token":        "token",
+			"api_key_id":                "id",
+			"forgot_password_token":     "token",
+			"goal_id":                   "id",
+			"goal_step":                 "step",
+			"legal_page":                "page",
+			"email_challenge_id":        "id",
+			"recent_email_challenge_id": "id",
+			"payment_provider":          "provider",
 		}
 		if alias, ok := aliases[name]; ok {
 			name = alias
@@ -1508,18 +1542,20 @@ func verifyBrunoEnvironments(root string) error {
 		"password",
 		"new_password",
 		"csrf_token",
-		"magic_link_token",
-		"recent_auth_magic_link_token",
-		"login_attempt_id",
+		"email_code",
+		"recent_auth_email_code",
+		"email_challenge_id",
+		"recent_email_challenge_id",
 		"forgot_password_token",
 		"email_change_token",
 		"api_key",
 	}
 	runtimeValues := []string{
 		"csrf_token",
-		"magic_link_token",
-		"recent_auth_magic_link_token",
-		"login_attempt_id",
+		"email_code",
+		"recent_auth_email_code",
+		"email_challenge_id",
+		"recent_email_challenge_id",
 		"forgot_password_token",
 		"email_change_token",
 		"api_key",

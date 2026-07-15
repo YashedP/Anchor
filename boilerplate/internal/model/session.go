@@ -29,7 +29,7 @@ type RecentAuthState struct {
 
 type SignInMethods struct {
 	Password        PasswordSignInMethod  `json:"password"`
-	MagicLink       MagicLinkSignInMethod `json:"magic_link"`
+	EmailCode       EmailCodeSignInMethod `json:"email_code"`
 	OAuthIdentities []*AuthIdentity       `json:"oauth_identities"`
 }
 
@@ -37,7 +37,7 @@ type PasswordSignInMethod struct {
 	Enabled bool `json:"enabled"`
 }
 
-type MagicLinkSignInMethod struct {
+type EmailCodeSignInMethod struct {
 	Email string `json:"email"`
 }
 

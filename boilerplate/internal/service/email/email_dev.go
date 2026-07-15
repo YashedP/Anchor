@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 )
@@ -35,20 +36,18 @@ func (s *DevEmailService) SendForgotPasswordEmail(ctx context.Context, email, to
 	return nil
 }
 
-func (s *DevEmailService) SendMagicLinkEmail(ctx context.Context, email, token string) error {
-	magicURL := fmt.Sprintf("%s/auth/magic-link/%s", s.appURL, token)
-	subject, _ := magicLinkEmailTemplate(magicURL, s.appName)
+func (s *DevEmailService) SendSignInCodeEmail(ctx context.Context, email, code string, expiry time.Duration) error {
+	subject, _ := signInCodeEmailTemplate(code, s.appName, expiry)
 
-	slog.InfoContext(ctx, "email sent (dev mode)", "type", "magic_link", "to", email, "subject", subject, "url", magicURL)
+	slog.InfoContext(ctx, "email sent (dev mode)", "type", "sign_in_code", "to", email, "subject", subject, "code", code)
 
 	return nil
 }
 
-func (s *DevEmailService) SendRecentAuthMagicLinkEmail(ctx context.Context, email, token string) error {
-	magicURL := fmt.Sprintf("%s/auth/recent/magic-link/%s", s.appURL, token)
-	subject, _ := recentAuthMagicLinkEmailTemplate(magicURL, s.appName)
+func (s *DevEmailService) SendRecentAuthCodeEmail(ctx context.Context, email, code string, expiry time.Duration) error {
+	subject, _ := recentAuthCodeEmailTemplate(code, s.appName, expiry)
 
-	slog.InfoContext(ctx, "email sent (dev mode)", "type", "recent_auth_magic_link", "to", email, "subject", subject, "url", magicURL)
+	slog.InfoContext(ctx, "email sent (dev mode)", "type", "recent_auth_code", "to", email, "subject", subject, "code", code)
 
 	return nil
 }

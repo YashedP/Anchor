@@ -14,16 +14,12 @@ and copy `csrf_token` from the response into the active Bruno environment.
 
 For first-time auth in development:
 
-1. Run `auth/send-magic-link`.
-2. Copy `login_attempt_id` from the response into the active environment.
-3. Copy the token from the dev-mode email URL printed in the server logs.
-4. Paste it into `magic_link_token`.
-5. Run `auth/get-login-attempt` and confirm it is `pending`.
-6. Run `auth/verify-magic-link`.
-7. Run `auth/get-login-attempt` and confirm it is `approved`.
-8. Run `auth/complete-login-attempt`.
-9. Run `auth/complete-onboarding`.
-10. Optionally run `account/set-password` so `auth/password-login` works later.
+1. Run `auth/start-email-challenge`.
+2. Copy `challenge_id` from the response into `email_challenge_id`.
+3. Copy the code from the development email log into `email_code`.
+4. Run `auth/verify-email-challenge` in the same Bruno cookie jar.
+5. Run `auth/complete-onboarding`.
+6. Optionally run `account/set-password` so `auth/password-login` works later.
 
 For email-change testing, run `account/change-email`, copy the token from the
 dev-mode email URL printed in the server logs, paste it into

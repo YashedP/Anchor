@@ -352,43 +352,6 @@ func seedAuthIdentity(t *testing.T, database *sqlx.DB, id, userID string, provid
 	)
 }
 
-func seedLoginAttempt(t *testing.T, database *sqlx.DB, id, userID, secretHash, magicTokenHash string) *model.LoginAttempt {
-	t.Helper()
-
-	attempt := &model.LoginAttempt{
-		ID:             id,
-		UserID:         stringPtr(userID),
-		Email:          id + "@example.com",
-		Purpose:        model.LoginAttemptPurposeSignIn,
-		SecretHash:     secretHash,
-		MagicTokenHash: magicTokenHash,
-		Status:         model.LoginAttemptStatusPending,
-		ExpiresAt:      timestamp.From(repositoryTestNow().Add(time.Hour)),
-		CreatedAt:      timestamp.From(repositoryTestNow()),
-	}
-	mustExec(
-		t,
-		database,
-		`INSERT INTO login_attempts (
-			id, user_id, session_id, email, purpose, secret_hash, magic_token_hash, status,
-			expires_at, approved_at, created_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-		attempt.ID,
-		attempt.UserID,
-		attempt.SessionID,
-		attempt.Email,
-		attempt.Purpose,
-		attempt.SecretHash,
-		attempt.MagicTokenHash,
-		attempt.Status,
-		attempt.ExpiresAt,
-		attempt.ApprovedAt,
-		attempt.CreatedAt,
-	)
-
-	return attempt
-}
-
 func seedGoal(t *testing.T, database *sqlx.DB, id, userID, title string, currentStep int, status model.GoalStatus) {
 	t.Helper()
 

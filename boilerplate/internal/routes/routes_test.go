@@ -63,7 +63,7 @@ func TestSetupRoutesRejectsBearerOnRecentAuthRoutes(t *testing.T) {
 		path   string
 	}{
 		{name: "password", method: http.MethodPost, path: "/api/v1/auth/recent/password"},
-		{name: "magic link", method: http.MethodPost, path: "/api/v1/auth/recent/magic-link"},
+		{name: "email challenge", method: http.MethodPost, path: "/api/v1/auth/recent/email-challenges"},
 		{name: "oauth", method: http.MethodPost, path: "/api/v1/auth/recent/oauth/google"},
 	}
 
@@ -158,6 +158,30 @@ func TestSetupRoutesServesPublicHealthCheck(t *testing.T) {
 
 	if body := response.Body.String(); body != "ok\n" {
 		t.Fatalf("body = %q, want %q", body, "ok\n")
+	}
+}
+
+//nolint:paralleltest // Uses real goose migrations; goose keeps package-level migration state.
+func TestSetupRoutesRemovedEmailAuthHandoffRoutesReturnNotFound(t *testing.T) {
+	fixture := newAuthenticatedSecurityRouteFixture(t)
+	tests := []struct {
+		method string
+		path   string
+	}{
+		{method: http.MethodGet, path: "/auth/magic-link/token"},
+		{method: http.MethodGet, path: "/auth/recent/magic-link/token"},
+		{method: http.MethodGet, path: "/api/v1/auth/login-attempts/00000000-0000-4000-8000-000000000001"},
+		{method: http.MethodPost, path: "/api/v1/auth/login-attempts/00000000-0000-4000-8000-000000000001/complete"},
+	}
+
+	for _, test := range tests {
+		response := httptest.NewRecorder()
+		request := fixture.authenticatedJSONRequest(test.method, test.path, `{}`)
+		fixture.handler.ServeHTTP(response, request)
+
+		if response.Code != http.StatusNotFound {
+			t.Fatalf("removed route %s %s status = %d, want 404; body = %s", test.method, test.path, response.Code, response.Body.String())
+		}
 	}
 }
 
@@ -468,14 +492,14 @@ func TestSetupRoutesRateLimitsRecentAuthPassword(t *testing.T) {
 }
 
 //nolint:paralleltest // Uses real goose migrations; goose keeps package-level migration state.
-func TestSetupRoutesRateLimitsRecentAuthMagicLink(t *testing.T) {
+func TestSetupRoutesRateLimitsRecentAuthEmailChallenge(t *testing.T) {
 	fixture := newAuthenticatedSecurityRouteFixture(t)
 
 	for range 5 {
 		response := httptest.NewRecorder()
 		fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(
 			http.MethodPost,
-			"/api/v1/auth/recent/magic-link",
+			"/api/v1/auth/recent/email-challenges",
 			`{}`,
 		))
 
@@ -487,7 +511,7 @@ func TestSetupRoutesRateLimitsRecentAuthMagicLink(t *testing.T) {
 	response := httptest.NewRecorder()
 	fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(
 		http.MethodPost,
-		"/api/v1/auth/recent/magic-link",
+		"/api/v1/auth/recent/email-challenges",
 		`{}`,
 	))
 
@@ -505,14 +529,14 @@ func TestSetupRoutesRateLimitsRecentAuthMagicLink(t *testing.T) {
 }
 
 //nolint:paralleltest // Uses real goose migrations; goose keeps package-level migration state.
-func TestSetupRoutesMagicLinkSendLimitDoesNotBlockPasswordLogin(t *testing.T) {
+func TestSetupRoutesEmailChallengeSendLimitDoesNotBlockPasswordLogin(t *testing.T) {
 	fixture := newAuthenticatedSecurityRouteFixture(t)
 
 	for range 5 {
 		response := httptest.NewRecorder()
 		fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(
 			http.MethodPost,
-			"/api/v1/auth/magic-link",
+			"/api/v1/auth/email-challenges",
 			`{"email":"route@example.com"}`,
 		))
 
@@ -524,12 +548,12 @@ func TestSetupRoutesMagicLinkSendLimitDoesNotBlockPasswordLogin(t *testing.T) {
 	magicResponse := httptest.NewRecorder()
 	fixture.handler.ServeHTTP(magicResponse, fixture.authenticatedJSONRequest(
 		http.MethodPost,
-		"/api/v1/auth/magic-link",
+		"/api/v1/auth/email-challenges",
 		`{"email":"route@example.com"}`,
 	))
 
 	if magicResponse.Code != http.StatusTooManyRequests {
-		t.Fatalf("sixth magic link status = %d, want %d; body = %s", magicResponse.Code, http.StatusTooManyRequests, magicResponse.Body.String())
+		t.Fatalf("sixth email challenge status = %d, want %d; body = %s", magicResponse.Code, http.StatusTooManyRequests, magicResponse.Body.String())
 	}
 
 	passwordResponse := httptest.NewRecorder()
@@ -540,7 +564,7 @@ func TestSetupRoutesMagicLinkSendLimitDoesNotBlockPasswordLogin(t *testing.T) {
 	))
 
 	if passwordResponse.Code == http.StatusTooManyRequests {
-		t.Fatalf("password login was blocked by magic-link bucket: body = %s", passwordResponse.Body.String())
+		t.Fatalf("password login was blocked by email-challenges bucket: body = %s", passwordResponse.Body.String())
 	}
 }
 
@@ -627,38 +651,25 @@ func TestSetupRoutesPasswordSuccessResetKeepsIPFailureBucket(t *testing.T) {
 }
 
 //nolint:paralleltest // Uses real goose migrations; goose keeps package-level migration state.
-func TestSetupRoutesRateLimitsLoginAttemptCompletionMissingCookie(t *testing.T) {
+func TestSetupRoutesRateLimitsEmailCodeVerificationMissingCookie(t *testing.T) {
 	fixture := newAuthenticatedSecurityRouteFixture(t)
-	attemptID := "00000000-0000-4000-8000-000000000001"
-	completePath := "/api/v1/auth/login-attempts/" + attemptID + "/complete"
+	challengeID := "00000000-0000-4000-8000-000000000001"
+	verifyPath := "/api/v1/auth/email-challenges/" + challengeID + "/verify"
 
 	for range 5 {
 		response := httptest.NewRecorder()
-		fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(http.MethodPost, completePath, ""))
+		fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(http.MethodPost, verifyPath, `{"code":"ABCD-EFGH"}`))
 
 		if response.Code != http.StatusUnauthorized {
-			t.Fatalf("missing-cookie completion status = %d, want %d; body = %s", response.Code, http.StatusUnauthorized, response.Body.String())
+			t.Fatalf("missing-cookie verification status = %d, want %d; body = %s", response.Code, http.StatusUnauthorized, response.Body.String())
 		}
 	}
 
 	blocked := httptest.NewRecorder()
-	fixture.handler.ServeHTTP(blocked, fixture.authenticatedJSONRequest(http.MethodPost, completePath, ""))
+	fixture.handler.ServeHTTP(blocked, fixture.authenticatedJSONRequest(http.MethodPost, verifyPath, `{"code":"ABCD-EFGH"}`))
 
 	if blocked.Code != http.StatusTooManyRequests {
-		t.Fatalf("sixth completion status = %d, want %d; body = %s", blocked.Code, http.StatusTooManyRequests, blocked.Body.String())
-	}
-
-	statusPath := "/api/v1/auth/login-attempts/" + attemptID
-
-	for range 6 {
-		response := httptest.NewRecorder()
-		request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, statusPath, nil)
-
-		fixture.handler.ServeHTTP(response, request)
-
-		if response.Code != http.StatusUnauthorized {
-			t.Fatalf("status polling status = %d, want %d; body = %s", response.Code, http.StatusUnauthorized, response.Body.String())
-		}
+		t.Fatalf("sixth verification status = %d, want %d; body = %s", blocked.Code, http.StatusTooManyRequests, blocked.Body.String())
 	}
 }
 
@@ -838,7 +849,7 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 	profileRepo := repository.NewProfileRepository(database)
 	tokenRepo := repository.NewTokenRepository(database)
 	sessionRepo := repository.NewSessionRepository(database)
-	loginAttemptRepo := repository.NewLoginAttemptRepository(database)
+	emailChallengeRepo := repository.NewEmailAuthChallengeRepository(database)
 	fileRepo := repository.NewFileRepository(database)
 	subscriptionRepo := repository.NewSubscriptionRepository(database)
 	emailService := email.NewDevEmailService(cfg.EmailFrom, "", cfg.AppURL, cfg.AppName)
@@ -851,7 +862,7 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 		profileRepo,
 		tokenRepo,
 		sessionRepo,
-		loginAttemptRepo,
+		emailChallengeRepo,
 		emailService,
 		cfg.SessionExpiry,
 		cfg.EmailTokenExpiry,

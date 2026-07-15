@@ -82,6 +82,38 @@ func TestNormalizeRewritesSwagGaps(t *testing.T) {
 	}
 }
 
+func TestNormalizeEmptyObjectRequestBodyOneOfs(t *testing.T) {
+	t.Parallel()
+
+	schemaRef := "#/components/schemas/handler.EmailCodeRequest"
+	spec := map[string]any{
+		"paths": map[string]any{
+			"/verify": map[string]any{
+				"post": map[string]any{
+					"requestBody": map[string]any{
+						"content": map[string]any{
+							"application/json": map[string]any{
+								"schema": map[string]any{"oneOf": []any{
+									map[string]any{"type": "object"},
+									map[string]any{"$ref": schemaRef, "description": "Email code"},
+								}},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	if err := normalizeEmptyObjectRequestBodyOneOfs(spec); err != nil {
+		t.Fatalf("normalizeEmptyObjectRequestBodyOneOfs() error = %v", err)
+	}
+	media, _ := object(requestContent(t, operation(t, spec, operationKey{Method: "POST", Path: "/verify"}))["application/json"])
+	schema, _ := object(media["schema"])
+	if schema["$ref"] != schemaRef || isEmptyObjectRefOneOf(schema) {
+		t.Fatalf("normalized schema = %#v, want direct reference", schema)
+	}
+}
+
 func TestNormalizeReportsContractErrors(t *testing.T) {
 	t.Parallel()
 
@@ -1243,9 +1275,10 @@ func brunoEnvironment(extraVars string) string {
   password: password
   new_password: password2
   csrf_token:
-  magic_link_token:
-  recent_auth_magic_link_token:
-  login_attempt_id:
+  email_code:
+  recent_auth_email_code:
+  email_challenge_id:
+  recent_email_challenge_id:
   forgot_password_token:
   email_change_token:
   api_key:
@@ -1259,9 +1292,10 @@ vars:secret [
   password,
   new_password,
   csrf_token,
-  magic_link_token,
-  recent_auth_magic_link_token,
-  login_attempt_id,
+  email_code,
+  recent_auth_email_code,
+  email_challenge_id,
+  recent_email_challenge_id,
   forgot_password_token,
   email_change_token,
   api_key,

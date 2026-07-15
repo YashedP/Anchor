@@ -15,7 +15,7 @@ import (
 type DatabaseCleanupRepository interface {
 	DeleteExpiredTokens(ctx context.Context, expiredAt timestamp.Time, limit int) (int64, error)
 	DeleteExpiredAuthGrants(ctx context.Context, expiredAt timestamp.Time, limit int) (int64, error)
-	DeleteExpiredLoginAttempts(ctx context.Context, expiredAt timestamp.Time, limit int) (int64, error)
+	DeleteExpiredEmailAuthChallenges(ctx context.Context, expiredAt timestamp.Time, limit int) (int64, error)
 	DeleteExpiredSessions(ctx context.Context, expiredAt timestamp.Time, limit int) (int64, error)
 }
 
@@ -163,16 +163,16 @@ func (r *databaseCleanupRepository) DeleteExpiredAuthGrants(ctx context.Context,
 	`, expiredAt, limit, "auth grants")
 }
 
-func (r *databaseCleanupRepository) DeleteExpiredLoginAttempts(ctx context.Context, expiredAt timestamp.Time, limit int) (int64, error) {
+func (r *databaseCleanupRepository) DeleteExpiredEmailAuthChallenges(ctx context.Context, expiredAt timestamp.Time, limit int) (int64, error) {
 	return deleteExpiredBatch(ctx, r.db, `
-		DELETE FROM login_attempts
+		DELETE FROM email_auth_challenges
 		WHERE id IN (
-			SELECT id FROM login_attempts
+			SELECT id FROM email_auth_challenges
 			WHERE expires_at <= $1
 			ORDER BY expires_at ASC, id ASC
 			LIMIT $2
 		)
-	`, expiredAt, limit, "login attempts")
+	`, expiredAt, limit, "email auth challenges")
 }
 
 func (r *databaseCleanupRepository) DeleteExpiredSessions(ctx context.Context, expiredAt timestamp.Time, limit int) (int64, error) {
