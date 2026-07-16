@@ -344,14 +344,17 @@ func (h *AccountHandler) APIVerifyEmailChangeChallenge(w http.ResponseWriter, r 
 
 	user, err := h.authService.CompleteEmailChange(r.Context(), path.ID, secret, body.Code, userID, sessionID)
 	if err != nil {
-		if errors.Is(err, service.ErrEmailAuthChallengeInvalid) || errors.Is(err, service.ErrPendingEmailMissing) {
+		if errors.Is(err, service.ErrEmailAuthChallengeInvalid) ||
+			errors.Is(err, service.ErrPendingEmailMissing) ||
+			errors.Is(err, service.ErrPendingEmailMismatch) {
 			h.authCookies.ClearEmailChangeChallenge(w)
 		}
 
 		switch {
 		case errors.Is(err, service.ErrEmailAuthCodeInvalid),
 			errors.Is(err, service.ErrEmailAuthChallengeInvalid),
-			errors.Is(err, service.ErrPendingEmailMissing):
+			errors.Is(err, service.ErrPendingEmailMissing),
+			errors.Is(err, service.ErrPendingEmailMismatch):
 			return invalidEmailCodeError()
 		case errors.Is(err, service.ErrEmailAlreadyExists):
 			return api.Validation(map[string]string{"email": "email already exists"}) //nolint:wrapcheck

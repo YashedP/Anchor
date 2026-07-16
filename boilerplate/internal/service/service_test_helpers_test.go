@@ -638,6 +638,9 @@ func (r *fakeAuthRepo) CompleteEmailChange(_ context.Context, challengeID, brows
 	if user.PendingEmail == nil || *user.PendingEmail == "" {
 		return nil, repository.ErrPendingEmailMissing
 	}
+	if *user.PendingEmail != challenge.Email {
+		return nil, repository.ErrPendingEmailMismatch
+	}
 
 	pendingEmail := *user.PendingEmail
 	for _, existing := range r.userRepo.users {

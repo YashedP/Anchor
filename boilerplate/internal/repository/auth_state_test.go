@@ -217,6 +217,35 @@ func TestAuthRepositoryEmailChangeConflictRollsBackChallengeConsumption(t *testi
 	}
 }
 
+func TestAuthRepositoryEmailChangePendingMismatchRollsBackChallengeConsumption(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	repo := repository.NewAuthRepository(database)
+	now := timestamp.From(repositoryTestNow())
+	seedUserWithEmail(t, database, "email-owner", "old@example.com")
+	seedSession(t, database, "email-session", "email-owner", "email-session-hash")
+
+	challenge := &model.EmailAuthChallenge{
+		ID:                "mismatched-email-change",
+		Email:             "new@example.com",
+		Purpose:           model.EmailAuthChallengePurposeEmailChange,
+		BrowserSecretHash: "email-browser",
+		CodeHash:          "email-code",
+		ExpiresAt:         now.Add(time.Hour),
+		CreatedAt:         now,
+	}
+	if _, err := repo.RequestEmailChange(context.Background(), "email-owner", "email-session", challenge); err != nil {
+		t.Fatalf("RequestEmailChange() error = %v", err)
+	}
+	mustExec(t, database, `UPDATE users SET pending_email = $1 WHERE id = $2`, "different@example.com", "email-owner")
+
+	if _, err := repo.CompleteEmailChange(context.Background(), challenge.ID, "email-browser", "email-code", "email-owner", "email-session", 5, now); !errors.Is(err, repository.ErrPendingEmailMismatch) {
+		t.Fatalf("mismatched completion error = %v, want ErrPendingEmailMismatch", err)
+	}
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM email_auth_challenges WHERE id = $1`, challenge.ID); got != 1 {
+		t.Fatalf("rolled-back challenge count = %d, want 1", got)
+	}
+}
+
 func TestAuthRepositoryPasswordMethodChangesInvalidateRecovery(t *testing.T) {
 	database := newRepositoryTestDB(t)
 	repo := repository.NewAuthRepository(database)

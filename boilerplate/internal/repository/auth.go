@@ -18,6 +18,7 @@ var (
 	ErrEmailAuthCodeInvalid       = errors.New("email auth code invalid")
 	ErrPasswordStateChanged       = errors.New("password changed concurrently")
 	ErrPendingEmailMissing        = errors.New("pending email missing")
+	ErrPendingEmailMismatch       = errors.New("pending email does not match challenge")
 )
 
 // AuthRepository owns transactions spanning authentication-related tables.
@@ -78,18 +79,9 @@ func (r *authRepository) RequestEmailChange(
 
 	defer func() { _ = tx.Rollback() }()
 
-	if err := lockUser(ctx, tx, userID, ErrUserNotFound); err != nil {
+	user, err := lockUserReturning(ctx, tx, userID, ErrUserNotFound)
+	if err != nil {
 		return nil, fmt.Errorf("lock email change user: %w", err)
-	}
-
-	user := &model.User{}
-
-	err = tx.GetContext(ctx, user, `SELECT `+userSelectColumns+` FROM users WHERE id = $1`, userID)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return nil, ErrUserNotFound
-	case err != nil:
-		return nil, fmt.Errorf("load email change request user: %w", err)
 	}
 
 	if user.Email == challenge.Email {
@@ -168,7 +160,8 @@ func (r *authRepository) CompleteEmailChange(
 
 	// Keep the same users -> challenges lock order as challenge creation,
 	// password recovery, and scheduled cleanup.
-	if err := lockUser(ctx, tx, userID, ErrUserNotFound); err != nil {
+	user, err := lockUserReturning(ctx, tx, userID, ErrUserNotFound)
+	if err != nil {
 		return nil, fmt.Errorf("lock email change user: %w", err)
 	}
 
@@ -192,18 +185,15 @@ func (r *authRepository) CompleteEmailChange(
 		return nil, ErrEmailAuthChallengeNotFound
 	}
 
-	var user model.User
-
-	err = tx.GetContext(ctx, &user, `SELECT `+userSelectColumns+` FROM users WHERE id = $1`, userID)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return nil, ErrUserNotFound
-	case err != nil:
-		return nil, fmt.Errorf("load email change user: %w", err)
+	if user.PendingEmail == nil || *user.PendingEmail == "" {
+		return nil, ErrPendingEmailMissing
 	}
 
-	if user.PendingEmail == nil || *user.PendingEmail == "" || *user.PendingEmail != challenge.Email {
-		return nil, ErrPendingEmailMissing
+	// Normal request flows replace the prior challenge and pending email under
+	// the same user lock. Treat a mismatch as corrupted or stale state so a
+	// valid code for one address can never promote a different pending address.
+	if *user.PendingEmail != challenge.Email {
+		return nil, ErrPendingEmailMismatch
 	}
 
 	pendingEmail := *user.PendingEmail
@@ -222,7 +212,7 @@ func (r *authRepository) CompleteEmailChange(
 		return nil, fmt.Errorf("lookup email change owner: %w", err)
 	}
 
-	err = tx.GetContext(ctx, &user, `
+	err = tx.GetContext(ctx, user, `
 		UPDATE users
 		SET email = $1, pending_email = NULL
 		WHERE id = $2
@@ -244,7 +234,7 @@ func (r *authRepository) CompleteEmailChange(
 		return nil, fmt.Errorf("commit email change transaction: %w", err)
 	}
 
-	return &user, nil
+	return user, nil
 }
 
 func (r *authRepository) MarkOAuthIdentityUsed(
@@ -283,26 +273,12 @@ func (r *authRepository) CreatePasswordResetChallenge(
 
 	defer func() { _ = tx.Rollback() }()
 
-	var user model.User
-
-	err = tx.GetContext(ctx, &user, `SELECT `+userSelectColumns+` FROM users WHERE email = $1`, email)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return ErrUserNotFound
-	case err != nil:
-		return fmt.Errorf("lookup password reset user: %w", err)
-	}
-
-	if err := lockUser(ctx, tx, user.ID, ErrUserNotFound); err != nil {
-		return fmt.Errorf("lock password reset user: %w", err)
-	}
-
-	err = tx.GetContext(ctx, &user, `SELECT `+userSelectColumns+` FROM users WHERE id = $1 AND email = $2`, user.ID, email)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return ErrUserNotFound
-	case err != nil:
-		return fmt.Errorf("reload password reset user: %w", err)
+	// Resolve, lock, and return the current email owner in one statement. If a
+	// concurrent email change wins first, the predicate no longer matches and
+	// recovery cannot be re-enabled for the former address.
+	user, err := lockUserByEmailReturning(ctx, tx, email, ErrUserNotFound)
+	if err != nil {
+		return fmt.Errorf("lock password reset user by email: %w", err)
 	}
 
 	if !user.HasPasswordConfigured() {
@@ -339,12 +315,8 @@ func (r *authRepository) CompletePasswordResetChallenge(
 
 	defer func() { _ = tx.Rollback() }()
 
-	userID, err := emailAuthChallengeUserID(ctx, tx, challengeID, model.EmailAuthChallengePurposePasswordReset)
+	userID, err := lockEmailAuthChallengeOwner(ctx, tx, challengeID, model.EmailAuthChallengePurposePasswordReset)
 	if err != nil {
-		return err
-	}
-
-	if err := lockUser(ctx, tx, userID, ErrEmailAuthChallengeNotFound); err != nil {
 		return fmt.Errorf("lock password reset challenge user: %w", err)
 	}
 
@@ -392,7 +364,7 @@ func (r *authRepository) CompletePasswordResetChallenge(
 	return nil
 }
 
-func emailAuthChallengeUserID(
+func lockEmailAuthChallengeOwner(
 	ctx context.Context,
 	tx *sqlx.Tx,
 	challengeID string,
@@ -401,14 +373,19 @@ func emailAuthChallengeUserID(
 	var userID string
 
 	err := tx.GetContext(ctx, &userID, `
-		SELECT user_id FROM email_auth_challenges
-		WHERE id = $1 AND purpose = $2 AND user_id IS NOT NULL
+		UPDATE users
+		SET id = id
+		WHERE id = (
+			SELECT user_id FROM email_auth_challenges
+			WHERE id = $1 AND purpose = $2 AND user_id IS NOT NULL
+		)
+		RETURNING id
 	`, challengeID, purpose)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return "", ErrEmailAuthChallengeNotFound
 	case err != nil:
-		return "", fmt.Errorf("load email challenge owner: %w", err)
+		return "", fmt.Errorf("lock email challenge owner: %w", err)
 	default:
 		return userID, nil
 	}
@@ -834,6 +811,33 @@ func (r *authRepository) updatePasswordMethodAndInvalidateRecovery(
 	return user, nil
 }
 
+func lockPasswordResetGrantOwner(
+	ctx context.Context,
+	tx *sqlx.Tx,
+	grantHash string,
+	now timestamp.Time,
+) (string, error) {
+	var userID string
+
+	err := tx.GetContext(ctx, &userID, `
+		UPDATE users
+		SET id = id
+		WHERE id = (
+			SELECT user_id FROM auth_grants
+			WHERE token_hash = $1 AND type = $2 AND expires_at > $3
+		)
+		RETURNING id
+	`, grantHash, model.AuthGrantTypePasswordReset, now)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return "", ErrAuthGrantNotFound
+	case err != nil:
+		return "", fmt.Errorf("lock password reset grant owner: %w", err)
+	default:
+		return userID, nil
+	}
+}
+
 func (r *authRepository) CompletePasswordReset(
 	ctx context.Context,
 	grantHash, passwordHash string,
@@ -847,20 +851,8 @@ func (r *authRepository) CompletePasswordReset(
 
 	defer func() { _ = tx.Rollback() }()
 
-	var userID string
-
-	err = tx.GetContext(ctx, &userID, `
-		SELECT user_id FROM auth_grants
-		WHERE token_hash = $1 AND type = $2 AND expires_at > $3
-	`, grantHash, model.AuthGrantTypePasswordReset, now)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return "", ErrAuthGrantNotFound
-	case err != nil:
-		return "", fmt.Errorf("load password reset grant owner: %w", err)
-	}
-
-	if err := lockUser(ctx, tx, userID, ErrAuthGrantNotFound); err != nil {
+	userID, err := lockPasswordResetGrantOwner(ctx, tx, grantHash, now)
+	if err != nil {
 		return "", fmt.Errorf("lock password reset user: %w", err)
 	}
 

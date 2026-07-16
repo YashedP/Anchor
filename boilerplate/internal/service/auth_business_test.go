@@ -487,6 +487,26 @@ func TestAuthServiceVerifyEmailChangeRequiresPendingEmail(t *testing.T) {
 	}
 }
 
+func TestAuthServiceVerifyEmailChangeRejectsPendingEmailMismatch(t *testing.T) {
+	t.Parallel()
+
+	fixture := newAuthServiceFixture(t)
+	user := testUser(t, serviceTestUserID, "old@example.com", "password", true)
+	fixture.userRepo.users[user.ID] = user
+	start, err := fixture.service.RequestEmailChange(context.Background(), user.ID, serviceTestSessionID, serviceTestNewEmail)
+	if err != nil {
+		t.Fatalf("RequestEmailChange() setup error = %v", err)
+	}
+
+	differentPendingEmail := "different@example.com"
+	fixture.userRepo.users[user.ID].PendingEmail = &differentPendingEmail
+	code := strings.ReplaceAll(fixture.email.emailChangeCodes[0].code, "-", "")
+	_, err = fixture.service.CompleteEmailChange(context.Background(), start.ChallengeID, start.BrowserSecret, code, user.ID, serviceTestSessionID)
+	if !errors.Is(err, service.ErrPendingEmailMismatch) {
+		t.Fatalf("CompleteEmailChange() mismatch error = %v, want ErrPendingEmailMismatch", err)
+	}
+}
+
 //nolint:gocyclo // One test keeps the complete recovery state machine and its denial cases together.
 func TestAuthServicePasswordResetFlow(t *testing.T) {
 	t.Parallel()

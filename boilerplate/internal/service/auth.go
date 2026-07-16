@@ -34,6 +34,7 @@ var (
 	ErrPasswordlessAccount       = errors.New("account uses passwordless login")
 	ErrInvalidVerifyToken        = errors.New("invalid or expired password reset grant")
 	ErrPendingEmailMissing       = errors.New("no pending email change found")
+	ErrPendingEmailMismatch      = errors.New("pending email does not match challenge")
 	ErrPasswordAlreadySet        = errors.New("password already set")
 	ErrAlreadyPasswordless       = errors.New("account is already passwordless")
 
@@ -397,6 +398,8 @@ func (s *AuthService) CompleteEmailChange(
 		return nil, ErrEmailAuthChallengeInvalid
 	case errors.Is(err, repository.ErrPendingEmailMissing):
 		return nil, ErrPendingEmailMissing
+	case errors.Is(err, repository.ErrPendingEmailMismatch):
+		return nil, ErrPendingEmailMismatch
 	case errors.Is(err, repository.ErrDuplicateEmail):
 		return nil, fmt.Errorf("email already in use: %w", ErrEmailAlreadyExists)
 	default:
