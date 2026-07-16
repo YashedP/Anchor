@@ -2,7 +2,6 @@ package email
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"time"
 
@@ -12,26 +11,23 @@ import (
 type DevEmailService struct {
 	fromEmail  string
 	audienceID string
-	appURL     string
 	appName    string
 }
 
 var _ EmailService = (*DevEmailService)(nil)
 
-func NewDevEmailService(fromEmail, audienceID, appURL, appName string) *DevEmailService {
+func NewDevEmailService(fromEmail, audienceID, appName string) *DevEmailService {
 	return &DevEmailService{
 		fromEmail:  fromEmail,
 		audienceID: audienceID,
-		appURL:     appURL,
 		appName:    appName,
 	}
 }
 
-func (s *DevEmailService) SendForgotPasswordEmail(ctx context.Context, email, token string) error {
-	signInURL := fmt.Sprintf("%s/auth/forgot-password/%s", s.appURL, token)
-	subject, _ := forgotPasswordEmailTemplate(signInURL, s.appName)
+func (s *DevEmailService) SendPasswordResetCodeEmail(ctx context.Context, email, code string, expiry time.Duration) error {
+	subject, _ := passwordResetCodeEmailTemplate(code, s.appName, expiry)
 
-	slog.InfoContext(ctx, "email sent (dev mode)", "type", "forgot_password", "to", email, "subject", subject, "url", signInURL)
+	slog.InfoContext(ctx, "email sent (dev mode)", "type", "password_reset_code", "to", email, "subject", subject, "code", code)
 
 	return nil
 }
@@ -68,11 +64,10 @@ func (s *DevEmailService) SendWelcomeEmail(ctx context.Context, email, name stri
 	return nil
 }
 
-func (s *DevEmailService) SendEmailChangeVerification(ctx context.Context, newEmail, token, userName string) error {
-	verifyURL := fmt.Sprintf("%s/auth/verify-email-change/%s", s.appURL, token)
-	subject, _ := emailChangeVerificationTemplate(userName, verifyURL, s.appName)
+func (s *DevEmailService) SendEmailChangeCodeEmail(ctx context.Context, newEmail, code, userName string, expiry time.Duration) error {
+	subject, _ := emailChangeCodeTemplate(userName, code, s.appName, expiry)
 
-	slog.InfoContext(ctx, "email sent (dev mode)", "type", "email_change_verification", "to", newEmail, "subject", subject, "url", verifyURL)
+	slog.InfoContext(ctx, "email sent (dev mode)", "type", "email_change_code", "to", newEmail, "subject", subject, "code", code)
 
 	return nil
 }

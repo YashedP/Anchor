@@ -39,6 +39,7 @@ const (
 	authRateLimitPurposeEmailChallenge   = "email_challenge"
 	authRateLimitPurposeRecentEmail      = "recent_email_challenge"
 	authRateLimitPurposeForgotPassword   = "forgot_password"
+	authRateLimitPurposeEmailChange      = "email_change"
 	authRateLimitPurposeResetPassword    = "reset_password"
 	authRateLimitPurposeEmailCode        = "email_code"
 	authRateLimitPurposeOAuthStart       = "oauth_start"
@@ -248,6 +249,7 @@ type AuthRateLimiter struct {
 	emailChallenge   *RateLimiter
 	recentEmail      *RateLimiter
 	forgotPassword   *RateLimiter
+	emailChange      *RateLimiter
 	resetPassword    *RateLimiter
 	emailCode        *RateLimiter
 	oauthStart       *RateLimiter
@@ -273,6 +275,7 @@ func NewAuthRateLimiter(resolver clientIPResolver, passwordResetCookies ...passw
 		emailChallenge:       NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
 		recentEmail:          NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
 		forgotPassword:       NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		emailChange:          NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
 		resetPassword:        NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
 		emailCode:            NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
 		oauthStart:           NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
@@ -561,6 +564,10 @@ func (l *AuthRateLimiter) CheckForgotPasswordSend(r *http.Request, email string)
 	return l.checkRequest(r, l.forgotPassword, l.keys(r, authRateLimitPurposeForgotPassword, identityKey("email", email))...)
 }
 
+func (l *AuthRateLimiter) CheckEmailChangeSend(r *http.Request, email string) error {
+	return l.checkRequest(r, l.emailChange, l.keys(r, authRateLimitPurposeEmailChange, identityKey("email", email))...)
+}
+
 func (l *AuthRateLimiter) CheckResetPassword(r *http.Request, grantSecret string) error {
 	return l.checkFailure(r, l.resetPassword, l.keys(r, authRateLimitPurposeResetPassword, identityKey("grant", grantSecret))...)
 }
@@ -673,6 +680,23 @@ func (l *AuthRateLimiter) LimitForgotPasswordSend(next api.HandlerFunc) api.Hand
 		}
 
 		if err := l.CheckForgotPasswordSend(r, email); err != nil {
+			l.WriteExceeded(w, r, err)
+
+			return nil
+		}
+
+		return next(w, r)
+	}
+}
+
+func (l *AuthRateLimiter) LimitEmailChangeSend(next api.HandlerFunc) api.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		email, err := extractReplayableEmail(r)
+		if err != nil {
+			return err
+		}
+
+		if err := l.CheckEmailChangeSend(r, email); err != nil {
 			l.WriteExceeded(w, r, err)
 
 			return nil

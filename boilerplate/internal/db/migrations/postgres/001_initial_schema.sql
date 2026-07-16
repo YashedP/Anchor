@@ -36,26 +36,6 @@ ON auth_identities(provider, provider_subject);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_identities_user_provider
 ON auth_identities(user_id, provider);
 -- ============================================================================
--- TOKENS TABLE
--- Verification tokens for password reset and email changes
--- ============================================================================
-CREATE TABLE IF NOT EXISTS tokens (
-    id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
-    session_id TEXT NULL,
-    type TEXT NOT NULL,
-    token_hash TEXT UNIQUE NOT NULL,
-    expires_at TIMESTAMPTZ(0) NOT NULL,
-    created_at TIMESTAMPTZ(0) NOT NULL,
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-);
-
-CREATE INDEX IF NOT EXISTS idx_tokens_expires_at ON tokens(expires_at);
-CREATE INDEX IF NOT EXISTS idx_tokens_session_id ON tokens(session_id);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_tokens_user_type
-ON tokens(user_id, type);
-
--- ============================================================================
 -- SESSIONS TABLE
 -- Server-side browser sessions with hashed opaque tokens
 -- ============================================================================
@@ -77,7 +57,8 @@ CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
 
 -- ============================================================================
 -- EMAIL AUTH CHALLENGES TABLE
--- Browser-bound code challenges for email sign-in and recent authentication
+-- Browser-bound code challenges for sign-in, recent authentication, password
+-- reset, and email changes
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS email_auth_challenges (
     id TEXT PRIMARY KEY,
@@ -292,11 +273,6 @@ DROP INDEX IF EXISTS idx_email_auth_challenges_email_purpose;
 DROP INDEX IF EXISTS idx_email_auth_challenges_session_id;
 DROP INDEX IF EXISTS idx_email_auth_challenges_user_id;
 DROP TABLE IF EXISTS email_auth_challenges;
-
-DROP INDEX IF EXISTS idx_tokens_session_id;
-DROP INDEX IF EXISTS idx_tokens_expires_at;
-DROP INDEX IF EXISTS idx_tokens_user_type;
-DROP TABLE IF EXISTS tokens;
 
 DROP INDEX IF EXISTS idx_sessions_expires_at;
 DROP INDEX IF EXISTS idx_sessions_user_id;

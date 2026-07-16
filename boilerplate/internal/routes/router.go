@@ -35,7 +35,7 @@ func (r *Router) Handle(pattern string, handler http.Handler) {
 }
 
 // HandleFunc registers non-API routes, including browser redirect/handoff
-// endpoints such as OAuth callbacks and email-token verification links.
+// endpoints such as OAuth callbacks.
 // Use HandleAPI for JSON API routes where returned errors should become
 // Problem Details responses; redirect-based browser routes should stay here.
 func (r *Router) HandleFunc(pattern string, handler http.HandlerFunc) {

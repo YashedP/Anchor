@@ -309,6 +309,46 @@ func TestAuthRateLimiterRequestWrappersDoNotCallHandlerWhenLimited(t *testing.T)
 	}
 }
 
+func TestAuthRateLimiterEmailChangeSendHasIndependentPurposeBudget(t *testing.T) {
+	t.Parallel()
+
+	limiter := middleware.NewAuthRateLimiter(requestIPResolver{})
+	request := authRateLimitJSONRequest("203.0.113.10", "/api/v1/account/email-challenges", `{"email":"new@example.com"}`)
+	handler := api.Handle(limiter.LimitEmailChangeSend(func(w http.ResponseWriter, _ *http.Request) error {
+		w.WriteHeader(http.StatusAccepted)
+
+		return nil
+	}))
+
+	for range 5 {
+		response := httptest.NewRecorder()
+		handler(response, request)
+
+		if response.Code != http.StatusAccepted {
+			t.Fatalf("email change send status = %d, want %d", response.Code, http.StatusAccepted)
+		}
+	}
+
+	blocked := httptest.NewRecorder()
+	handler(blocked, request)
+
+	if blocked.Code != http.StatusTooManyRequests {
+		t.Fatalf("blocked status = %d, want %d", blocked.Code, http.StatusTooManyRequests)
+	}
+
+	passwordResetRequest := authRateLimitJSONRequest("203.0.113.10", "/api/v1/auth/password-reset/email-challenges", `{"email":"new@example.com"}`)
+	passwordResetResponse := httptest.NewRecorder()
+	api.Handle(limiter.LimitForgotPasswordSend(func(w http.ResponseWriter, _ *http.Request) error {
+		w.WriteHeader(http.StatusAccepted)
+
+		return nil
+	}))(passwordResetResponse, passwordResetRequest)
+
+	if passwordResetResponse.Code != http.StatusAccepted {
+		t.Fatalf("password reset send status = %d, want independent accepted budget", passwordResetResponse.Code)
+	}
+}
+
 func TestAuthRateLimiterEmailExtractionUsesTopLevelEmail(t *testing.T) {
 	t.Parallel()
 

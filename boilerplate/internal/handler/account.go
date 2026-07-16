@@ -122,7 +122,8 @@ type AccountHandler struct {
 }
 
 type accountAuthService interface {
-	RequestEmailChange(ctx context.Context, userID, sessionID, newEmail string) error
+	RequestEmailChange(ctx context.Context, userID, sessionID, newEmail string) (*service.EmailAuthChallengeStart, error)
+	CompleteEmailChange(ctx context.Context, challengeID, browserSecret, code, userID, sessionID string) (*model.User, error)
 	SetPassword(ctx context.Context, userID, newPassword string) error
 	RemovePassword(ctx context.Context, userID string) (*model.User, error)
 	ListUserSessions(ctx context.Context, userID string) ([]*model.Session, error)
@@ -246,21 +247,21 @@ func newAPIAccountSessionResponse(session *model.Session, currentSessionID strin
 	}
 }
 
-// APIChangeEmail requests an email address change.
+// APIStartEmailChangeChallenge requests an email address change code.
 //
-//	@Summary		Request email change
-//	@Description	Stores a pending email address and sends a verification message. The account email changes only after token verification.
+//	@Summary		Start email change challenge
+//	@Description	Stores a pending email address and sends a browser- and session-bound verification code.
 //	@Tags			account
 //	@Param			request	body	apiChangeEmailRequest	true	"Email change request"
 //	@Security		SessionCookie && CSRFToken
-//	@Success		202
+//	@Success		202	{object}	model.EmailChallengeResponse
 //	@Failure		400	{object}	api.Problem
 //	@Failure		401	{object}	api.Problem
 //	@Failure		403	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/account/email [patch]
-func (h *AccountHandler) APIChangeEmail(w http.ResponseWriter, r *http.Request) error {
+//	@Router			/api/v1/account/email-challenges [post]
+func (h *AccountHandler) APIStartEmailChangeChallenge(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
 
@@ -276,7 +277,7 @@ func (h *AccountHandler) APIChangeEmail(w http.ResponseWriter, r *http.Request) 
 		return err //nolint:wrapcheck
 	}
 
-	err = h.authService.RequestEmailChange(r.Context(), userID, sessionID, userEmail.Email)
+	start, err := h.authService.RequestEmailChange(r.Context(), userID, sessionID, userEmail.Email)
 	if err != nil {
 		slog.WarnContext(r.Context(), "api email change failed", "error", err, "user_id", userID)
 
@@ -290,7 +291,80 @@ func (h *AccountHandler) APIChangeEmail(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	api.WriteAccepted(w)
+	h.authCookies.SetEmailChangeChallenge(w, start.BrowserSecret, start.ExpiresAt.Time)
+	api.WriteJSON(r.Context(), w, http.StatusAccepted, model.EmailChallengeResponse{
+		Status:      "accepted",
+		ChallengeID: start.ChallengeID,
+		ExpiresAt:   start.ExpiresAt,
+	})
+
+	return nil
+}
+
+// APIVerifyEmailChangeChallenge completes an email change with a browser-bound code.
+//
+//	@Summary	Verify email change challenge
+//	@Tags		account
+//	@Accept		json
+//	@Produce	json
+//	@Param		id		path	string						true	"Email challenge ID"
+//	@Param		request	body	apiEmailCodeVerifyRequest	true	"Email change code"
+//	@Security	SessionCookie && CSRFToken
+//	@Success	200	{object}	model.UserResponse
+//	@Failure	401	{object}	api.Problem
+//	@Failure	422	{object}	api.Problem
+//	@Failure	429	{object}	api.Problem
+//	@Failure	500	{object}	api.Problem
+//	@Router		/api/v1/account/email-challenges/{id}/verify [post]
+func (h *AccountHandler) APIVerifyEmailChangeChallenge(w http.ResponseWriter, r *http.Request) error {
+	path := apiEmailChallengePathRequest{ID: r.PathValue("id")}
+	if err := api.Validate(path); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	var body apiEmailCodeVerifyRequest
+	if err := api.DecodeJSON(r, &body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	body.Code = normalizeEmailCode(body.Code)
+	if err := api.Validate(body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	secret, ok := h.authCookies.EmailChangeChallengeSecret(r)
+	if !ok {
+		h.authCookies.ClearEmailChangeChallenge(w)
+
+		return invalidEmailCodeError()
+	}
+
+	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
+
+	user, err := h.authService.CompleteEmailChange(r.Context(), path.ID, secret, body.Code, userID, sessionID)
+	if err != nil {
+		if errors.Is(err, service.ErrEmailAuthChallengeInvalid) ||
+			errors.Is(err, service.ErrPendingEmailMissing) ||
+			errors.Is(err, service.ErrPendingEmailMismatch) {
+			h.authCookies.ClearEmailChangeChallenge(w)
+		}
+
+		switch {
+		case errors.Is(err, service.ErrEmailAuthCodeInvalid),
+			errors.Is(err, service.ErrEmailAuthChallengeInvalid),
+			errors.Is(err, service.ErrPendingEmailMissing),
+			errors.Is(err, service.ErrPendingEmailMismatch):
+			return invalidEmailCodeError()
+		case errors.Is(err, service.ErrEmailAlreadyExists):
+			return api.Validation(map[string]string{"email": "email already exists"}) //nolint:wrapcheck
+		default:
+			return fmt.Errorf("verify email change challenge: %w", err)
+		}
+	}
+
+	h.authCookies.ClearEmailChangeChallenge(w)
+	api.WriteJSON(r.Context(), w, http.StatusOK, model.NewUserResponse(user))
 
 	return nil
 }
