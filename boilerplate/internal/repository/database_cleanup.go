@@ -2,7 +2,9 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sort"
 
 	"github.com/jmoiron/sqlx"
 
@@ -13,7 +15,6 @@ import (
 // DatabaseCleanupRepository defines bounded maintenance operations for expired auth state.
 // consumeriface:ignore
 type DatabaseCleanupRepository interface {
-	DeleteExpiredTokens(ctx context.Context, expiredAt timestamp.Time, limit int) (int64, error)
 	DeleteExpiredAuthGrants(ctx context.Context, expiredAt timestamp.Time, limit int) (int64, error)
 	DeleteExpiredEmailAuthChallenges(ctx context.Context, expiredAt timestamp.Time, limit int) (int64, error)
 	DeleteExpiredSessions(ctx context.Context, expiredAt timestamp.Time, limit int) (int64, error)
@@ -29,128 +30,6 @@ func NewDatabaseCleanupRepository(db *sqlx.DB) *databaseCleanupRepository {
 	return &databaseCleanupRepository{db: db}
 }
 
-type expiredToken struct {
-	ID   string          `db:"id"`
-	Type model.TokenType `db:"type"`
-}
-
-func (r *databaseCleanupRepository) DeleteExpiredTokens(ctx context.Context, expiredAt timestamp.Time, limit int) (int64, error) {
-	tx, err := r.db.BeginTxx(ctx, nil)
-	if err != nil {
-		return 0, fmt.Errorf("begin expired token cleanup transaction: %w", err)
-	}
-
-	defer func() { _ = tx.Rollback() }()
-
-	if err := lockExpiredEmailChangeOwners(ctx, tx, expiredAt, limit); err != nil {
-		return 0, err
-	}
-
-	var tokens []expiredToken
-	if err := tx.SelectContext(ctx, &tokens, `
-		SELECT id, type
-		FROM tokens
-		WHERE expires_at <= $1
-		ORDER BY expires_at ASC, id ASC
-		LIMIT $2
-	`, expiredAt, limit); err != nil {
-		return 0, fmt.Errorf("select expired token batch: %w", err)
-	}
-
-	if len(tokens) == 0 {
-		if err := tx.Commit(); err != nil {
-			return 0, fmt.Errorf("commit empty expired token cleanup transaction: %w", err)
-		}
-
-		return 0, nil
-	}
-
-	tokenIDs := make([]string, 0, len(tokens))
-
-	emailChangeTokenIDs := make([]string, 0, len(tokens))
-	for _, token := range tokens {
-		tokenIDs = append(tokenIDs, token.ID)
-		if token.Type == model.TokenTypeEmailChange {
-			emailChangeTokenIDs = append(emailChangeTokenIDs, token.ID)
-		}
-	}
-
-	if len(emailChangeTokenIDs) > 0 {
-		if err := clearExpiredPendingEmails(ctx, tx, emailChangeTokenIDs, expiredAt); err != nil {
-			return 0, err
-		}
-	}
-
-	query, args, err := sqlx.In(`DELETE FROM tokens WHERE id IN (?) AND expires_at <= ?`, tokenIDs, expiredAt)
-	if err != nil {
-		return 0, fmt.Errorf("build expired token deletion: %w", err)
-	}
-
-	result, err := tx.ExecContext(ctx, tx.Rebind(query), args...)
-	if err != nil {
-		return 0, fmt.Errorf("delete expired token batch: %w", err)
-	}
-
-	deleted, err := result.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("check deleted expired token rows: %w", err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("commit expired token cleanup transaction: %w", err)
-	}
-
-	return deleted, nil
-}
-
-func lockExpiredEmailChangeOwners(ctx context.Context, tx *sqlx.Tx, expiredAt timestamp.Time, limit int) error {
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE users
-		SET id = id
-		WHERE id IN (
-			SELECT user_id
-			FROM tokens
-			WHERE type = $1 AND expires_at <= $2
-			ORDER BY expires_at ASC, id ASC
-			LIMIT $3
-		)
-	`, model.TokenTypeEmailChange, expiredAt, limit); err != nil {
-		return fmt.Errorf("lock expired email change owners: %w", err)
-	}
-
-	return nil
-}
-
-func clearExpiredPendingEmails(ctx context.Context, tx *sqlx.Tx, tokenIDs []string, expiredAt timestamp.Time) error {
-	query, args, err := sqlx.In(`
-		UPDATE users
-		SET pending_email = NULL
-		WHERE id IN (
-			SELECT user_id
-			FROM tokens
-			WHERE id IN (?)
-			  AND type = ?
-			  AND expires_at <= ?
-		)
-		AND NOT EXISTS (
-			SELECT 1
-			FROM tokens current_token
-			WHERE current_token.user_id = users.id
-			  AND current_token.type = ?
-			  AND current_token.expires_at > ?
-		)
-	`, tokenIDs, model.TokenTypeEmailChange, expiredAt, model.TokenTypeEmailChange, expiredAt)
-	if err != nil {
-		return fmt.Errorf("build expired pending email cleanup: %w", err)
-	}
-
-	if _, err := tx.ExecContext(ctx, tx.Rebind(query), args...); err != nil {
-		return fmt.Errorf("clear expired pending emails: %w", err)
-	}
-
-	return nil
-}
-
 func (r *databaseCleanupRepository) DeleteExpiredAuthGrants(ctx context.Context, expiredAt timestamp.Time, limit int) (int64, error) {
 	return deleteExpiredBatch(ctx, r.db, `
 		DELETE FROM auth_grants
@@ -164,15 +43,101 @@ func (r *databaseCleanupRepository) DeleteExpiredAuthGrants(ctx context.Context,
 }
 
 func (r *databaseCleanupRepository) DeleteExpiredEmailAuthChallenges(ctx context.Context, expiredAt timestamp.Time, limit int) (int64, error) {
-	return deleteExpiredBatch(ctx, r.db, `
-		DELETE FROM email_auth_challenges
-		WHERE id IN (
-			SELECT id FROM email_auth_challenges
-			WHERE expires_at <= $1
-			ORDER BY expires_at ASC, id ASC
-			LIMIT $2
-		)
-	`, expiredAt, limit, "email auth challenges")
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin expired email challenge cleanup: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	type expiredChallenge struct {
+		ID      string                          `db:"id"`
+		UserID  *string                         `db:"user_id"`
+		Purpose model.EmailAuthChallengePurpose `db:"purpose"`
+	}
+
+	var challenges []expiredChallenge
+	if err := tx.SelectContext(ctx, &challenges, `
+		SELECT id, user_id, purpose
+		FROM email_auth_challenges
+		WHERE expires_at <= $1
+		ORDER BY expires_at ASC, id ASC
+		LIMIT $2
+	`, expiredAt, limit); err != nil {
+		return 0, fmt.Errorf("select expired email challenge batch: %w", err)
+	}
+
+	if len(challenges) == 0 {
+		if err := tx.Commit(); err != nil {
+			return 0, fmt.Errorf("commit empty email challenge cleanup: %w", err)
+		}
+
+		return 0, nil
+	}
+
+	challengeIDs := make([]string, 0, len(challenges))
+	emailChangeOwners := make(map[string]struct{})
+
+	for _, challenge := range challenges {
+		challengeIDs = append(challengeIDs, challenge.ID)
+		if challenge.Purpose == model.EmailAuthChallengePurposeEmailChange && challenge.UserID != nil {
+			emailChangeOwners[*challenge.UserID] = struct{}{}
+		}
+	}
+
+	ownerIDs := make([]string, 0, len(emailChangeOwners))
+	for ownerID := range emailChangeOwners {
+		ownerIDs = append(ownerIDs, ownerID)
+	}
+
+	sort.Strings(ownerIDs)
+
+	for _, ownerID := range ownerIDs {
+		if err := lockUser(ctx, tx, ownerID, ErrUserNotFound); err != nil && !errors.Is(err, ErrUserNotFound) {
+			return 0, fmt.Errorf("lock expired email challenge owner: %w", err)
+		}
+	}
+
+	query, args, err := sqlx.In(`DELETE FROM email_auth_challenges WHERE id IN (?) AND expires_at <= ?`, challengeIDs, expiredAt)
+	if err != nil {
+		return 0, fmt.Errorf("build expired email challenge deletion: %w", err)
+	}
+
+	result, err := tx.ExecContext(ctx, tx.Rebind(query), args...)
+	if err != nil {
+		return 0, fmt.Errorf("delete expired email challenges: %w", err)
+	}
+
+	if len(ownerIDs) > 0 {
+		query, args, err = sqlx.In(`
+			UPDATE users SET pending_email = NULL
+			WHERE id IN (?)
+			AND NOT EXISTS (
+				SELECT 1 FROM email_auth_challenges
+				WHERE email_auth_challenges.user_id = users.id
+				AND email_auth_challenges.purpose = ?
+				AND email_auth_challenges.expires_at > ?
+			)
+		`, ownerIDs, model.EmailAuthChallengePurposeEmailChange, expiredAt)
+		if err != nil {
+			return 0, fmt.Errorf("build expired pending email cleanup: %w", err)
+		}
+
+		if _, err := tx.ExecContext(ctx, tx.Rebind(query), args...); err != nil {
+			return 0, fmt.Errorf("clear expired pending emails: %w", err)
+		}
+	}
+
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("check deleted email challenge rows: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit email challenge cleanup: %w", err)
+	}
+
+	return deleted, nil
 }
 
 func (r *databaseCleanupRepository) DeleteExpiredSessions(ctx context.Context, expiredAt timestamp.Time, limit int) (int64, error) {
