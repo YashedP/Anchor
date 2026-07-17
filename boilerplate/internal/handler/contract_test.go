@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -1088,6 +1089,38 @@ func TestBillingHandlerContracts(t *testing.T) {
 			t.Fatalf("webhook input = provider %q payload %q headers %#v", paymentService.webhookProvider, string(paymentService.webhookPayload), paymentService.webhookHeaders)
 		}
 		assertJSONPath(t, response, "received", true)
+	})
+
+	t.Run("webhook maps malformed events to sanitized 400", func(t *testing.T) {
+		t.Parallel()
+
+		paymentService := newContractPaymentService()
+		paymentService.webhookErr = fmt.Errorf("%w: invalid signature", payment.ErrInvalidWebhook)
+		billingHandler := handler.NewBillingHandler(newContractSubscriptionReader(), newContractUserReader(), newContractProfileReader(), paymentService)
+		request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/webhooks/payment/stripe", strings.NewReader(`{"id":"evt_bad"}`))
+		request.SetPathValue("provider", "stripe")
+		response := httptest.NewRecorder()
+
+		billingHandler.Webhook(response, request)
+
+		assertStatus(t, response, http.StatusBadRequest)
+		assertBodyNotContains(t, response, "invalid signature")
+	})
+
+	t.Run("webhook maps recoverable provider failures to sanitized 500", func(t *testing.T) {
+		t.Parallel()
+
+		paymentService := newContractPaymentService()
+		paymentService.webhookErr = errContractProviderDown
+		billingHandler := handler.NewBillingHandler(newContractSubscriptionReader(), newContractUserReader(), newContractProfileReader(), paymentService)
+		request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/webhooks/payment/stripe", strings.NewReader(`{"id":"evt_retry"}`))
+		request.SetPathValue("provider", "stripe")
+		response := httptest.NewRecorder()
+
+		billingHandler.Webhook(response, request)
+
+		assertStatus(t, response, http.StatusInternalServerError)
+		assertBodyNotContains(t, response, errContractProviderDown.Error())
 	})
 
 	t.Run("webhook too large returns 413 before service work", func(t *testing.T) {

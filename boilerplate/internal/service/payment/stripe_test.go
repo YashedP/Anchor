@@ -463,6 +463,7 @@ func TestStripeHandleCheckoutSessionCompleted(t *testing.T) {
 	})
 }
 
+//nolint:gocognit // Subtests intentionally keep the full subscription-creation event matrix together.
 func TestStripeHandleSubscriptionCreated(t *testing.T) {
 	t.Run("applies mapped provider update", func(t *testing.T) {
 		service := newStripeSubscriptionFake()
@@ -558,6 +559,67 @@ func TestStripeHandleSubscriptionCreated(t *testing.T) {
 		}
 	})
 
+	t.Run("unknown price is retryable without state mutation", func(t *testing.T) {
+		service := newStripeSubscriptionFake()
+		provider := newStripeProviderForTest(service)
+		payload, headers := signedStripeEvent(t, "evt_created_unknown_price", "customer.subscription.created", stripeSubscriptionObject(
+			stripeTestProviderSubID,
+			stripeTestCustomerID,
+			"active",
+			"price_not_configured",
+			"month",
+			4900,
+			map[string]string{"user_id": stripeTestUserID, "subscription_id": stripeTestSubscriptionID},
+		))
+
+		err := provider.HandleWebhook(context.Background(), payload, headers)
+		if !errors.Is(err, errStripePriceUnrecognized) || errors.Is(err, ErrInvalidWebhook) {
+			t.Fatalf("HandleWebhook() error = %v, want retryable errStripePriceUnrecognized", err)
+		}
+		if service.applyCalls != 0 || service.recordCalls != 0 || service.reconcileCalls != 0 {
+			t.Fatalf("unknown price changed state: apply=%d record=%d reconcile=%d", service.applyCalls, service.recordCalls, service.reconcileCalls)
+		}
+	})
+
+	t.Run("multiple prices are rejected without state mutation", func(t *testing.T) {
+		service := newStripeSubscriptionFake()
+		provider := newStripeProviderForTest(service)
+		object := stripeSubscriptionObject(
+			stripeTestProviderSubID,
+			stripeTestCustomerID,
+			"active",
+			"price_pro_monthly",
+			"month",
+			2900,
+			map[string]string{"user_id": stripeTestUserID, "subscription_id": stripeTestSubscriptionID},
+		)
+		items, ok := object["items"].(map[string]any)
+		if !ok {
+			t.Fatalf("subscription items = %#v, want object", object["items"])
+		}
+		data, ok := items["data"].([]any)
+		if !ok {
+			t.Fatalf("subscription item data = %#v, want list", items["data"])
+		}
+		items["data"] = append(data, map[string]any{
+			"price": map[string]any{
+				"id":          "price_enterprise_monthly",
+				"unit_amount": 9900,
+				"currency":    "usd",
+				"recurring":   map[string]any{"interval": "month"},
+			},
+		})
+		payload, headers := signedStripeEvent(t, "evt_created_multiple_prices", "customer.subscription.created", object)
+
+		err := provider.HandleWebhook(context.Background(), payload, headers)
+		if !errors.Is(err, errStripeSubscriptionItemCount) || errors.Is(err, ErrInvalidWebhook) {
+			t.Fatalf("HandleWebhook() error = %v, want retryable errStripeSubscriptionItemCount", err)
+		}
+		if service.applyCalls != 0 || service.recordCalls != 0 || service.reconcileCalls != 0 {
+			t.Fatalf("multiple prices changed state: apply=%d record=%d reconcile=%d", service.applyCalls, service.recordCalls, service.reconcileCalls)
+		}
+	})
+
 	t.Run("unresolved subscription is ignored", func(t *testing.T) {
 		service := newStripeSubscriptionFake()
 		service.byID = map[string]*model.Subscription{}
@@ -583,6 +645,7 @@ func TestStripeHandleSubscriptionCreated(t *testing.T) {
 	})
 }
 
+//nolint:gocognit // Subtests intentionally keep related subscription state transitions together.
 func TestStripeHandleSubscriptionUpdatedAndDeleted(t *testing.T) {
 	t.Run("updated applies higher plan immediately", func(t *testing.T) {
 		service := newStripeSubscriptionFake()
@@ -643,6 +706,97 @@ func TestStripeHandleSubscriptionUpdatedAndDeleted(t *testing.T) {
 		assertBoolPtr(t, update.CancelAtPeriodEnd, true)
 	})
 
+	t.Run("updated unknown price preserves paid state and watermark", func(t *testing.T) {
+		service := newStripeSubscriptionFake()
+		latestEventAt := timestamp.From(time.Unix(stripeTestCreatedAt-60, 0))
+		paidAmount := 19900
+		service.subscription.PlanID = model.SubscriptionPlanEnterprise
+		service.subscription.Status = model.SubscriptionStatusActive
+		service.subscription.Amount = &paidAmount
+		service.subscription.LatestProviderEventAt = &latestEventAt
+		service.subscription.LatestProviderEventRank = stripeEventRankSubscriptionCreated
+		provider := newStripeProviderForTest(service)
+		payload, headers := signedStripeEvent(t, "evt_updated_unknown_price", "customer.subscription.updated", stripeSubscriptionObject(
+			stripeTestProviderSubID,
+			stripeTestCustomerID,
+			"past_due",
+			"price_not_configured",
+			"month",
+			4900,
+			nil,
+		))
+
+		err := provider.HandleWebhook(context.Background(), payload, headers)
+		if !errors.Is(err, errStripePriceUnrecognized) || errors.Is(err, ErrInvalidWebhook) {
+			t.Fatalf("HandleWebhook() error = %v, want retryable errStripePriceUnrecognized", err)
+		}
+		if service.applyCalls != 0 || service.recordCalls != 0 || service.reconcileCalls != 0 {
+			t.Fatalf("unknown update changed state: apply=%d record=%d reconcile=%d", service.applyCalls, service.recordCalls, service.reconcileCalls)
+		}
+		if service.subscription.PlanID != model.SubscriptionPlanEnterprise ||
+			service.subscription.Status != model.SubscriptionStatusActive ||
+			service.subscription.Amount == nil ||
+			*service.subscription.Amount != 19900 ||
+			service.subscription.LatestProviderEventAt == nil ||
+			*service.subscription.LatestProviderEventAt != latestEventAt ||
+			service.subscription.LatestProviderEventRank != stripeEventRankSubscriptionCreated {
+			t.Fatalf("subscription changed after unknown price: %#v", service.subscription)
+		}
+	})
+
+	t.Run("unknown price replays after configuration is corrected", func(t *testing.T) {
+		service := newStripeSubscriptionFake()
+		provider := newStripeProviderForTest(service)
+		payload, headers := signedStripeEvent(t, "evt_updated_reconfigured_price", "customer.subscription.updated", stripeSubscriptionObject(
+			stripeTestProviderSubID,
+			stripeTestCustomerID,
+			"active",
+			"price_new_pro_monthly",
+			"month",
+			3900,
+			nil,
+		))
+
+		if err := provider.HandleWebhook(context.Background(), payload, headers); !errors.Is(err, errStripePriceUnrecognized) {
+			t.Fatalf("HandleWebhook() initial error = %v, want errStripePriceUnrecognized", err)
+		}
+		if service.applyCalls != 0 {
+			t.Fatalf("initial ApplyProviderEvent() calls = %d, want 0", service.applyCalls)
+		}
+
+		provider.cfg.StripePriceIDProMonthly = "price_new_pro_monthly"
+		if err := provider.HandleWebhook(context.Background(), payload, headers); err != nil {
+			t.Fatalf("HandleWebhook() replay error = %v", err)
+		}
+		if service.applyCalls != 1 || service.lastApplyEvent.ID != "evt_updated_reconfigured_price" {
+			t.Fatalf("replay apply calls/event = %d/%q, want 1/original event", service.applyCalls, service.lastApplyEvent.ID)
+		}
+		assertPtr(t, service.lastApplySubscriptionData.PlanID, model.SubscriptionPlanPro)
+		assertPtr(t, service.lastApplySubscriptionData.Interval, model.SubscriptionIntervalMonthly)
+	})
+
+	t.Run("configured price with mismatched interval is rejected", func(t *testing.T) {
+		service := newStripeSubscriptionFake()
+		provider := newStripeProviderForTest(service)
+		payload, headers := signedStripeEvent(t, "evt_updated_interval_mismatch", "customer.subscription.updated", stripeSubscriptionObject(
+			stripeTestProviderSubID,
+			stripeTestCustomerID,
+			"active",
+			"price_pro_monthly",
+			"year",
+			2900,
+			nil,
+		))
+
+		err := provider.HandleWebhook(context.Background(), payload, headers)
+		if !errors.Is(err, errStripePriceIntervalMismatch) || errors.Is(err, ErrInvalidWebhook) {
+			t.Fatalf("HandleWebhook() error = %v, want retryable errStripePriceIntervalMismatch", err)
+		}
+		if service.applyCalls != 0 {
+			t.Fatalf("ApplyProviderEvent() calls = %d, want 0", service.applyCalls)
+		}
+	})
+
 	t.Run("deleted clears provider data", func(t *testing.T) {
 		service := newStripeSubscriptionFake()
 		service.byProviderSub = map[string]*model.Subscription{}
@@ -664,6 +818,47 @@ func TestStripeHandleSubscriptionUpdatedAndDeleted(t *testing.T) {
 			t.Fatalf("delete update rank/clear = %d/%v", service.lastApplyRank, service.lastApplySubscriptionData.ClearProviderData)
 		}
 	})
+}
+
+func TestStripeResolvePriceCatalog(t *testing.T) {
+	provider := newStripeProviderForTest(newStripeSubscriptionFake())
+	tests := []struct {
+		name         string
+		priceID      string
+		interval     string
+		wantPlan     model.SubscriptionPlanID
+		wantInterval model.SubscriptionInterval
+		wantErr      error
+	}{
+		{name: "pro monthly", priceID: "price_pro_monthly", interval: "month", wantPlan: model.SubscriptionPlanPro, wantInterval: model.SubscriptionIntervalMonthly},
+		{name: "pro yearly", priceID: "price_pro_yearly", interval: "year", wantPlan: model.SubscriptionPlanPro, wantInterval: model.SubscriptionIntervalYearly},
+		{name: "enterprise monthly", priceID: "price_enterprise_monthly", interval: "month", wantPlan: model.SubscriptionPlanEnterprise, wantInterval: model.SubscriptionIntervalMonthly},
+		{name: "enterprise yearly", priceID: "price_enterprise_yearly", interval: "year", wantPlan: model.SubscriptionPlanEnterprise, wantInterval: model.SubscriptionIntervalYearly},
+		{name: "empty", interval: "month", wantErr: errStripePriceUnrecognized},
+		{name: "unknown", priceID: "price_unknown", interval: "month", wantErr: errStripePriceUnrecognized},
+		{name: "unknown with unsupported interval", priceID: "price_unknown", interval: "week", wantErr: errStripePriceUnrecognized},
+		{name: "unsupported interval", priceID: "price_pro_monthly", interval: "week", wantErr: errUnsupportedStripePriceInterval},
+		{name: "mismatched interval", priceID: "price_pro_monthly", interval: "year", wantErr: errStripePriceIntervalMismatch},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			planID, interval, err := provider.resolveStripePrice(tt.priceID, tt.interval)
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("resolveStripePrice() error = %v, want %v", err, tt.wantErr)
+				}
+
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolveStripePrice() error = %v", err)
+			}
+			if planID != tt.wantPlan || interval != tt.wantInterval {
+				t.Fatalf("resolveStripePrice() = %q/%q, want %q/%q", planID, interval, tt.wantPlan, tt.wantInterval)
+			}
+		})
+	}
 }
 
 func TestStripeSubscriptionStatusesPersistWithExplicitEntitlements(t *testing.T) {

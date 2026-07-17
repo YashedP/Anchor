@@ -55,6 +55,31 @@ func TestLoadStripePortalConfigurationID(t *testing.T) {
 	})
 }
 
+//nolint:paralleltest // These tests intentionally use t.Setenv for process-wide config loading.
+func TestStripePriceCatalogValidation(t *testing.T) {
+	t.Run("rejects duplicate configured prices", func(t *testing.T) {
+		setRequiredProductionEnv(t)
+		t.Setenv("STRIPE_PRICE_ID_ENTERPRISE_MONTHLY", "price_pro_monthly")
+
+		_, err := config.Load()
+		if !errors.Is(err, config.ErrDuplicateStripePrice) {
+			t.Fatalf("Load() error = %v, want ErrDuplicateStripePrice", err)
+		}
+	})
+
+	t.Run("allows an empty development catalog", func(t *testing.T) {
+		cfg := &config.Config{
+			AppEnv:      "development",
+			AppURL:      "http://localhost:8090",
+			FrontendURL: "http://localhost:3000",
+		}
+
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("Validate() error = %v, want nil", err)
+		}
+	})
+}
+
 func setRequiredProductionEnv(t *testing.T) {
 	t.Helper()
 

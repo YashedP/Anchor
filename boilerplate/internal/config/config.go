@@ -22,6 +22,7 @@ var (
 	ErrInvalidAPIKeyPepper   = errors.New("API_KEY_HASH_PEPPER must be base64-encoded 32 bytes")
 	ErrInvalidCORSOrigin     = errors.New("CORS_ALLOWED_ORIGINS must contain exact http or https origins")
 	ErrS3CredentialPair      = errors.New("S3_ACCESS_KEY and S3_SECRET_KEY must be provided together")
+	ErrDuplicateStripePrice  = errors.New("configured Stripe Price IDs must be unique")
 	ErrProductionConfig      = errors.New("required configuration is missing")
 )
 
@@ -501,6 +502,26 @@ func (c *Config) Validate() error {
 	}
 
 	c.CORSAllowedOrigins = normalizedOrigins
+
+	stripePrices := []string{
+		c.StripePriceIDProMonthly,
+		c.StripePriceIDProYearly,
+		c.StripePriceIDEnterpriseMonthly,
+		c.StripePriceIDEnterpriseYearly,
+	}
+	seenStripePrices := map[string]struct{}{}
+
+	for _, priceID := range stripePrices {
+		if priceID == "" {
+			continue
+		}
+
+		if _, exists := seenStripePrices[priceID]; exists {
+			return ErrDuplicateStripePrice
+		}
+
+		seenStripePrices[priceID] = struct{}{}
+	}
 
 	return nil
 }
