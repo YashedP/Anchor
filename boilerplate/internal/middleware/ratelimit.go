@@ -352,7 +352,10 @@ func scanTopLevelEmail(body []byte) (string, error) {
 			return "", api.BadRequest("Invalid JSON") //nolint:wrapcheck
 		}
 
-		if key != "email" {
+		// encoding/json prefers exact field-name matches but also accepts
+		// case-insensitive matches. Keep rate-limit identity selection aligned
+		// with the handler decoder so both layers charge the same email bucket.
+		if key != "email" && !strings.EqualFold(key, "email") {
 			if err := skipJSONValue(decoder); err != nil {
 				return "", api.BadRequest("Invalid JSON") //nolint:wrapcheck
 			}
