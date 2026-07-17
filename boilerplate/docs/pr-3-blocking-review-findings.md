@@ -14,10 +14,10 @@ public contracts, and relevant cross-layer effects have all been verified.
 
 - Original review head: `0be6cf8dbd830c12360fa019f215d9ca75dfeb2b`
 - Original merge base: `a3e5ff03a7358dc54597b5378868c1398edf94f9`
-- Last audited branch: `fix/propagate-logout-failures` (based on `yash_work`)
-- Last audited baseline: `yash_work` at `1759fc1a`
+- Last audited branch: `fix/durable-checkout-reservations` (based on `yash_work`)
+- Last audited baseline: `yash_work` at `ed884ae3`
 - Last audited: 2026-07-16
-- Progress: **7 of 18 resolved**
+- Progress: **9 of 18 resolved**
 
 Checkbox rules:
 
@@ -196,18 +196,36 @@ eventual successful reconciliation.
 
 ## Billing And External Providers
 
-### [ ] P1 — Reserve Checkout creation and account-deletion state durably
+### [x] P1 — Reserve Checkout creation and account-deletion state durably
 
-**Current failure:** Checkout creation neither changes local subscription state
-nor uses a stable cross-request idempotency reservation. Concurrent calls can
-create multiple paid subscriptions, and a user can create Checkout, delete the
-still-free account, then complete the hosted session.
+**Original failure:** Checkout creation neither changed local subscription
+state nor used a stable cross-request idempotency reservation. Concurrent calls
+could create multiple paid subscriptions, and a user could create Checkout,
+delete the still-free account, then complete the hosted session.
 
-**Evidence:** [`internal/service/payment/stripe.go`](../internal/service/payment/stripe.go).
+**Resolved state:** Each local subscription now owns one durable Checkout
+reservation. Acquisition and account deletion serialize through the same user
+lock. Identical plan and interval retries reuse the reservation and URL, while
+different pending selections return `409 checkout_pending`. Stripe creation
+uses a 30-minute lifetime, the reservation UUID as its idempotency key, and a
+persisted request snapshot so ambiguous retries remain byte-for-byte stable.
+Only Stripe-confirmed expiration or full subscription reconciliation releases
+the slot.
 
-**Done when:** Checkout has an atomic local pending reservation and appropriate
-Stripe idempotency semantics. Tests cover concurrent creation, retries, account
-deletion before completion, expiration, and successful reconciliation.
+**Evidence:** [`internal/repository/checkout_reservation.go`](../internal/repository/checkout_reservation.go),
+[`internal/service/payment/stripe.go`](../internal/service/payment/stripe.go),
+[`internal/repository/user.go`](../internal/repository/user.go), and the
+SQLite/PostgreSQL initial migrations.
+
+**Regression coverage:** Migration-backed tests cover one-slot reuse,
+selection conflicts, provider-confirmed expiration, completion and expiration
+metadata validation, replay, reconciliation, and deletion blocking.
+PostgreSQL races prove concurrent acquisition creates one reservation and that
+reservation acquisition versus deletion has exactly one winner. Stripe fake
+tests cover stable idempotency and request parameters, finalization retry,
+30-minute expiry, provider status recovery, and completion/expiration
+webhooks. Handler contracts cover `checkout_pending` for Checkout and account
+deletion.
 
 ### [ ] P1 — Reject or quarantine unknown Stripe prices
 
@@ -335,3 +353,15 @@ durations for the code templates and assert the rendered copy.
   retry instead of receiving a false-success response.
 - Added service-boundary and HTTP contract regression coverage and documented
   the logout `500` response in generated OpenAPI contracts.
+
+### 2026-07-16 — Stripe Checkout creation reserved durably
+
+- Added one bounded reservation slot per subscription with pending, completed,
+  reconciled, and provider-confirmed expired states.
+- Serialized reservation creation and account deletion through the user lock;
+  pending and completed reservations now return `409 checkout_pending`.
+- Reused a reservation UUID as Stripe's cross-request idempotency key and
+  persisted the full creation snapshot for identical retries.
+- Added completion and expiration webhook validation, replay safety,
+  subscription-event reconciliation, SQLite/PostgreSQL migration coverage, and
+  PostgreSQL acquisition/deletion race tests.
