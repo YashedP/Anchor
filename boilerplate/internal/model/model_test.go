@@ -267,6 +267,8 @@ func TestSubscriptionBlocksAccountDeletionAt(t *testing.T) {
 	past := timestamp.Ptr(now.Add(-time.Second))
 	exact := timestamp.Ptr(now)
 	future := timestamp.Ptr(now.Add(time.Second))
+	customerID := "cus_relationship"
+	subscriptionID := "sub_relationship"
 
 	tests := []struct {
 		name         string
@@ -278,11 +280,39 @@ func TestSubscriptionBlocksAccountDeletionAt(t *testing.T) {
 			subscription: model.Subscription{
 				PlanID:           model.SubscriptionPlanFree,
 				Status:           model.SubscriptionStatusActive,
+				Provider:         model.ProviderNone,
 				CurrentPeriodEnd: future,
 			},
 		},
 		{
-			name: "paid active blocks",
+			name: "provider-only active blocks",
+			subscription: model.Subscription{
+				PlanID:   model.SubscriptionPlanFree,
+				Status:   model.SubscriptionStatusActive,
+				Provider: model.ProviderStripe,
+			},
+			want: true,
+		},
+		{
+			name: "customer identifier-only active blocks",
+			subscription: model.Subscription{
+				PlanID:             model.SubscriptionPlanFree,
+				Status:             model.SubscriptionStatusActive,
+				ProviderCustomerID: &customerID,
+			},
+			want: true,
+		},
+		{
+			name: "subscription identifier-only active blocks",
+			subscription: model.Subscription{
+				PlanID:                 model.SubscriptionPlanFree,
+				Status:                 model.SubscriptionStatusActive,
+				ProviderSubscriptionID: &subscriptionID,
+			},
+			want: true,
+		},
+		{
+			name: "paid active with nil period blocks",
 			subscription: model.Subscription{
 				PlanID: model.SubscriptionPlanPro,
 				Status: model.SubscriptionStatusActive,
@@ -290,36 +320,107 @@ func TestSubscriptionBlocksAccountDeletionAt(t *testing.T) {
 			want: true,
 		},
 		{
-			name: "paid cancelled with future period blocks",
+			name: "trialing with past period blocks",
 			subscription: model.Subscription{
 				PlanID:           model.SubscriptionPlanPro,
+				Status:           model.SubscriptionStatusTrialing,
+				CurrentPeriodEnd: past,
+			},
+			want: true,
+		},
+		{
+			name: "past due with nil period blocks",
+			subscription: model.Subscription{
+				Provider: model.ProviderStripe,
+				Status:   model.SubscriptionStatusPastDue,
+			},
+			want: true,
+		},
+		{
+			name: "incomplete with future period blocks",
+			subscription: model.Subscription{
+				Provider:         model.ProviderStripe,
+				Status:           model.SubscriptionStatusIncomplete,
+				CurrentPeriodEnd: future,
+			},
+			want: true,
+		},
+		{
+			name: "paused at exact period end blocks",
+			subscription: model.Subscription{
+				Provider:         model.ProviderStripe,
+				Status:           model.SubscriptionStatusPaused,
+				CurrentPeriodEnd: exact,
+			},
+			want: true,
+		},
+		{
+			name: "unpaid with past period blocks",
+			subscription: model.Subscription{
+				Provider:         model.ProviderStripe,
+				Status:           model.SubscriptionStatusUnpaid,
+				CurrentPeriodEnd: past,
+			},
+			want: true,
+		},
+		{
+			name: "scheduled cancellation remains active and blocks",
+			subscription: model.Subscription{
+				Provider:          model.ProviderStripe,
+				Status:            model.SubscriptionStatusActive,
+				CurrentPeriodEnd:  future,
+				CancelAtPeriodEnd: true,
+			},
+			want: true,
+		},
+		{
+			name: "incomplete expired is terminal despite future period",
+			subscription: model.Subscription{
+				Provider:               model.ProviderStripe,
+				Status:                 model.SubscriptionStatusIncompleteExpired,
+				ProviderSubscriptionID: &subscriptionID,
+				CurrentPeriodEnd:       future,
+			},
+		},
+		{
+			name: "cancelled with future period blocks",
+			subscription: model.Subscription{
+				Provider:         model.ProviderStripe,
 				Status:           model.SubscriptionStatusCanceled,
 				CurrentPeriodEnd: future,
 			},
 			want: true,
 		},
 		{
-			name: "paid cancelled with nil period does not block",
+			name: "cancelled with nil period does not block",
 			subscription: model.Subscription{
-				PlanID: model.SubscriptionPlanPro,
-				Status: model.SubscriptionStatusCanceled,
+				Provider: model.ProviderStripe,
+				Status:   model.SubscriptionStatusCanceled,
 			},
 		},
 		{
-			name: "paid cancelled with past period does not block",
+			name: "cancelled with past period does not block",
 			subscription: model.Subscription{
-				PlanID:           model.SubscriptionPlanPro,
+				Provider:         model.ProviderStripe,
 				Status:           model.SubscriptionStatusCanceled,
 				CurrentPeriodEnd: past,
 			},
 		},
 		{
-			name: "paid cancelled with exact current period end does not block",
+			name: "cancelled at exact current period end does not block",
 			subscription: model.Subscription{
-				PlanID:           model.SubscriptionPlanPro,
+				Provider:         model.ProviderStripe,
 				Status:           model.SubscriptionStatusCanceled,
 				CurrentPeriodEnd: exact,
 			},
+		},
+		{
+			name: "unknown provider status fails closed",
+			subscription: model.Subscription{
+				Provider: model.ProviderStripe,
+				Status:   model.SubscriptionStatus("unknown"),
+			},
+			want: true,
 		},
 	}
 
