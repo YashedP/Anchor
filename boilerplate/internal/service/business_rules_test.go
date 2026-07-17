@@ -268,14 +268,23 @@ func TestGoalServiceScopeAndTransitions(t *testing.T) {
 		t.Fatalf("Goals() query = %q/%d/%d, want passthrough", repo.lastSort, repo.lastLimit, repo.lastOffset)
 	}
 
-	incoming := &model.Goal{ID: serviceTestGoalID, UserID: "attacker", Title: "Updated"}
-	updated, err := svc.Update(context.Background(), serviceTestUserID, incoming)
+	updated, err := svc.UpdateMetadata(
+		context.Background(),
+		serviceTestUserID,
+		serviceTestGoalID,
+		"Updated",
+		"Updated description",
+	)
 	if err != nil {
-		t.Fatalf("Update() error = %v", err)
+		t.Fatalf("UpdateMetadata() error = %v", err)
 	}
 
-	if updated.UserID != serviceTestUserID || repo.lastUpdated.UserID != serviceTestUserID {
-		t.Fatalf("Update() user ID = %q repo=%q, want authenticated user", updated.UserID, repo.lastUpdated.UserID)
+	if updated.UserID != serviceTestUserID ||
+		repo.lastUpdatedUserID != serviceTestUserID ||
+		repo.lastUpdatedGoalID != serviceTestGoalID ||
+		repo.lastUpdatedTitle != "Updated" ||
+		repo.lastUpdatedDescription != "Updated description" {
+		t.Fatalf("UpdateMetadata() result/repository input = %#v/%#v", updated, repo)
 	}
 
 	repo.completeErr = repository.ErrGoalTransitionConflict

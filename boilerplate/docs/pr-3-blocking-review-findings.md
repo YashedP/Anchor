@@ -14,10 +14,10 @@ public contracts, and relevant cross-layer effects have all been verified.
 
 - Original review head: `0be6cf8dbd830c12360fa019f215d9ca75dfeb2b`
 - Original merge base: `a3e5ff03a7358dc54597b5378868c1398edf94f9`
-- Last audited branch: `fix/propagate-logout-failures` (based on `yash_work`)
-- Last audited baseline: `yash_work` at `1759fc1a`
+- Last audited branch: `fix/preserve-concurrent-goal-progress` (based on `yash_work`)
+- Last audited baseline: `yash_work` at `ed884ae3`
 - Last audited: 2026-07-16
-- Progress: **7 of 18 resolved**
+- Progress: **9 of 18 resolved**
 
 Checkbox rules:
 
@@ -142,18 +142,25 @@ captured-log test proves the name is absent.
 
 ## Product State And Persistence
 
-### [ ] P1 — Preserve concurrent goal progress during metadata PATCH
+### [x] P1 — Preserve concurrent goal progress during metadata PATCH
 
-**Current failure:** Goal PATCH exposes title and description, but repository
-`Update` also writes a previously read `status` and `current_step`. A concurrent
-entry completion can therefore be overwritten by stale metadata state.
+**Original failure:** Goal PATCH exposed title and description, but repository
+`Update` also wrote a previously read `status` and `current_step`. A concurrent
+entry completion could therefore be overwritten by stale metadata state.
+
+**Resolved state:** Metadata PATCH now passes only owner scope, goal ID, title,
+and description through the service boundary. The repository updates only
+title, description, and `updated_at`, then returns the complete durable goal
+with current progress.
 
 **Evidence:** [`internal/handler/goal.go`](../internal/handler/goal.go) and
 [`internal/repository/goal.go`](../internal/repository/goal.go).
 
-**Done when:** Metadata updates write only title, description, and the update
-timestamp while returning durable state. A race regression proves a stale PATCH
-cannot undo `CompleteEntry`.
+**Regression coverage:** Migration-backed SQLite and PostgreSQL tests apply
+metadata from a stale snapshot after `CompleteEntry` and prove active and
+completed progress remains durable. Service and HTTP contract tests cover
+owner scoping, explicit metadata inputs, managed-field rejection, and returned
+progress.
 
 ### [ ] P1 — Block account deletion for every live Stripe relationship
 
@@ -335,3 +342,12 @@ durations for the code templates and assert the rendered copy.
   retry instead of receiving a false-success response.
 - Added service-boundary and HTTP contract regression coverage and documented
   the logout `500` response in generated OpenAPI contracts.
+
+### 2026-07-16 — Goal metadata updates isolated from progress
+
+- Replaced the broad goal update boundary with explicit owner, ID, title, and
+  description inputs.
+- Updated only metadata columns while returning durable status and progress.
+- Added stale-snapshot regressions for active and completed goals in SQLite and
+  PostgreSQL, plus service and HTTP contract coverage.
+- Reconciled the summary total with all nine findings marked resolved.

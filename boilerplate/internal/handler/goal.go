@@ -24,7 +24,7 @@ type goalService interface {
 	GoalWithEntries(ctx context.Context, userID, goalID string) (*model.Goal, []*model.GoalEntry, error)
 	Entries(ctx context.Context, userID, goalID string) ([]*model.GoalEntry, error)
 	Create(ctx context.Context, userID, title, description string) (*model.Goal, error)
-	Update(ctx context.Context, userID string, goal *model.Goal) (*model.Goal, error)
+	UpdateMetadata(ctx context.Context, userID, goalID, title, description string) (*model.Goal, error)
 	Delete(ctx context.Context, userID, goalID string) error
 	CompleteEntry(ctx context.Context, userID, goalID string, step int) (*model.Goal, error)
 	UpdateEntry(ctx context.Context, userID, goalID string, entry *model.GoalEntry) error
@@ -262,7 +262,7 @@ func (h *GoalHandler) APIUpdate(w http.ResponseWriter, r *http.Request) error {
 		return err //nolint:wrapcheck
 	}
 
-	goal, err = h.goalService.Update(r.Context(), userID, goal)
+	goal, err = h.goalService.UpdateMetadata(r.Context(), userID, goal.ID, goal.Title, goal.Description)
 	if err != nil {
 		return mapGoalAPIError(err)
 	}
