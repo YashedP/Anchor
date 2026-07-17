@@ -529,6 +529,9 @@ func (h *AccountHandler) APIAvatar(w http.ResponseWriter, r *http.Request) error
 
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", avatarCacheControl)
+	// Avatar bytes are intentionally cacheable in the private browser cache.
+	// The authentication guard's Vary: Cookie remains in place to separate users.
+	w.Header().Del("Pragma")
 
 	if object.ETag != "" {
 		w.Header().Set("ETag", object.ETag)

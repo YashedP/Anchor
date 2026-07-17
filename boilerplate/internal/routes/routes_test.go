@@ -17,7 +17,9 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/app"
 	"github.com/YashedP/go-boilerplate/internal/clientip"
 	"github.com/YashedP/go-boilerplate/internal/config"
+	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/db"
+	"github.com/YashedP/go-boilerplate/internal/handler"
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
 	"github.com/YashedP/go-boilerplate/internal/middleware"
 	"github.com/YashedP/go-boilerplate/internal/model"
@@ -29,6 +31,8 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/storage"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
+
+const routePrivateCacheControl = "private, no-store"
 
 func TestSetupRoutesRejectsBearerBeforeCSRFOnSessionOnlyMutation(t *testing.T) {
 	t.Parallel()
@@ -89,7 +93,7 @@ func TestSetupRoutesRejectsBearerOnRecentAuthRoutes(t *testing.T) {
 	}
 }
 
-func TestSetupRoutesRejectsBearerOnAccountSessionsRoutes(t *testing.T) {
+func TestSetupRoutesRejectsBearerOnBrowserOnlyRoutes(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -99,6 +103,7 @@ func TestSetupRoutesRejectsBearerOnAccountSessionsRoutes(t *testing.T) {
 	}{
 		{name: "list sessions", method: http.MethodGet, path: "/api/v1/account/sessions"},
 		{name: "delete session", method: http.MethodDelete, path: "/api/v1/account/sessions/550e8400-e29b-41d4-a716-446655440000"},
+		{name: "create billing portal", method: http.MethodPost, path: "/api/v1/billing/portal"},
 	}
 
 	for _, test := range tests {
@@ -158,6 +163,10 @@ func TestSetupRoutesServesPublicHealthCheck(t *testing.T) {
 
 	if body := response.Body.String(); body != "ok\n" {
 		t.Fatalf("body = %q, want %q", body, "ok\n")
+	}
+
+	if got := response.Header().Get("Cache-Control"); got != "" {
+		t.Fatalf("Cache-Control = %q, want public health response unchanged", got)
 	}
 }
 
@@ -249,6 +258,121 @@ func TestSetupRoutesListsAccountSessionsForBrowserSession(t *testing.T) {
 		strings.Contains(body, "token_hash") ||
 		strings.Contains(body, "recent_auth_verified_at") {
 		t.Fatalf("body = %s, want current session without secret/internal fields", body)
+	}
+
+	if got := response.Header().Get("Cache-Control"); got != routePrivateCacheControl {
+		t.Fatalf("Cache-Control = %q, want private, no-store", got)
+	}
+
+	if got := response.Header().Get("Pragma"); got != "no-cache" {
+		t.Fatalf("Pragma = %q, want no-cache", got)
+	}
+
+	if got := response.Header().Get("Vary"); !strings.Contains(got, "Cookie") {
+		t.Fatalf("Vary = %q, want Cookie", got)
+	}
+}
+
+//nolint:paralleltest // Uses real goose migrations; goose keeps package-level migration state.
+func TestSetupRoutesCustomerPortalUsesSessionPOST(t *testing.T) {
+	fixture := newAuthenticatedSecurityRouteFixture(t)
+
+	oldMethodResponse := httptest.NewRecorder()
+	fixture.handler.ServeHTTP(
+		oldMethodResponse,
+		fixture.authenticatedJSONRequest(http.MethodGet, "/api/v1/billing/portal", ""),
+	)
+
+	if oldMethodResponse.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET portal status = %d, want %d; body = %s", oldMethodResponse.Code, http.StatusMethodNotAllowed, oldMethodResponse.Body.String())
+	}
+
+	if got := oldMethodResponse.Header().Get("Allow"); got != http.MethodPost {
+		t.Fatalf("GET portal Allow = %q, want POST", got)
+	}
+
+	missingCSRFRequest := fixture.authenticatedJSONRequest(http.MethodPost, "/api/v1/billing/portal", "")
+	missingCSRFRequest.Header.Del("X-Csrf-Token")
+
+	missingCSRFResponse := httptest.NewRecorder()
+	fixture.handler.ServeHTTP(missingCSRFResponse, missingCSRFRequest)
+
+	if missingCSRFResponse.Code != http.StatusForbidden ||
+		!strings.Contains(missingCSRFResponse.Body.String(), `"code":"invalid_csrf_token"`) {
+		t.Fatalf("portal without CSRF = %d/%s, want 403 invalid_csrf_token", missingCSRFResponse.Code, missingCSRFResponse.Body.String())
+	}
+
+	csrfToken := strings.Repeat("A", 43)
+	missingSessionRequest := httptest.NewRequestWithContext(
+		context.Background(),
+		http.MethodPost,
+		"/api/v1/billing/portal",
+		nil,
+	)
+	missingSessionRequest.Header.Set("X-Csrf-Token", csrfToken)
+	missingSessionRequest.AddCookie(&http.Cookie{Name: fixture.authCookies.CSRFCookieName(), Value: csrfToken})
+
+	missingSessionResponse := httptest.NewRecorder()
+	fixture.handler.ServeHTTP(missingSessionResponse, missingSessionRequest)
+
+	if missingSessionResponse.Code != http.StatusUnauthorized {
+		t.Fatalf("portal without session status = %d, want %d; body = %s", missingSessionResponse.Code, http.StatusUnauthorized, missingSessionResponse.Body.String())
+	}
+
+	response := httptest.NewRecorder()
+	fixture.handler.ServeHTTP(
+		response,
+		fixture.authenticatedJSONRequest(http.MethodPost, "/api/v1/billing/portal", ""),
+	)
+
+	if response.Code != http.StatusUnprocessableEntity ||
+		!strings.Contains(response.Body.String(), `"code":"billing_portal_unavailable"`) {
+		t.Fatalf("free-account portal = %d/%s, want 422 billing_portal_unavailable", response.Code, response.Body.String())
+	}
+
+	if got := response.Header().Get("Cache-Control"); got != routePrivateCacheControl {
+		t.Fatalf("Cache-Control = %q, want private, no-store", got)
+	}
+}
+
+func TestCustomerPortalPOSTReturnsPrivateURLResponse(t *testing.T) {
+	t.Parallel()
+
+	portalService := &routePortalService{}
+	billingHandler := handler.NewBillingHandler(portalService, nil, nil, portalService)
+	router := routes.NewRouter()
+	router.HandleAPI(
+		"POST /api/v1/billing/portal",
+		billingHandler.APICustomerPortal,
+		middleware.RequireAPISessionAuth,
+	)
+
+	ctx := ctxkeys.Set(context.Background(), ctxkeys.AuthKind, model.AuthKindSession)
+	ctx = ctxkeys.Set(ctx, ctxkeys.SessionID, "portal-session-1")
+	ctx = ctxkeys.Set(ctx, ctxkeys.UserID, "portal-user-1")
+	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/billing/portal", nil)
+	response := httptest.NewRecorder()
+	router.Handler().ServeHTTP(response, request)
+
+	if response.Code != http.StatusOK ||
+		!strings.Contains(response.Body.String(), `"url":"https://billing.example/portal"`) {
+		t.Fatalf("portal response = %d/%s, want 200 portal URL", response.Code, response.Body.String())
+	}
+
+	if portalService.userID != "portal-user-1" || portalService.provider != string(model.ProviderStripe) {
+		t.Fatalf("portal service input = user %q provider %q, want portal-user-1/stripe", portalService.userID, portalService.provider)
+	}
+
+	if got := response.Header().Get("Cache-Control"); got != routePrivateCacheControl {
+		t.Fatalf("Cache-Control = %q, want private, no-store", got)
+	}
+
+	if got := response.Header().Get("Pragma"); got != "no-cache" {
+		t.Fatalf("Pragma = %q, want no-cache", got)
+	}
+
+	if got := response.Header().Get("Vary"); !strings.Contains(got, "Cookie") {
+		t.Fatalf("Vary = %q, want Cookie", got)
 	}
 }
 
@@ -1005,6 +1129,47 @@ func (routeAllowLimiter) Allow(context.Context, string) ratelimit.Result {
 		Remaining:  9,
 		ResetAfter: time.Minute,
 	}
+}
+
+type routePortalService struct {
+	provider string
+	userID   string
+}
+
+var (
+	errUnexpectedRouteCheckout = errors.New("unexpected checkout call")
+	errUnexpectedRouteWebhook  = errors.New("unexpected webhook call")
+)
+
+func (s *routePortalService) Subscription(context.Context, string) (*model.Subscription, error) {
+	return &model.Subscription{Provider: model.ProviderStripe}, nil
+}
+
+func (s *routePortalService) DefaultName() string {
+	return string(model.ProviderStripe)
+}
+
+func (s *routePortalService) CreateCheckoutURL(
+	context.Context,
+	string,
+	string,
+	model.SubscriptionPlanID,
+	model.SubscriptionInterval,
+	string,
+	string,
+) (string, error) {
+	return "", errUnexpectedRouteCheckout
+}
+
+func (s *routePortalService) CustomerPortalURL(_ context.Context, providerName, userID string) (string, error) {
+	s.provider = providerName
+	s.userID = userID
+
+	return "https://billing.example/portal", nil
+}
+
+func (s *routePortalService) HandleWebhook(context.Context, string, []byte, http.Header) error {
+	return errUnexpectedRouteWebhook
 }
 
 func validRouteRawAPIKeyForTest() string {

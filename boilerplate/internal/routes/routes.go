@@ -82,7 +82,7 @@ func SetupRoutes(app *app.App) http.Handler {
 	router.HandleAPIKey("GET /api/v1/me", model.APIActionAccountRead, me.APIGet, middleware.RequireAPIAuth)
 	router.HandleAPIKey("GET /api/v1/billing/subscription", model.APIActionBillingSubscriptionRead, billing.APISubscription, middleware.RequireAPIAuth)
 	router.HandleAPI("POST /api/v1/billing/checkout", billing.APICreateCheckout, middleware.RequireAPIAuth)
-	router.HandleAPI("GET /api/v1/billing/portal", billing.APICustomerPortal, middleware.RequireAPIAuth)
+	router.HandleAPI("POST /api/v1/billing/portal", billing.APICustomerPortal, middleware.RequireAPISessionAuth)
 	router.HandleAPIKey("GET /api/v1/goals", model.APIActionGoalsRead, goal.APIGoals, middleware.RequireAPIAuth)
 	router.HandleAPIKey("POST /api/v1/goals", model.APIActionGoalsWrite, goal.APICreate, middleware.RequireAPIAuth)
 	router.HandleAPIKey("GET /api/v1/goals/{id}", model.APIActionGoalsRead, goal.APIGoal, middleware.RequireAPIAuth)

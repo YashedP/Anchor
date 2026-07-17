@@ -121,6 +121,30 @@ func TestRouterFallbackDoesNotMakeUnknownPathsKnown(t *testing.T) {
 	}
 }
 
+func TestRouterFallbackReturnsMethodNotAllowedForKnownPath(t *testing.T) {
+	t.Parallel()
+
+	router := routes.NewRouter()
+	router.HandleAPI("POST /api/v1/billing/portal", func(http.ResponseWriter, *http.Request) error {
+		t.Fatal("wrong-method request invoked portal handler")
+
+		return nil
+	})
+	router.HandleFallback("/{path...}", http.NotFound)
+
+	response := httptest.NewRecorder()
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/billing/portal", nil)
+	router.Handler().ServeHTTP(response, request)
+
+	if response.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusMethodNotAllowed)
+	}
+
+	if got := response.Header().Get("Allow"); got != http.MethodPost {
+		t.Fatalf("Allow = %q, want POST", got)
+	}
+}
+
 func TestRouterHandleAPIKeyRequiresAccessBeforeRouteWrappers(t *testing.T) {
 	t.Parallel()
 

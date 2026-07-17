@@ -1,13 +1,17 @@
 meta {
-  name: Get Customer Portal
+  name: Create Customer Portal
   type: http
   seq: 3
 }
 
-get {
+post {
   url: {{base_url}}/api/v1/billing/portal
   body: none
   auth: none
+}
+
+headers {
+  X-CSRF-Token: {{csrf_token}}
 }
 
 assert {
@@ -16,7 +20,7 @@ assert {
 }
 
 docs {
-  # Get Customer Portal
+  # Create Customer Portal
 
   Creates the current subscription provider's customer portal session. Before a
   paid checkout creates a provider customer, expect

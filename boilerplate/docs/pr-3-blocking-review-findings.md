@@ -17,7 +17,7 @@ public contracts, and relevant cross-layer effects have all been verified.
 - Last audited branch: `agent/code-based-email-challenges` (based on `yash_work`)
 - Last audited baseline: `yash_work` at `beebda63`
 - Last audited: 2026-07-14
-- Progress: **4 of 18 resolved**
+- Progress: **6 of 18 resolved**
 
 Checkbox rules:
 
@@ -84,7 +84,7 @@ account while holding the user lock.
 already-created reset grant, complete the email change, and prove neither old
 address credential can be consumed afterward.
 
-### [ ] P1 — Make auth rate-limit identity decoding match handler decoding
+### [x] P1 — Make auth rate-limit identity decoding match handler decoding
 
 **Current failure:** The rate limiter recognizes only the exact JSON key
 `"email"`, while Go's handler decoder accepts case-insensitive field aliases and
@@ -97,7 +97,7 @@ identity bucket while authenticating another.
 duplicates are rejected consistently. A mixed-case duplicate-key test proves
 the victim identity cannot be attempted outside its bucket.
 
-### [ ] P1 — Prevent caching of authenticated responses and portal URLs
+### [x] P1 — Prevent caching of authenticated responses and portal URLs
 
 **Current failure:** `GET /api/v1/billing/portal` creates and returns a
 user-bound Stripe portal URL without `Cache-Control: private, no-store` or an
@@ -312,3 +312,12 @@ durations for the code templates and assert the rendered copy.
   atomically, with lock ordering shared by recovery completion.
 - Derived all credential-email expiry copy from the configured challenge
   lifetime and added focused regression coverage.
+
+### 2026-07-16 — Auth rate limiting and private response caching hardened
+
+- Aligned rate-limit identity decoding with the handler's case-insensitive,
+  last-key-wins JSON behavior and added mixed-case duplicate-key coverage.
+- Applied non-storable cache headers and credential-specific `Vary` values at
+  the shared API authentication guards while preserving private avatar caching.
+- Converted customer portal session creation to a session-only, CSRF-protected
+  POST and synchronized route, Swagger, and Bruno contracts.
