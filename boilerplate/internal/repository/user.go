@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 
 	"github.com/YashedP/go-boilerplate/internal/model"
@@ -28,7 +29,7 @@ const userSelectColumns = "id, email, password_hash, pending_email, onboarded_at
 type AccountDeletionData struct {
 	Email       string
 	DisplayName string
-	Files       []*model.File
+	CleanupJobs []*model.ObjectCleanupJob
 }
 
 // UserRepository defines persistence operations for users.
@@ -218,6 +219,11 @@ func (r *userRepository) DeleteAccountIfAllowed(ctx context.Context, userID stri
 		return nil, fmt.Errorf("load account deletion files: %w", err)
 	}
 
+	cleanupJobs, err := enqueueObjectCleanupJobs(ctx, tx, files, now)
+	if err != nil {
+		return nil, err
+	}
+
 	result, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = $1`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("delete account user: %w", err)
@@ -234,8 +240,48 @@ func (r *userRepository) DeleteAccountIfAllowed(ctx context.Context, userID stri
 	return &AccountDeletionData{
 		Email:       user.Email,
 		DisplayName: displayName,
-		Files:       files,
+		CleanupJobs: cleanupJobs,
 	}, nil
+}
+
+func enqueueObjectCleanupJobs(
+	ctx context.Context,
+	tx *sqlx.Tx,
+	files []*model.File,
+	now timestamp.Time,
+) ([]*model.ObjectCleanupJob, error) {
+	jobs := make([]*model.ObjectCleanupJob, 0, len(files))
+	seenPaths := make(map[string]struct{}, len(files))
+
+	for _, file := range files {
+		if _, exists := seenPaths[file.StoragePath]; exists {
+			continue
+		}
+
+		seenPaths[file.StoragePath] = struct{}{}
+
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO object_cleanup_jobs (
+				id, storage_path, attempt_count, next_attempt_at, last_attempt_at, created_at
+			) VALUES ($1, $2, 0, $3, NULL, $3)
+			ON CONFLICT(storage_path) DO NOTHING
+		`, uuid.NewString(), file.StoragePath, now); err != nil {
+			return nil, fmt.Errorf("enqueue account object cleanup: %w", err)
+		}
+
+		job := &model.ObjectCleanupJob{}
+		if err := tx.GetContext(ctx, job, `
+			SELECT `+objectCleanupJobColumns+`
+			FROM object_cleanup_jobs
+			WHERE storage_path = $1
+		`, file.StoragePath); err != nil {
+			return nil, fmt.Errorf("load account object cleanup job: %w", err)
+		}
+
+		jobs = append(jobs, job)
+	}
+
+	return jobs, nil
 }
 
 func isDuplicateEmailError(err error) bool {

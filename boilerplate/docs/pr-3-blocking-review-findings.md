@@ -14,10 +14,10 @@ public contracts, and relevant cross-layer effects have all been verified.
 
 - Original review head: `0be6cf8dbd830c12360fa019f215d9ca75dfeb2b`
 - Original merge base: `a3e5ff03a7358dc54597b5378868c1398edf94f9`
-- Last audited branch: `fix/propagate-logout-failures` (based on `yash_work`)
-- Last audited baseline: `yash_work` at `1759fc1a`
+- Last audited branch: `fix/persist-account-object-cleanup` (based on `yash_work`)
+- Last audited baseline: `yash_work` at `ed884ae3`
 - Last audited: 2026-07-16
-- Progress: **7 of 18 resolved**
+- Progress: **9 of 18 resolved**
 
 Checkbox rules:
 
@@ -181,18 +181,27 @@ and [`internal/service/payment/stripe.go`](../internal/service/payment/stripe.go
 Regression tests cover equal-time/equal-rank updates and equal-time checkout
 reconciliation versus subscription deletion.
 
-### [ ] P1 — Persist failed object cleanup after account deletion
+### [x] P1 — Persist failed object cleanup after account deletion
 
-**Current failure:** Account deletion commits database removal before
-best-effort object deletion. Storage failures leave private objects untracked,
+**Original failure:** Account deletion committed database removal before
+best-effort object deletion. Storage failures left private objects untracked,
 with no outbox, retry record, reconciler, or lifecycle guarantee.
 
-**Evidence:** [`internal/service/user.go`](../internal/service/user.go) and
-[`internal/service/file.go`](../internal/service/file.go).
+**Resolved state:** Account deletion now inserts one durable cleanup job per
+storage path in the same transaction that removes the user. The request attempts
+those jobs immediately, while failed or cancelled work remains independent of
+the deleted user and is retried by the bounded database-cleanup command with
+deterministic capped backoff.
 
-**Done when:** Failed cleanup remains durable and retryable after the user row is
-gone. Tests cover storage failure, partial deletion, request cancellation, and
-eventual successful reconciliation.
+**Evidence:** [`internal/repository/user.go`](../internal/repository/user.go),
+[`internal/repository/object_cleanup.go`](../internal/repository/object_cleanup.go),
+[`internal/service/object_cleanup.go`](../internal/service/object_cleanup.go),
+and [`cmd/dbcleanup/main.go`](../cmd/dbcleanup/main.go).
+
+**Regression coverage:** Transaction rollback and blocked-deletion behavior,
+deduplicated paths, unrelated-user isolation, partial storage failure, request
+cancellation, durable retry scheduling, bounded batches, eventual successful
+reconciliation, SQLite, and PostgreSQL.
 
 ## Billing And External Providers
 
@@ -335,3 +344,14 @@ durations for the code templates and assert the rendered copy.
   retry instead of receiving a false-success response.
 - Added service-boundary and HTTP contract regression coverage and documented
   the logout `500` response in generated OpenAPI contracts.
+
+### 2026-07-16 — Account object cleanup made durable
+
+- Added dialect-equivalent cleanup-job migrations without a user foreign key so
+  queued work survives account deletion.
+- Enqueued storage paths atomically with user deletion, attempted them
+  immediately, and retained failures for bounded retries with capped backoff.
+- Added rollback, isolation, partial-failure, cancellation, eventual-success,
+  SQLite, PostgreSQL, and PostgreSQL race coverage.
+- Verified the Compose image, health check, and bounded cleanup command against
+  a clean generated development configuration.

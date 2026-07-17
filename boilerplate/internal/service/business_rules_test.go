@@ -29,7 +29,7 @@ func TestUserServiceUpdatePassword(t *testing.T) {
 		authRepo := newFakeAuthRepo()
 		userRepo := newFakeUserRepo()
 		userRepo.users[serviceTestUserID] = testUser(t, serviceTestUserID, "user@example.com", "", true)
-		svc := service.NewUserService(authRepo, userRepo, newFakeProfileRepo(), &fakeUserFileService{}, &fakeEmailService{}, &fakeSubscriptionReader{})
+		svc := service.NewUserService(authRepo, userRepo, newFakeProfileRepo(), &fakeUserObjectCleanup{}, &fakeEmailService{}, &fakeSubscriptionReader{})
 
 		if err := svc.UpdatePassword(context.Background(), serviceTestUserID, serviceTestSessionID, "old", "new"); !errors.Is(err, service.ErrPasswordlessPasswordUpdate) {
 			t.Fatalf("UpdatePassword() passwordless error = %v, want ErrPasswordlessPasswordUpdate", err)
@@ -48,7 +48,7 @@ func TestUserServiceUpdatePassword(t *testing.T) {
 		authRepo.updatePasswordErr = repository.ErrPasswordStateChanged
 		userRepo := newFakeUserRepo()
 		userRepo.users[serviceTestUserID] = testUser(t, serviceTestUserID, "user@example.com", "old-password", true)
-		svc := service.NewUserService(authRepo, userRepo, newFakeProfileRepo(), &fakeUserFileService{}, &fakeEmailService{}, &fakeSubscriptionReader{})
+		svc := service.NewUserService(authRepo, userRepo, newFakeProfileRepo(), &fakeUserObjectCleanup{}, &fakeEmailService{}, &fakeSubscriptionReader{})
 
 		if err := svc.UpdatePassword(context.Background(), serviceTestUserID, serviceTestSessionID, "old-password", "new-password"); !errors.Is(err, service.ErrInvalidCurrentPassword) {
 			t.Fatalf("UpdatePassword() concurrent change error = %v, want ErrInvalidCurrentPassword", err)
@@ -99,7 +99,7 @@ func TestUserServiceDeleteAccount(t *testing.T) {
 
 				userRepo := newFakeUserRepo()
 				userRepo.deleteAccountErr = repository.ErrAccountDeletionBlocked
-				svc := service.NewUserService(newFakeAuthRepo(), userRepo, newFakeProfileRepo(), &fakeUserFileService{}, &fakeEmailService{}, &fakeSubscriptionReader{sub: tt.sub})
+				svc := service.NewUserService(newFakeAuthRepo(), userRepo, newFakeProfileRepo(), &fakeUserObjectCleanup{}, &fakeEmailService{}, &fakeSubscriptionReader{sub: tt.sub})
 
 				if err := svc.DeleteAccount(context.Background(), serviceTestUserID); !errors.Is(err, service.ErrActiveSubscription) {
 					t.Fatalf("DeleteAccount() error = %v, want ErrActiveSubscription", err)
@@ -117,23 +117,23 @@ func TestUserServiceDeleteAccount(t *testing.T) {
 
 		userRepo := newFakeUserRepo()
 		userRepo.users[serviceTestUserID] = testUser(t, serviceTestUserID, "user@example.com", "password", true)
-		files := []*model.File{
-			{ID: "file-1", UserID: serviceTestUserID, StoragePath: "users/user-1/avatar.jpg"},
+		jobs := []*model.ObjectCleanupJob{
+			{ID: "job-1", StoragePath: "users/user-1/avatar.jpg"},
 		}
 		userRepo.accountDeletion = &repository.AccountDeletionData{
 			Email:       "user@example.com",
 			DisplayName: serviceTestDisplayName,
-			Files:       files,
+			CleanupJobs: jobs,
 		}
-		fileService := &fakeUserFileService{
-			deleteErr: errStorageDown,
+		objectCleanup := &fakeUserObjectCleanup{
+			processErr: errStorageDown,
 		}
 		emailService := &fakeEmailService{err: errEmailDown}
 		svc := service.NewUserService(
 			newFakeAuthRepo(),
 			userRepo,
 			newFakeProfileRepo(),
-			fileService,
+			objectCleanup,
 			emailService,
 			&fakeSubscriptionReader{sub: &model.Subscription{PlanID: model.SubscriptionPlanFree, Status: model.SubscriptionStatusActive}},
 		)
@@ -146,8 +146,8 @@ func TestUserServiceDeleteAccount(t *testing.T) {
 			t.Fatalf("DeleteAccount() deleted user = %q, want %q", userRepo.deletedID, serviceTestUserID)
 		}
 
-		if len(fileService.deletedFiles) != 1 || fileService.deletedFiles[0].ID != "file-1" {
-			t.Fatalf("DeleteFilesFromStorage() files = %#v, want preloaded user file", fileService.deletedFiles)
+		if len(objectCleanup.jobs) != 1 || objectCleanup.jobs[0].ID != "job-1" {
+			t.Fatalf("Process() jobs = %#v, want durable object cleanup job", objectCleanup.jobs)
 		}
 
 		if len(emailService.accountDeleted) != 1 || emailService.accountDeleted[0].name != serviceTestDisplayName {
@@ -165,7 +165,7 @@ func TestUserServiceDeleteAccount(t *testing.T) {
 			newFakeAuthRepo(),
 			userRepo,
 			newFakeProfileRepo(),
-			&fakeUserFileService{},
+			&fakeUserObjectCleanup{},
 			emailService,
 			&fakeSubscriptionReader{sub: &model.Subscription{PlanID: model.SubscriptionPlanFree, Status: model.SubscriptionStatusActive}},
 		)
@@ -472,24 +472,6 @@ func TestFileServiceBusinessRules(t *testing.T) {
 		}
 	})
 
-	t.Run("delete files from storage continues across errors", func(t *testing.T) {
-		t.Parallel()
-
-		store := &fakeStorage{deleteErr: errDeleteFailed}
-		svc := service.NewFileService(newFakeFileRepo(), store)
-		err := svc.DeleteFilesFromStorage(context.Background(), []*model.File{
-			{StoragePath: "one"},
-			{StoragePath: "two"},
-		})
-		if err != nil {
-			t.Fatalf("DeleteFilesFromStorage() error = %v, want nil best-effort", err)
-		}
-
-		if len(store.deletedKeys) != 2 {
-			t.Fatalf("DeleteFilesFromStorage() deleted keys = %#v, want both attempted", store.deletedKeys)
-		}
-	})
-
 	t.Run("open delegates to storage object", func(t *testing.T) {
 		t.Parallel()
 
@@ -635,25 +617,17 @@ func (s *coordinatedStorage) DeleteObject(_ context.Context, key string) error {
 	return nil
 }
 
-type fakeUserFileService struct {
-	files        []*model.File
-	listErr      error
-	deleteErr    error
-	listUserID   string
-	deletedFiles []*model.File
+type fakeUserObjectCleanup struct {
+	jobs       []*model.ObjectCleanupJob
+	processErr error
 }
 
-func (s *fakeUserFileService) AllUserFiles(_ context.Context, userID string) ([]*model.File, error) {
-	s.listUserID = userID
-	if s.listErr != nil {
-		return nil, s.listErr
-	}
+func (s *fakeUserObjectCleanup) Process(
+	_ context.Context,
+	jobs []*model.ObjectCleanupJob,
+	_ timestamp.Time,
+) (service.ObjectCleanupResult, error) {
+	s.jobs = append(s.jobs, jobs...)
 
-	return s.files, nil
-}
-
-func (s *fakeUserFileService) DeleteFilesFromStorage(_ context.Context, files []*model.File) error {
-	s.deletedFiles = append(s.deletedFiles, files...)
-
-	return s.deleteErr
+	return service.ObjectCleanupResult{}, s.processErr
 }

@@ -24,13 +24,13 @@ type UserService struct {
 	authRepository      repository.AuthRepository
 	userRepository      repository.UserRepository
 	profileRepository   repository.ProfileRepository
-	fileService         userFileService
+	objectCleanup       userObjectCleanupService
 	emailService        userEmailService
 	subscriptionService subscriptionReader
 }
 
-type userFileService interface {
-	DeleteFilesFromStorage(ctx context.Context, files []*model.File) error
+type userObjectCleanupService interface {
+	Process(ctx context.Context, jobs []*model.ObjectCleanupJob, attemptedAt timestamp.Time) (ObjectCleanupResult, error)
 }
 
 type userEmailService interface {
@@ -38,15 +38,15 @@ type userEmailService interface {
 }
 
 var (
-	_ userFileService  = (*FileService)(nil)
-	_ userEmailService = email.EmailService(nil)
+	_ userObjectCleanupService = (*ObjectCleanupService)(nil)
+	_ userEmailService         = email.EmailService(nil)
 )
 
 func NewUserService(
 	authRepository repository.AuthRepository,
 	userRepository repository.UserRepository,
 	profileRepository repository.ProfileRepository,
-	fileService userFileService,
+	objectCleanup userObjectCleanupService,
 	emailService userEmailService,
 	subscriptionService subscriptionReader,
 ) *UserService {
@@ -54,7 +54,7 @@ func NewUserService(
 		authRepository:      authRepository,
 		userRepository:      userRepository,
 		profileRepository:   profileRepository,
-		fileService:         fileService,
+		objectCleanup:       objectCleanup,
 		emailService:        emailService,
 		subscriptionService: subscriptionService,
 	}
@@ -112,7 +112,9 @@ func (s *UserService) UpdatePassword(
 
 func (s *UserService) DeleteAccount(ctx context.Context, userID string) error {
 	// Delete authoritative database state before external side effects.
-	deleted, err := s.userRepository.DeleteAccountIfAllowed(ctx, userID, timestamp.Now())
+	now := timestamp.Now()
+
+	deleted, err := s.userRepository.DeleteAccountIfAllowed(ctx, userID, now)
 	if err != nil {
 		if errors.Is(err, repository.ErrAccountDeletionBlocked) {
 			return ErrActiveSubscription
@@ -121,9 +123,9 @@ func (s *UserService) DeleteAccount(ctx context.Context, userID string) error {
 		return fmt.Errorf("failed to delete user: %w", err)
 	}
 
-	err = s.fileService.DeleteFilesFromStorage(ctx, deleted.Files)
+	_, err = s.objectCleanup.Process(ctx, deleted.CleanupJobs, timestamp.Now())
 	if err != nil {
-		slog.WarnContext(ctx, "failed to delete user files from storage", "user_id", userID, "error", err)
+		slog.WarnContext(ctx, "account object cleanup deferred", "user_id", userID, "error", err)
 	}
 
 	err = s.emailService.SendAccountDeletedEmail(ctx, deleted.Email, deleted.DisplayName)
