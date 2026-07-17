@@ -64,6 +64,7 @@ type stripeSubscriptionFake struct {
 	lastRecordSubscriptionID  string
 	lastReconcileEvent        model.ProviderEvent
 	lastReconcileSubID        string
+	lastReconcileRank         int
 	lastReconcileCustomerID   string
 	lastReconcileProviderSub  string
 	lastApplyEvent            model.ProviderEvent
@@ -168,13 +169,15 @@ func (s *stripeSubscriptionFake) RecordProviderEvent(_ context.Context, event mo
 func (s *stripeSubscriptionFake) ReconcileProviderIdentifiers(
 	_ context.Context,
 	event model.ProviderEvent,
-	subscriptionID,
+	subscriptionID string,
+	rank int,
 	providerCustomerID,
 	providerSubscriptionID string,
 ) (bool, error) {
 	s.reconcileCalls++
 	s.lastReconcileEvent = event
 	s.lastReconcileSubID = subscriptionID
+	s.lastReconcileRank = rank
 	s.lastReconcileCustomerID = providerCustomerID
 	s.lastReconcileProviderSub = providerSubscriptionID
 
@@ -422,8 +425,9 @@ func TestStripeHandleCheckoutSessionCompleted(t *testing.T) {
 			t.Fatalf("HandleWebhook() error = %v", err)
 		}
 		if service.reconcileCalls != 1 || service.lastReconcileSubID != stripeTestSubscriptionID ||
+			service.lastReconcileRank != stripeEventRankCheckoutCompleted ||
 			service.lastReconcileCustomerID != stripeTestCustomerID || service.lastReconcileProviderSub != stripeTestProviderSubID {
-			t.Fatalf("reconcile call = %d/%q/%q/%q", service.reconcileCalls, service.lastReconcileSubID, service.lastReconcileCustomerID, service.lastReconcileProviderSub)
+			t.Fatalf("reconcile call = %d/%q/%d/%q/%q", service.reconcileCalls, service.lastReconcileSubID, service.lastReconcileRank, service.lastReconcileCustomerID, service.lastReconcileProviderSub)
 		}
 		assertProviderEvent(t, service.lastReconcileEvent, "evt_checkout", "checkout.session.completed")
 	})

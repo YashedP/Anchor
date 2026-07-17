@@ -14,10 +14,10 @@ public contracts, and relevant cross-layer effects have all been verified.
 
 - Original review head: `0be6cf8dbd830c12360fa019f215d9ca75dfeb2b`
 - Original merge base: `a3e5ff03a7358dc54597b5378868c1398edf94f9`
-- Last audited branch: `fix/propagate-logout-failures` (based on `yash_work`)
-- Last audited baseline: `yash_work` at `1759fc1a`
+- Last audited branch: `fix/order-equal-time-stripe-events` (based on `yash_work`)
+- Last audited baseline: `yash_work` at `ed884ae3`
 - Last audited: 2026-07-16
-- Progress: **7 of 18 resolved**
+- Progress: **9 of 18 resolved**
 
 Checkbox rules:
 
@@ -168,18 +168,31 @@ and [`internal/repository/user.go`](../internal/repository/user.go).
 durably canceled or otherwise reconciled. Tests cover every public status,
 identifier-only checkout reconciliation, nil/past periods, and future periods.
 
-### [ ] P1 — Order equal-time Stripe events deterministically
+### [x] P1 — Order equal-time Stripe events deterministically
 
-**Current failure:** Distinct Stripe events with the same second-precision
-timestamp and rank are not ordered. The first delivered update wins permanently,
-even when a different valid event follows in the same second.
+**Original failure:** Distinct Stripe events with the same second-precision
+timestamp and semantic rank were not ordered. The first delivered update won
+permanently, even when a different valid event followed in the same second.
 
-**Evidence:** [`internal/repository/subscription.go`](../internal/repository/subscription.go)
-and [`internal/service/payment/stripe.go`](../internal/service/payment/stripe.go).
+**Resolved state:** Subscription state now stores and compares the complete
+provider-event tuple `(created_at, semantic_rank, event_id)`. A later timestamp,
+higher semantic rank, or lexicographically greater event ID wins in that order.
+Checkout reconciliation has rank `50`, while lifecycle ranks retain their
+existing ordering and terminal deletion remains rank `400`.
 
-**Done when:** A durable deterministic tie-breaker orders distinct events.
-Regression tests cover equal-time/equal-rank updates and equal-time checkout
-reconciliation versus subscription deletion.
+**Evidence:**
+
+- [`internal/repository/subscription.go`](../internal/repository/subscription.go)
+- [`internal/service/payment/stripe.go`](../internal/service/payment/stripe.go)
+- [`internal/db/migrations/sqlite/003_add_provider_event_tiebreaker.sql`](../internal/db/migrations/sqlite/003_add_provider_event_tiebreaker.sql)
+- [`internal/db/migrations/postgres/003_add_provider_event_tiebreaker.sql`](../internal/db/migrations/postgres/003_add_provider_event_tiebreaker.sql)
+- [`internal/repository/subscription_test.go`](../internal/repository/subscription_test.go)
+
+**Regression coverage:** Equal-time/equal-rank permutations converge on the
+same event, lower IDs are stale after a higher ID, replays remain idempotent,
+concurrent delivery converges, and checkout reconciliation cannot revive an
+equal-time terminal deletion. The same suite passes on SQLite and PostgreSQL,
+including the PostgreSQL race detector.
 
 ### [ ] P1 — Persist failed object cleanup after account deletion
 
@@ -335,3 +348,12 @@ durations for the code templates and assert the rendered copy.
   retry instead of receiving a false-success response.
 - Added service-boundary and HTTP contract regression coverage and documented
   the logout `500` response in generated OpenAPI contracts.
+
+### 2026-07-16 — Equal-time Stripe events ordered deterministically
+
+- Added a durable Stripe event-ID watermark to SQLite and PostgreSQL
+  subscriptions.
+- Ordered provider mutations by timestamp, semantic rank, then event ID while
+  preserving terminal deletion precedence.
+- Added permutation, stale/replay, checkout/deletion, concurrent-delivery, and
+  cross-database regression coverage.

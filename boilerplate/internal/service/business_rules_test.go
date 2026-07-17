@@ -365,9 +365,9 @@ func TestSubscriptionServiceBusinessRules(t *testing.T) {
 		t.Fatalf("RecordProviderEvent() = %v/%v, want true/nil", recorded, err)
 	}
 
-	reconciled, err := svc.ReconcileProviderIdentifiers(context.Background(), event, "sub-1", customerID, providerSubID)
-	if err != nil || !reconciled {
-		t.Fatalf("ReconcileProviderIdentifiers() = %v/%v, want true/nil", reconciled, err)
+	reconciled, err := svc.ReconcileProviderIdentifiers(context.Background(), event, "sub-1", 50, customerID, providerSubID)
+	if err != nil || !reconciled || repo.lastReconcileRank != 50 {
+		t.Fatalf("ReconcileProviderIdentifiers() = %v/%v rank=%d, want true/nil rank 50", reconciled, err, repo.lastReconcileRank)
 	}
 
 	applied, err := svc.ApplyProviderEvent(context.Background(), event, "sub-1", 10, model.ProviderSubscriptionUpdate{PlanID: &sub.PlanID})

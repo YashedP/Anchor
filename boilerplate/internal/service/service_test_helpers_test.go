@@ -1096,6 +1096,7 @@ type fakeSubscriptionRepo struct {
 	lastProviderCustomerID  string
 	lastEvent               model.ProviderEvent
 	lastEventSubscriptionID string
+	lastReconcileRank       int
 	lastApplyRank           int
 	lastApplyUpdate         model.ProviderSubscriptionUpdate
 }
@@ -1169,10 +1170,13 @@ func (r *fakeSubscriptionRepo) RecordProviderEvent(_ context.Context, event mode
 func (r *fakeSubscriptionRepo) ReconcileProviderIdentifiers(
 	_ context.Context,
 	event model.ProviderEvent,
-	subscriptionID, providerCustomerID, providerSubscriptionID string,
+	subscriptionID string,
+	rank int,
+	providerCustomerID, providerSubscriptionID string,
 ) (bool, error) {
 	r.lastEvent = event
 	r.lastEventSubscriptionID = subscriptionID
+	r.lastReconcileRank = rank
 	r.lastProviderCustomerID = providerCustomerID
 	r.lastProviderSubID = providerSubscriptionID
 

@@ -23,6 +23,7 @@ type Subscription struct {
 	Interval                *SubscriptionInterval `db:"interval"                   json:"interval,omitempty"`
 	LatestProviderEventAt   *timestamp.Time       `db:"latest_provider_event_at"   json:"-"`
 	LatestProviderEventRank int                   `db:"latest_provider_event_rank" json:"-"`
+	LatestProviderEventID   string                `db:"latest_provider_event_id"   json:"-"`
 	CreatedAt               timestamp.Time        `db:"created_at"                 json:"created_at"`
 	UpdatedAt               timestamp.Time        `db:"updated_at"                 json:"updated_at"`
 }
