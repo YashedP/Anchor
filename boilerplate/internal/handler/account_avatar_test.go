@@ -9,11 +9,14 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/handler"
+	"github.com/YashedP/go-boilerplate/internal/middleware"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/storage"
 )
@@ -51,6 +54,12 @@ func TestAPIAvatarStreamsCacheableResponse(t *testing.T) {
 		response.Header().Get("ETag") != avatarTestETag ||
 		response.Header().Get("Last-Modified") != lastModified.Format(http.TimeFormat) {
 		t.Fatalf("avatar cache headers = %#v", response.Header())
+	}
+	if response.Header().Get("Pragma") != "" {
+		t.Fatalf("Pragma = %q, want empty for cacheable avatar", response.Header().Get("Pragma"))
+	}
+	if vary := response.Header().Get("Vary"); !strings.Contains(vary, "Cookie") {
+		t.Fatalf("Vary = %q, want Cookie", vary)
 	}
 	if !body.closed {
 		t.Fatal("avatar object body was not closed")
@@ -127,7 +136,9 @@ func TestAPIAvatarConditionalRequests(t *testing.T) {
 func serveAvatar(t *testing.T, fileService *avatarFileService, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
 
-	ctx := ctxkeys.Set(context.Background(), ctxkeys.UserID, avatarTestUserID)
+	ctx := ctxkeys.Set(context.Background(), ctxkeys.AuthKind, model.AuthKindSession)
+	ctx = ctxkeys.Set(ctx, ctxkeys.SessionID, "avatar-session-1")
+	ctx = ctxkeys.Set(ctx, ctxkeys.UserID, avatarTestUserID)
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/account/avatar", nil)
 	for name, value := range headers {
 		request.Header.Set(name, value)
@@ -135,9 +146,7 @@ func serveAvatar(t *testing.T, fileService *avatarFileService, headers map[strin
 
 	response := httptest.NewRecorder()
 	accountHandler := handler.NewAccountHandler(nil, nil, fileService, nil)
-	if err := accountHandler.APIAvatar(response, request); err != nil {
-		t.Fatalf("APIAvatar() error = %v", err)
-	}
+	api.Handle(middleware.RequireAPIAuth(accountHandler.APIAvatar)).ServeHTTP(response, request)
 
 	return response
 }

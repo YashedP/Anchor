@@ -108,15 +108,6 @@ components:
       required:
       - delete_confirmation
       type: object
-    handler.apiEmailChallengeResponse:
-      properties:
-        challenge_id:
-          type: string
-        expires_at:
-          type: string
-        status:
-          type: string
-      type: object
     handler.apiEmailCodeVerifyRequest:
       properties:
         code:
@@ -470,6 +461,15 @@ components:
         slug:
           type: string
         title:
+          type: string
+      type: object
+    model.EmailChallengeResponse:
+      properties:
+        challenge_id:
+          type: string
+        expires_at:
+          type: string
+        status:
           type: string
       type: object
     model.EmailCodeSignInMethod:
@@ -1145,10 +1145,10 @@ paths:
       summary: Upload avatar
       tags:
       - account
-  /api/v1/account/email:
-    patch:
-      description: Stores a pending email address and sends a verification message.
-        The account email changes only after token verification.
+  /api/v1/account/email-challenges:
+    post:
+      description: Stores a pending email address and sends a browser- and session-bound
+        verification code.
       requestBody:
         content:
           application/json:
@@ -1160,6 +1160,10 @@ paths:
         required: true
       responses:
         "202":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.EmailChallengeResponse'
           description: Accepted
         "400":
           content:
@@ -1194,7 +1198,62 @@ paths:
       security:
       - CSRFToken: []
         SessionCookie: []
-      summary: Request email change
+      summary: Start email change challenge
+      tags:
+      - account
+  /api/v1/account/email-challenges/{id}/verify:
+    post:
+      parameters:
+      - description: Email challenge ID
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/handler.apiEmailCodeVerifyRequest'
+              description: Email change code
+              summary: request
+        description: Email change code
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.UserResponse'
+          description: OK
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Too Many Requests
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      summary: Verify email change challenge
       tags:
       - account
   /api/v1/account/oauth/{provider}:
@@ -1548,7 +1607,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/handler.apiEmailChallengeResponse'
+                $ref: '#/components/schemas/model.EmailChallengeResponse'
           description: Accepted
         "400":
           content:
@@ -1645,55 +1704,6 @@ paths:
       security:
       - CSRFToken: []
       summary: Verify email sign-in challenge
-      tags:
-      - auth
-  /api/v1/auth/forgot-password:
-    post:
-      description: Sends a password reset link when possible and always returns accepted
-        for valid email format.
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/handler.apiEmailRequest'
-              description: Forgot password request
-              summary: request
-        description: Forgot password request
-        required: true
-      responses:
-        "202":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/api.StatusResponse'
-          description: Accepted
-        "400":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/api.Problem'
-          description: Bad Request
-        "422":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/api.Problem'
-          description: Unprocessable Entity
-        "429":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/api.Problem'
-          description: Too Many Requests
-        "500":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/api.Problem'
-          description: Internal Server Error
-      security:
-      - CSRFToken: []
-      summary: Send forgot password link
       tags:
       - auth
   /api/v1/auth/logout:
@@ -1820,6 +1830,105 @@ paths:
       summary: Password login
       tags:
       - auth
+  /api/v1/auth/password-reset/email-challenges:
+    post:
+      description: Sends a browser-bound password reset code without revealing whether
+        the account exists.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/handler.apiEmailRequest'
+              description: Password reset challenge request
+              summary: request
+        description: Password reset challenge request
+        required: true
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.EmailChallengeResponse'
+          description: Accepted
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Bad Request
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Too Many Requests
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+      summary: Start password reset email challenge
+      tags:
+      - auth
+  /api/v1/auth/password-reset/email-challenges/{id}/verify:
+    post:
+      parameters:
+      - description: Email challenge ID
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/handler.apiEmailCodeVerifyRequest'
+              description: Password reset email code
+              summary: request
+        description: Password reset email code
+        required: true
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Too Many Requests
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+      summary: Verify password reset email challenge
+      tags:
+      - auth
   /api/v1/auth/recent/email-challenges:
     post:
       description: Sends a code to the current account email and binds it to this
@@ -1829,7 +1938,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/handler.apiEmailChallengeResponse'
+                $ref: '#/components/schemas/model.EmailChallengeResponse'
           description: Accepted
         "401":
           content:
@@ -2145,7 +2254,7 @@ paths:
       tags:
       - billing
   /api/v1/billing/portal:
-    get:
+    post:
       description: Creates a customer portal session using the provider associated
         with the current subscription.
       responses:
@@ -3091,23 +3200,6 @@ paths:
       summary: Get current session
       tags:
       - session
-  /auth/forgot-password/{token}:
-    get:
-      description: Consumes a forgot-password token, creates a short-lived reset grant,
-        and redirects to the frontend reset form.
-      parameters:
-      - description: 64-character lowercase hex forgot password token
-        in: path
-        name: token
-        required: true
-        schema:
-          type: string
-      responses:
-        "303":
-          description: Redirect to frontend auth handoff error
-      summary: Verify forgot password token
-      tags:
-      - auth
   /auth/github:
     get:
       description: Starts a browser sign-in flow, stores an OAuth state cookie, and
@@ -3198,23 +3290,6 @@ paths:
                 type: string
           description: Too many requests
       summary: Handle Google OAuth callback
-      tags:
-      - auth
-  /auth/verify-email-change/{token}:
-    get:
-      description: Consumes an email-change token from the same browser session that
-        requested the change and redirects to the frontend auth handoff route.
-      parameters:
-      - description: 64-character lowercase hex email change token
-        in: path
-        name: token
-        required: true
-        schema:
-          type: string
-      responses:
-        "303":
-          description: Redirect to frontend auth handoff error
-      summary: Verify email change token
       tags:
       - auth
   /health:

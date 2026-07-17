@@ -16,8 +16,7 @@ func TestDatabaseCleanupServiceUsesBoundedBatches(t *testing.T) {
 	t.Parallel()
 
 	repo := &fakeDatabaseCleanupRepository{
-		tokens:              cleanupSequence{batches: []cleanupBatch{{deleted: 2}, {deleted: 2}}},
-		authGrants:          cleanupSequence{batches: []cleanupBatch{{deleted: 1}}},
+		authGrants:          cleanupSequence{batches: []cleanupBatch{{deleted: 2}, {deleted: 2}}},
 		emailAuthChallenges: cleanupSequence{batches: []cleanupBatch{{deleted: 0}}},
 		sessions:            cleanupSequence{batches: []cleanupBatch{{deleted: 2}, {deleted: 1}}},
 	}
@@ -29,12 +28,8 @@ func TestDatabaseCleanupServiceUsesBoundedBatches(t *testing.T) {
 		t.Fatalf("Run() error = %v", err)
 	}
 
-	if result.Tokens.Deleted != 4 || !result.Tokens.BatchLimitReached {
-		t.Fatalf("token result = %#v, want 4 deleted with limit reached", result.Tokens)
-	}
-
-	if result.AuthGrants.Deleted != 1 || result.AuthGrants.BatchLimitReached {
-		t.Fatalf("auth grant result = %#v, want 1 deleted without limit", result.AuthGrants)
+	if result.AuthGrants.Deleted != 4 || !result.AuthGrants.BatchLimitReached {
+		t.Fatalf("auth grant result = %#v, want 4 deleted with limit reached", result.AuthGrants)
 	}
 
 	if result.EmailAuthChallenges.Deleted != 0 || result.EmailAuthChallenges.BatchLimitReached {
@@ -68,8 +63,8 @@ func TestDatabaseCleanupServiceStopsAfterRepositoryFailure(t *testing.T) {
 	t.Parallel()
 
 	repo := &fakeDatabaseCleanupRepository{
-		tokens:     cleanupSequence{batches: []cleanupBatch{{deleted: 1}}},
-		authGrants: cleanupSequence{batches: []cleanupBatch{{err: errCleanupUnavailable}}},
+		authGrants:          cleanupSequence{batches: []cleanupBatch{{deleted: 1}}},
+		emailAuthChallenges: cleanupSequence{batches: []cleanupBatch{{err: errCleanupUnavailable}}},
 	}
 	svc := service.NewDatabaseCleanupService(repo)
 
@@ -78,8 +73,8 @@ func TestDatabaseCleanupServiceStopsAfterRepositoryFailure(t *testing.T) {
 		t.Fatalf("Run() error = %v, want wrapped repository failure", err)
 	}
 
-	if result.Tokens.Deleted != 1 || repo.emailAuthChallenges.calls != 0 || repo.sessions.calls != 0 {
-		t.Fatalf("partial result/repository calls = %#v/%#v, want stop after auth grants", result, repo)
+	if result.AuthGrants.Deleted != 1 || repo.sessions.calls != 0 {
+		t.Fatalf("partial result/repository calls = %#v/%#v, want stop after email challenges", result, repo)
 	}
 }
 
@@ -94,18 +89,11 @@ type cleanupSequence struct {
 }
 
 type fakeDatabaseCleanupRepository struct {
-	tokens              cleanupSequence
 	authGrants          cleanupSequence
 	emailAuthChallenges cleanupSequence
 	sessions            cleanupSequence
 	lastCutoff          timestamp.Time
 	lastLimit           int
-}
-
-func (r *fakeDatabaseCleanupRepository) DeleteExpiredTokens(_ context.Context, cutoff timestamp.Time, limit int) (int64, error) {
-	r.recordInputs(cutoff, limit)
-
-	return nextCleanupBatch(&r.tokens)
 }
 
 func (r *fakeDatabaseCleanupRepository) DeleteExpiredAuthGrants(_ context.Context, cutoff timestamp.Time, limit int) (int64, error) {

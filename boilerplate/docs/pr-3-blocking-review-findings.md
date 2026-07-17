@@ -1,0 +1,323 @@
+---
+title: "PR #3 Blocking Review Findings"
+description: "Living checklist for final-review P0 and P1 findings"
+order: 3
+---
+
+# PR #3 Blocking Review Findings
+
+This is the living checklist for every P0/P1 finding from the final review of
+PR #3. Keep an item unchecked until its production behavior, regression tests,
+public contracts, and relevant cross-layer effects have all been verified.
+
+## Review State
+
+- Original review head: `0be6cf8dbd830c12360fa019f215d9ca75dfeb2b`
+- Original merge base: `a3e5ff03a7358dc54597b5378868c1398edf94f9`
+- Last audited branch: `agent/code-based-email-challenges` (based on `yash_work`)
+- Last audited baseline: `yash_work` at `beebda63`
+- Last audited: 2026-07-14
+- Progress: **6 of 18 resolved**
+
+Checkbox rules:
+
+- `[ ]` means open or only partially addressed.
+- `[x]` means the triggering scenario is closed in production code, a focused
+  regression test exists, affected contracts are synchronized, and relevant
+  verification passes.
+- Add a dated entry to the resolution log whenever a box changes.
+
+## Authentication And HTTP Security
+
+### [x] P0 — Replace requester-approved magic links with scanner-safe authentication
+
+**Original failure:** An attacker could request a magic link for a victim and
+retain the initiating-browser secret. A victim click or email scanner GET then
+approved the attacker's browser, which could complete sign-in or recent auth.
+
+**Resolved state:** Sign-in and recent auth now use emailed codes verified by
+POST. Verification requires both the code and an HttpOnly secret held by the
+initiating browser; recent-auth challenges are additionally bound to the user
+and session. The old magic-link, login-attempt, and approval-GET routes and
+models were removed.
+
+**Evidence:**
+
+- [`internal/service/auth.go`](../internal/service/auth.go)
+- [`internal/repository/auth.go`](../internal/repository/auth.go)
+- [`internal/repository/email_auth_challenge.go`](../internal/repository/email_auth_challenge.go)
+- [`internal/repository/email_auth_challenge_test.go`](../internal/repository/email_auth_challenge_test.go)
+- [`internal/routes/routes.go`](../internal/routes/routes.go)
+- [`internal/routes/routes_test.go`](../internal/routes/routes_test.go)
+- [`auth/start-email-challenge.bru`](../../bruno/auth/start-email-challenge.bru)
+- [`auth/verify-email-challenge.bru`](../../bruno/auth/verify-email-challenge.bru)
+
+**Regression coverage:** Wrong-browser rejection, wrong-code exhaustion,
+single-use consumption, concurrent completion, account provisioning rollback,
+current email-owner resolution, and recent-auth user/session binding.
+
+### [x] P1 — Make password-reset links scanner resistant
+
+**Resolved state:** Password recovery now emails a code without a URL.
+Verification is an explicit POST requiring the challenge ID, code, and an
+HttpOnly secret held by the initiating browser. Only successful verification
+creates the browser-bound reset grant, so a mailbox scanner cannot consume the
+credential.
+
+**Evidence:** [`internal/handler/auth.go`](../internal/handler/auth.go),
+[`internal/service/auth.go`](../internal/service/auth.go), and
+[`internal/repository/auth.go`](../internal/repository/auth.go).
+
+**Regression coverage:** Wrong-browser rejection, wrong-code exhaustion,
+single-use challenge and grant consumption, unknown/passwordless account
+indistinguishability, and transactional grant creation.
+
+### [x] P1 — Invalidate old-address credentials when email changes
+
+**Resolved state:** Completing an email-change challenge promotes the pending
+address and atomically invalidates password-reset challenges and grants for the
+account while holding the user lock.
+
+**Evidence:** [`internal/repository/auth.go`](../internal/repository/auth.go).
+
+**Regression coverage:** Tests seed both an unconsumed reset challenge and an
+already-created reset grant, complete the email change, and prove neither old
+address credential can be consumed afterward.
+
+### [x] P1 — Make auth rate-limit identity decoding match handler decoding
+
+**Current failure:** The rate limiter recognizes only the exact JSON key
+`"email"`, while Go's handler decoder accepts case-insensitive field aliases and
+later duplicates. A decoy `email` followed by a victim `Email` can charge one
+identity bucket while authenticating another.
+
+**Evidence:** [`internal/middleware/ratelimit.go`](../internal/middleware/ratelimit.go).
+
+**Done when:** Limiter and handler use identical JSON semantics, or aliases and
+duplicates are rejected consistently. A mixed-case duplicate-key test proves
+the victim identity cannot be attempted outside its bucket.
+
+### [x] P1 — Prevent caching of authenticated responses and portal URLs
+
+**Current failure:** `GET /api/v1/billing/portal` creates and returns a
+user-bound Stripe portal URL without `Cache-Control: private, no-store` or an
+appropriate `Vary` policy. Other authenticated GET responses containing
+account, session, API-key, subscription, and goal data have the same gap.
+
+**Evidence:** [`internal/handler/billing.go`](../internal/handler/billing.go) and
+[`internal/handler/session.go`](../internal/handler/session.go), which already
+contains the desired policy for the session bootstrap response.
+
+**Done when:** Portal creation is a session-and-CSRF-protected POST, or otherwise
+has equivalent safe semantics, and a common authenticated-response cache policy
+covers every private representation. Route tests assert the policy.
+
+### [ ] P1 — Propagate durable logout failures
+
+**Current failure:** Logout suppresses every session-deletion error, clears the
+local cookie, and returns `204`. If the database mutation fails, another copy of
+the session cookie remains valid despite the successful response.
+
+**Evidence:** [`internal/handler/auth.go`](../internal/handler/auth.go).
+
+**Done when:** Only `ErrSessionNotFound` is treated as idempotent success;
+infrastructure failures are returned. A regression test injects a repository
+failure and proves logout does not report successful durable revocation.
+
+### [ ] P1 — Remove request-derived display names from production logs
+
+**Current failure:** Onboarding logs the request-derived display name. The
+project's intentional PII exception covers normalized account and recipient
+emails only.
+
+**Evidence:** [`internal/service/auth.go`](../internal/service/auth.go).
+
+**Done when:** The log contains only the internal user ID and outcome. A
+captured-log test proves the name is absent.
+
+## Product State And Persistence
+
+### [ ] P1 — Preserve concurrent goal progress during metadata PATCH
+
+**Current failure:** Goal PATCH exposes title and description, but repository
+`Update` also writes a previously read `status` and `current_step`. A concurrent
+entry completion can therefore be overwritten by stale metadata state.
+
+**Evidence:** [`internal/handler/goal.go`](../internal/handler/goal.go) and
+[`internal/repository/goal.go`](../internal/repository/goal.go).
+
+**Done when:** Metadata updates write only title, description, and the update
+timestamp while returning durable state. A race regression proves a stale PATCH
+cannot undo `CompleteEntry`.
+
+### [ ] P1 — Block account deletion for every live Stripe relationship
+
+**Current failure:** The deletion guard permits locally free subscriptions even
+when provider identifiers exist and incompletely handles recoverable statuses
+such as `trialing`, `past_due`, `incomplete`, `paused`, and `unpaid`.
+
+**Evidence:** [`internal/model/subscription.go`](../internal/model/subscription.go)
+and [`internal/repository/user.go`](../internal/repository/user.go).
+
+**Done when:** Any nonterminal provider relationship blocks deletion until it is
+durably canceled or otherwise reconciled. Tests cover every public status,
+identifier-only checkout reconciliation, nil/past periods, and future periods.
+
+### [ ] P1 — Order equal-time Stripe events deterministically
+
+**Current failure:** Distinct Stripe events with the same second-precision
+timestamp and rank are not ordered. The first delivered update wins permanently,
+even when a different valid event follows in the same second.
+
+**Evidence:** [`internal/repository/subscription.go`](../internal/repository/subscription.go)
+and [`internal/service/payment/stripe.go`](../internal/service/payment/stripe.go).
+
+**Done when:** A durable deterministic tie-breaker orders distinct events.
+Regression tests cover equal-time/equal-rank updates and equal-time checkout
+reconciliation versus subscription deletion.
+
+### [ ] P1 — Persist failed object cleanup after account deletion
+
+**Current failure:** Account deletion commits database removal before
+best-effort object deletion. Storage failures leave private objects untracked,
+with no outbox, retry record, reconciler, or lifecycle guarantee.
+
+**Evidence:** [`internal/service/user.go`](../internal/service/user.go) and
+[`internal/service/file.go`](../internal/service/file.go).
+
+**Done when:** Failed cleanup remains durable and retryable after the user row is
+gone. Tests cover storage failure, partial deletion, request cancellation, and
+eventual successful reconciliation.
+
+## Billing And External Providers
+
+### [ ] P1 — Reserve Checkout creation and account-deletion state durably
+
+**Current failure:** Checkout creation neither changes local subscription state
+nor uses a stable cross-request idempotency reservation. Concurrent calls can
+create multiple paid subscriptions, and a user can create Checkout, delete the
+still-free account, then complete the hosted session.
+
+**Evidence:** [`internal/service/payment/stripe.go`](../internal/service/payment/stripe.go).
+
+**Done when:** Checkout has an atomic local pending reservation and appropriate
+Stripe idempotency semantics. Tests cover concurrent creation, retries, account
+deletion before completion, expiration, and successful reconciliation.
+
+### [ ] P1 — Reject or quarantine unknown Stripe prices
+
+**Current failure:** Unknown Price IDs leave `plan_id` unchanged while provider
+status, amount, period, identifiers, and the event watermark are still applied.
+This can charge a user without granting entitlements or preserve an obsolete
+higher plan.
+
+**Evidence:** [`internal/service/payment/stripe.go`](../internal/service/payment/stripe.go).
+
+**Done when:** Unknown prices cannot advance authoritative subscription state
+silently. Tests cover creation and update events, later configuration changes,
+and safe replay/reconciliation.
+
+### [ ] P1 — Do not accept newsletter signups when the feature is globally disabled
+
+**Current failure:** Production permits an empty `RESEND_AUDIENCE_ID`, while the
+newsletter route remains advertised and returns `202 accepted` even though no
+contact, queue item, or retryable work is created.
+
+**Evidence:** [`internal/config/config.go`](../internal/config/config.go),
+[`internal/service/email/email.go`](../internal/service/email/email.go), and
+[`internal/handler/newsletter.go`](../internal/handler/newsletter.go).
+
+**Done when:** Production either requires the audience when the route is enabled
+or explicitly disables the route and documents that state. Tests cover startup
+and request behavior for both configurations.
+
+### [ ] P1 — Make Managed Payments an explicit deployment choice
+
+**Current failure:** Every Checkout Session unconditionally enables Stripe
+Managed Payments, while setup documentation describes ordinary Stripe Billing
+and does not cover eligibility, activation, product/tax requirements, or
+merchant-of-record consequences.
+
+**Evidence:** [`internal/service/payment/stripe.go`](../internal/service/payment/stripe.go)
+and [`docs/guides/stripe.md`](guides/stripe.md).
+
+**Done when:** Managed Payments is removed from the default or controlled by a
+validated explicit setting with complete deployment documentation and tests for
+both modes.
+
+## Contracts And Operations
+
+### [ ] P1 — Synchronize executable Bruno response assertions
+
+**Current failure:** Four requests still assert obsolete contracts:
+
+- [`account/change-email.bru`](../../bruno/account/change-email.bru) expects
+  `200`; implementation and OpenAPI return `202`.
+- [`account/change-password.bru`](../../bruno/account/change-password.bru)
+  expects `200`; implementation and OpenAPI return empty `204`.
+- [`account/set-password.bru`](../../bruno/account/set-password.bru) expects a
+  `200` body; implementation and OpenAPI return empty `204`.
+- [`auth/complete-onboarding.bru`](../../bruno/auth/complete-onboarding.bru)
+  expects a `200` session body and still claims backend onboarding gates;
+  implementation returns empty `204`, and onboarding is frontend UX state.
+
+**Done when:** The fixtures match handlers and generated OpenAPI, and the
+contract verifier validates Bruno response assertions rather than only routes,
+methods, and structural metadata.
+
+### [ ] P1 — Publish the documented Compose development port
+
+**Current failure:** Compose only `expose`s internal port 80. It does not publish
+the `localhost:8090` endpoint used by the quick-start documentation and Bruno
+environments.
+
+**Evidence:** [`compose.yaml`](../compose.yaml), [`README.md`](../README.md), and
+[`environments/docker.bru`](../../bruno/environments/docker.bru).
+
+**Done when:** The documented host endpoint is published or the documentation is
+changed to a working access model. A clean host-level smoke test runs setup,
+starts Compose, reaches `/health`, runs bounded cleanup, and shuts down.
+
+### [x] P1 — Derive email expiration copy from effective configuration
+
+**Resolved state:** Every authentication email template receives the same
+effective expiry used to persist its challenge and formats that duration in the
+message copy. Password-reset and email-change templates no longer contain
+hard-coded lifetimes.
+
+**Evidence:** [`internal/service/email/email_templates.go`](../internal/service/email/email_templates.go)
+and [`internal/service/auth.go`](../internal/service/auth.go).
+
+**Regression coverage:** Email service tests exercise configured nondefault
+durations for the code templates and assert the rendered copy.
+
+## Resolution Log
+
+### 2026-07-14 — Scanner-followable magic-link authentication resolved
+
+- Replaced emailed approval links with browser-bound one-time email codes.
+- Removed login-attempt persistence and legacy magic-link routes/contracts.
+- Added sign-in and recent-auth browser/session binding, replay, exhaustion,
+  concurrency, rollback, SQLite, and optional PostgreSQL coverage.
+- Kept password-reset scanner resistance and old-address recovery invalidation
+  open because those flows still use the separate token/grant implementation.
+
+### 2026-07-14 — Password recovery and email change converted to codes
+
+- Replaced password-reset and email-change GET links with browser-bound code
+  challenges verified through explicit POST requests.
+- Removed legacy token persistence, routes, handlers, templates, and Bruno
+  fixtures from the fresh-install baseline.
+- Made email promotion invalidate former-address recovery challenges and grants
+  atomically, with lock ordering shared by recovery completion.
+- Derived all credential-email expiry copy from the configured challenge
+  lifetime and added focused regression coverage.
+
+### 2026-07-16 — Auth rate limiting and private response caching hardened
+
+- Aligned rate-limit identity decoding with the handler's case-insensitive,
+  last-key-wins JSON behavior and added mixed-case duplicate-key coverage.
+- Applied non-storable cache headers and credential-specific `Vary` values at
+  the shared API authentication guards while preserving private avatar caching.
+- Converted customer portal session creation to a session-only, CSRF-protected
+  POST and synchronized route, Swagger, and Bruno contracts.

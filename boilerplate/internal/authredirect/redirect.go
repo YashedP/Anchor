@@ -21,15 +21,11 @@ type AuthResult string
 const (
 	ResultOAuth        AuthResult = "oauth"
 	ResultOAuthConnect AuthResult = "oauth_connect"
-	ResultEmailChange  AuthResult = "email_change"
 )
 
 type ErrorCode string
 
 const (
-	ErrorInvalidResetToken          ErrorCode = "invalid_reset_token"
-	ErrorInvalidEmailChange         ErrorCode = "invalid_email_change"
-	ErrorEmailChangeSessionRequired ErrorCode = "email_change_session_required"
 	ErrorSessionFailed              ErrorCode = "session_failed"
 	ErrorEmailNotVerified           ErrorCode = "email_not_verified"
 	ErrorOAuthStartFailed           ErrorCode = "oauth_start_failed"

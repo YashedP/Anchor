@@ -188,7 +188,7 @@ func (h *BillingHandler) APICreateCheckout(w http.ResponseWriter, r *http.Reques
 //	@Failure		403	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/billing/portal [get]
+//	@Router			/api/v1/billing/portal [post]
 func (h *BillingHandler) APICustomerPortal(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 

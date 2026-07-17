@@ -18,27 +18,24 @@ type ResendEmailService struct {
 	client     *resend.Client
 	fromEmail  string
 	audienceID string
-	appURL     string
 	appName    string
 }
 
 var _ EmailService = (*ResendEmailService)(nil)
 
-func NewEmailService(apiKey, fromEmail, audienceID, appURL, appName string) *ResendEmailService {
+func NewEmailService(apiKey, fromEmail, audienceID, appName string) *ResendEmailService {
 	client := resend.NewClient(apiKey)
 
 	return &ResendEmailService{
 		client:     client,
 		fromEmail:  fromEmail,
 		audienceID: audienceID,
-		appURL:     appURL,
 		appName:    appName,
 	}
 }
 
-func (s *ResendEmailService) SendForgotPasswordEmail(ctx context.Context, email, token string) error {
-	signInURL := fmt.Sprintf("%s/auth/forgot-password/%s", s.appURL, token)
-	subject, body := forgotPasswordEmailTemplate(signInURL, s.appName)
+func (s *ResendEmailService) SendPasswordResetCodeEmail(ctx context.Context, email, code string, expiry time.Duration) error {
+	subject, body := passwordResetCodeEmailTemplate(code, s.appName, expiry)
 
 	params := &resend.SendEmailRequest{
 		From:    s.fromEmail,
@@ -53,7 +50,7 @@ func (s *ResendEmailService) SendForgotPasswordEmail(ctx context.Context, email,
 	}
 
 	if err != nil {
-		return fmt.Errorf("send forgot password email: %w", err)
+		return fmt.Errorf("send password reset code email: %w", err)
 	}
 
 	return nil
@@ -147,9 +144,8 @@ func (s *ResendEmailService) SendWelcomeEmail(ctx context.Context, email, name s
 	return nil
 }
 
-func (s *ResendEmailService) SendEmailChangeVerification(ctx context.Context, newEmail, token, userName string) error {
-	verifyURL := fmt.Sprintf("%s/auth/verify-email-change/%s", s.appURL, token)
-	subject, body := emailChangeVerificationTemplate(userName, verifyURL, s.appName)
+func (s *ResendEmailService) SendEmailChangeCodeEmail(ctx context.Context, newEmail, code, userName string, expiry time.Duration) error {
+	subject, body := emailChangeCodeTemplate(userName, code, s.appName, expiry)
 
 	params := &resend.SendEmailRequest{
 		From:    s.fromEmail,

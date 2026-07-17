@@ -73,8 +73,6 @@ func runMain() error {
 	slog.Info(
 		"database cleanup completed",
 		"duration_ms", time.Since(startedAt).Milliseconds(),
-		"tokens_deleted", result.Tokens.Deleted,
-		"tokens_limit_reached", result.Tokens.BatchLimitReached,
 		"auth_grants_deleted", result.AuthGrants.Deleted,
 		"auth_grants_limit_reached", result.AuthGrants.BatchLimitReached,
 		"email_auth_challenges_deleted", result.EmailAuthChallenges.Deleted,

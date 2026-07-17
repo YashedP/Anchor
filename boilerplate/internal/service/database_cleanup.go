@@ -17,7 +17,6 @@ type DatabaseCleanupResourceResult struct {
 }
 
 type DatabaseCleanupResult struct {
-	Tokens              DatabaseCleanupResourceResult
 	AuthGrants          DatabaseCleanupResourceResult
 	EmailAuthChallenges DatabaseCleanupResourceResult
 	Sessions            DatabaseCleanupResourceResult
@@ -47,7 +46,6 @@ func (s *DatabaseCleanupService) Run(
 		delete func(context.Context, timestamp.Time, int) (int64, error)
 		result *DatabaseCleanupResourceResult
 	}{
-		{name: "tokens", delete: s.repo.DeleteExpiredTokens, result: &result.Tokens},
 		{name: "auth grants", delete: s.repo.DeleteExpiredAuthGrants, result: &result.AuthGrants},
 		{name: "email auth challenges", delete: s.repo.DeleteExpiredEmailAuthChallenges, result: &result.EmailAuthChallenges},
 		{name: "sessions", delete: s.repo.DeleteExpiredSessions, result: &result.Sessions},

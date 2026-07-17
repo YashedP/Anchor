@@ -3,6 +3,7 @@ package routes
 import (
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/middleware"
@@ -35,7 +36,7 @@ func (r *Router) Handle(pattern string, handler http.Handler) {
 }
 
 // HandleFunc registers non-API routes, including browser redirect/handoff
-// endpoints such as OAuth callbacks and email-token verification links.
+// endpoints such as OAuth callbacks.
 // Use HandleAPI for JSON API routes where returned errors should become
 // Problem Details responses; redirect-based browser routes should stay here.
 func (r *Router) HandleFunc(pattern string, handler http.HandlerFunc) {
@@ -72,7 +73,17 @@ func (r *Router) HandleAPIKey(
 }
 
 func (r *Router) HandleFallback(pattern string, handler http.HandlerFunc) {
-	r.appMux.HandleFunc(pattern, handler)
+	r.appMux.HandleFunc(pattern, func(w http.ResponseWriter, request *http.Request) {
+		allowedMethods := r.allowedMethods(request.URL.Path)
+		if len(allowedMethods) != 0 {
+			w.Header().Set("Allow", strings.Join(allowedMethods, ", "))
+			http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+
+			return
+		}
+
+		handler(w, request)
+	})
 }
 
 func (r *Router) Exists(method, path string) bool {
@@ -91,6 +102,27 @@ func muxMatches(mux *http.ServeMux, method, path string) bool {
 	_, pattern := mux.Handler(request)
 
 	return pattern != ""
+}
+
+func (r *Router) allowedMethods(path string) []string {
+	methods := []string{
+		http.MethodGet,
+		http.MethodHead,
+		http.MethodPost,
+		http.MethodPut,
+		http.MethodPatch,
+		http.MethodDelete,
+		http.MethodOptions,
+	}
+	allowed := make([]string, 0, len(methods))
+
+	for _, method := range methods {
+		if r.Exists(method, path) {
+			allowed = append(allowed, method)
+		}
+	}
+
+	return allowed
 }
 
 func wrapAPIHandler(handler api.HandlerFunc, wrappers ...func(api.HandlerFunc) api.HandlerFunc) api.HandlerFunc {
