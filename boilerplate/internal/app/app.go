@@ -73,7 +73,6 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	authRepository := repository.NewAuthRepository(database)
 	authIdentityRepository := repository.NewAuthIdentityRepository(database)
 	profileRepository := repository.NewProfileRepository(database)
-	tokenRepository := repository.NewTokenRepository(database)
 	sessionRepository := repository.NewSessionRepository(database)
 	emailAuthChallengeRepository := repository.NewEmailAuthChallengeRepository(database)
 	fileRepository := repository.NewFileRepository(database)
@@ -95,14 +94,12 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 			cfg.ResendAPIKey,
 			cfg.EmailFrom,
 			cfg.ResendAudienceID,
-			cfg.AppURL,
 			cfg.AppName,
 		)
 	} else {
 		emailService = email.NewDevEmailService(
 			cfg.EmailFrom,
 			cfg.ResendAudienceID,
-			cfg.AppURL,
 			cfg.AppName,
 		)
 	}
@@ -142,7 +139,6 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		userRepository,
 		authIdentityRepository,
 		profileRepository,
-		tokenRepository,
 		sessionRepository,
 		emailAuthChallengeRepository,
 		emailService,

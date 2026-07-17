@@ -29,6 +29,10 @@ func NewEmailAuthChallengeRepository(db *sqlx.DB) *emailAuthChallengeRepository 
 }
 
 func (r *emailAuthChallengeRepository) Create(ctx context.Context, challenge *model.EmailAuthChallenge) error {
+	return insertEmailAuthChallenge(ctx, r.db, challenge)
+}
+
+func insertEmailAuthChallenge(ctx context.Context, executor sqlExecutor, challenge *model.EmailAuthChallenge) error {
 	if challenge.ID == "" {
 		challenge.ID = uuid.New().String()
 	}
@@ -37,7 +41,7 @@ func (r *emailAuthChallengeRepository) Create(ctx context.Context, challenge *mo
 		challenge.CreatedAt = timestamp.Now()
 	}
 
-	_, err := r.db.ExecContext(ctx, `
+	_, err := executor.ExecContext(ctx, `
 		INSERT INTO email_auth_challenges (
 			id, user_id, session_id, email, purpose, browser_secret_hash,
 			code_hash, failed_attempts, expires_at, created_at

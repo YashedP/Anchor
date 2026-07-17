@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/YashedP/go-boilerplate/internal/api"
-	"github.com/YashedP/go-boilerplate/internal/authredirect"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
 	"github.com/YashedP/go-boilerplate/internal/model"
@@ -98,21 +97,6 @@ func RequireGuest(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// RequireBrowserSessionAuth redirects browser callback routes when no session is present.
-func RequireBrowserSessionAuth(authErrorCode authredirect.ErrorCode, next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if ctxkeys.Get(r.Context(), ctxkeys.AuthKind) != model.AuthKindSession ||
-			ctxkeys.Get(r.Context(), ctxkeys.SessionID) == "" {
-			cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
-			http.Redirect(w, r, authredirect.Error(cfg, authErrorCode), http.StatusSeeOther)
-
-			return
-		}
-
-		next(w, r)
-	}
-}
-
 // RequireAPIAuth ensures API clients receive JSON Problem Details instead of redirects.
 func RequireAPIAuth(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
@@ -120,6 +104,8 @@ func RequireAPIAuth(next api.HandlerFunc) api.HandlerFunc {
 		if userID == "" {
 			return api.Unauthorized()
 		}
+
+		setPrivateResponseCachePolicy(w, r)
 
 		return next(w, r)
 	}
@@ -177,6 +163,20 @@ func RequireAPISessionAuth(next api.HandlerFunc) api.HandlerFunc {
 			return api.Unauthorized()
 		}
 
+		setPrivateResponseCachePolicy(w, r)
+
 		return next(w, r)
+	}
+}
+
+func setPrivateResponseCachePolicy(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Pragma", "no-cache")
+
+	switch ctxkeys.Get(r.Context(), ctxkeys.AuthKind) {
+	case model.AuthKindSession:
+		addVary(w.Header(), "Cookie")
+	case model.AuthKindAPIKey:
+		addVary(w.Header(), "Authorization")
 	}
 }

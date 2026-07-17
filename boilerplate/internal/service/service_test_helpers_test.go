@@ -49,14 +49,12 @@ func newAuthServiceFixture(t *testing.T) *authServiceFixture {
 		userRepo:           newFakeUserRepo(),
 		identityRepo:       newFakeAuthIdentityRepo(),
 		profileRepo:        newFakeProfileRepo(),
-		tokenRepo:          newFakeTokenRepo(),
 		sessionRepo:        newFakeSessionRepo(),
 		emailChallengeRepo: newFakeEmailAuthChallengeRepo(),
 		email:              &fakeEmailService{},
 	}
 	fixture.authRepo.identityRepo = fixture.identityRepo
 	fixture.authRepo.userRepo = fixture.userRepo
-	fixture.authRepo.tokenRepo = fixture.tokenRepo
 	fixture.authRepo.profileRepo = fixture.profileRepo
 	fixture.authRepo.emailChallengeRepo = fixture.emailChallengeRepo
 	fixture.authRepo.sessionRepo = fixture.sessionRepo
@@ -65,7 +63,6 @@ func newAuthServiceFixture(t *testing.T) *authServiceFixture {
 		fixture.userRepo,
 		fixture.identityRepo,
 		fixture.profileRepo,
-		fixture.tokenRepo,
 		fixture.sessionRepo,
 		fixture.emailChallengeRepo,
 		fixture.email,
@@ -82,7 +79,6 @@ type authServiceFixture struct {
 	userRepo           *fakeUserRepo
 	identityRepo       *fakeAuthIdentityRepo
 	profileRepo        *fakeProfileRepo
-	tokenRepo          *fakeTokenRepo
 	sessionRepo        *fakeSessionRepo
 	emailChallengeRepo *fakeEmailAuthChallengeRepo
 	email              *fakeEmailService
@@ -371,37 +367,6 @@ func (r *fakeSessionRepo) DeleteByIDAndUser(_ context.Context, id, userID string
 	return nil
 }
 
-type fakeTokenRepo struct {
-	tokens      []*model.Token
-	replaceErr  error
-	replaced    []string
-	createdHash string
-}
-
-func newFakeTokenRepo() *fakeTokenRepo {
-	return &fakeTokenRepo{}
-}
-
-func (r *fakeTokenRepo) ReplaceByUserAndType(_ context.Context, token *model.Token) error {
-	if r.replaceErr != nil {
-		return r.replaceErr
-	}
-
-	filtered := r.tokens[:0]
-	for _, existing := range r.tokens {
-		if existing.UserID == token.UserID && existing.Type == token.Type {
-			continue
-		}
-		filtered = append(filtered, existing)
-	}
-	filtered = append(filtered, cloneToken(token))
-	r.tokens = filtered
-	r.replaced = append(r.replaced, token.TokenHash)
-	r.createdHash = token.TokenHash
-
-	return nil
-}
-
 type fakeAuthRepo struct {
 	identityRepo                  *fakeAuthIdentityRepo
 	provisionErr                  error
@@ -411,7 +376,8 @@ type fakeAuthRepo struct {
 	completeOnboardingErr         error
 	completeEmailChangeErr        error
 	markOAuthIdentityUsedErr      error
-	consumeGrantErr               error
+	completeResetChallengeErr     error
+	createResetChallengeErr       error
 	updatePasswordErr             error
 	completePasswordResetErr      error
 	completePasswordResetUser     string
@@ -430,7 +396,6 @@ type fakeAuthRepo struct {
 	oauthIdentityUsedID           string
 	oauthIdentityUsedEmail        string
 	userRepo                      *fakeUserRepo
-	tokenRepo                     *fakeTokenRepo
 	profileRepo                   *fakeProfileRepo
 	emailChallengeRepo            *fakeEmailAuthChallengeRepo
 	sessionRepo                   *fakeSessionRepo
@@ -518,6 +483,59 @@ func (r *fakeAuthRepo) CompleteRecentEmailAuth(ctx context.Context, challengeID,
 	return r.sessionRepo.UpdateRecentAuthVerifiedAt(ctx, sessionID, userID, now)
 }
 
+func (r *fakeAuthRepo) CreatePasswordResetChallenge(ctx context.Context, email string, challenge *model.EmailAuthChallenge) error {
+	if r.createResetChallengeErr != nil {
+		return r.createResetChallengeErr
+	}
+
+	user, err := r.userRepo.ByEmail(ctx, email)
+	if err != nil {
+		return err
+	}
+	if !user.HasPasswordConfigured() {
+		return repository.ErrPasswordNotSet
+	}
+
+	for id, existing := range r.emailChallengeRepo.challenges {
+		if existing.UserID != nil && *existing.UserID == user.ID && existing.Purpose == model.EmailAuthChallengePurposePasswordReset {
+			delete(r.emailChallengeRepo.challenges, id)
+		}
+	}
+	r.grant = nil
+	challenge.UserID = &user.ID
+	r.emailChallengeRepo.challenges[challenge.ID] = cloneEmailAuthChallenge(challenge)
+
+	return nil
+}
+
+func (r *fakeAuthRepo) CompletePasswordResetChallenge(
+	_ context.Context,
+	challengeID, browserSecretHash, codeHash string,
+	_ int,
+	grant *model.AuthGrant,
+	now timestamp.Time,
+) error {
+	if r.completeResetChallengeErr != nil {
+		return r.completeResetChallengeErr
+	}
+
+	challenge, ok := r.emailChallengeRepo.challenges[challengeID]
+	if !ok || challenge.BrowserSecretHash != browserSecretHash || challenge.Purpose != model.EmailAuthChallengePurposePasswordReset || challenge.UserID == nil || !challenge.ExpiresAt.After(now.Time) {
+		return repository.ErrEmailAuthChallengeNotFound
+	}
+	if challenge.CodeHash != codeHash {
+		challenge.FailedAttempts++
+
+		return repository.ErrEmailAuthCodeInvalid
+	}
+
+	delete(r.emailChallengeRepo.challenges, challengeID)
+	grant.UserID = *challenge.UserID
+	r.grant = cloneAuthGrant(grant)
+
+	return nil
+}
+
 func (r *fakeAuthRepo) ProvisionOAuthAccount(_ context.Context, user *model.User, profile *model.Profile, subscription *model.Subscription, identity *model.AuthIdentity) error {
 	if r.provisionOAuthErr != nil {
 		return r.provisionOAuthErr
@@ -546,12 +564,12 @@ func (r *fakeAuthRepo) ConnectOAuthIdentity(_ context.Context, identity *model.A
 	return nil
 }
 
-func (r *fakeAuthRepo) RequestEmailChange(ctx context.Context, userID, sessionID, newEmail, tokenHash string, expiresAt, now timestamp.Time) (*repository.EmailChangeRequest, error) {
+func (r *fakeAuthRepo) RequestEmailChange(_ context.Context, userID, sessionID string, challenge *model.EmailAuthChallenge) (*repository.EmailChangeRequest, error) {
 	if r.requestEmailChangeErr != nil {
 		return nil, r.requestEmailChangeErr
 	}
 
-	if r.userRepo == nil || r.tokenRepo == nil {
+	if r.userRepo == nil || r.emailChallengeRepo == nil {
 		return nil, repository.ErrUserNotFound
 	}
 
@@ -559,40 +577,30 @@ func (r *fakeAuthRepo) RequestEmailChange(ctx context.Context, userID, sessionID
 	if !ok {
 		return nil, repository.ErrUserNotFound
 	}
-	if user.Email == newEmail {
+	if user.Email == challenge.Email {
 		return nil, repository.ErrEmailAlreadySet
 	}
 	for _, existing := range r.userRepo.users {
-		if existing.Email == newEmail && existing.ID != userID {
+		if existing.Email == challenge.Email && existing.ID != userID {
 			return nil, repository.ErrDuplicateEmail
 		}
 	}
 
-	filtered := r.tokenRepo.tokens[:0]
-	for _, token := range r.tokenRepo.tokens {
-		if token.UserID == userID && token.Type == model.TokenTypeEmailChange {
-			continue
+	for id, existing := range r.emailChallengeRepo.challenges {
+		if existing.UserID != nil && *existing.UserID == userID && existing.Purpose == model.EmailAuthChallengePurposeEmailChange {
+			delete(r.emailChallengeRepo.challenges, id)
 		}
-		filtered = append(filtered, token)
 	}
-	filtered = append(filtered, &model.Token{
-		ID:        fmt.Sprintf("email-change-token-%d", len(filtered)+1),
-		UserID:    userID,
-		SessionID: &sessionID,
-		Type:      model.TokenTypeEmailChange,
-		TokenHash: tokenHash,
-		ExpiresAt: expiresAt,
-		CreatedAt: now,
-	})
-	r.tokenRepo.tokens = filtered
-	r.tokenRepo.createdHash = tokenHash
+	challenge.UserID = &userID
+	challenge.SessionID = &sessionID
+	r.emailChallengeRepo.challenges[challenge.ID] = cloneEmailAuthChallenge(challenge)
 
 	oldEmail := user.Email
-	user.PendingEmail = &newEmail
+	user.PendingEmail = &challenge.Email
 	r.requestedEmailChangeUserID = userID
 	r.requestedEmailChangeSessionID = sessionID
-	r.requestedEmailChangeEmail = newEmail
-	r.requestedEmailChangeHash = tokenHash
+	r.requestedEmailChangeEmail = challenge.Email
+	r.requestedEmailChangeHash = challenge.CodeHash
 
 	displayName := "User"
 	if r.profileRepo != nil {
@@ -604,51 +612,34 @@ func (r *fakeAuthRepo) RequestEmailChange(ctx context.Context, userID, sessionID
 	return &repository.EmailChangeRequest{OldEmail: oldEmail, DisplayName: displayName}, nil
 }
 
-func (r *fakeAuthRepo) CompleteEmailChange(_ context.Context, userID, sessionID, tokenHash string, now timestamp.Time) (*model.User, error) {
+func (r *fakeAuthRepo) CompleteEmailChange(_ context.Context, challengeID, browserSecretHash, codeHash, userID, sessionID string, _ int, now timestamp.Time) (*model.User, error) {
 	if r.completeEmailChangeErr != nil {
 		return nil, r.completeEmailChangeErr
 	}
 
-	if r.tokenRepo == nil || r.userRepo == nil {
-		return nil, repository.ErrTokenNotFound
+	if r.emailChallengeRepo == nil || r.userRepo == nil {
+		return nil, repository.ErrEmailAuthChallengeNotFound
 	}
 
-	var token *model.Token
-	var tokenIndex int
-	for index, candidate := range r.tokenRepo.tokens {
-		if candidate.TokenHash == tokenHash &&
-			candidate.Type == model.TokenTypeEmailChange &&
-			candidate.UserID == userID &&
-			candidate.SessionID != nil &&
-			*candidate.SessionID == sessionID &&
-			candidate.ExpiresAt.After(now.Time) {
-			token = candidate
-			tokenIndex = index
-
-			break
-		}
+	challenge, ok := r.emailChallengeRepo.challenges[challengeID]
+	if !ok || challenge.BrowserSecretHash != browserSecretHash || challenge.Purpose != model.EmailAuthChallengePurposeEmailChange || challenge.UserID == nil || *challenge.UserID != userID || challenge.SessionID == nil || *challenge.SessionID != sessionID || !challenge.ExpiresAt.After(now.Time) {
+		return nil, repository.ErrEmailAuthChallengeNotFound
 	}
-	if token == nil {
-		for _, candidate := range r.tokenRepo.tokens {
-			if candidate.TokenHash == tokenHash &&
-				candidate.Type == model.TokenTypeEmailChange &&
-				candidate.UserID == userID &&
-				candidate.SessionID != nil &&
-				*candidate.SessionID != sessionID &&
-				candidate.ExpiresAt.After(now.Time) {
-				return nil, repository.ErrEmailChangeSessionMismatch
-			}
-		}
+	if challenge.CodeHash != codeHash {
+		challenge.FailedAttempts++
 
-		return nil, repository.ErrTokenNotFound
+		return nil, repository.ErrEmailAuthCodeInvalid
 	}
 
-	user, ok := r.userRepo.users[token.UserID]
+	user, ok := r.userRepo.users[userID]
 	if !ok {
 		return nil, repository.ErrUserNotFound
 	}
 	if user.PendingEmail == nil || *user.PendingEmail == "" {
 		return nil, repository.ErrPendingEmailMissing
+	}
+	if *user.PendingEmail != challenge.Email {
+		return nil, repository.ErrPendingEmailMismatch
 	}
 
 	pendingEmail := *user.PendingEmail
@@ -658,9 +649,15 @@ func (r *fakeAuthRepo) CompleteEmailChange(_ context.Context, userID, sessionID,
 		}
 	}
 
-	r.tokenRepo.tokens = append(r.tokenRepo.tokens[:tokenIndex], r.tokenRepo.tokens[tokenIndex+1:]...)
+	delete(r.emailChallengeRepo.challenges, challengeID)
 	user.Email = pendingEmail
 	user.PendingEmail = nil
+	for id, candidate := range r.emailChallengeRepo.challenges {
+		if candidate.UserID != nil && *candidate.UserID == userID && candidate.Purpose == model.EmailAuthChallengePurposePasswordReset {
+			delete(r.emailChallengeRepo.challenges, id)
+		}
+	}
+	r.grant = nil
 
 	return cloneUser(user), nil
 }
@@ -700,17 +697,6 @@ func (r *fakeAuthRepo) CompleteOnboarding(_ context.Context, userID, name string
 	r.completedOnboardingAt = now
 
 	return "user@example.com", nil
-}
-
-func (r *fakeAuthRepo) ConsumeTokenAndCreateAuthGrant(_ context.Context, _ string, _ model.TokenType, grant *model.AuthGrant, _ timestamp.Time) error {
-	if r.consumeGrantErr != nil {
-		return r.consumeGrantErr
-	}
-
-	grant.UserID = serviceTestUserID
-	r.grant = cloneAuthGrant(grant)
-
-	return nil
 }
 
 func (r *fakeAuthRepo) UpdatePasswordAndDeleteOtherSessions(
@@ -972,22 +958,17 @@ func (r *fakeEmailAuthChallengeRepo) Create(_ context.Context, challenge *model.
 }
 
 type fakeEmailService struct {
-	forgotPasswordEmails []emailTokenCall
+	passwordResetCodes   []emailCodeCall
 	signInCodeEmails     []emailCodeCall
 	recentAuthCodeEmails []emailCodeCall
 	welcomeEmails        []emailNameCall
-	emailVerifications   []emailVerificationCall
+	emailChangeCodes     []emailChangeCodeCall
 	emailNotifications   []emailChangeNotificationCall
 	oauthConnected       []oauthNotificationCall
 	oauthDisconnected    []oauthNotificationCall
 	accountDeleted       []emailNameCall
 	err                  error
 	notificationErr      error
-}
-
-type emailTokenCall struct {
-	email string
-	token string
 }
 
 type emailCodeCall struct {
@@ -1001,10 +982,11 @@ type emailNameCall struct {
 	name  string
 }
 
-type emailVerificationCall struct {
+type emailChangeCodeCall struct {
 	newEmail string
-	token    string
+	code     string
 	userName string
+	expiry   time.Duration
 }
 
 type emailChangeNotificationCall struct {
@@ -1020,8 +1002,8 @@ type oauthNotificationCall struct {
 	userName      string
 }
 
-func (s *fakeEmailService) SendForgotPasswordEmail(_ context.Context, email, token string) error {
-	s.forgotPasswordEmails = append(s.forgotPasswordEmails, emailTokenCall{email: email, token: token})
+func (s *fakeEmailService) SendPasswordResetCodeEmail(_ context.Context, email, code string, expiry time.Duration) error {
+	s.passwordResetCodes = append(s.passwordResetCodes, emailCodeCall{email: email, code: code, expiry: expiry})
 
 	return s.err
 }
@@ -1044,8 +1026,8 @@ func (s *fakeEmailService) SendWelcomeEmail(_ context.Context, email, name strin
 	return s.notificationErr
 }
 
-func (s *fakeEmailService) SendEmailChangeVerification(_ context.Context, newEmail, token, userName string) error {
-	s.emailVerifications = append(s.emailVerifications, emailVerificationCall{newEmail: newEmail, token: token, userName: userName})
+func (s *fakeEmailService) SendEmailChangeCodeEmail(_ context.Context, newEmail, code, userName string, expiry time.Duration) error {
+	s.emailChangeCodes = append(s.emailChangeCodes, emailChangeCodeCall{newEmail: newEmail, code: code, userName: userName, expiry: expiry})
 
 	return s.err
 }
@@ -1575,16 +1557,6 @@ func cloneSession(session *model.Session) *model.Session {
 	}
 
 	cloned := *session
-
-	return &cloned
-}
-
-func cloneToken(token *model.Token) *model.Token {
-	if token == nil {
-		return nil
-	}
-
-	cloned := *token
 
 	return &cloned
 }

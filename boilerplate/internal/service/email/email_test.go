@@ -19,11 +19,11 @@ func TestEmailTemplatesRenderRequiredValues(t *testing.T) {
 		contains []string
 	}{
 		{
-			name: "forgot password",
+			name: "password reset code",
 			render: func() (string, string) {
-				return forgotPasswordEmailTemplate("https://app.example.com/auth/forgot-password/token-1", "Acme")
+				return passwordResetCodeEmailTemplate("RST1-CODE", "Acme", 7*time.Minute)
 			},
-			contains: []string{"Reset your password for Acme", "https://app.example.com/auth/forgot-password/token-1", "The Acme Team"},
+			contains: []string{"Reset your password for Acme", "RST1-CODE", "7 minutes", "The Acme Team"},
 		},
 		{
 			name: "sign-in code",
@@ -59,11 +59,11 @@ func TestEmailTemplatesRenderRequiredValues(t *testing.T) {
 			contains: []string{"Welcome to Acme!", "Hi Ada", "https://app.example.com/app/dashboard", "The Acme Team"},
 		},
 		{
-			name: "email change verification",
+			name: "email change code",
 			render: func() (string, string) {
-				return emailChangeVerificationTemplate("Ada", "https://app.example.com/auth/verify-email-change/token-1", "Acme")
+				return emailChangeCodeTemplate("Ada", "MAIL-CODE", "Acme", 12*time.Minute)
 			},
-			contains: []string{"Verify your new email for Acme", "Hi Ada", "https://app.example.com/auth/verify-email-change/token-1", "The Acme Team"},
+			contains: []string{"Verify your new email for Acme", "Hi Ada", "MAIL-CODE", "12 minutes", "The Acme Team"},
 		},
 		{
 			name: "email change notification",
@@ -109,7 +109,7 @@ func TestEmailTemplatesRenderRequiredValues(t *testing.T) {
 				}
 			}
 
-			if (tt.name == "sign-in code" || tt.name == "recent auth code") && strings.Contains(body, "http") {
+			if strings.Contains(tt.name, "code") && strings.Contains(body, "http") {
 				t.Fatalf("email-code template contains a scanner-followable URL: %s", body)
 			}
 		})
@@ -117,7 +117,7 @@ func TestEmailTemplatesRenderRequiredValues(t *testing.T) {
 }
 
 func TestDevEmailServiceMethodsAreLocalNoOps(t *testing.T) {
-	service := NewDevEmailService("noreply@example.com", "", "https://app.example.com", "Acme")
+	service := NewDevEmailService("noreply@example.com", "", "Acme")
 	ctx := ctxkeys.Set(context.Background(), ctxkeys.Config, &config.Config{
 		FrontendURL:     "https://app.example.com",
 		FrontendAppPath: "/app/dashboard",
@@ -127,14 +127,18 @@ func TestDevEmailServiceMethodsAreLocalNoOps(t *testing.T) {
 		name string
 		call func() error
 	}{
-		{name: "forgot password", call: func() error { return service.SendForgotPasswordEmail(ctx, "ada@example.com", "token-1") }},
+		{name: "password reset code", call: func() error {
+			return service.SendPasswordResetCodeEmail(ctx, "ada@example.com", "RST1-CODE", 10*time.Minute)
+		}},
 		{name: "sign-in code", call: func() error { return service.SendSignInCodeEmail(ctx, "ada@example.com", "ABCD-EFGH", 10*time.Minute) }},
 		{name: "recent-auth code", call: func() error {
 			return service.SendRecentAuthCodeEmail(ctx, "ada@example.com", "JKMN-PQRS", 10*time.Minute)
 		}},
 		{name: "newsletter", call: func() error { return service.SubscribeNewsletter(ctx, "ada@example.com") }},
 		{name: "welcome", call: func() error { return service.SendWelcomeEmail(ctx, "ada@example.com", "Ada") }},
-		{name: "email change verification", call: func() error { return service.SendEmailChangeVerification(ctx, "new@example.com", "token-1", "Ada") }},
+		{name: "email change code", call: func() error {
+			return service.SendEmailChangeCodeEmail(ctx, "new@example.com", "MAIL-CODE", "Ada", 10*time.Minute)
+		}},
 		{name: "email change notification", call: func() error {
 			return service.SendEmailChangeNotification(ctx, "old@example.com", "new@example.com", "Ada")
 		}},
@@ -157,7 +161,7 @@ func TestDevEmailServiceMethodsAreLocalNoOps(t *testing.T) {
 }
 
 func TestResendSubscribeNewsletterRequiresAudience(t *testing.T) {
-	service := NewEmailService("unused-api-key", "noreply@example.com", "", "https://app.example.com", "Acme")
+	service := NewEmailService("unused-api-key", "noreply@example.com", "", "Acme")
 
 	err := service.SubscribeNewsletter(context.Background(), "ada@example.com")
 	if !errors.Is(err, ErrNewsletterAudienceNotConfigured) {

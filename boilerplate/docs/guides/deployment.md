@@ -13,8 +13,9 @@ email, billing, and content data.
 ## Routing Model
 
 Use a clear split between frontend pages and backend-owned traffic. Browser
-users should land on the frontend. Verification links, OAuth callbacks, API
-requests, and provider webhooks should reach the backend.
+users should land on the frontend. OAuth callbacks, API requests, and provider
+webhooks should reach the backend; credential emails use codes submitted by the
+frontend rather than backend verification links.
 
 ## Production Readiness
 

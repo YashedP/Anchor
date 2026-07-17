@@ -8,12 +8,14 @@ import (
 )
 
 const (
-	sessionCookieName              = "session_id"
-	emailSignInChallengeCookieName = "email_sign_in_challenge_secret"
-	recentEmailChallengeCookieName = "recent_auth_email_challenge_secret"
-	passwordResetCookieName        = "password_reset_grant"
-	csrfCookieName                 = "csrf_token"
-	oauthStateCookieName           = "oauth_state"
+	sessionCookieName                = "session_id"
+	emailSignInChallengeCookieName   = "email_sign_in_challenge_secret"
+	recentEmailChallengeCookieName   = "recent_auth_email_challenge_secret"
+	passwordResetChallengeCookieName = "password_reset_email_challenge_secret"
+	emailChangeChallengeCookieName   = "email_change_challenge_secret"
+	passwordResetCookieName          = "password_reset_grant"
+	csrfCookieName                   = "csrf_token"
+	oauthStateCookieName             = "oauth_state"
 )
 
 type AuthCookies struct {
@@ -49,6 +51,14 @@ func (c *AuthCookies) RecentEmailChallengeCookieName() string {
 	return c.cookieName(recentEmailChallengeCookieName)
 }
 
+func (c *AuthCookies) PasswordResetChallengeCookieName() string {
+	return c.cookieName(passwordResetChallengeCookieName)
+}
+
+func (c *AuthCookies) EmailChangeChallengeCookieName() string {
+	return c.cookieName(emailChangeChallengeCookieName)
+}
+
 func (c *AuthCookies) PasswordResetCookieName() string {
 	return c.cookieName(passwordResetCookieName)
 }
@@ -71,6 +81,14 @@ func (c *AuthCookies) EmailSignInChallengeSecret(r *http.Request) (string, bool)
 
 func (c *AuthCookies) RecentEmailChallengeSecret(r *http.Request) (string, bool) {
 	return cookieValue(r, c.RecentEmailChallengeCookieName())
+}
+
+func (c *AuthCookies) PasswordResetChallengeSecret(r *http.Request) (string, bool) {
+	return cookieValue(r, c.PasswordResetChallengeCookieName())
+}
+
+func (c *AuthCookies) EmailChangeChallengeSecret(r *http.Request) (string, bool) {
+	return cookieValue(r, c.EmailChangeChallengeCookieName())
 }
 
 func (c *AuthCookies) PasswordResetSecret(r *http.Request) (string, bool) {
@@ -114,6 +132,22 @@ func (c *AuthCookies) SetRecentEmailChallenge(w http.ResponseWriter, secret stri
 
 func (c *AuthCookies) ClearRecentEmailChallenge(w http.ResponseWriter) {
 	c.clear(w, c.RecentEmailChallengeCookieName())
+}
+
+func (c *AuthCookies) SetPasswordResetChallenge(w http.ResponseWriter, secret string, expiry time.Time) {
+	c.setExpiringSecret(w, c.PasswordResetChallengeCookieName(), secret, expiry)
+}
+
+func (c *AuthCookies) ClearPasswordResetChallenge(w http.ResponseWriter) {
+	c.clear(w, c.PasswordResetChallengeCookieName())
+}
+
+func (c *AuthCookies) SetEmailChangeChallenge(w http.ResponseWriter, secret string, expiry time.Time) {
+	c.setExpiringSecret(w, c.EmailChangeChallengeCookieName(), secret, expiry)
+}
+
+func (c *AuthCookies) ClearEmailChangeChallenge(w http.ResponseWriter) {
+	c.clear(w, c.EmailChangeChallengeCookieName())
 }
 
 func (c *AuthCookies) SetPasswordReset(w http.ResponseWriter, secret string, expiry time.Time) {

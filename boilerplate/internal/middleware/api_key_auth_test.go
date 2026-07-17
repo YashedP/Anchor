@@ -41,10 +41,12 @@ func TestAPIKeyAuthMiddlewareRejectsBearerOnKnownNonAPIKeyRoute(t *testing.T) {
 		{name: "email challenge verify", method: http.MethodPost, path: "/api/v1/auth/email-challenges/00000000-0000-4000-8000-000000000001/verify"},
 		{name: "logout", method: http.MethodPost, path: "/api/v1/auth/logout"},
 		{name: "onboarding", method: http.MethodPost, path: "/api/v1/auth/onboarding"},
-		{name: "forgot password", method: http.MethodPost, path: "/api/v1/auth/forgot-password"},
+		{name: "password reset challenge", method: http.MethodPost, path: "/api/v1/auth/password-reset/email-challenges"},
+		{name: "password reset challenge verify", method: http.MethodPost, path: "/api/v1/auth/password-reset/email-challenges/00000000-0000-4000-8000-000000000001/verify"},
 		{name: "reset password", method: http.MethodPost, path: "/api/v1/auth/reset-password"},
 		{name: "profile name", method: http.MethodPatch, path: "/api/v1/profile/name"},
-		{name: "change email", method: http.MethodPatch, path: "/api/v1/account/email"},
+		{name: "email change challenge", method: http.MethodPost, path: "/api/v1/account/email-challenges"},
+		{name: "email change challenge verify", method: http.MethodPost, path: "/api/v1/account/email-challenges/00000000-0000-4000-8000-000000000001/verify"},
 		{name: "change password", method: http.MethodPost, path: "/api/v1/account/password"},
 		{name: "set password", method: http.MethodPost, path: "/api/v1/account/password/set"},
 		{name: "delete password", method: http.MethodDelete, path: "/api/v1/account/password"},
@@ -60,13 +62,11 @@ func TestAPIKeyAuthMiddlewareRejectsBearerOnKnownNonAPIKeyRoute(t *testing.T) {
 		{name: "api key update", method: http.MethodPatch, path: "/api/v1/account/api-keys/4b7358f0-2b63-4b2c-9cf4-c108f3db69f5"},
 		{name: "api key revoke", method: http.MethodDelete, path: "/api/v1/account/api-keys/4b7358f0-2b63-4b2c-9cf4-c108f3db69f5"},
 		{name: "checkout", method: http.MethodPost, path: "/api/v1/billing/checkout"},
-		{name: "billing portal", method: http.MethodGet, path: "/api/v1/billing/portal"},
+		{name: "billing portal", method: http.MethodPost, path: "/api/v1/billing/portal"},
 		{name: "google oauth start", method: http.MethodGet, path: "/auth/google"},
 		{name: "google oauth callback", method: http.MethodGet, path: "/auth/google/callback"},
 		{name: "github oauth start", method: http.MethodGet, path: "/auth/github"},
 		{name: "github oauth callback", method: http.MethodGet, path: "/auth/github/callback"},
-		{name: "forgot password token verification", method: http.MethodGet, path: "/auth/forgot-password/token-1"},
-		{name: "email change token verification", method: http.MethodGet, path: "/auth/verify-email-change/token-1"},
 		{name: "public content", method: http.MethodGet, path: "/api/v1/content/blog/posts"},
 	}
 
@@ -915,10 +915,12 @@ func testAPIKeyRoutePolicy() *routes.Router {
 	router.HandleFunc("POST /api/v1/auth/password", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("POST /api/v1/auth/logout", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("POST /api/v1/auth/onboarding", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("POST /api/v1/auth/forgot-password", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("POST /api/v1/auth/password-reset/email-challenges", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("POST /api/v1/auth/password-reset/email-challenges/{id}/verify", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("POST /api/v1/auth/reset-password", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("PATCH /api/v1/profile/name", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("PATCH /api/v1/account/email", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("POST /api/v1/account/email-challenges", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("POST /api/v1/account/email-challenges/{id}/verify", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("POST /api/v1/account/password", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("POST /api/v1/account/password/set", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("DELETE /api/v1/account/password", func(http.ResponseWriter, *http.Request) {})
@@ -934,13 +936,11 @@ func testAPIKeyRoutePolicy() *routes.Router {
 	router.HandleFunc("PATCH /api/v1/account/api-keys/{id}", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("DELETE /api/v1/account/api-keys/{id}", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("POST /api/v1/billing/checkout", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("GET /api/v1/billing/portal", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("POST /api/v1/billing/portal", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("GET /auth/google", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("GET /auth/google/callback", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("GET /auth/github", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("GET /auth/github/callback", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("GET /auth/forgot-password/{token}", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("GET /auth/verify-email-change/{token}", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("GET /api/v1/content/blog/posts", func(http.ResponseWriter, *http.Request) {})
 	router.HandleAPIKey("GET /api/v1/me", model.APIActionAccountRead, handler, middleware.RequireAPIAuth)
 	router.HandleAPIKey("GET /api/v1/billing/subscription", model.APIActionBillingSubscriptionRead, handler, middleware.RequireAPIAuth)
