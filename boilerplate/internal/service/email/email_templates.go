@@ -5,19 +5,20 @@ import (
 	"time"
 )
 
-func forgotPasswordEmailTemplate(signInURL, appName string) (string, string) {
+func passwordResetCodeEmailTemplate(code, appName string, expiry time.Duration) (string, string) {
 	subject := "Reset your password for " + appName
-	body := fmt.Sprintf(`You requested to reset your password. Open this link to continue to the password reset form:
+	body := fmt.Sprintf(`Enter this code in the browser where you requested to reset your password:
+
 %s
 
 After you submit a new password, we'll replace your current password, revoke old sessions, and create a new session for this browser.
 
-This link expires in 10 minutes and can only be used once.
+This code expires in %s, can only be used once, and works only in the browser that requested it.
 
-If you didn't request this, you can safely ignore this email. Your password won't be changed.
+If you didn't request this, ignore this email. Support will never ask you for this code; do not share it with anyone.
 
 Best,
-The %s Team`, signInURL, appName)
+The %s Team`, code, emailExpiryDescription(expiry), appName)
 
 	return subject, body
 }
@@ -83,19 +84,20 @@ The %s Team`, name, dashboardURL, appName)
 	return subject, body
 }
 
-func emailChangeVerificationTemplate(name, verifyURL, appName string) (string, string) {
+func emailChangeCodeTemplate(name, code, appName string, expiry time.Duration) (string, string) {
 	subject := "Verify your new email for " + appName
 	body := fmt.Sprintf(`Hi %s,
 
-You requested to change your email address. Please verify your new email by clicking this link:
+Enter this code in the browser where you requested to change your email address:
+
 %s
 
-This link expires in 24 hours.
+This code expires in %s, can only be used once, and works only in the browser session that requested it.
 
-If you didn't request this change, you can safely ignore this email.
+If you didn't request this change, ignore this email. Support will never ask you for this code; do not share it with anyone.
 
 Best,
-The %s Team`, name, verifyURL, appName)
+The %s Team`, name, code, emailExpiryDescription(expiry), appName)
 
 	return subject, body
 }

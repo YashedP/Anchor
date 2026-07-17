@@ -2,9 +2,11 @@
 package service_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -204,6 +206,11 @@ func TestAuthServiceUserSessionManagement(t *testing.T) {
 	if fixture.sessionRepo.lastDeletedID != "session-owned" || fixture.sessionRepo.lastDeletedUserID != serviceTestUserID {
 		t.Fatalf("DeleteByIDAndUser call = id:%q user:%q, want owned session", fixture.sessionRepo.lastDeletedID, fixture.sessionRepo.lastDeletedUserID)
 	}
+
+	fixture.sessionRepo.revokeErr = errTemporaryWriteFailure
+	if err := fixture.service.DeleteUserSession(context.Background(), serviceTestUserID, "session-owned"); !errors.Is(err, errTemporaryWriteFailure) {
+		t.Fatalf("DeleteUserSession() repository error = %v, want wrapped errTemporaryWriteFailure", err)
+	}
 }
 
 func TestAuthServiceVerifySessionRejectsInvalidAndExpired(t *testing.T) {
@@ -327,18 +334,19 @@ func TestAuthServiceEmailChangeFlow(t *testing.T) {
 	fixture.userRepo.users[user.ID] = user
 	fixture.profileRepo.profiles[user.ID] = &model.Profile{UserID: user.ID, Name: serviceTestDisplayName}
 
-	if err := fixture.service.RequestEmailChange(context.Background(), user.ID, serviceTestSessionID, user.Email); !errors.Is(err, service.ErrEmailAlreadySet) {
+	if _, err := fixture.service.RequestEmailChange(context.Background(), user.ID, serviceTestSessionID, user.Email); !errors.Is(err, service.ErrEmailAlreadySet) {
 		t.Fatalf("RequestEmailChange() same email error = %v, want ErrEmailAlreadySet", err)
 	}
 
 	duplicate := testUser(t, "user-2", serviceTestNewEmail, "password", true)
 	fixture.userRepo.users[duplicate.ID] = duplicate
-	if err := fixture.service.RequestEmailChange(context.Background(), user.ID, serviceTestSessionID, duplicate.Email); !errors.Is(err, service.ErrEmailAlreadyExists) {
+	if _, err := fixture.service.RequestEmailChange(context.Background(), user.ID, serviceTestSessionID, duplicate.Email); !errors.Is(err, service.ErrEmailAlreadyExists) {
 		t.Fatalf("RequestEmailChange() duplicate error = %v, want ErrEmailAlreadyExists", err)
 	}
 	delete(fixture.userRepo.users, duplicate.ID)
 
-	if err := fixture.service.RequestEmailChange(context.Background(), user.ID, serviceTestSessionID, serviceTestNewEmail); err != nil {
+	start, err := fixture.service.RequestEmailChange(context.Background(), user.ID, serviceTestSessionID, serviceTestNewEmail)
+	if err != nil {
 		t.Fatalf("RequestEmailChange() error = %v", err)
 	}
 
@@ -347,11 +355,9 @@ func TestAuthServiceEmailChangeFlow(t *testing.T) {
 		t.Fatalf("RequestEmailChange() pending email = %v, want %s", updated.PendingEmail, serviceTestNewEmail)
 	}
 
-	if len(fixture.tokenRepo.tokens) != 1 || fixture.tokenRepo.tokens[0].Type != model.TokenTypeEmailChange {
-		t.Fatalf("RequestEmailChange() tokens = %#v, want one email-change token", fixture.tokenRepo.tokens)
-	}
-	if fixture.tokenRepo.tokens[0].SessionID == nil || *fixture.tokenRepo.tokens[0].SessionID != serviceTestSessionID {
-		t.Fatalf("RequestEmailChange() token session = %v, want %s", fixture.tokenRepo.tokens[0].SessionID, serviceTestSessionID)
+	challenge := fixture.emailChallengeRepo.challenges[start.ChallengeID]
+	if challenge == nil || challenge.Purpose != model.EmailAuthChallengePurposeEmailChange || challenge.SessionID == nil || *challenge.SessionID != serviceTestSessionID || challenge.BrowserSecretHash == start.BrowserSecret {
+		t.Fatalf("RequestEmailChange() challenge = %#v, want session-bound hashed browser proof", challenge)
 	}
 	if fixture.authRepo.requestedEmailChangeUserID != user.ID ||
 		fixture.authRepo.requestedEmailChangeSessionID != serviceTestSessionID ||
@@ -365,15 +371,16 @@ func TestAuthServiceEmailChangeFlow(t *testing.T) {
 		)
 	}
 
-	if len(fixture.email.emailVerifications) != 1 || fixture.email.emailVerifications[0].userName != serviceTestDisplayName {
-		t.Fatalf("RequestEmailChange() verification emails = %#v, want named verification", fixture.email.emailVerifications)
+	if len(fixture.email.emailChangeCodes) != 1 || fixture.email.emailChangeCodes[0].userName != serviceTestDisplayName {
+		t.Fatalf("RequestEmailChange() code emails = %#v, want named verification", fixture.email.emailChangeCodes)
 	}
 
-	if _, err := fixture.service.VerifyEmailChange(context.Background(), user.ID, "wrong-session", fixture.email.emailVerifications[0].token); !errors.Is(err, service.ErrEmailChangeSessionRequired) {
-		t.Fatalf("VerifyEmailChange() wrong session error = %v, want ErrEmailChangeSessionRequired", err)
+	code := strings.ReplaceAll(fixture.email.emailChangeCodes[0].code, "-", "")
+	if _, err := fixture.service.CompleteEmailChange(context.Background(), start.ChallengeID, start.BrowserSecret, code, user.ID, "wrong-session"); !errors.Is(err, service.ErrEmailAuthChallengeInvalid) {
+		t.Fatalf("CompleteEmailChange() wrong session error = %v, want ErrEmailAuthChallengeInvalid", err)
 	}
 
-	verified, err := fixture.service.VerifyEmailChange(context.Background(), user.ID, serviceTestSessionID, fixture.email.emailVerifications[0].token)
+	verified, err := fixture.service.CompleteEmailChange(context.Background(), start.ChallengeID, start.BrowserSecret, code, user.ID, serviceTestSessionID)
 	if err != nil {
 		t.Fatalf("VerifyEmailChange() error = %v", err)
 	}
@@ -473,67 +480,96 @@ func TestAuthServiceVerifyEmailChangeRequiresPendingEmail(t *testing.T) {
 	fixture := newAuthServiceFixture(t)
 	user := testUser(t, serviceTestUserID, "old@example.com", "password", true)
 	fixture.userRepo.users[user.ID] = user
-	if err := fixture.service.RequestEmailChange(context.Background(), user.ID, serviceTestSessionID, serviceTestNewEmail); err != nil {
+	start, err := fixture.service.RequestEmailChange(context.Background(), user.ID, serviceTestSessionID, serviceTestNewEmail)
+	if err != nil {
 		t.Fatalf("RequestEmailChange() setup error = %v", err)
 	}
 
 	stored := fixture.userRepo.users[user.ID]
 	stored.PendingEmail = nil
-	_, err := fixture.service.VerifyEmailChange(context.Background(), user.ID, serviceTestSessionID, fixture.email.emailVerifications[0].token)
+	code := strings.ReplaceAll(fixture.email.emailChangeCodes[0].code, "-", "")
+	_, err = fixture.service.CompleteEmailChange(context.Background(), start.ChallengeID, start.BrowserSecret, code, user.ID, serviceTestSessionID)
 	if !errors.Is(err, service.ErrPendingEmailMissing) {
 		t.Fatalf("VerifyEmailChange() missing pending error = %v, want ErrPendingEmailMissing", err)
 	}
 }
 
+func TestAuthServiceVerifyEmailChangeRejectsPendingEmailMismatch(t *testing.T) {
+	t.Parallel()
+
+	fixture := newAuthServiceFixture(t)
+	user := testUser(t, serviceTestUserID, "old@example.com", "password", true)
+	fixture.userRepo.users[user.ID] = user
+	start, err := fixture.service.RequestEmailChange(context.Background(), user.ID, serviceTestSessionID, serviceTestNewEmail)
+	if err != nil {
+		t.Fatalf("RequestEmailChange() setup error = %v", err)
+	}
+
+	differentPendingEmail := "different@example.com"
+	fixture.userRepo.users[user.ID].PendingEmail = &differentPendingEmail
+	code := strings.ReplaceAll(fixture.email.emailChangeCodes[0].code, "-", "")
+	_, err = fixture.service.CompleteEmailChange(context.Background(), start.ChallengeID, start.BrowserSecret, code, user.ID, serviceTestSessionID)
+	if !errors.Is(err, service.ErrPendingEmailMismatch) {
+		t.Fatalf("CompleteEmailChange() mismatch error = %v, want ErrPendingEmailMismatch", err)
+	}
+}
+
+//nolint:gocyclo // One test keeps the complete recovery state machine and its denial cases together.
 func TestAuthServicePasswordResetFlow(t *testing.T) {
 	t.Parallel()
 
 	fixture := newAuthServiceFixture(t)
-	if err := fixture.service.SendForgotPasswordLink(context.Background(), "missing@example.com"); !errors.Is(err, service.ErrForgotPasswordUserNotFound) {
-		t.Fatalf("SendForgotPasswordLink() missing user error = %v, want ErrForgotPasswordUserNotFound", err)
+	missingStart, err := fixture.service.StartPasswordReset(context.Background(), "missing@example.com")
+	if err != nil || missingStart == nil || len(fixture.email.passwordResetCodes) != 0 {
+		t.Fatalf("StartPasswordReset() missing account = %#v, %v, emails %#v; want indistinguishable accepted start", missingStart, err, fixture.email.passwordResetCodes)
 	}
 
 	passwordless := testUser(t, serviceTestUserID, "passwordless@example.com", "", true)
 	fixture.userRepo.users[passwordless.ID] = passwordless
-	if err := fixture.service.SendForgotPasswordLink(context.Background(), passwordless.Email); !errors.Is(err, service.ErrForgotPasswordPasswordlessAccount) {
-		t.Fatalf("SendForgotPasswordLink() passwordless error = %v, want ErrForgotPasswordPasswordlessAccount", err)
+	passwordlessStart, err := fixture.service.StartPasswordReset(context.Background(), passwordless.Email)
+	if err != nil || passwordlessStart == nil || len(fixture.email.passwordResetCodes) != 0 {
+		t.Fatalf("StartPasswordReset() passwordless = %#v, %v, emails %#v; want indistinguishable accepted start", passwordlessStart, err, fixture.email.passwordResetCodes)
 	}
 
 	user := testUser(t, "user-2", "user@example.com", "old-password", true)
 	pendingEmail := "pending@example.com"
 	user.PendingEmail = &pendingEmail
 	fixture.userRepo.users[user.ID] = user
-	if err := fixture.service.SendForgotPasswordLink(context.Background(), pendingEmail); !errors.Is(err, service.ErrForgotPasswordUserNotFound) {
-		t.Fatalf("SendForgotPasswordLink() pending email error = %v, want ErrForgotPasswordUserNotFound", err)
+	pendingStart, err := fixture.service.StartPasswordReset(context.Background(), pendingEmail)
+	if err != nil || pendingStart == nil {
+		t.Fatalf("StartPasswordReset() pending email = %#v, %v; want accepted fake challenge", pendingStart, err)
 	}
-	if len(fixture.tokenRepo.tokens) != 0 || len(fixture.email.forgotPasswordEmails) != 0 {
-		t.Fatalf("pending email recovery created tokens/emails = %#v/%#v, want none", fixture.tokenRepo.tokens, fixture.email.forgotPasswordEmails)
+	if len(fixture.email.passwordResetCodes) != 0 {
+		t.Fatalf("pending email recovery emails = %#v, want none", fixture.email.passwordResetCodes)
 	}
-	if err := fixture.service.SendForgotPasswordLink(context.Background(), user.Email); err != nil {
-		t.Fatalf("SendForgotPasswordLink() error = %v", err)
+	challengeStart, err := fixture.service.StartPasswordReset(context.Background(), user.Email)
+	if err != nil {
+		t.Fatalf("StartPasswordReset() error = %v", err)
 	}
 	if fixture.userRepo.lastByEmail != user.Email {
-		t.Fatalf("SendForgotPasswordLink() ByEmail email = %q, want %q", fixture.userRepo.lastByEmail, user.Email)
+		t.Fatalf("StartPasswordReset() lookup email = %q, want %q", fixture.userRepo.lastByEmail, user.Email)
 	}
 
-	if len(fixture.tokenRepo.tokens) != 1 || fixture.tokenRepo.tokens[0].Type != model.TokenTypeForgotPassword {
-		t.Fatalf("SendForgotPasswordLink() tokens = %#v, want forgot-password token", fixture.tokenRepo.tokens)
-	}
-	if len(fixture.tokenRepo.replaced) != 1 {
-		t.Fatalf("SendForgotPasswordLink() token replacements=%#v, want one atomic replacement", fixture.tokenRepo.replaced)
+	challenge := fixture.emailChallengeRepo.challenges[challengeStart.ChallengeID]
+	if challenge == nil || challenge.Purpose != model.EmailAuthChallengePurposePasswordReset || challenge.UserID == nil || *challenge.UserID != user.ID || challenge.BrowserSecretHash == challengeStart.BrowserSecret {
+		t.Fatalf("StartPasswordReset() challenge = %#v, want user-bound hashed browser proof", challenge)
 	}
 
-	if len(fixture.email.forgotPasswordEmails) != 1 {
-		t.Fatalf("SendForgotPasswordLink() emails = %#v, want one reset email", fixture.email.forgotPasswordEmails)
+	if len(fixture.email.passwordResetCodes) != 1 {
+		t.Fatalf("StartPasswordReset() emails = %#v, want one reset code", fixture.email.passwordResetCodes)
 	}
 
-	start, err := fixture.service.VerifyForgotPassword(context.Background(), fixture.email.forgotPasswordEmails[0].token)
+	code := strings.ReplaceAll(fixture.email.passwordResetCodes[0].code, "-", "")
+	if _, err := fixture.service.CompletePasswordResetChallenge(context.Background(), challengeStart.ChallengeID, "wrong-browser", code); !errors.Is(err, service.ErrEmailAuthChallengeInvalid) {
+		t.Fatalf("CompletePasswordResetChallenge() wrong browser error = %v", err)
+	}
+	start, err := fixture.service.CompletePasswordResetChallenge(context.Background(), challengeStart.ChallengeID, challengeStart.BrowserSecret, code)
 	if err != nil {
-		t.Fatalf("VerifyForgotPassword() error = %v", err)
+		t.Fatalf("CompletePasswordResetChallenge() error = %v", err)
 	}
 
 	if start.GrantSecret == "" || fixture.authRepo.grant == nil || fixture.authRepo.grant.Type != model.AuthGrantTypePasswordReset {
-		t.Fatalf("VerifyForgotPassword() start = %#v grant = %#v, want password reset grant", start, fixture.authRepo.grant)
+		t.Fatalf("CompletePasswordResetChallenge() start = %#v grant = %#v, want password reset grant", start, fixture.authRepo.grant)
 	}
 
 	completion, err := fixture.service.ResetPassword(context.Background(), start.GrantSecret, "new-password", service.SessionRequestInfo{
@@ -557,20 +593,19 @@ func TestAuthServicePasswordResetFlow(t *testing.T) {
 	}
 }
 
-func TestAuthServicePasswordRecoveryTreatsChangedEmailOwnerAsUnknown(t *testing.T) {
+func TestAuthServicePasswordResetMapsMissingChallengeAndGrant(t *testing.T) {
 	t.Parallel()
 
 	fixture := newAuthServiceFixture(t)
-	user := testUser(t, serviceTestUserID, "old@example.com", "old-password", true)
-	fixture.userRepo.users[user.ID] = user
-	fixture.tokenRepo.replaceErr = repository.ErrTokenOwnerChanged
-
-	err := fixture.service.SendForgotPasswordLink(context.Background(), user.Email)
-	if !errors.Is(err, service.ErrForgotPasswordUserNotFound) {
-		t.Fatalf("SendForgotPasswordLink() error = %v, want ErrForgotPasswordUserNotFound", err)
+	fixture.authRepo.completeResetChallengeErr = repository.ErrEmailAuthChallengeNotFound
+	if _, err := fixture.service.CompletePasswordResetChallenge(context.Background(), "missing-challenge", "browser-secret", "ABCDEFGH"); !errors.Is(err, service.ErrEmailAuthChallengeInvalid) {
+		t.Fatalf("CompletePasswordResetChallenge() error = %v, want ErrEmailAuthChallengeInvalid", err)
 	}
-	if len(fixture.tokenRepo.tokens) != 0 || len(fixture.email.forgotPasswordEmails) != 0 {
-		t.Fatalf("changed-owner recovery tokens/emails = %#v/%#v, want none", fixture.tokenRepo.tokens, fixture.email.forgotPasswordEmails)
+
+	fixture.authRepo.completeResetChallengeErr = nil
+	fixture.authRepo.completePasswordResetErr = repository.ErrAuthGrantNotFound
+	if _, err := fixture.service.ResetPassword(context.Background(), "missing-grant", "new-password", service.SessionRequestInfo{}); !errors.Is(err, service.ErrInvalidVerifyToken) {
+		t.Fatalf("ResetPassword() error = %v, want ErrInvalidVerifyToken", err)
 	}
 }
 
@@ -613,22 +648,6 @@ func TestAuthServiceEmailChallengesUsePostLockOwnership(t *testing.T) {
 			t.Fatalf("recent-auth emails = %#v, want current locked email", fixture.email.recentAuthCodeEmails)
 		}
 	})
-}
-
-func TestAuthServiceVerifyForgotPasswordMapsMissingToken(t *testing.T) {
-	t.Parallel()
-
-	fixture := newAuthServiceFixture(t)
-	fixture.authRepo.consumeGrantErr = repository.ErrTokenNotFound
-	if _, err := fixture.service.VerifyForgotPassword(context.Background(), "missing-token"); !errors.Is(err, service.ErrInvalidVerifyToken) {
-		t.Fatalf("VerifyForgotPassword() error = %v, want ErrInvalidVerifyToken", err)
-	}
-
-	fixture.authRepo.consumeGrantErr = nil
-	fixture.authRepo.completePasswordResetErr = repository.ErrAuthGrantNotFound
-	if _, err := fixture.service.ResetPassword(context.Background(), "missing-grant", "new-password", service.SessionRequestInfo{}); !errors.Is(err, service.ErrInvalidVerifyToken) {
-		t.Fatalf("ResetPassword() error = %v, want ErrInvalidVerifyToken", err)
-	}
 }
 
 //nolint:gocognit // Grouped subtests cover one auth-management surface with shared setup patterns.
@@ -1022,6 +1041,31 @@ func TestAuthServiceOnboardingAndRecentAuth(t *testing.T) {
 	fixture.sessionRepo.sessionsByID["fresh-session"] = &model.Session{ID: "fresh-session", RecentAuthVerifiedAt: timestamp.Now(), ExpiresAt: timestamp.From(time.Now().Add(time.Hour))}
 	if err := fixture.service.RequireRecentAuth(context.Background(), "fresh-session"); err != nil {
 		t.Fatalf("RequireRecentAuth() fresh session error = %v", err)
+	}
+}
+
+func TestAuthServiceOnboardingLogOmitsDisplayName(t *testing.T) { //nolint:paralleltest // Temporarily replaces the process-global slog default.
+	const privateDisplayName = "Private Display Name"
+
+	var logs bytes.Buffer
+	originalLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(originalLogger) })
+
+	fixture := newAuthServiceFixture(t)
+	if err := fixture.service.CompleteOnboarding(context.Background(), serviceTestUserID, privateDisplayName); err != nil {
+		t.Fatalf("CompleteOnboarding() error = %v", err)
+	}
+
+	output := logs.String()
+	if !strings.Contains(output, `"msg":"onboarding completed"`) || !strings.Contains(output, `"user_id":"`+serviceTestUserID+`"`) {
+		t.Fatalf("CompleteOnboarding() log = %q, want event and user_id", output)
+	}
+	if strings.Contains(output, privateDisplayName) || strings.Contains(output, `"name":`) {
+		t.Fatalf("CompleteOnboarding() log = %q, want no display name", output)
+	}
+	if fixture.authRepo.completedOnboardingName != privateDisplayName || len(fixture.email.welcomeEmails) != 1 || fixture.email.welcomeEmails[0].name != privateDisplayName {
+		t.Fatalf("CompleteOnboarding() did not preserve display name persistence and welcome email behavior")
 	}
 }
 

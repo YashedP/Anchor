@@ -309,6 +309,46 @@ func TestAuthRateLimiterRequestWrappersDoNotCallHandlerWhenLimited(t *testing.T)
 	}
 }
 
+func TestAuthRateLimiterEmailChangeSendHasIndependentPurposeBudget(t *testing.T) {
+	t.Parallel()
+
+	limiter := middleware.NewAuthRateLimiter(requestIPResolver{})
+	request := authRateLimitJSONRequest("203.0.113.10", "/api/v1/account/email-challenges", `{"email":"new@example.com"}`)
+	handler := api.Handle(limiter.LimitEmailChangeSend(func(w http.ResponseWriter, _ *http.Request) error {
+		w.WriteHeader(http.StatusAccepted)
+
+		return nil
+	}))
+
+	for range 5 {
+		response := httptest.NewRecorder()
+		handler(response, request)
+
+		if response.Code != http.StatusAccepted {
+			t.Fatalf("email change send status = %d, want %d", response.Code, http.StatusAccepted)
+		}
+	}
+
+	blocked := httptest.NewRecorder()
+	handler(blocked, request)
+
+	if blocked.Code != http.StatusTooManyRequests {
+		t.Fatalf("blocked status = %d, want %d", blocked.Code, http.StatusTooManyRequests)
+	}
+
+	passwordResetRequest := authRateLimitJSONRequest("203.0.113.10", "/api/v1/auth/password-reset/email-challenges", `{"email":"new@example.com"}`)
+	passwordResetResponse := httptest.NewRecorder()
+	api.Handle(limiter.LimitForgotPasswordSend(func(w http.ResponseWriter, _ *http.Request) error {
+		w.WriteHeader(http.StatusAccepted)
+
+		return nil
+	}))(passwordResetResponse, passwordResetRequest)
+
+	if passwordResetResponse.Code != http.StatusAccepted {
+		t.Fatalf("password reset send status = %d, want independent accepted budget", passwordResetResponse.Code)
+	}
+}
+
 func TestAuthRateLimiterEmailExtractionUsesTopLevelEmail(t *testing.T) {
 	t.Parallel()
 
@@ -321,7 +361,10 @@ func TestAuthRateLimiterEmailExtractionUsesTopLevelEmail(t *testing.T) {
 		{name: "email middle", body: `{"password":"secret","email":" Middle@Example.COM ","remember":true}`, wantEmail: "middle@example.com"},
 		{name: "email last", body: `{"password":"secret","profile":{"email":"nested@example.com"},"email":" Last@Example.COM "}`, wantEmail: "last@example.com"},
 		{name: "skips nested values", body: `{"metadata":{"nested":[{"email":"nested@example.com"}]},"email":" Nested@Example.COM "}`, wantEmail: "nested@example.com"},
+		{name: "case insensitive email", body: `{"Email":" Alias@Example.COM ","password":"secret"}`, wantEmail: "alias@example.com"},
 		{name: "duplicate email uses last", body: `{"email":"first@example.com","email":" Last@Example.COM "}`, wantEmail: "last@example.com"},
+		{name: "mixed case duplicate uses alias last", body: `{"email":"first@example.com","Email":" Last@Example.COM "}`, wantEmail: "last@example.com"},
+		{name: "mixed case duplicate uses exact last", body: `{"Email":"first@example.com","email":" Last@Example.COM "}`, wantEmail: "last@example.com"},
 	}
 
 	for _, test := range tests {
@@ -371,6 +414,37 @@ func TestAuthRateLimiterEmailExtractionUsesTopLevelEmail(t *testing.T) {
 				t.Fatalf("CheckPasswordLogin(%q) error = nil, want identity bucket limited", test.wantEmail)
 			}
 		})
+	}
+}
+
+func TestAuthRateLimiterMixedCaseDuplicateCannotBypassIdentityBucket(t *testing.T) {
+	t.Parallel()
+
+	limiter := middleware.NewAuthRateLimiter(requestIPResolver{})
+	calls := 0
+	handler := api.Handle(limiter.LimitPasswordLogin(func(http.ResponseWriter, *http.Request) error {
+		calls++
+
+		return api.Error(http.StatusUnauthorized, "invalid_credentials", "Invalid credentials", "Email or password is incorrect.")
+	}))
+
+	for i := range 6 {
+		body := `{"email":"decoy` + strconv.Itoa(i) + `@example.com","Email":"victim@example.com","password":"wrong-password"}`
+		request := authRateLimitJSONRequest("203.0.113."+strconv.Itoa(10+i), "/api/v1/auth/password", body)
+		response := httptest.NewRecorder()
+		handler(response, request)
+
+		if i < 5 && response.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d status = %d, want %d; body = %s", i+1, response.Code, http.StatusUnauthorized, response.Body.String())
+		}
+
+		if i == 5 && response.Code != http.StatusTooManyRequests {
+			t.Fatalf("attempt %d status = %d, want %d; body = %s", i+1, response.Code, http.StatusTooManyRequests, response.Body.String())
+		}
+	}
+
+	if calls != 5 {
+		t.Fatalf("handler calls = %d, want 5", calls)
 	}
 }
 

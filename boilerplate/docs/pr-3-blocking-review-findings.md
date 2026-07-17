@@ -14,10 +14,10 @@ public contracts, and relevant cross-layer effects have all been verified.
 
 - Original review head: `0be6cf8dbd830c12360fa019f215d9ca75dfeb2b`
 - Original merge base: `a3e5ff03a7358dc54597b5378868c1398edf94f9`
-- Last audited branch: `new-auth` (intended for integration into `yash_work`)
-- Last audited head: `69a5fa7ff05607ca3c3fb30e9b997f8a94d09d6c`
-- Last audited: 2026-07-14
-- Progress: **2 of 18 resolved**
+- Last audited branch: `fix/invalidate-old-address-credentials` (based on `yash_work`)
+- Last audited baseline: `yash_work` at `ed884ae3`
+- Last audited: 2026-07-16
+- Progress: **7 of 18 resolved**
 
 Checkbox rules:
 
@@ -56,46 +56,39 @@ models were removed.
 single-use consumption, concurrent completion, account provisioning rollback,
 current email-owner resolution, and recent-auth user/session binding.
 
-### [ ] P1 — Make password-reset links scanner resistant
+### [x] P1 — Make password-reset links scanner resistant
 
-**Current failure:** `GET /auth/forgot-password/{token}` still consumes the
-forgot-password token and puts the replacement reset grant only in that HTTP
-client's cookie. A scanner can consume the token and discard the cookie before
-the real browser opens it.
+**Resolved state:** Password recovery now emails a code without a URL.
+Verification is an explicit POST requiring the challenge ID, code, and an
+HttpOnly secret held by the initiating browser. Only successful verification
+creates the browser-bound reset grant, so a mailbox scanner cannot consume the
+credential.
 
 **Evidence:** [`internal/handler/auth.go`](../internal/handler/auth.go),
 [`internal/service/auth.go`](../internal/service/auth.go), and
 [`internal/repository/auth.go`](../internal/repository/auth.go).
 
-**Done when:** The emailed GET is non-consuming and an explicit browser action
-performs the one-time exchange. A scanner-then-real-browser regression proves
-that scanning cannot invalidate recovery.
+**Regression coverage:** Wrong-browser rejection, wrong-code exhaustion,
+single-use challenge and grant consumption, unknown/passwordless account
+indistinguishability, and transactional grant creation.
 
 ### [x] P1 — Invalidate old-address credentials when email changes
 
-**Original failure:** Completing an email change updated `users.email` without
-atomically invalidating forgot-password tokens and already-created password
-reset grants associated with the account. Email-code sign-in now resolves the
-current email owner instead of trusting a stale user binding, but that related
-improvement does not close password recovery.
+**Resolved state:** Completing an email-change challenge promotes the pending
+address and atomically invalidates password-reset grants and every user-bound
+email challenge while holding the user lock. Challenge creation and consumption
+share the same user-first lock order, preventing a former-address proof from
+being created or consumed after promotion wins the race.
 
-**Resolved state:** Email promotion now atomically invalidates every token,
-password-reset grant, and user-bound email challenge delivered to the former
-address. Credential creation and consumption share a user-first lock order, so
-an old-address proof cannot be created or consumed after promotion wins the
-race. Existing sessions and other users' credentials remain unchanged.
-
-**Evidence:** [`internal/repository/auth.go`](../internal/repository/auth.go),
-[`internal/repository/token.go`](../internal/repository/token.go), and
+**Evidence:** [`internal/repository/auth.go`](../internal/repository/auth.go) and
 [`internal/repository/email_auth_challenge.go`](../internal/repository/email_auth_challenge.go).
 
-**Regression coverage:** Sequential invalidation and real-consumer denial,
-rollback preservation, changed-owner creation rejection, current-email
-recent-auth delivery, unrelated-credential/session preservation, and an
-orchestrated PostgreSQL race covering reset tokens, reset grants, and
-recent-auth challenges.
+**Regression coverage:** Tests seed reset, sign-in, and recent-auth challenges
+plus an already-created reset grant, complete the email change, and prove none
+can be consumed afterward while established sessions remain. PostgreSQL
+coverage verifies email promotion wins safely against concurrent consumers.
 
-### [ ] P1 — Make auth rate-limit identity decoding match handler decoding
+### [x] P1 — Make auth rate-limit identity decoding match handler decoding
 
 **Current failure:** The rate limiter recognizes only the exact JSON key
 `"email"`, while Go's handler decoder accepts case-insensitive field aliases and
@@ -108,7 +101,7 @@ identity bucket while authenticating another.
 duplicates are rejected consistently. A mixed-case duplicate-key test proves
 the victim identity cannot be attempted outside its bucket.
 
-### [ ] P1 — Prevent caching of authenticated responses and portal URLs
+### [x] P1 — Prevent caching of authenticated responses and portal URLs
 
 **Current failure:** `GET /api/v1/billing/portal` creates and returns a
 user-bound Stripe portal URL without `Cache-Control: private, no-store` or an
@@ -123,19 +116,24 @@ contains the desired policy for the session bootstrap response.
 has equivalent safe semantics, and a common authenticated-response cache policy
 covers every private representation. Route tests assert the policy.
 
-### [ ] P1 — Propagate durable logout failures
+### [x] P1 — Propagate durable logout failures
 
-**Current failure:** Logout suppresses every session-deletion error, clears the
-local cookie, and returns `204`. If the database mutation fails, another copy of
-the session cookie remains valid despite the successful response.
+**Resolved state:** Logout treats an already-missing session as idempotent
+success, but propagates every other deletion failure through the shared API
+error handler. The browser cookie is cleared only after durable deletion or an
+already-absent session, so infrastructure failures return a sanitized `500`
+without reporting successful revocation.
 
-**Evidence:** [`internal/handler/auth.go`](../internal/handler/auth.go).
+**Evidence:** [`internal/handler/auth.go`](../internal/handler/auth.go),
+[`internal/handler/contract_test.go`](../internal/handler/contract_test.go), and
+[`internal/service/auth_business_test.go`](../internal/service/auth_business_test.go).
 
-**Done when:** Only `ErrSessionNotFound` is treated as idempotent success;
-infrastructure failures are returned. A regression test injects a repository
-failure and proves logout does not report successful durable revocation.
+**Regression coverage:** Service tests prove repository failures remain
+identifiable through the service boundary. Handler contract tests prove they
+produce `500 internal_error`, do not clear the cookie, and do not expose the
+underlying error; success and `ErrSessionNotFound` retain their `204` behavior.
 
-### [ ] P1 — Remove request-derived display names from production logs
+### [x] P1 — Remove request-derived display names from production logs
 
 **Current failure:** Onboarding logs the request-derived display name. The
 project's intentional PII exception covers normalized account and recipient
@@ -289,30 +287,20 @@ environments.
 changed to a working access model. A clean host-level smoke test runs setup,
 starts Compose, reaches `/health`, runs bounded cleanup, and shuts down.
 
-### [ ] P1 — Derive email expiration copy from effective configuration
+### [x] P1 — Derive email expiration copy from effective configuration
 
-**Current failure:** Sign-in and recent-auth code emails now receive the
-configured duration, but forgot-password copy still hard-codes ten minutes and
-email-change copy says 24 hours although both use `EMAIL_TOKEN_EXPIRY`.
+**Resolved state:** Every authentication email template receives the same
+effective expiry used to persist its challenge and formats that duration in the
+message copy. Password-reset and email-change templates no longer contain
+hard-coded lifetimes.
 
 **Evidence:** [`internal/service/email/email_templates.go`](../internal/service/email/email_templates.go)
 and [`internal/service/auth.go`](../internal/service/auth.go).
 
-**Done when:** Every credential email derives its human-readable expiration from
-the exact duration used to persist that credential. Tests cover defaults and at
-least one nondefault duration.
+**Regression coverage:** Email service tests exercise configured nondefault
+durations for the code templates and assert the rendered copy.
 
 ## Resolution Log
-
-### 2026-07-14 — Old-address credential invalidation resolved
-
-- Made email promotion atomically delete recovery tokens, reset grants,
-  remaining email-change tokens, and every user-bound email challenge.
-- Serialized credential creation and consumption with email promotion through
-  the shared user-first lock order.
-- Preserved established sessions and credentials belonging to other users.
-- Added SQLite behavior/rollback coverage and PostgreSQL lock-race coverage for
-  reset-token, reset-grant, and recent-auth challenge consumers.
 
 ### 2026-07-14 — Scanner-followable magic-link authentication resolved
 
@@ -322,3 +310,33 @@ least one nondefault duration.
   concurrency, rollback, SQLite, and optional PostgreSQL coverage.
 - Kept password-reset scanner resistance and old-address recovery invalidation
   open because those flows still use the separate token/grant implementation.
+
+### 2026-07-14 — Password recovery and email change converted to codes
+
+- Replaced password-reset and email-change GET links with browser-bound code
+  challenges verified through explicit POST requests.
+- Removed legacy token persistence, routes, handlers, templates, and Bruno
+  fixtures from the fresh-install baseline.
+- Made email promotion invalidate former-address reset grants and every
+  user-bound email challenge atomically, with user-first lock ordering shared by
+  challenge creation and completion.
+- Derived all credential-email expiry copy from the configured challenge
+  lifetime and added focused regression coverage.
+
+### 2026-07-16 — Auth rate limiting and private response caching hardened
+
+- Aligned rate-limit identity decoding with the handler's case-insensitive,
+  last-key-wins JSON behavior and added mixed-case duplicate-key coverage.
+- Applied non-storable cache headers and credential-specific `Vary` values at
+  the shared API authentication guards while preserving private avatar caching.
+- Converted customer portal session creation to a session-only, CSRF-protected
+  POST and synchronized route, Swagger, and Bruno contracts.
+
+### 2026-07-16 — Durable logout failures propagated
+
+- Kept missing-session logout idempotent while returning infrastructure
+  failures through the shared sanitized API error path.
+- Preserved the browser cookie when durable revocation fails so clients can
+  retry instead of receiving a false-success response.
+- Added service-boundary and HTTP contract regression coverage and documented
+  the logout `500` response in generated OpenAPI contracts.

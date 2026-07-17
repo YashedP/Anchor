@@ -24,34 +24,30 @@ import (
 )
 
 var (
-	ErrInvalidCredentials         = errors.New("invalid email or password")
-	ErrEmailAlreadyExists         = errors.New("email already exists")
-	ErrEmailAlreadySet            = errors.New("email already set")
-	ErrEmailNotVerified           = errors.New("email not verified")
-	ErrInvalidEmail               = errors.New("invalid email address")
-	ErrEmailAuthCodeInvalid       = errors.New("email authentication code invalid")
-	ErrEmailAuthChallengeInvalid  = errors.New("email authentication challenge invalid")
-	ErrPasswordlessAccount        = errors.New("account uses passwordless login")
-	ErrInvalidToken               = errors.New("invalid token type")
-	ErrInvalidVerifyToken         = errors.New("invalid or expired verification link")
-	ErrEmailChangeSessionRequired = errors.New("email change requires original browser session")
-	ErrPendingEmailMissing        = errors.New("no pending email change found")
-	ErrPasswordAlreadySet         = errors.New("password already set")
-	ErrAlreadyPasswordless        = errors.New("account is already passwordless")
+	ErrInvalidCredentials        = errors.New("invalid email or password")
+	ErrEmailAlreadyExists        = errors.New("email already exists")
+	ErrEmailAlreadySet           = errors.New("email already set")
+	ErrEmailNotVerified          = errors.New("email not verified")
+	ErrInvalidEmail              = errors.New("invalid email address")
+	ErrEmailAuthCodeInvalid      = errors.New("email authentication code invalid")
+	ErrEmailAuthChallengeInvalid = errors.New("email authentication challenge invalid")
+	ErrPasswordlessAccount       = errors.New("account uses passwordless login")
+	ErrInvalidVerifyToken        = errors.New("invalid or expired password reset grant")
+	ErrPendingEmailMissing       = errors.New("no pending email change found")
+	ErrPendingEmailMismatch      = errors.New("pending email does not match challenge")
+	ErrPasswordAlreadySet        = errors.New("password already set")
+	ErrAlreadyPasswordless       = errors.New("account is already passwordless")
 
-	ErrOAuthIdentityNotLinked            = errors.New("oauth identity not linked")
-	ErrOAuthIdentityAlreadyLinked        = errors.New("oauth identity already linked")
-	ErrOAuthProviderAlreadyConnected     = errors.New("oauth provider already connected")
-	ErrRecentAuthRequired                = errors.New("recent auth required")
-	ErrUnsupportedOAuthProvider          = errors.New("unsupported oauth provider")
-	ErrForgotPasswordUserNotFound        = errors.New("forgot password user not found")
-	ErrForgotPasswordPasswordlessAccount = errors.New("forgot password account is passwordless")
-	ErrForgotPasswordDelivery            = errors.New("forgot password email delivery failed")
+	ErrOAuthIdentityNotLinked        = errors.New("oauth identity not linked")
+	ErrOAuthIdentityAlreadyLinked    = errors.New("oauth identity already linked")
+	ErrOAuthProviderAlreadyConnected = errors.New("oauth provider already connected")
+	ErrRecentAuthRequired            = errors.New("recent auth required")
+	ErrUnsupportedOAuthProvider      = errors.New("unsupported oauth provider")
+	ErrForgotPasswordDelivery        = errors.New("forgot password email delivery failed")
 )
 
 const (
 	sessionTokenBytes             = 32
-	authLinkTokenLength           = sessionTokenBytes * 2
 	passwordResetGrantExpiry      = 10 * time.Minute
 	recentAuthWindow              = 15 * time.Minute
 	sessionLastSeenUpdateInterval = time.Hour
@@ -109,7 +105,6 @@ type AuthService struct {
 	userRepository               repository.UserRepository
 	authIdentityRepository       repository.AuthIdentityRepository
 	profileRepository            repository.ProfileRepository
-	tokenRepository              repository.TokenRepository
 	sessionRepository            repository.SessionRepository
 	emailAuthChallengeRepository repository.EmailAuthChallengeRepository
 	emailService                 authEmailService
@@ -118,11 +113,11 @@ type AuthService struct {
 }
 
 type authEmailService interface {
-	SendForgotPasswordEmail(ctx context.Context, email, token string) error
+	SendPasswordResetCodeEmail(ctx context.Context, email, code string, expiry time.Duration) error
 	SendSignInCodeEmail(ctx context.Context, email, code string, expiry time.Duration) error
 	SendRecentAuthCodeEmail(ctx context.Context, email, code string, expiry time.Duration) error
 	SendWelcomeEmail(ctx context.Context, email, name string) error
-	SendEmailChangeVerification(ctx context.Context, newEmail, token, userName string) error
+	SendEmailChangeCodeEmail(ctx context.Context, newEmail, code, userName string, expiry time.Duration) error
 	SendEmailChangeNotification(ctx context.Context, oldEmail, newEmail, userName string) error
 	SendOAuthIdentityConnectedEmail(ctx context.Context, email, provider, providerEmail, userName string) error
 	SendOAuthIdentityDisconnectedEmail(ctx context.Context, email, provider, providerEmail, userName string) error
@@ -135,7 +130,6 @@ func NewAuthService(
 	userRepository repository.UserRepository,
 	authIdentityRepository repository.AuthIdentityRepository,
 	profileRepository repository.ProfileRepository,
-	tokenRepository repository.TokenRepository,
 	sessionRepository repository.SessionRepository,
 	emailAuthChallengeRepository repository.EmailAuthChallengeRepository,
 	emailService authEmailService,
@@ -147,7 +141,6 @@ func NewAuthService(
 		userRepository:               userRepository,
 		authIdentityRepository:       authIdentityRepository,
 		profileRepository:            profileRepository,
-		tokenRepository:              tokenRepository,
 		sessionRepository:            sessionRepository,
 		emailAuthChallengeRepository: emailAuthChallengeRepository,
 		emailService:                 emailService,
@@ -219,31 +212,6 @@ func (s *AuthService) ComparePassword(password, hash string) error {
 	}
 
 	return nil
-}
-
-func (s *AuthService) GenerateToken() (string, error) {
-	bytes := make([]byte, sessionTokenBytes)
-
-	_, err := rand.Read(bytes)
-	if err != nil {
-		return "", fmt.Errorf("generate token bytes: %w", err)
-	}
-
-	return hex.EncodeToString(bytes), nil
-}
-
-func IsAuthLinkTokenFormat(token string) bool {
-	if len(token) != authLinkTokenLength {
-		return false
-	}
-
-	for _, char := range token {
-		if (char < '0' || char > '9') && (char < 'a' || char > 'f') {
-			return false
-		}
-	}
-
-	return true
 }
 
 func (s *AuthService) CreateSession(ctx context.Context, userID string, info SessionRequestInfo) (*SessionStart, error) {
@@ -355,37 +323,47 @@ func hashEmailAuthCode(browserSecret, code string) string {
 	return hex.EncodeToString(hash.Sum(nil))
 }
 
-func (s *AuthService) RequestEmailChange(ctx context.Context, userID, sessionID, newEmail string) error {
-	verificationToken, err := s.GenerateToken()
+func (s *AuthService) RequestEmailChange(ctx context.Context, userID, sessionID, newEmail string) (*EmailAuthChallengeStart, error) {
+	code, err := generateEmailAuthCode()
 	if err != nil {
-		return fmt.Errorf("generate email change token: %w", err)
+		return nil, err
 	}
 
 	now := timestamp.Now()
+	expiresAt := now.Add(s.emailTokenExpiry)
+
+	browserSecret, err := generateSessionToken()
+	if err != nil {
+		return nil, fmt.Errorf("generate email change browser secret: %w", err)
+	}
+
+	challenge := &model.EmailAuthChallenge{
+		ID:                uuid.New().String(),
+		Email:             newEmail,
+		Purpose:           model.EmailAuthChallengePurposeEmailChange,
+		BrowserSecretHash: hashOpaqueToken(browserSecret),
+		CodeHash:          hashEmailAuthCode(browserSecret, code),
+		ExpiresAt:         expiresAt,
+		CreatedAt:         now,
+	}
 
 	request, err := s.authRepository.RequestEmailChange(
-		ctx,
-		userID,
-		sessionID,
-		newEmail,
-		hashOpaqueToken(verificationToken),
-		now.Add(s.emailTokenExpiry),
-		now,
+		ctx, userID, sessionID, challenge,
 	)
 	switch {
 	case err == nil:
 		// Continue to side effects after the DB state commits.
 	case errors.Is(err, repository.ErrEmailAlreadySet):
-		return ErrEmailAlreadySet
+		return nil, ErrEmailAlreadySet
 	case errors.Is(err, repository.ErrDuplicateEmail):
-		return fmt.Errorf("email already in use: %w", ErrEmailAlreadyExists)
+		return nil, fmt.Errorf("email already in use: %w", ErrEmailAlreadyExists)
 	default:
-		return fmt.Errorf("request email change: %w", err)
+		return nil, fmt.Errorf("request email change: %w", err)
 	}
 
-	err = s.emailService.SendEmailChangeVerification(ctx, newEmail, verificationToken, request.DisplayName)
+	err = s.emailService.SendEmailChangeCodeEmail(ctx, newEmail, formatEmailAuthCode(code), request.DisplayName, s.emailTokenExpiry)
 	if err != nil {
-		return fmt.Errorf("failed to send verification email: %w", err)
+		return nil, fmt.Errorf("failed to send email change code: %w", err)
 	}
 
 	err = s.emailService.SendEmailChangeNotification(ctx, request.OldEmail, newEmail, request.DisplayName)
@@ -394,21 +372,34 @@ func (s *AuthService) RequestEmailChange(ctx context.Context, userID, sessionID,
 		slog.WarnContext(ctx, "failed to send email change notification", "error", err, "user_id", userID)
 	}
 
-	return nil
+	return &EmailAuthChallengeStart{ChallengeID: challenge.ID, BrowserSecret: browserSecret, ExpiresAt: expiresAt}, nil
 }
 
-// VerifyEmailChange completes the email change after verification
-func (s *AuthService) VerifyEmailChange(ctx context.Context, userID, sessionID, token string) (*model.User, error) {
-	user, err := s.authRepository.CompleteEmailChange(ctx, userID, sessionID, hashOpaqueToken(token), timestamp.Now())
+func (s *AuthService) CompleteEmailChange(
+	ctx context.Context,
+	challengeID, browserSecret, code, userID, sessionID string,
+) (*model.User, error) {
+	user, err := s.authRepository.CompleteEmailChange(
+		ctx,
+		challengeID,
+		hashOpaqueToken(browserSecret),
+		hashEmailAuthCode(browserSecret, code),
+		userID,
+		sessionID,
+		emailAuthMaxAttempts,
+		timestamp.Now(),
+	)
 	switch {
 	case err == nil:
 		return user, nil
-	case errors.Is(err, repository.ErrEmailChangeSessionMismatch):
-		return nil, ErrEmailChangeSessionRequired
-	case errors.Is(err, repository.ErrTokenNotFound):
-		return nil, ErrInvalidVerifyToken
+	case errors.Is(err, repository.ErrEmailAuthCodeInvalid):
+		return nil, ErrEmailAuthCodeInvalid
+	case errors.Is(err, repository.ErrEmailAuthChallengeNotFound):
+		return nil, ErrEmailAuthChallengeInvalid
 	case errors.Is(err, repository.ErrPendingEmailMissing):
 		return nil, ErrPendingEmailMissing
+	case errors.Is(err, repository.ErrPendingEmailMismatch):
+		return nil, ErrPendingEmailMismatch
 	case errors.Is(err, repository.ErrDuplicateEmail):
 		return nil, fmt.Errorf("email already in use: %w", ErrEmailAlreadyExists)
 	default:
@@ -561,57 +552,52 @@ func (s *AuthService) StartRecentEmailAuth(ctx context.Context, userID, sessionI
 	}, nil
 }
 
-// SendForgotPasswordLink sends a purpose-bound password recovery link.
-func (s *AuthService) SendForgotPasswordLink(ctx context.Context, email string) error {
-	user, err := s.userRepository.ByEmail(ctx, email)
+func (s *AuthService) StartPasswordReset(ctx context.Context, email string) (*EmailAuthChallengeStart, error) {
+	code, err := generateEmailAuthCode()
+	if err != nil {
+		return nil, err
+	}
+
+	browserSecret, err := generateSessionToken()
+	if err != nil {
+		return nil, fmt.Errorf("generate password reset browser secret: %w", err)
+	}
+
+	now := timestamp.Now()
+	expiresAt := now.Add(s.emailTokenExpiry)
+	challenge := &model.EmailAuthChallenge{
+		ID:                uuid.New().String(),
+		Email:             email,
+		Purpose:           model.EmailAuthChallengePurposePasswordReset,
+		BrowserSecretHash: hashOpaqueToken(browserSecret),
+		CodeHash:          hashEmailAuthCode(browserSecret, code),
+		ExpiresAt:         expiresAt,
+		CreatedAt:         now,
+	}
+	start := &EmailAuthChallengeStart{ChallengeID: challenge.ID, BrowserSecret: browserSecret, ExpiresAt: expiresAt}
+
+	err = s.authRepository.CreatePasswordResetChallenge(ctx, email, challenge)
 	// Spend the same password-hash cost for every syntactically valid request.
 	_ = s.ComparePassword("forgot-password-probe", dummyPasswordHash)
 
 	if err != nil {
-		if errors.Is(err, repository.ErrUserNotFound) {
-			return fmt.Errorf("forgot password user not found: %w", ErrForgotPasswordUserNotFound)
+		if errors.Is(err, repository.ErrUserNotFound) || errors.Is(err, repository.ErrPasswordNotSet) {
+			return start, nil
 		}
 
-		return fmt.Errorf("failed to get forgot password user: %w", err)
+		return nil, fmt.Errorf("create password reset challenge: %w", err)
 	}
 
-	// Only works if user has a password
-	if !user.HasPasswordConfigured() {
-		return fmt.Errorf("forgot password passwordless account: %w", ErrForgotPasswordPasswordlessAccount)
-	}
-
-	resetToken, err := s.GenerateToken()
+	err = s.emailService.SendPasswordResetCodeEmail(ctx, email, formatEmailAuthCode(code), s.emailTokenExpiry)
 	if err != nil {
-		return fmt.Errorf("failed to generate token: %w", err)
+		slog.ErrorContext(ctx, "failed to send password reset code", "error", err)
+
+		return start, fmt.Errorf("%w: %w", ErrForgotPasswordDelivery, err)
 	}
 
-	// Save token to database
-	token := &model.Token{
-		UserID:    user.ID,
-		Type:      model.TokenTypeForgotPassword,
-		TokenHash: hashOpaqueToken(resetToken),
-		ExpiresAt: timestamp.Now().Add(s.emailTokenExpiry),
-	}
+	slog.InfoContext(ctx, "password reset code sent", "email", email, "email_challenge_id", challenge.ID)
 
-	if err := s.tokenRepository.ReplaceByUserAndType(ctx, token, email); err != nil {
-		if errors.Is(err, repository.ErrTokenOwnerChanged) {
-			return fmt.Errorf("forgot password email owner changed: %w", ErrForgotPasswordUserNotFound)
-		}
-
-		return fmt.Errorf("replace forgot password token: %w", err)
-	}
-
-	// Send forgot password email (different template)
-	err = s.emailService.SendForgotPasswordEmail(ctx, email, resetToken)
-	if err != nil {
-		slog.ErrorContext(ctx, "failed to send forgot password email", "error", err)
-
-		return fmt.Errorf("%w: %w", ErrForgotPasswordDelivery, err)
-	}
-
-	slog.InfoContext(ctx, "forgot password link sent", "email", email)
-
-	return nil
+	return start, nil
 }
 
 func (s *AuthService) CompleteEmailSignIn(
@@ -739,7 +725,7 @@ func (s *AuthService) CompleteOnboarding(ctx context.Context, userID, name strin
 		slog.WarnContext(ctx, "failed to send welcome email", "error", err, "email", email)
 	}
 
-	slog.InfoContext(ctx, "onboarding completed", "user_id", userID, "name", name)
+	slog.InfoContext(ctx, "onboarding completed", "user_id", userID)
 
 	return nil
 }
@@ -1116,7 +1102,10 @@ func (s *AuthService) notificationUser(ctx context.Context, userID string) (*mod
 	return user, displayName, true
 }
 
-func (s *AuthService) VerifyForgotPassword(ctx context.Context, token string) (*PasswordResetStart, error) {
+func (s *AuthService) CompletePasswordResetChallenge(
+	ctx context.Context,
+	challengeID, browserSecret, code string,
+) (*PasswordResetStart, error) {
 	secret, err := generateSessionToken()
 	if err != nil {
 		return nil, fmt.Errorf("generate password reset grant: %w", err)
@@ -1131,18 +1120,23 @@ func (s *AuthService) VerifyForgotPassword(ctx context.Context, token string) (*
 		CreatedAt: timestamp.Now(),
 	}
 
-	if err := s.authRepository.ConsumeTokenAndCreateAuthGrant(
+	if err := s.authRepository.CompletePasswordResetChallenge(
 		ctx,
-		hashOpaqueToken(token),
-		model.TokenTypeForgotPassword,
+		challengeID,
+		hashOpaqueToken(browserSecret),
+		hashEmailAuthCode(browserSecret, code),
+		emailAuthMaxAttempts,
 		grant,
 		grant.CreatedAt,
 	); err != nil {
-		if errors.Is(err, repository.ErrTokenNotFound) {
-			return nil, ErrInvalidVerifyToken
+		switch {
+		case errors.Is(err, repository.ErrEmailAuthCodeInvalid):
+			return nil, ErrEmailAuthCodeInvalid
+		case errors.Is(err, repository.ErrEmailAuthChallengeNotFound):
+			return nil, ErrEmailAuthChallengeInvalid
 		}
 
-		return nil, fmt.Errorf("verify password reset token: %w", err)
+		return nil, fmt.Errorf("complete password reset challenge: %w", err)
 	}
 
 	return &PasswordResetStart{GrantSecret: secret, ExpiresAt: expiresAt}, nil

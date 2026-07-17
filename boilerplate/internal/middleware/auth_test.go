@@ -4,11 +4,11 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/YashedP/go-boilerplate/internal/api"
-	"github.com/YashedP/go-boilerplate/internal/authredirect"
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
@@ -224,33 +224,48 @@ func TestRequireAPISessionAuth(t *testing.T) {
 	}
 }
 
-func TestRequireBrowserSessionAuth(t *testing.T) {
+func TestAPIAuthGuardsSetPrivateResponseCachePolicy(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name         string
-		ctx          func() context.Context
-		wantStatus   int
-		wantLocation string
-		wantCalled   bool
+		name               string
+		ctx                func() context.Context
+		guard              func(api.HandlerFunc) api.HandlerFunc
+		existingVary       string
+		wantStatus         int
+		wantCredentialVary string
+		wantPrivate        bool
 	}{
 		{
-			name:         "missing auth redirects to auth handoff error",
-			ctx:          context.Background,
-			wantStatus:   http.StatusSeeOther,
-			wantLocation: "https://app.example.test/auth/complete?auth_error=email_change_session_required",
+			name:               "session through general auth",
+			ctx:                sessionAuthContext,
+			guard:              middleware.RequireAPIAuth,
+			existingVary:       "Cookie",
+			wantStatus:         http.StatusNoContent,
+			wantCredentialVary: "Cookie",
+			wantPrivate:        true,
 		},
 		{
-			name:         "api key auth redirects to auth handoff error",
-			ctx:          apiKeyAuthContext,
-			wantStatus:   http.StatusSeeOther,
-			wantLocation: "https://app.example.test/auth/complete?auth_error=email_change_session_required",
+			name:               "api key through general auth",
+			ctx:                apiKeyAuthContext,
+			guard:              middleware.RequireAPIAuth,
+			wantStatus:         http.StatusNoContent,
+			wantCredentialVary: "Authorization",
+			wantPrivate:        true,
 		},
 		{
-			name:       "session auth accepted",
-			ctx:        sessionAuthContext,
-			wantStatus: http.StatusNoContent,
-			wantCalled: true,
+			name:               "session through session auth",
+			ctx:                sessionAuthContext,
+			guard:              middleware.RequireAPISessionAuth,
+			wantStatus:         http.StatusNoContent,
+			wantCredentialVary: "Cookie",
+			wantPrivate:        true,
+		},
+		{
+			name:       "unauthenticated rejection",
+			ctx:        context.Background,
+			guard:      middleware.RequireAPIAuth,
+			wantStatus: http.StatusUnauthorized,
 		},
 	}
 
@@ -258,15 +273,18 @@ func TestRequireBrowserSessionAuth(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			called := false
-			handler := middleware.RequireBrowserSessionAuth(authredirect.ErrorEmailChangeSessionRequired, func(w http.ResponseWriter, _ *http.Request) {
-				called = true
-
+			handler := api.Handle(test.guard(func(w http.ResponseWriter, _ *http.Request) error {
 				w.WriteHeader(http.StatusNoContent)
-			})
-			ctx := ctxkeys.Set(test.ctx(), ctxkeys.Config, &config.Config{FrontendURL: "https://app.example.test"})
-			request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/auth/verify-email-change/token", nil)
+
+				return nil
+			}))
+			request := httptest.NewRequestWithContext(test.ctx(), http.MethodGet, "/api/v1/private", nil)
 			response := httptest.NewRecorder()
+			response.Header().Add("Vary", "Origin")
+
+			if test.existingVary != "" {
+				response.Header().Add("Vary", test.existingVary)
+			}
 
 			handler.ServeHTTP(response, request)
 
@@ -274,12 +292,25 @@ func TestRequireBrowserSessionAuth(t *testing.T) {
 				t.Fatalf("status = %d, want %d", response.Code, test.wantStatus)
 			}
 
-			if location := response.Header().Get("Location"); location != test.wantLocation {
-				t.Fatalf("Location = %q, want %q", location, test.wantLocation)
+			if test.wantPrivate {
+				if got := response.Header().Get("Cache-Control"); got != "private, no-store" {
+					t.Fatalf("Cache-Control = %q, want private, no-store", got)
+				}
+
+				if got := response.Header().Get("Pragma"); got != "no-cache" {
+					t.Fatalf("Pragma = %q, want no-cache", got)
+				}
+			} else if got := response.Header().Get("Cache-Control"); got != "" {
+				t.Fatalf("Cache-Control = %q, want empty", got)
 			}
 
-			if called != test.wantCalled {
-				t.Fatalf("handler called = %t, want %t", called, test.wantCalled)
+			vary := strings.Join(response.Header().Values("Vary"), ",")
+			if !strings.Contains(vary, "Origin") {
+				t.Fatalf("Vary = %q, want preserved Origin", vary)
+			}
+
+			if test.wantCredentialVary != "" && strings.Count(vary, test.wantCredentialVary) != 1 {
+				t.Fatalf("Vary = %q, want one %s", vary, test.wantCredentialVary)
 			}
 		})
 	}

@@ -162,7 +162,6 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 		"users",
 		"profiles",
 		"sessions",
-		"tokens",
 		"auth_grants",
 		"email_auth_challenges",
 		"subscriptions",
@@ -182,7 +181,6 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 		"idx_subscriptions_provider_subscription",
 		"idx_api_keys_user_status",
 		"idx_email_auth_challenges_expires_at",
-		"idx_tokens_user_type",
 	} {
 		assertSQLiteObjectExists(t, database, "index", index)
 	}
@@ -229,8 +227,12 @@ func TestInitialSchemaEnforcesCanonicalEmailAndAuthArtifactConstraints(t *testin
 	_, err := database.ExecContext(context.Background(), `
 		INSERT INTO users (id, email, created_at)
 		VALUES ('security-user', 'user@example.com', '2026-07-05T15:19:23Z');
-		INSERT INTO tokens (id, user_id, type, token_hash, expires_at, created_at)
-		VALUES ('old-token', 'security-user', 'forgot_password', 'old-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:19:23Z');
+		INSERT INTO email_auth_challenges (
+			id, user_id, email, purpose, browser_secret_hash, code_hash, expires_at, created_at
+		) VALUES (
+			'old-challenge', 'security-user', 'user@example.com', 'password_reset',
+			'old-browser-hash', 'old-code-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:19:23Z'
+		);
 		INSERT INTO auth_grants (id, user_id, type, token_hash, expires_at, created_at)
 		VALUES ('old-grant', 'security-user', 'password_reset', 'old-grant-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:19:23Z');
 	`)
@@ -246,10 +248,14 @@ func TestInitialSchemaEnforcesCanonicalEmailAndAuthArtifactConstraints(t *testin
 	}
 
 	if _, err := database.ExecContext(context.Background(), `
-		INSERT INTO tokens (id, user_id, type, token_hash, expires_at, created_at)
-		VALUES ('new-token', 'security-user', 'forgot_password', 'new-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:20:23Z')
+		INSERT INTO email_auth_challenges (
+			id, user_id, email, purpose, browser_secret_hash, code_hash, expires_at, created_at
+		) VALUES (
+			'duplicate-browser', 'security-user', 'user@example.com', 'password_reset',
+			'old-browser-hash', 'new-code-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:20:23Z'
+		)
 	`); err == nil {
-		t.Fatal("second active token of one type succeeded, want unique constraint error")
+		t.Fatal("duplicate browser-secret hash succeeded, want unique constraint error")
 	}
 
 	if _, err := database.ExecContext(context.Background(), `
@@ -258,17 +264,9 @@ func TestInitialSchemaEnforcesCanonicalEmailAndAuthArtifactConstraints(t *testin
 	`); err == nil {
 		t.Fatal("second auth grant of one type succeeded, want unique constraint error")
 	}
-
-	if _, err := database.ExecContext(context.Background(), `
-		DELETE FROM tokens WHERE id = 'old-token';
-		INSERT INTO tokens (id, user_id, type, token_hash, expires_at, created_at)
-		VALUES ('new-token', 'security-user', 'forgot_password', 'new-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:20:23Z');
-	`); err != nil {
-		t.Fatalf("replace consumed token: %v", err)
-	}
 }
 
-func TestMigrateDownSQLiteInitialSchemaWithTokenAndSession(t *testing.T) {
+func TestMigrateDownSQLiteInitialSchemaWithChallengeAndSession(t *testing.T) {
 	database := openSQLiteMigrationDB(t)
 
 	if err := RunMigrations(database, "sqlite"); err != nil {
@@ -283,15 +281,15 @@ func TestMigrateDownSQLiteInitialSchemaWithTokenAndSession(t *testing.T) {
 			'2026-07-06T15:19:23Z', '2026-07-05T15:19:23Z',
 			'2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z'
 		);
-		INSERT INTO tokens (
-			id, user_id, type, token_hash, expires_at, created_at
+		INSERT INTO email_auth_challenges (
+			id, user_id, email, purpose, browser_secret_hash, code_hash, expires_at, created_at
 		) VALUES (
-			'down-token', 'down-user', 'forgot_password',
-			'down-token-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:19:23Z'
+			'down-challenge', 'down-user', 'down@example.com', 'password_reset',
+			'down-browser-hash', 'down-code-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:19:23Z'
 		);
 	`)
 	if err != nil {
-		t.Fatalf("seed token and session: %v", err)
+		t.Fatalf("seed challenge and session: %v", err)
 	}
 
 	for version := 2; version >= 1; version-- {
@@ -302,7 +300,7 @@ func TestMigrateDownSQLiteInitialSchemaWithTokenAndSession(t *testing.T) {
 
 	assertSQLiteTableMissing(t, database, "users")
 	assertSQLiteTableMissing(t, database, "sessions")
-	assertSQLiteTableMissing(t, database, "tokens")
+	assertSQLiteTableMissing(t, database, "email_auth_challenges")
 }
 
 func TestRunMigrationsPostgresCompatibility(t *testing.T) {

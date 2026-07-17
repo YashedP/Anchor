@@ -33,14 +33,6 @@ func NewEmailAuthChallengeRepository(db *sqlx.DB) *emailAuthChallengeRepository 
 }
 
 func (r *emailAuthChallengeRepository) Create(ctx context.Context, challenge *model.EmailAuthChallenge) error {
-	if challenge.ID == "" {
-		challenge.ID = uuid.New().String()
-	}
-
-	if challenge.CreatedAt.IsZero() {
-		challenge.CreatedAt = timestamp.Now()
-	}
-
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin email auth challenge creation: %w", err)
@@ -70,7 +62,27 @@ func (r *emailAuthChallengeRepository) Create(ctx context.Context, challenge *mo
 		}
 	}
 
-	_, err = tx.ExecContext(ctx, `
+	if err := insertEmailAuthChallenge(ctx, tx, challenge); err != nil {
+		return err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit email auth challenge creation: %w", err)
+	}
+
+	return nil
+}
+
+func insertEmailAuthChallenge(ctx context.Context, executor sqlExecutor, challenge *model.EmailAuthChallenge) error {
+	if challenge.ID == "" {
+		challenge.ID = uuid.New().String()
+	}
+
+	if challenge.CreatedAt.IsZero() {
+		challenge.CreatedAt = timestamp.Now()
+	}
+
+	_, err := executor.ExecContext(ctx, `
 		INSERT INTO email_auth_challenges (
 			id, user_id, session_id, email, purpose, browser_secret_hash,
 			code_hash, failed_attempts, expires_at, created_at
@@ -80,10 +92,6 @@ func (r *emailAuthChallengeRepository) Create(ctx context.Context, challenge *mo
 		challenge.ExpiresAt, challenge.CreatedAt)
 	if err != nil {
 		return fmt.Errorf("create email auth challenge: %w", err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit email auth challenge creation: %w", err)
 	}
 
 	return nil
