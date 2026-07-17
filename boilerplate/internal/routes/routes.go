@@ -5,7 +5,6 @@ import (
 
 	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/app"
-	"github.com/YashedP/go-boilerplate/internal/authredirect"
 	"github.com/YashedP/go-boilerplate/internal/handler"
 	"github.com/YashedP/go-boilerplate/internal/middleware"
 	"github.com/YashedP/go-boilerplate/internal/model"
@@ -58,12 +57,14 @@ func SetupRoutes(app *app.App) http.Handler {
 	router.HandleAPI("POST /api/v1/auth/recent/oauth/{provider}", auth.APIStartRecentAuthOAuth, authRateLimiter.LimitRecentAuthOAuthStart, middleware.RequireAPISessionAuth)
 	router.HandleAPI("POST /api/v1/auth/logout", auth.APILogout, middleware.RequireAPIAuth)
 	router.HandleAPI("POST /api/v1/auth/onboarding", auth.APICompleteOnboarding, middleware.RequireAPIAuth)
-	router.HandleAPI("POST /api/v1/auth/forgot-password", auth.APIForgotPassword, authRateLimiter.LimitForgotPasswordSend)
+	router.HandleAPI("POST /api/v1/auth/password-reset/email-challenges", auth.APIStartPasswordResetChallenge, authRateLimiter.LimitForgotPasswordSend)
+	router.HandleAPI("POST /api/v1/auth/password-reset/email-challenges/{id}/verify", auth.APIVerifyPasswordResetChallenge, authRateLimiter.LimitEmailCodeVerification)
 	router.HandleAPI("POST /api/v1/auth/reset-password", auth.APIResetPassword, authRateLimiter.LimitResetPassword)
 	router.HandleAPI("GET /api/v1/account/sessions", account.APIAccountSessions, middleware.RequireAPISessionAuth)
 	router.HandleAPI("DELETE /api/v1/account/sessions/{id}", account.APIDeleteAccountSession, requireRecentAuth)
 	router.HandleAPI("PATCH /api/v1/profile/name", profile.APIUpdateName, middleware.RequireAPIAuth)
-	router.HandleAPI("PATCH /api/v1/account/email", account.APIChangeEmail, requireRecentAuth)
+	router.HandleAPI("POST /api/v1/account/email-challenges", account.APIStartEmailChangeChallenge, authRateLimiter.LimitEmailChangeSend, requireRecentAuth)
+	router.HandleAPI("POST /api/v1/account/email-challenges/{id}/verify", account.APIVerifyEmailChangeChallenge, authRateLimiter.LimitEmailCodeVerification, middleware.RequireAPISessionAuth)
 	router.HandleAPI("POST /api/v1/account/password", account.APIChangePassword, middleware.RequireAPIAuth)
 	router.HandleAPI("POST /api/v1/account/password/set", account.APISetPassword, requireRecentAuth)
 	router.HandleAPI("DELETE /api/v1/account/password", account.APIRemovePassword, requireRecentAuth)
@@ -103,10 +104,6 @@ func SetupRoutes(app *app.App) http.Handler {
 	router.HandleFunc("GET /auth/google/callback", authRateLimiter.OAuthCallbackMiddleware(auth.GoogleCallback))
 	router.HandleFunc("GET /auth/github", authRateLimiter.OAuthStartMiddleware(middleware.RequireGuest(auth.GitHubAuth)))
 	router.HandleFunc("GET /auth/github/callback", authRateLimiter.OAuthCallbackMiddleware(auth.GitHubCallback))
-
-	// Token Verifications
-	router.HandleFunc("GET /auth/forgot-password/{token}", auth.VerifyForgotPassword)
-	router.HandleFunc("GET /auth/verify-email-change/{token}", middleware.RequireBrowserSessionAuth(authredirect.ErrorEmailChangeSessionRequired, auth.VerifyEmailChange))
 
 	// ============================================================================
 	// WEBHOOKS

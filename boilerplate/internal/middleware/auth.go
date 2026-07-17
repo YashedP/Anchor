@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/YashedP/go-boilerplate/internal/api"
-	"github.com/YashedP/go-boilerplate/internal/authredirect"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
 	"github.com/YashedP/go-boilerplate/internal/model"
@@ -95,21 +94,6 @@ func RequireGuest(next http.HandlerFunc) http.HandlerFunc {
 		}
 
 		next.ServeHTTP(w, r)
-	}
-}
-
-// RequireBrowserSessionAuth redirects browser callback routes when no session is present.
-func RequireBrowserSessionAuth(authErrorCode authredirect.ErrorCode, next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if ctxkeys.Get(r.Context(), ctxkeys.AuthKind) != model.AuthKindSession ||
-			ctxkeys.Get(r.Context(), ctxkeys.SessionID) == "" {
-			cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
-			http.Redirect(w, r, authredirect.Error(cfg, authErrorCode), http.StatusSeeOther)
-
-			return
-		}
-
-		next(w, r)
 	}
 }
 

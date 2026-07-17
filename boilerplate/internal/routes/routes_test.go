@@ -194,7 +194,7 @@ func TestSetupRoutesRemovedEmailAuthHandoffRoutesReturnNotFound(t *testing.T) {
 	}
 }
 
-func TestSetupRoutesEmailChangeCallbackRequiresBrowserSession(t *testing.T) {
+func TestSetupRoutesRemovedEmailChangeCallbackReturnsNotFound(t *testing.T) {
 	t.Parallel()
 
 	handler := routes.SetupRoutes(newSecurityRouteTestApp(t))
@@ -203,12 +203,8 @@ func TestSetupRoutesEmailChangeCallbackRequiresBrowserSession(t *testing.T) {
 
 	handler.ServeHTTP(response, request)
 
-	if response.Code != http.StatusSeeOther {
-		t.Fatalf("status = %d, want %d", response.Code, http.StatusSeeOther)
-	}
-
-	if location := response.Header().Get("Location"); location != "https://app.example.com/auth/complete?auth_error=email_change_session_required" {
-		t.Fatalf("Location = %q, want email change session required handoff", location)
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusNotFound)
 	}
 }
 
@@ -435,8 +431,8 @@ func TestSetupRoutesRequiresRecentAuthForSensitiveAccountMutations(t *testing.T)
 	}{
 		{
 			name:   "email change",
-			method: http.MethodPatch,
-			path:   "/api/v1/account/email",
+			method: http.MethodPost,
+			path:   "/api/v1/account/email-challenges",
 			body:   `{"email":"new-route@example.com"}`,
 		},
 		{
@@ -507,8 +503,8 @@ func TestSetupRoutesFreshRecentAuthReachesSensitiveAccountHandlers(t *testing.T)
 	}{
 		{
 			name:       "email change",
-			method:     http.MethodPatch,
-			path:       "/api/v1/account/email",
+			method:     http.MethodPost,
+			path:       "/api/v1/account/email-challenges",
 			body:       `{"email":"new-route@example.com"}`,
 			wantStatus: http.StatusAccepted,
 			assert: func(t *testing.T, fixture *authenticatedSecurityRouteFixture) {
@@ -971,12 +967,11 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 	userRepo := repository.NewUserRepository(database)
 	authIdentityRepo := repository.NewAuthIdentityRepository(database)
 	profileRepo := repository.NewProfileRepository(database)
-	tokenRepo := repository.NewTokenRepository(database)
 	sessionRepo := repository.NewSessionRepository(database)
 	emailChallengeRepo := repository.NewEmailAuthChallengeRepository(database)
 	fileRepo := repository.NewFileRepository(database)
 	subscriptionRepo := repository.NewSubscriptionRepository(database)
-	emailService := email.NewDevEmailService(cfg.EmailFrom, "", cfg.AppURL, cfg.AppName)
+	emailService := email.NewDevEmailService(cfg.EmailFrom, "", cfg.AppName)
 	fileService := service.NewFileService(fileRepo, routeNoopStorage{})
 	subscriptionService := service.NewSubscriptionService(subscriptionRepo)
 	authService := service.NewAuthService(
@@ -984,7 +979,6 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 		userRepo,
 		authIdentityRepo,
 		profileRepo,
-		tokenRepo,
 		sessionRepo,
 		emailChallengeRepo,
 		emailService,

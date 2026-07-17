@@ -1277,10 +1277,12 @@ func brunoEnvironment(extraVars string) string {
   csrf_token:
   email_code:
   recent_auth_email_code:
+  password_reset_code:
+  email_change_code:
   email_challenge_id:
   recent_email_challenge_id:
-  forgot_password_token:
-  email_change_token:
+  password_reset_challenge_id:
+  email_change_challenge_id:
   api_key:
   api_key_id:
   account_session_id:
@@ -1294,10 +1296,12 @@ vars:secret [
   csrf_token,
   email_code,
   recent_auth_email_code,
+  password_reset_code,
+  email_change_code,
   email_challenge_id,
   recent_email_challenge_id,
-  forgot_password_token,
-  email_change_token,
+  password_reset_challenge_id,
+  email_change_challenge_id,
   api_key,
 ]
 `

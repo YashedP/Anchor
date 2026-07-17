@@ -21,15 +21,15 @@ For first-time auth in development:
 5. Run `auth/complete-onboarding`.
 6. Optionally run `account/set-password` so `auth/password-login` works later.
 
-For email-change testing, run `account/change-email`, copy the token from the
-dev-mode email URL printed in the server logs, paste it into
-`email_change_token`, then run `auth/verify-email-change` in the same Bruno
-cookie jar/session.
+For email-change testing, establish recent authentication, run
+`account/start-email-change-challenge`, copy its challenge ID and the code from
+the development email log into the environment, then run
+`account/verify-email-change-challenge` in the same Bruno cookie jar/session.
 
-For password recovery, run `auth/forgot-password`, copy the token from the
-dev-mode email URL into `forgot_password_token`, run
-`auth/verify-forgot-password`, refresh `csrf_token` from the session endpoint,
-then run `auth/reset-password` in the same Bruno cookie jar.
+For password recovery, run `auth/start-password-reset-challenge`, copy its
+challenge ID and the development email code into the environment, run
+`auth/verify-password-reset-challenge`, then run `auth/reset-password` in the
+same Bruno cookie jar.
 
 Requests that depend on a created goal use `goal_id`. After running
 `goals/create-goal`, copy the returned `id` into the environment.

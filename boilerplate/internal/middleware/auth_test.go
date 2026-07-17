@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/YashedP/go-boilerplate/internal/api"
-	"github.com/YashedP/go-boilerplate/internal/authredirect"
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
@@ -312,67 +311,6 @@ func TestAPIAuthGuardsSetPrivateResponseCachePolicy(t *testing.T) {
 
 			if test.wantCredentialVary != "" && strings.Count(vary, test.wantCredentialVary) != 1 {
 				t.Fatalf("Vary = %q, want one %s", vary, test.wantCredentialVary)
-			}
-		})
-	}
-}
-
-func TestRequireBrowserSessionAuth(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name         string
-		ctx          func() context.Context
-		wantStatus   int
-		wantLocation string
-		wantCalled   bool
-	}{
-		{
-			name:         "missing auth redirects to auth handoff error",
-			ctx:          context.Background,
-			wantStatus:   http.StatusSeeOther,
-			wantLocation: "https://app.example.test/auth/complete?auth_error=email_change_session_required",
-		},
-		{
-			name:         "api key auth redirects to auth handoff error",
-			ctx:          apiKeyAuthContext,
-			wantStatus:   http.StatusSeeOther,
-			wantLocation: "https://app.example.test/auth/complete?auth_error=email_change_session_required",
-		},
-		{
-			name:       "session auth accepted",
-			ctx:        sessionAuthContext,
-			wantStatus: http.StatusNoContent,
-			wantCalled: true,
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-
-			called := false
-			handler := middleware.RequireBrowserSessionAuth(authredirect.ErrorEmailChangeSessionRequired, func(w http.ResponseWriter, _ *http.Request) {
-				called = true
-
-				w.WriteHeader(http.StatusNoContent)
-			})
-			ctx := ctxkeys.Set(test.ctx(), ctxkeys.Config, &config.Config{FrontendURL: "https://app.example.test"})
-			request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/auth/verify-email-change/token", nil)
-			response := httptest.NewRecorder()
-
-			handler.ServeHTTP(response, request)
-
-			if response.Code != test.wantStatus {
-				t.Fatalf("status = %d, want %d", response.Code, test.wantStatus)
-			}
-
-			if location := response.Header().Get("Location"); location != test.wantLocation {
-				t.Fatalf("Location = %q, want %q", location, test.wantLocation)
-			}
-
-			if called != test.wantCalled {
-				t.Fatalf("handler called = %t, want %t", called, test.wantCalled)
 			}
 		})
 	}

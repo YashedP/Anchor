@@ -30,10 +30,6 @@ const (
 	contractSessionID = "session-contract-1"
 	contractGoalID    = "550e8400-e29b-41d4-a716-446655440000"
 	contractEmail     = "user@example.com"
-	contractLinkToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-
-	contractInvalidEmailChangeURL         = "https://app.example.test/auth/complete?auth_error=invalid_email_change"
-	contractEmailChangeSessionRequiredURL = "https://app.example.test/auth/complete?auth_error=email_change_session_required"
 )
 
 var (
@@ -45,7 +41,7 @@ func contractNow() time.Time {
 	return time.Date(2026, 7, 4, 12, 0, 0, 0, time.UTC)
 }
 
-//nolint:gocognit,gocyclo,maintidx // Subtests intentionally keep related auth API contracts together.
+//nolint:gocognit,maintidx // Subtests intentionally keep related auth API contracts together.
 func TestAuthHandlerRequestContracts(t *testing.T) {
 	t.Parallel()
 
@@ -87,71 +83,6 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		assertJSONPath(t, response, "recent_auth.expires_at", contractNow().Add(15*time.Minute).Format(time.RFC3339))
 		assertJSONPath(t, response, "user.email", contractEmail)
 		assertJSONPath(t, response, "user.has_password", true)
-	})
-
-	t.Run("forgot password masks unknown users", func(t *testing.T) {
-		t.Parallel()
-
-		authService := newContractAuthService()
-		authService.sendForgotPasswordErr = service.ErrForgotPasswordUserNotFound
-		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-		request := newAPIRequest(context.Background(), http.MethodPost, "/api/v1/auth/forgot-password", `{"email":" Missing@Example.COM "}`, api.JSONContentType)
-		response := serveAPI(request, authHandler.APIForgotPassword)
-
-		assertStatus(t, response, http.StatusAccepted)
-		if authService.forgotPasswordEmail != "missing@example.com" {
-			t.Fatalf("SendForgotPasswordLink email = %q, want normalized missing@example.com", authService.forgotPasswordEmail)
-		}
-		assertJSONPath(t, response, "status", "accepted")
-	})
-
-	t.Run("forgot password masks delivery failures", func(t *testing.T) {
-		t.Parallel()
-
-		authService := newContractAuthService()
-		authService.sendForgotPasswordErr = service.ErrForgotPasswordDelivery
-		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-		request := newAPIRequest(context.Background(), http.MethodPost, "/api/v1/auth/forgot-password", `{"email":"user@example.com"}`, api.JSONContentType)
-		response := serveAPI(request, authHandler.APIForgotPassword)
-
-		assertStatus(t, response, http.StatusAccepted)
-		assertJSONPath(t, response, "status", "accepted")
-	})
-
-	t.Run("forgot password callback errors redirect to auth handoff route", func(t *testing.T) {
-		t.Parallel()
-
-		authService := newContractAuthService()
-		authService.verifyForgotPasswordErr = service.ErrInvalidVerifyToken
-		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-		request := newAPIRequest(contractConfigCtx(context.Background()), http.MethodGet, "/auth/forgot-password/token", "", "")
-		request.SetPathValue("token", contractLinkToken)
-		response := httptest.NewRecorder()
-		authHandler.VerifyForgotPassword(response, request)
-
-		assertStatus(t, response, http.StatusSeeOther)
-		if location := response.Header().Get("Location"); location != "https://app.example.test/auth/complete?auth_error=invalid_reset_token" {
-			t.Fatalf("Location = %q, want auth handoff reset error route", location)
-		}
-	})
-
-	t.Run("forgot password callback rejects malformed token before service", func(t *testing.T) {
-		t.Parallel()
-
-		authService := newContractAuthService()
-		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-		request := newAPIRequest(contractConfigCtx(context.Background()), http.MethodGet, "/auth/forgot-password/bad-token", "", "")
-		request.SetPathValue("token", "bad-token")
-		response := httptest.NewRecorder()
-		authHandler.VerifyForgotPassword(response, request)
-
-		assertStatus(t, response, http.StatusSeeOther)
-		if authService.verifyForgotPasswordCalls != 0 {
-			t.Fatalf("VerifyForgotPassword calls = %d, want 0 for malformed token", authService.verifyForgotPasswordCalls)
-		}
-		if location := response.Header().Get("Location"); location != "https://app.example.test/auth/complete?auth_error=invalid_reset_token" {
-			t.Fatalf("Location = %q, want auth handoff reset error route", location)
-		}
 	})
 
 	t.Run("reset password requires browser grant cookie before body is trusted", func(t *testing.T) {
@@ -272,109 +203,6 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		}
 	})
 
-	t.Run("email change callback redirects to auth handoff route", func(t *testing.T) {
-		t.Parallel()
-
-		authService := newContractAuthService()
-		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-		request := newAPIRequest(contractConfigCtx(contractCtx()), http.MethodGet, "/auth/verify-email-change/token", "", "")
-		request.SetPathValue("token", contractLinkToken)
-		response := httptest.NewRecorder()
-		authHandler.VerifyEmailChange(response, request)
-
-		assertStatus(t, response, http.StatusSeeOther)
-		if authService.verifyEmailChangeToken != contractLinkToken {
-			t.Fatalf("VerifyEmailChange token = %q, want validated path token", authService.verifyEmailChangeToken)
-		}
-		if authService.verifyEmailChangeUserID != contractUserID ||
-			authService.verifyEmailChangeSessionID != contractSessionID {
-			t.Fatalf(
-				"VerifyEmailChange auth = userID %q sessionID %q, want current browser session",
-				authService.verifyEmailChangeUserID,
-				authService.verifyEmailChangeSessionID,
-			)
-		}
-		if got := countSetCookies(response, "session_id"); got != 0 {
-			t.Fatalf("session_id Set-Cookie count = %d, want no new session", got)
-		}
-		if location := response.Header().Get("Location"); location != "https://app.example.test/auth/complete?auth=email_change" {
-			t.Fatalf("Location = %q, want auth email-change handoff route", location)
-		}
-	})
-
-	t.Run("email change callback session-required error redirects to auth handoff error", func(t *testing.T) {
-		t.Parallel()
-
-		authService := newContractAuthService()
-		authService.verifyEmailChangeErr = service.ErrEmailChangeSessionRequired
-		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-		request := newAPIRequest(contractConfigCtx(context.Background()), http.MethodGet, "/auth/verify-email-change/token", "", "")
-		request.SetPathValue("token", contractLinkToken)
-		response := httptest.NewRecorder()
-		authHandler.VerifyEmailChange(response, request)
-
-		assertStatus(t, response, http.StatusSeeOther)
-		if authService.verifyEmailChangeCalls != 1 {
-			t.Fatalf("VerifyEmailChange calls = %d, want 1", authService.verifyEmailChangeCalls)
-		}
-		if location := response.Header().Get("Location"); location != contractEmailChangeSessionRequiredURL {
-			t.Fatalf("Location = %q, want email-change session required handoff route", location)
-		}
-	})
-
-	t.Run("email change callback errors redirect to auth handoff route", func(t *testing.T) {
-		t.Parallel()
-
-		authService := newContractAuthService()
-		authService.verifyEmailChangeErr = service.ErrInvalidVerifyToken
-		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-		request := newAPIRequest(contractConfigCtx(contractCtx()), http.MethodGet, "/auth/verify-email-change/token", "", "")
-		request.SetPathValue("token", contractLinkToken)
-		response := httptest.NewRecorder()
-		authHandler.VerifyEmailChange(response, request)
-
-		assertStatus(t, response, http.StatusSeeOther)
-		if location := response.Header().Get("Location"); location != contractInvalidEmailChangeURL {
-			t.Fatalf("Location = %q, want auth email-change error handoff route", location)
-		}
-	})
-
-	t.Run("email change callback session mismatch redirects to session required handoff route", func(t *testing.T) {
-		t.Parallel()
-
-		authService := newContractAuthService()
-		authService.verifyEmailChangeErr = service.ErrEmailChangeSessionRequired
-		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-		request := newAPIRequest(contractConfigCtx(contractCtx()), http.MethodGet, "/auth/verify-email-change/token", "", "")
-		request.SetPathValue("token", contractLinkToken)
-		response := httptest.NewRecorder()
-		authHandler.VerifyEmailChange(response, request)
-
-		assertStatus(t, response, http.StatusSeeOther)
-		if location := response.Header().Get("Location"); location != contractEmailChangeSessionRequiredURL {
-			t.Fatalf("Location = %q, want email-change session required handoff route", location)
-		}
-	})
-
-	t.Run("email change callback rejects malformed token before service", func(t *testing.T) {
-		t.Parallel()
-
-		authService := newContractAuthService()
-		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-		request := newAPIRequest(contractConfigCtx(context.Background()), http.MethodGet, "/auth/verify-email-change/bad-token", "", "")
-		request.SetPathValue("token", "bad-token")
-		response := httptest.NewRecorder()
-		authHandler.VerifyEmailChange(response, request)
-
-		assertStatus(t, response, http.StatusSeeOther)
-		if authService.verifyEmailChangeCalls != 0 {
-			t.Fatalf("VerifyEmailChange calls = %d, want 0 for malformed token", authService.verifyEmailChangeCalls)
-		}
-		if location := response.Header().Get("Location"); location != contractInvalidEmailChangeURL {
-			t.Fatalf("Location = %q, want auth email-change error handoff route", location)
-		}
-	})
-
 	t.Run("recent auth oauth validates provider and starts bound oauth state", func(t *testing.T) {
 		t.Parallel()
 
@@ -406,6 +234,41 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 }
 
 func TestEmailChallengeHandlerContracts(t *testing.T) {
+	t.Run("password reset challenge normalizes email and returns browser-bound challenge", func(t *testing.T) {
+		authService := newContractAuthService()
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(context.Background(), http.MethodPost, "/api/v1/auth/password-reset/email-challenges", `{"email":" Missing@Example.COM "}`, api.JSONContentType)
+		response := serveAPI(request, authHandler.APIStartPasswordResetChallenge)
+
+		assertStatus(t, response, http.StatusAccepted)
+		if authService.passwordResetEmail != "missing@example.com" {
+			t.Fatalf("StartPasswordReset email = %q, want normalized missing@example.com", authService.passwordResetEmail)
+		}
+		assertJSONPath(t, response, "status", "accepted")
+		assertJSONPath(t, response, "challenge_id", "00000000-0000-4000-8000-000000000003")
+		assertBodyNotContains(t, response, "password-reset-challenge-secret", "ABCD-EFGH")
+		if got := countSetCookies(response, "password_reset_email_challenge_secret"); got != 1 {
+			t.Fatalf("password reset challenge cookies = %d, want 1", got)
+		}
+	})
+
+	t.Run("password reset verification requires browser proof and creates grant", func(t *testing.T) {
+		authService := newContractAuthService()
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(context.Background(), http.MethodPost, "/api/v1/auth/password-reset/email-challenges/id/verify", `{"code":" abcd-efgh "}`, api.JSONContentType)
+		request.SetPathValue("id", "00000000-0000-4000-8000-000000000003")
+		request.AddCookie(&http.Cookie{Name: "password_reset_email_challenge_secret", Value: "password-reset-challenge-secret"})
+		response := serveAPI(request, authHandler.APIVerifyPasswordResetChallenge)
+
+		assertStatus(t, response, http.StatusNoContent)
+		if authService.passwordResetCode != "ABCDEFGH" || authService.passwordResetSecret != "password-reset-challenge-secret" {
+			t.Fatalf("password reset proof = %q/%q, want normalized code and browser secret", authService.passwordResetCode, authService.passwordResetSecret)
+		}
+		if countSetCookies(response, "password_reset_grant") != 1 || countSetCookies(response, "password_reset_email_challenge_secret") != 1 {
+			t.Fatalf("password reset verification cookies = %#v, want grant set and challenge cleared", response.Result().Cookies())
+		}
+	})
+
 	t.Run("sign-in challenge normalizes email and never returns the code", func(t *testing.T) {
 		authService := newContractAuthService()
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
@@ -607,20 +470,24 @@ func TestAccountSessionHandlerContracts(t *testing.T) {
 	})
 }
 
+//nolint:gocognit // Subtests intentionally keep related account API contracts together.
 func TestAccountHandlerContracts(t *testing.T) {
 	t.Parallel()
 
-	t.Run("change email normalizes input and uses authenticated user", func(t *testing.T) {
+	t.Run("email change challenge normalizes input and uses authenticated session", func(t *testing.T) {
 		t.Parallel()
 
 		authService := newContractAuthService()
 		userReader := newContractUserReader()
 		accountHandler := handler.NewAccountHandler(authService, userReader, &contractFileService{}, contractAuthCookies())
-		request := newAPIRequest(contractCtx(), http.MethodPatch, "/api/v1/account/email", `{"email":"  NEW@Example.COM  "}`, api.JSONContentType)
-		response := serveAPI(request, accountHandler.APIChangeEmail)
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/account/email-challenges", `{"email":"  NEW@Example.COM  "}`, api.JSONContentType)
+		response := serveAPI(request, accountHandler.APIStartEmailChangeChallenge)
 
 		assertStatus(t, response, http.StatusAccepted)
-		assertEmptyBody(t, response)
+		assertJSONPath(t, response, "challenge_id", "00000000-0000-4000-8000-000000000004")
+		if countSetCookies(response, "email_change_challenge_secret") != 1 {
+			t.Fatalf("email change challenge cookies = %#v", response.Result().Cookies())
+		}
 		if userReader.byID != "" {
 			t.Fatalf("ByID id = %q, want no handler-side user lookup", userReader.byID)
 		}
@@ -636,17 +503,36 @@ func TestAccountHandlerContracts(t *testing.T) {
 		}
 	})
 
-	t.Run("change email maps duplicate email to validation field", func(t *testing.T) {
+	t.Run("email change challenge maps duplicate email to validation field", func(t *testing.T) {
 		t.Parallel()
 
 		authService := newContractAuthService()
 		authService.emailChangeErr = service.ErrEmailAlreadyExists
 		accountHandler := handler.NewAccountHandler(authService, newContractUserReader(), &contractFileService{}, contractAuthCookies())
-		request := newAPIRequest(contractCtx(), http.MethodPatch, "/api/v1/account/email", `{"email":"new@example.com"}`, api.JSONContentType)
-		response := serveAPI(request, accountHandler.APIChangeEmail)
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/account/email-challenges", `{"email":"new@example.com"}`, api.JSONContentType)
+		response := serveAPI(request, accountHandler.APIStartEmailChangeChallenge)
 
 		assertProblemResponse(t, response, http.StatusUnprocessableEntity, "validation_error")
 		assertJSONPath(t, response, "fields.email", "email already exists")
+	})
+
+	t.Run("email change verification is bound to current user and session", func(t *testing.T) {
+		authService := newContractAuthService()
+		accountHandler := handler.NewAccountHandler(authService, newContractUserReader(), &contractFileService{}, contractAuthCookies())
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/account/email-challenges/id/verify", `{"code":" jkmn-pqrs "}`, api.JSONContentType)
+		request.SetPathValue("id", "00000000-0000-4000-8000-000000000004")
+		request.AddCookie(&http.Cookie{Name: "email_change_challenge_secret", Value: "email-change-challenge-secret"})
+		response := serveAPI(request, accountHandler.APIVerifyEmailChangeChallenge)
+
+		assertStatus(t, response, http.StatusOK)
+		if authService.emailChangeCode != "JKMNPQRS" || authService.emailChangeSecret != "email-change-challenge-secret" ||
+			authService.emailChangeUserID != contractUserID || authService.emailChangeSessionID != contractSessionID {
+			t.Fatalf("CompleteEmailChange inputs = code %q secret %q user %q session %q", authService.emailChangeCode, authService.emailChangeSecret, authService.emailChangeUserID, authService.emailChangeSessionID)
+		}
+		assertJSONPath(t, response, "email", contractEmail)
+		if countSetCookies(response, "email_change_challenge_secret") != 1 {
+			t.Fatal("successful email change did not clear challenge cookie")
+		}
 	})
 
 	t.Run("change password passes session scoped ownership", func(t *testing.T) {
@@ -1315,10 +1201,9 @@ func newContractAuthHandler(authService *contractAuthService, userReader *contra
 	APIVerifyEmailChallenge(w http.ResponseWriter, r *http.Request) error
 	APIStartRecentEmailChallenge(w http.ResponseWriter, r *http.Request) error
 	APIVerifyRecentEmailChallenge(w http.ResponseWriter, r *http.Request) error
-	APIForgotPassword(w http.ResponseWriter, r *http.Request) error
-	VerifyForgotPassword(w http.ResponseWriter, r *http.Request)
+	APIStartPasswordResetChallenge(w http.ResponseWriter, r *http.Request) error
+	APIVerifyPasswordResetChallenge(w http.ResponseWriter, r *http.Request) error
 	APIResetPassword(w http.ResponseWriter, r *http.Request) error
-	VerifyEmailChange(w http.ResponseWriter, r *http.Request)
 	APICompleteOnboarding(w http.ResponseWriter, r *http.Request) error
 	APILogout(w http.ResponseWriter, r *http.Request) error
 	APISignInMethods(w http.ResponseWriter, r *http.Request) error
@@ -1523,11 +1408,11 @@ type contractAuthService struct {
 	recentAuthSessionIDInput        string
 	recentAuthOAuthUserID           string
 	recentAuthOAuthProvider         model.OAuthProvider
-	sendForgotPasswordErr           error
-	verifyForgotPasswordCalls       int
-	verifyForgotPasswordToken       string
-	verifyForgotPasswordErr         error
-	forgotPasswordEmail             string
+	passwordResetEmail              string
+	passwordResetChallengeID        string
+	passwordResetSecret             string
+	passwordResetCode               string
+	passwordResetChallengeErr       error
 	resetPasswordCalls              int
 	resetPasswordGrant              string
 	resetPasswordNewPassword        string
@@ -1545,18 +1430,16 @@ type contractAuthService struct {
 	completeOnboardingUserID string
 	completeOnboardingName   string
 
-	emailChangeUserID          string
-	emailChangeSessionID       string
-	emailChangeNewEmail        string
-	emailChangeErr             error
-	setPasswordUserID          string
-	setPasswordValue           string
-	setPasswordErr             error
-	verifyEmailChangeCalls     int
-	verifyEmailChangeUserID    string
-	verifyEmailChangeSessionID string
-	verifyEmailChangeToken     string
-	verifyEmailChangeErr       error
+	emailChangeUserID      string
+	emailChangeSessionID   string
+	emailChangeNewEmail    string
+	emailChangeErr         error
+	setPasswordUserID      string
+	setPasswordValue       string
+	setPasswordErr         error
+	emailChangeChallengeID string
+	emailChangeSecret      string
+	emailChangeCode        string
 
 	disconnectOAuthUserID   string
 	disconnectOAuthProvider model.OAuthProvider
@@ -1618,34 +1501,25 @@ func (s *contractAuthService) CompleteRecentEmailAuth(_ context.Context, challen
 	return s.recentEmailChallengeCompleteErr
 }
 
-func (s *contractAuthService) VerifyForgotPassword(_ context.Context, token string) (*service.PasswordResetStart, error) {
-	s.verifyForgotPasswordCalls++
-	s.verifyForgotPasswordToken = token
+func (s *contractAuthService) StartPasswordReset(_ context.Context, email string) (*service.EmailAuthChallengeStart, error) {
+	s.passwordResetEmail = email
 
-	if s.verifyForgotPasswordErr != nil {
-		return nil, s.verifyForgotPasswordErr
+	return &service.EmailAuthChallengeStart{
+		ChallengeID:   "00000000-0000-4000-8000-000000000003",
+		BrowserSecret: "password-reset-challenge-secret",
+		ExpiresAt:     timestamp.From(contractNow().Add(time.Hour)),
+	}, nil
+}
+
+func (s *contractAuthService) CompletePasswordResetChallenge(_ context.Context, challengeID, browserSecret, code string) (*service.PasswordResetStart, error) {
+	s.passwordResetChallengeID = challengeID
+	s.passwordResetSecret = browserSecret
+	s.passwordResetCode = code
+	if s.passwordResetChallengeErr != nil {
+		return nil, s.passwordResetChallengeErr
 	}
 
 	return &service.PasswordResetStart{GrantSecret: "password-reset-grant", ExpiresAt: timestamp.From(contractNow().Add(time.Hour))}, nil
-}
-
-func (s *contractAuthService) VerifyEmailChange(_ context.Context, userID, sessionID, token string) (*model.User, error) {
-	s.verifyEmailChangeCalls++
-	s.verifyEmailChangeUserID = userID
-	s.verifyEmailChangeSessionID = sessionID
-	s.verifyEmailChangeToken = token
-
-	if s.verifyEmailChangeErr != nil {
-		return nil, s.verifyEmailChangeErr
-	}
-
-	return contractUser(), nil
-}
-
-func (s *contractAuthService) SendForgotPasswordLink(_ context.Context, email string) error {
-	s.forgotPasswordEmail = email
-
-	return s.sendForgotPasswordErr
 }
 
 func (s *contractAuthService) ResetPassword(_ context.Context, grantSecret, newPassword string, _ service.SessionRequestInfo) (*service.PasswordResetCompletion, error) {
@@ -1761,12 +1635,30 @@ func (s *contractAuthService) CompleteOnboarding(_ context.Context, userID, name
 	return nil
 }
 
-func (s *contractAuthService) RequestEmailChange(_ context.Context, userID, sessionID, newEmail string) error {
+func (s *contractAuthService) RequestEmailChange(_ context.Context, userID, sessionID, newEmail string) (*service.EmailAuthChallengeStart, error) {
 	s.emailChangeUserID = userID
 	s.emailChangeSessionID = sessionID
 	s.emailChangeNewEmail = newEmail
 
-	return s.emailChangeErr
+	if s.emailChangeErr != nil {
+		return nil, s.emailChangeErr
+	}
+
+	return &service.EmailAuthChallengeStart{
+		ChallengeID:   "00000000-0000-4000-8000-000000000004",
+		BrowserSecret: "email-change-challenge-secret",
+		ExpiresAt:     timestamp.From(contractNow().Add(time.Hour)),
+	}, nil
+}
+
+func (s *contractAuthService) CompleteEmailChange(_ context.Context, challengeID, browserSecret, code, userID, sessionID string) (*model.User, error) {
+	s.emailChangeChallengeID = challengeID
+	s.emailChangeSecret = browserSecret
+	s.emailChangeCode = code
+	s.emailChangeUserID = userID
+	s.emailChangeSessionID = sessionID
+
+	return contractUser(), nil
 }
 
 func (s *contractAuthService) SetPassword(_ context.Context, userID, newPassword string) error {

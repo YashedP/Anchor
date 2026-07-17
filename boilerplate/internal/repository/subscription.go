@@ -149,10 +149,6 @@ func (r *subscriptionRepository) ReconcileProviderIdentifiers(
 		return false, err
 	}
 
-	if err := requireSubscription(ctx, tx, subscriptionID); err != nil {
-		return false, err
-	}
-
 	inserted, err := insertProviderEvent(ctx, tx, event, subscriptionID)
 	if err != nil {
 		return false, err
@@ -242,10 +238,6 @@ func (r *subscriptionRepository) ApplyProviderEvent(
 	defer func() { _ = tx.Rollback() }()
 
 	if err := lockSubscriptionOwner(ctx, tx, subscriptionID); err != nil {
-		return false, err
-	}
-
-	if err := requireSubscription(ctx, tx, subscriptionID); err != nil {
 		return false, err
 	}
 
