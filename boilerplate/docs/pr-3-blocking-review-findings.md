@@ -124,7 +124,7 @@ the session cookie remains valid despite the successful response.
 infrastructure failures are returned. A regression test injects a repository
 failure and proves logout does not report successful durable revocation.
 
-### [ ] P1 — Remove request-derived display names from production logs
+### [x] P1 — Remove request-derived display names from production logs
 
 **Current failure:** Onboarding logs the request-derived display name. The
 project's intentional PII exception covers normalized account and recipient

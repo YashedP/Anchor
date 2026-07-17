@@ -2,9 +2,11 @@
 package service_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -993,6 +995,31 @@ func TestAuthServiceOnboardingAndRecentAuth(t *testing.T) {
 	fixture.sessionRepo.sessionsByID["fresh-session"] = &model.Session{ID: "fresh-session", RecentAuthVerifiedAt: timestamp.Now(), ExpiresAt: timestamp.From(time.Now().Add(time.Hour))}
 	if err := fixture.service.RequireRecentAuth(context.Background(), "fresh-session"); err != nil {
 		t.Fatalf("RequireRecentAuth() fresh session error = %v", err)
+	}
+}
+
+func TestAuthServiceOnboardingLogOmitsDisplayName(t *testing.T) { //nolint:paralleltest // Temporarily replaces the process-global slog default.
+	const privateDisplayName = "Private Display Name"
+
+	var logs bytes.Buffer
+	originalLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(originalLogger) })
+
+	fixture := newAuthServiceFixture(t)
+	if err := fixture.service.CompleteOnboarding(context.Background(), serviceTestUserID, privateDisplayName); err != nil {
+		t.Fatalf("CompleteOnboarding() error = %v", err)
+	}
+
+	output := logs.String()
+	if !strings.Contains(output, `"msg":"onboarding completed"`) || !strings.Contains(output, `"user_id":"`+serviceTestUserID+`"`) {
+		t.Fatalf("CompleteOnboarding() log = %q, want event and user_id", output)
+	}
+	if strings.Contains(output, privateDisplayName) || strings.Contains(output, `"name":`) {
+		t.Fatalf("CompleteOnboarding() log = %q, want no display name", output)
+	}
+	if fixture.authRepo.completedOnboardingName != privateDisplayName || len(fixture.email.welcomeEmails) != 1 || fixture.email.welcomeEmails[0].name != privateDisplayName {
+		t.Fatalf("CompleteOnboarding() did not preserve display name persistence and welcome email behavior")
 	}
 }
 

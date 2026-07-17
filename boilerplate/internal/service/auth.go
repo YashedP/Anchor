@@ -713,7 +713,7 @@ func (s *AuthService) CompleteOnboarding(ctx context.Context, userID, name strin
 		slog.WarnContext(ctx, "failed to send welcome email", "error", err, "email", email)
 	}
 
-	slog.InfoContext(ctx, "onboarding completed", "user_id", userID, "name", name)
+	slog.InfoContext(ctx, "onboarding completed", "user_id", userID)
 
 	return nil
 }
