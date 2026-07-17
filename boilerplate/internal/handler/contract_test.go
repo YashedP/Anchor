@@ -34,6 +34,7 @@ const (
 
 var (
 	errContractProviderDown   = errors.New("provider down")
+	errContractRepositoryDown = errors.New("session repository unavailable")
 	errContractNotImplemented = errors.New("not implemented")
 )
 
@@ -168,6 +169,22 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		if got := countSetCookies(response, "session_id"); got != 1 {
 			t.Fatalf("cleared session cookie count = %d, want 1", got)
 		}
+	})
+
+	t.Run("logout propagates durable session deletion failures", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authService.deleteUserSessionErr = errContractRepositoryDown
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/auth/logout", "", "")
+		response := serveAPI(request, authHandler.APILogout)
+
+		assertProblemResponse(t, response, http.StatusInternalServerError, "internal_error")
+		if got := countSetCookies(response, "session_id"); got != 0 {
+			t.Fatalf("cleared session cookie count = %d, want 0", got)
+		}
+		assertBodyNotContains(t, response, errContractRepositoryDown.Error())
 	})
 
 	t.Run("sign in methods uses authenticated user and response hides identity internals", func(t *testing.T) {

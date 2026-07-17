@@ -14,10 +14,10 @@ public contracts, and relevant cross-layer effects have all been verified.
 
 - Original review head: `0be6cf8dbd830c12360fa019f215d9ca75dfeb2b`
 - Original merge base: `a3e5ff03a7358dc54597b5378868c1398edf94f9`
-- Last audited branch: `agent/code-based-email-challenges` (based on `yash_work`)
-- Last audited baseline: `yash_work` at `beebda63`
-- Last audited: 2026-07-14
-- Progress: **6 of 18 resolved**
+- Last audited branch: `fix/propagate-logout-failures` (based on `yash_work`)
+- Last audited baseline: `yash_work` at `1759fc1a`
+- Last audited: 2026-07-16
+- Progress: **7 of 18 resolved**
 
 Checkbox rules:
 
@@ -112,17 +112,22 @@ contains the desired policy for the session bootstrap response.
 has equivalent safe semantics, and a common authenticated-response cache policy
 covers every private representation. Route tests assert the policy.
 
-### [ ] P1 — Propagate durable logout failures
+### [x] P1 — Propagate durable logout failures
 
-**Current failure:** Logout suppresses every session-deletion error, clears the
-local cookie, and returns `204`. If the database mutation fails, another copy of
-the session cookie remains valid despite the successful response.
+**Resolved state:** Logout treats an already-missing session as idempotent
+success, but propagates every other deletion failure through the shared API
+error handler. The browser cookie is cleared only after durable deletion or an
+already-absent session, so infrastructure failures return a sanitized `500`
+without reporting successful revocation.
 
-**Evidence:** [`internal/handler/auth.go`](../internal/handler/auth.go).
+**Evidence:** [`internal/handler/auth.go`](../internal/handler/auth.go),
+[`internal/handler/contract_test.go`](../internal/handler/contract_test.go), and
+[`internal/service/auth_business_test.go`](../internal/service/auth_business_test.go).
 
-**Done when:** Only `ErrSessionNotFound` is treated as idempotent success;
-infrastructure failures are returned. A regression test injects a repository
-failure and proves logout does not report successful durable revocation.
+**Regression coverage:** Service tests prove repository failures remain
+identifiable through the service boundary. Handler contract tests prove they
+produce `500 internal_error`, do not clear the cookie, and do not expose the
+underlying error; success and `ErrSessionNotFound` retain their `204` behavior.
 
 ### [x] P1 — Remove request-derived display names from production logs
 
@@ -321,3 +326,12 @@ durations for the code templates and assert the rendered copy.
   the shared API authentication guards while preserving private avatar caching.
 - Converted customer portal session creation to a session-only, CSRF-protected
   POST and synchronized route, Swagger, and Bruno contracts.
+
+### 2026-07-16 — Durable logout failures propagated
+
+- Kept missing-session logout idempotent while returning infrastructure
+  failures through the shared sanitized API error path.
+- Preserved the browser cookie when durable revocation fails so clients can
+  retry instead of receiving a false-success response.
+- Added service-boundary and HTTP contract regression coverage and documented
+  the logout `500` response in generated OpenAPI contracts.

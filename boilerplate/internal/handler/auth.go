@@ -1358,6 +1358,7 @@ func mapAuthMethodMutationError(err error) error {
 //	@Security		SessionCookie && CSRFToken
 //	@Success		204
 //	@Failure		401	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/auth/logout [post]
 func (h *authHandler) APILogout(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
@@ -1365,7 +1366,7 @@ func (h *authHandler) APILogout(w http.ResponseWriter, r *http.Request) error {
 
 	if err := h.authService.DeleteUserSession(r.Context(), userID, sessionID); err != nil {
 		if !errors.Is(err, repository.ErrSessionNotFound) {
-			slog.WarnContext(r.Context(), "failed to delete session", "error", err)
+			return fmt.Errorf("delete logout session: %w", err)
 		}
 	}
 

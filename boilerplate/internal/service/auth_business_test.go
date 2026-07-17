@@ -206,6 +206,11 @@ func TestAuthServiceUserSessionManagement(t *testing.T) {
 	if fixture.sessionRepo.lastDeletedID != "session-owned" || fixture.sessionRepo.lastDeletedUserID != serviceTestUserID {
 		t.Fatalf("DeleteByIDAndUser call = id:%q user:%q, want owned session", fixture.sessionRepo.lastDeletedID, fixture.sessionRepo.lastDeletedUserID)
 	}
+
+	fixture.sessionRepo.revokeErr = errTemporaryWriteFailure
+	if err := fixture.service.DeleteUserSession(context.Background(), serviceTestUserID, "session-owned"); !errors.Is(err, errTemporaryWriteFailure) {
+		t.Fatalf("DeleteUserSession() repository error = %v, want wrapped errTemporaryWriteFailure", err)
+	}
 }
 
 func TestAuthServiceVerifySessionRejectsInvalidAndExpired(t *testing.T) {
