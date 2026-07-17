@@ -7,6 +7,7 @@ APP_BIN ?= server
 AWS ?= aws
 BATCH_SIZE ?= 500
 MAX_BATCHES ?= 10
+COMPOSE ?= docker compose -f compose.yaml -f compose.development.yaml
 
 .DEFAULT_GOAL := help
 
@@ -47,8 +48,8 @@ setup: ## Prepare configuration, validate Compose, and build the container
 	if [ -z "$$(read_value API_KEY_HASH_PEPPER)" ]; then \
 		set_value API_KEY_HASH_PEPPER "$$(openssl rand -base64 32 | tr -d '\n')"; \
 	fi
-	docker compose config --quiet
-	docker compose build
+	$(COMPOSE) config --quiet
+	$(COMPOSE) build
 
 create-bucket: ## Create/select an S3 bucket: make create-bucket BUCKET=name
 	@set -eu; \
@@ -120,7 +121,7 @@ tools: ## Install local CLI tools used by Make targets
 	$(GO) install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.11.4
 
 run: setup ## Run the Compose service in the foreground
-	docker compose up --build --remove-orphans
+	$(COMPOSE) up --build --remove-orphans
 
 run-native: ## Start the API server directly with Go
 	$(GO) run ./cmd/server/main.go
