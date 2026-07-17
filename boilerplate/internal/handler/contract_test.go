@@ -641,6 +641,23 @@ func TestAccountHandlerContracts(t *testing.T) {
 		}
 	})
 
+	t.Run("delete account maps a reserved checkout and preserves the session cookie", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		userReader := newContractUserReader()
+		userReader.deleteAccountErr = service.ErrCheckoutPending
+		accountHandler := handler.NewAccountHandler(authService, userReader, &contractFileService{}, contractAuthCookies())
+		request := newAPIRequest(contractCtx(), http.MethodDelete, "/api/v1/account", `{"delete_confirmation":"DELETE"}`, api.JSONContentType)
+		request.AddCookie(&http.Cookie{Name: "session_id", Value: "raw-session-token"})
+		response := serveAPI(request, accountHandler.APIDeleteAccount)
+
+		assertProblemResponse(t, response, http.StatusConflict, "checkout_pending")
+		if cookies := response.Result().Cookies(); len(cookies) != 0 {
+			t.Fatalf("failed account deletion changed cookies: %#v", cookies)
+		}
+	})
+
 	t.Run("delete account clears cookie without deleting session separately", func(t *testing.T) {
 		t.Parallel()
 
@@ -1022,6 +1039,20 @@ func TestBillingHandlerContracts(t *testing.T) {
 
 		assertProblemResponse(t, response, http.StatusUnprocessableEntity, "validation_error")
 		assertJSONPath(t, response, "fields.provider", "unsupported payment provider")
+	})
+
+	t.Run("checkout maps an existing reservation to checkout pending", func(t *testing.T) {
+		t.Parallel()
+
+		paymentService := newContractPaymentService()
+		paymentService.checkoutErr = payment.ErrCheckoutPending
+		subscriptionReader := newContractSubscriptionReader()
+		subscriptionReader.subscription = contractFreeSubscription()
+		billingHandler := handler.NewBillingHandler(subscriptionReader, newContractUserReader(), newContractProfileReader(), paymentService)
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/billing/checkout", `{"plan_id":"pro"}`, api.JSONContentType)
+		response := serveAPI(request, billingHandler.APICreateCheckout)
+
+		assertProblemResponse(t, response, http.StatusConflict, "checkout_pending")
 	})
 
 	t.Run("checkout rejects existing provider backed subscription", func(t *testing.T) {

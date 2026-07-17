@@ -1188,6 +1188,33 @@ func (r *fakeSubscriptionRepo) ApplyProviderEvent(_ context.Context, event model
 	return r.applyApplied, r.applyErr
 }
 
+type fakeCheckoutReservationRepo struct{}
+
+func (r *fakeCheckoutReservationRepo) Acquire(_ context.Context, _ string, candidate *model.CheckoutReservation) (*model.CheckoutReservation, error) {
+	return candidate, nil
+}
+
+func (r *fakeCheckoutReservationRepo) Finalize(_ context.Context, reservationID, providerSessionID, checkoutURL string, now timestamp.Time) (*model.CheckoutReservation, error) {
+	return &model.CheckoutReservation{
+		ID:                reservationID,
+		ProviderSessionID: &providerSessionID,
+		CheckoutURL:       &checkoutURL,
+		UpdatedAt:         now,
+	}, nil
+}
+
+func (r *fakeCheckoutReservationRepo) ConfirmExpired(_ context.Context, _, _ string, _ timestamp.Time) (bool, error) {
+	return true, nil
+}
+
+func (r *fakeCheckoutReservationRepo) Complete(_ context.Context, _ model.ProviderEvent, _ repository.CheckoutCompletion) (bool, error) {
+	return true, nil
+}
+
+func (r *fakeCheckoutReservationRepo) Expire(_ context.Context, _ model.ProviderEvent, _ repository.CheckoutExpiration) (bool, error) {
+	return true, nil
+}
+
 type fakeGoalRepo struct {
 	goals                 map[string]*model.Goal
 	count                 int

@@ -112,6 +112,18 @@ func TestUserServiceDeleteAccount(t *testing.T) {
 		}
 	})
 
+	t.Run("maps a pending checkout reservation separately", func(t *testing.T) {
+		t.Parallel()
+
+		userRepo := newFakeUserRepo()
+		userRepo.deleteAccountErr = repository.ErrAccountCheckoutPending
+		svc := service.NewUserService(newFakeAuthRepo(), userRepo, newFakeProfileRepo(), &fakeUserFileService{}, &fakeEmailService{}, &fakeSubscriptionReader{})
+
+		if err := svc.DeleteAccount(context.Background(), serviceTestUserID); !errors.Is(err, service.ErrCheckoutPending) {
+			t.Fatalf("DeleteAccount() error = %v, want ErrCheckoutPending", err)
+		}
+	})
+
 	t.Run("deletes database state before best-effort storage and email", func(t *testing.T) {
 		t.Parallel()
 
@@ -337,7 +349,7 @@ func TestSubscriptionServiceBusinessRules(t *testing.T) {
 		reconcileApplied:      true,
 		applyApplied:          true,
 	}
-	svc := service.NewSubscriptionService(repo)
+	svc := service.NewSubscriptionService(repo, &fakeCheckoutReservationRepo{})
 
 	if !svc.IsNotFound(repository.ErrSubscriptionNotFound) {
 		t.Fatal("IsNotFound() = false, want true for repository.ErrSubscriptionNotFound")

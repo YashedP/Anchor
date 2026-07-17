@@ -162,6 +162,34 @@ CREATE TABLE IF NOT EXISTS subscriptions (
 );
 
 -- ============================================================================
+-- CHECKOUT RESERVATIONS TABLE
+-- Durable, single-slot Stripe Checkout creation state
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS checkout_reservations (
+    id TEXT PRIMARY KEY,
+    subscription_id TEXT UNIQUE NOT NULL,
+    provider TEXT NOT NULL,
+    plan_id TEXT NOT NULL,
+    interval TEXT NOT NULL,
+    provider_price_id TEXT NOT NULL,
+    customer_email TEXT NOT NULL,
+    success_url TEXT NOT NULL,
+    cancel_url TEXT NOT NULL,
+    status TEXT NOT NULL,
+    provider_session_id TEXT NULL,
+    provider_subscription_id TEXT NULL,
+    checkout_url TEXT NULL,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (subscription_id) REFERENCES subscriptions(id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_checkout_reservations_provider_session
+ON checkout_reservations(provider, provider_session_id)
+WHERE provider_session_id IS NOT NULL;
+
+-- ============================================================================
 -- PROVIDER EVENTS TABLE
 -- Payment provider webhook idempotency keys
 -- ============================================================================
@@ -254,6 +282,9 @@ DROP TABLE IF EXISTS goals;
 
 DROP INDEX IF EXISTS idx_provider_events_subscription;
 DROP TABLE IF EXISTS provider_events;
+
+DROP INDEX IF EXISTS idx_checkout_reservations_provider_session;
+DROP TABLE IF EXISTS checkout_reservations;
 
 DROP TABLE IF EXISTS subscriptions;
 

@@ -118,6 +118,10 @@ func (s *UserService) DeleteAccount(ctx context.Context, userID string) error {
 			return ErrActiveSubscription
 		}
 
+		if errors.Is(err, repository.ErrAccountCheckoutPending) {
+			return ErrCheckoutPending
+		}
+
 		return fmt.Errorf("failed to delete user: %w", err)
 	}
 

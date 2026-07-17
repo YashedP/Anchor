@@ -77,6 +77,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	emailAuthChallengeRepository := repository.NewEmailAuthChallengeRepository(database)
 	fileRepository := repository.NewFileRepository(database)
 	subscriptionRepository := repository.NewSubscriptionRepository(database)
+	checkoutReservationRepository := repository.NewCheckoutReservationRepository(database)
 	goalRepository := repository.NewGoalRepository(database)
 	goalEntryRepository := repository.NewGoalEntryRepository(database)
 	apiKeyRepository := repository.NewAPIKeyRepository(database)
@@ -105,7 +106,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	}
 
 	fileService := service.NewFileService(fileRepository, fileStorage)
-	subscriptionService := service.NewSubscriptionService(subscriptionRepository)
+	subscriptionService := service.NewSubscriptionService(subscriptionRepository, checkoutReservationRepository)
 
 	// Payment Provider
 	var (
@@ -113,7 +114,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		defaultPaymentProvider string
 	)
 	if cfg.IsProduction() {
-		paymentProvider = payment.NewStripeProvider(cfg, subscriptionService)
+		paymentProvider = payment.NewStripeProvider(cfg, subscriptionService, subscriptionService)
 		defaultPaymentProvider = string(model.ProviderStripe)
 	} else {
 		paymentProvider = payment.NewDisabledProvider()

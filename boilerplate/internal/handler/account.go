@@ -732,7 +732,7 @@ func (h *AccountHandler) APIDeleteAvatar(w http.ResponseWriter, r *http.Request)
 // APIDeleteAccount deletes the current account.
 //
 //	@Summary		Delete account
-//	@Description	Deletes the authenticated user's account after confirmation.
+//	@Description	Deletes the authenticated user's account after confirmation. Pending or provider-completed Checkout reservations return checkout_pending.
 //	@Tags			account
 //	@Produce		json
 //	@Param			request	body	apiDeleteAccountRequest	true	"Account deletion request"
@@ -763,6 +763,10 @@ func (h *AccountHandler) APIDeleteAccount(w http.ResponseWriter, r *http.Request
 
 		if errors.Is(err, service.ErrActiveSubscription) {
 			return api.Error(http.StatusConflict, "active_subscription", "Active subscription", "Cancel your paid subscription before deleting your account.") //nolint:wrapcheck
+		}
+
+		if errors.Is(err, service.ErrCheckoutPending) {
+			return api.Error(http.StatusConflict, "checkout_pending", "Checkout pending", "Expire or complete the pending Checkout session before deleting your account.") //nolint:wrapcheck
 		}
 
 		return fmt.Errorf("delete account: %w", err)
