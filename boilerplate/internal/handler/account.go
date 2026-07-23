@@ -732,7 +732,7 @@ func (h *AccountHandler) APIDeleteAvatar(w http.ResponseWriter, r *http.Request)
 // APIDeleteAccount deletes the current account.
 //
 //	@Summary		Delete account
-//	@Description	Deletes the authenticated user's account after confirmation. Pending or provider-completed Checkout reservations return checkout_pending.
+//	@Description	Deletes the authenticated user's account after confirmation.
 //	@Tags			account
 //	@Produce		json
 //	@Param			request	body	apiDeleteAccountRequest	true	"Account deletion request"

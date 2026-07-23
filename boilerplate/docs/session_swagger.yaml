@@ -753,8 +753,7 @@ openapi: 3.1.0
 paths:
   /api/v1/account:
     delete:
-      description: Deletes the authenticated user's account after confirmation. Pending
-        or provider-completed Checkout reservations return checkout_pending.
+      description: Deletes the authenticated user's account after confirmation.
       requestBody:
         content:
           application/json:
