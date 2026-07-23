@@ -46,18 +46,10 @@ the backend.
 
 ## Billing Mode
 
-Every production deployment must explicitly set `BILLING_ENABLED=true` or
-`BILLING_ENABLED=false`. Development defaults to disabled billing.
-
-When billing is disabled, Stripe credentials and Price IDs are optional.
-Subscription and entitlement reads continue to use the built-in free plan, but
-checkout and customer-portal requests return `503 billing_unavailable` and
-payment webhooks return `404`.
-
-The session bootstrap response exposes `public_config.billing_enabled`.
-Frontends should use that field to show or hide pricing, checkout, and
-billing-portal UI. Do not infer availability from `subscription.provider`;
-free accounts use `provider: "none"` even when billing is enabled.
+Production requires an explicit `BILLING_ENABLED`; development defaults to
+`false`. Disabled billing keeps free entitlements but disables Stripe routes and
+requirements. Frontends should use `public_config.billing_enabled`, not the
+subscription provider.
 
 ## Operational Defaults
 

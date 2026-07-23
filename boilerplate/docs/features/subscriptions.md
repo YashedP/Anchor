@@ -11,15 +11,9 @@ billing.
 
 ## Availability
 
-Deployments choose whether to offer paid billing with `BILLING_ENABLED`.
-Disabled billing preserves subscription reads and the existing free-plan
-entitlements, including the free goal limit, while making checkout and the
-customer portal unavailable.
-
-`GET /api/v1/session` exposes `public_config.billing_enabled` as the canonical
-frontend signal for pricing and billing UI. The subscription provider is not an
-availability signal because free accounts use `provider: "none"` in either
-mode.
+`BILLING_ENABLED=false` keeps free entitlements but disables checkout and the
+customer portal. Frontends should use `public_config.billing_enabled` to control
+billing UI.
 
 ## Plans
 

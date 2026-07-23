@@ -24,7 +24,6 @@ docs {
 
   Creates the current subscription provider's customer portal session. Before a
   paid checkout creates a provider customer, expect
-  `422 billing_portal_unavailable`. When
-  `public_config.billing_enabled` is false, this route returns
+  `422 billing_portal_unavailable`; disabled billing returns
   `503 billing_unavailable`.
 }
