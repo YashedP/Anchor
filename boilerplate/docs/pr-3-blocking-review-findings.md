@@ -15,9 +15,9 @@ public contracts, and relevant cross-layer effects have all been verified.
 - Original review head: `0be6cf8dbd830c12360fa019f215d9ca75dfeb2b`
 - Original merge base: `a3e5ff03a7358dc54597b5378868c1398edf94f9`
 - Last audited branch: `fix/block-live-stripe-account-deletion` (based on `yash_work`)
-- Last audited baseline: `yash_work` at `ed884ae3`
-- Last audited: 2026-07-16
-- Progress: **8 of 18 resolved**
+- Last audited baseline: `yash_work` at `19bd4590`
+- Last audited: 2026-07-23
+- Progress: **10 of 18 resolved**
 
 Checkbox rules:
 
@@ -75,14 +75,18 @@ indistinguishability, and transactional grant creation.
 ### [x] P1 — Invalidate old-address credentials when email changes
 
 **Resolved state:** Completing an email-change challenge promotes the pending
-address and atomically invalidates password-reset challenges and grants for the
-account while holding the user lock.
+address and atomically invalidates password-reset grants and every user-bound
+email challenge while holding the user lock. Challenge creation and consumption
+share the same user-first lock order, preventing a former-address proof from
+being created or consumed after promotion wins the race.
 
-**Evidence:** [`internal/repository/auth.go`](../internal/repository/auth.go).
+**Evidence:** [`internal/repository/auth.go`](../internal/repository/auth.go) and
+[`internal/repository/email_auth_challenge.go`](../internal/repository/email_auth_challenge.go).
 
-**Regression coverage:** Tests seed both an unconsumed reset challenge and an
-already-created reset grant, complete the email change, and prove neither old
-address credential can be consumed afterward.
+**Regression coverage:** Tests seed reset, sign-in, and recent-auth challenges
+plus an already-created reset grant, complete the email change, and prove none
+can be consumed afterward while established sessions remain. PostgreSQL
+coverage verifies email promotion wins safely against concurrent consumers.
 
 ### [x] P1 — Make auth rate-limit identity decoding match handler decoding
 
@@ -142,18 +146,25 @@ captured-log test proves the name is absent.
 
 ## Product State And Persistence
 
-### [ ] P1 — Preserve concurrent goal progress during metadata PATCH
+### [x] P1 — Preserve concurrent goal progress during metadata PATCH
 
-**Current failure:** Goal PATCH exposes title and description, but repository
-`Update` also writes a previously read `status` and `current_step`. A concurrent
-entry completion can therefore be overwritten by stale metadata state.
+**Original failure:** Goal PATCH exposed title and description, but repository
+`Update` also wrote a previously read `status` and `current_step`. A concurrent
+entry completion could therefore be overwritten by stale metadata state.
+
+**Resolved state:** Metadata PATCH now passes only owner scope, goal ID, title,
+and description through the service boundary. The repository updates only
+title, description, and `updated_at`, then returns the complete durable goal
+with current progress.
 
 **Evidence:** [`internal/handler/goal.go`](../internal/handler/goal.go) and
 [`internal/repository/goal.go`](../internal/repository/goal.go).
 
-**Done when:** Metadata updates write only title, description, and the update
-timestamp while returning durable state. A race regression proves a stale PATCH
-cannot undo `CompleteEntry`.
+**Regression coverage:** Migration-backed SQLite and PostgreSQL tests apply
+metadata from a stale snapshot after `CompleteEntry` and prove active and
+completed progress remains durable. Service and HTTP contract tests cover
+owner scoping, explicit metadata inputs, managed-field rejection, and returned
+progress.
 
 ### [x] P1 — Block account deletion for every live Stripe relationship
 
@@ -325,8 +336,9 @@ durations for the code templates and assert the rendered copy.
   challenges verified through explicit POST requests.
 - Removed legacy token persistence, routes, handlers, templates, and Bruno
   fixtures from the fresh-install baseline.
-- Made email promotion invalidate former-address recovery challenges and grants
-  atomically, with lock ordering shared by recovery completion.
+- Made email promotion invalidate former-address reset grants and every
+  user-bound email challenge atomically, with user-first lock ordering shared by
+  challenge creation and completion.
 - Derived all credential-email expiry copy from the configured challenge
   lifetime and added focused regression coverage.
 
@@ -356,3 +368,12 @@ durations for the code templates and assert the rendered copy.
   `incomplete_expired` or elapsed `canceled` relationships.
 - Added full status/period model coverage, migration-backed SQLite durability
   checks, and PostgreSQL reconciliation-versus-deletion race coverage.
+
+### 2026-07-16 — Goal metadata updates isolated from progress
+
+- Replaced the broad goal update boundary with explicit owner, ID, title, and
+  description inputs.
+- Updated only metadata columns while returning durable status and progress.
+- Added stale-snapshot regressions for active and completed goals in SQLite and
+  PostgreSQL, plus service and HTTP contract coverage.
+- Reconciled the summary total with all ten findings marked resolved.

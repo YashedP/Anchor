@@ -42,7 +42,7 @@ type GoalRepository interface {
 	CreateWithEntriesWithinLimit(ctx context.Context, goal *model.Goal, entryCount int, constraint GoalCreationConstraint) error
 	ByID(ctx context.Context, userID, goalID string) (*model.Goal, error)
 	Goals(ctx context.Context, userID, sortBy string, limit, offset int) ([]*model.Goal, error)
-	Update(ctx context.Context, goal *model.Goal) (*model.Goal, error)
+	UpdateMetadata(ctx context.Context, userID, goalID, title, description string) (*model.Goal, error)
 	Delete(ctx context.Context, userID, goalID string) error
 	CompleteEntry(ctx context.Context, userID, goalID string, step, totalSteps int) (*model.Goal, error)
 	UncompleteEntry(ctx context.Context, userID, goalID string, step int) (*model.Goal, error)
@@ -175,33 +175,23 @@ func (r *goalRepository) Goals(ctx context.Context, userID, sortBy string, limit
 	return goals, nil
 }
 
-func (r *goalRepository) Update(ctx context.Context, goal *model.Goal) (*model.Goal, error) {
-	goal.UpdatedAt = timestamp.Now()
+func (r *goalRepository) UpdateMetadata(
+	ctx context.Context,
+	userID, goalID, title, description string,
+) (*model.Goal, error) {
+	goal := &model.Goal{}
+	query := `
+		UPDATE goals
+		SET title = $1, description = $2, updated_at = $3
+		WHERE id = $4 AND user_id = $5
+		RETURNING ` + goalColumns
 
-	query := `UPDATE goals
-	          SET title = $1, description = $2, status = $3, current_step = $4, updated_at = $5
-	          WHERE id = $6 AND user_id = $7`
-
-	result, err := r.db.ExecContext(ctx, query,
-		goal.Title,
-		goal.Description,
-		goal.Status,
-		goal.CurrentStep,
-		goal.UpdatedAt,
-		goal.ID,
-		goal.UserID,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("update goal: %w", err)
-	}
-
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return nil, fmt.Errorf("check updated goal rows: %w", err)
-	}
-
-	if rows == 0 {
+	err := r.db.GetContext(ctx, goal, query, title, description, timestamp.Now(), goalID, userID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrGoalNotFound
+	case err != nil:
+		return nil, fmt.Errorf("update goal metadata: %w", err)
 	}
 
 	return goal, nil
