@@ -39,13 +39,9 @@ for setup details.
 
 ## Webhook Price Drift
 
-Each Stripe subscription must contain exactly one recurring item whose Price ID
-and interval match the configured catalog. Subscription creation and update
-events with an unknown Price ID, multiple items, or a mismatched interval return
-a retryable server error without changing local subscription state or advancing
-the event watermark.
+Subscription webhooks require one configured Price ID with the expected
+interval. Invalid catalog events return a retryable error without changing
+local state.
 
-If a valid event is rejected because configuration is stale, correct the Price
-ID, redeploy, and let Stripe retry the delivery. You can also redeliver the
-original event from Workbench or the Stripe CLI. Stripe documents automatic and
-manual redelivery in its [webhook retry guide](https://docs.stripe.com/webhooks).
+Correct the configuration, redeploy, then let Stripe retry or
+[redeliver the event](https://docs.stripe.com/webhooks).
