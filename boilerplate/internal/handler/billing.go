@@ -87,7 +87,7 @@ func (h *BillingHandler) APISubscription(w http.ResponseWriter, r *http.Request)
 // APICreateCheckout creates a payment-provider checkout session.
 //
 //	@Summary		Create checkout session
-//	@Description	Durably reserves a checkout session with the selected payment provider and returns its URL. Identical pending requests reuse the URL; a different pending selection returns checkout_pending. Returns billing_unavailable when billing is disabled.
+//	@Description	Durably reserves a checkout session with the selected payment provider and returns its URL. Identical pending requests reuse the URL.
 //	@Tags			billing
 //	@Produce		json
 //	@Param			request	body	apiCreateCheckoutRequest	true	"Checkout request"
@@ -186,7 +186,7 @@ func (h *BillingHandler) APICreateCheckout(w http.ResponseWriter, r *http.Reques
 // APICustomerPortal creates the current subscription provider's customer portal session.
 //
 //	@Summary		Create customer portal session
-//	@Description	Creates a customer portal session using the provider associated with the current subscription. Returns billing_unavailable when billing is disabled.
+//	@Description	Creates a customer portal session using the provider associated with the current subscription.
 //	@Tags			billing
 //	@Produce		json
 //	@Security		SessionCookie && CSRFToken
@@ -246,7 +246,7 @@ func (h *BillingHandler) APICustomerPortal(w http.ResponseWriter, r *http.Reques
 // Webhook handles payment provider webhook events.
 //
 //	@Summary		Handle payment webhook
-//	@Description	Receives provider-signed webhook events, verifies the provider signature, and applies subscription updates. This route does not use browser session or CSRF authentication. Returns 404 without processing the request when billing is disabled.
+//	@Description	Receives provider-signed webhook events, verifies the provider signature, and applies subscription updates. This route does not use browser session or CSRF authentication.
 //	@Tags			webhooks
 //	@Accept			json
 //	@Produce		json

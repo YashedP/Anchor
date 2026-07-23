@@ -3452,7 +3452,7 @@
         },
         "/api/v1/billing/checkout": {
             "post": {
-                "description": "Durably reserves a checkout session with the selected payment provider and returns its URL. Identical pending requests reuse the URL; a different pending selection returns checkout_pending. Returns billing_unavailable when billing is disabled.",
+                "description": "Durably reserves a checkout session with the selected payment provider and returns its URL. Identical pending requests reuse the URL.",
                 "requestBody": {
                     "content": {
                         "application/json": {
@@ -3562,7 +3562,7 @@
         },
         "/api/v1/billing/portal": {
             "post": {
-                "description": "Creates a customer portal session using the provider associated with the current subscription. Returns billing_unavailable when billing is disabled.",
+                "description": "Creates a customer portal session using the provider associated with the current subscription.",
                 "responses": {
                     "200": {
                         "content": {
@@ -5325,7 +5325,7 @@
         },
         "/webhooks/payment/{provider}": {
             "post": {
-                "description": "Receives provider-signed webhook events, verifies the provider signature, and applies subscription updates. This route does not use browser session or CSRF authentication. Returns 404 without processing the request when billing is disabled.",
+                "description": "Receives provider-signed webhook events, verifies the provider signature, and applies subscription updates. This route does not use browser session or CSRF authentication.",
                 "parameters": [
                     {
                         "description": "Payment provider name",
