@@ -108,7 +108,7 @@ func emailChangeNotificationTemplate(name, newEmail, appName string) (string, st
 
 A request was made to change your email address to: %s
 
-If this was you, please verify the new email address by clicking the link we sent to it.
+If this was you, enter the verification code sent to the new address to complete the change.
 
 If you didn't request this change, your account may be compromised. Please secure your account immediately by changing your password.
 

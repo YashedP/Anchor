@@ -10,7 +10,9 @@ Email supports browser-bound sign-in codes, password recovery, email
 changes, product notifications, and newsletter signup.
 
 Production sends through Resend. Development can log messages locally so the
-same flows can be tested without sending real email.
+same flows can be tested without sending real email. Production requires both
+`RESEND_API_KEY` for transactional email and `RESEND_AUDIENCE_ID` for newsletter
+subscriptions; development can leave both values empty.
 
 Sign-in, recent-auth, password-reset, and email-change messages contain a code
 only. They never contain an authentication URL, so automated link scanners

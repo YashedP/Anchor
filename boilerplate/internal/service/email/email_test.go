@@ -14,9 +14,10 @@ import (
 
 func TestEmailTemplatesRenderRequiredValues(t *testing.T) {
 	tests := []struct {
-		name     string
-		render   func() (string, string)
-		contains []string
+		name        string
+		render      func() (string, string)
+		contains    []string
+		notContains []string
 	}{
 		{
 			name: "password reset code",
@@ -70,7 +71,14 @@ func TestEmailTemplatesRenderRequiredValues(t *testing.T) {
 			render: func() (string, string) {
 				return emailChangeNotificationTemplate("Ada", "new@example.com", "Acme")
 			},
-			contains: []string{"Email change requested for Acme", "Hi Ada", "new@example.com", "The Acme Team"},
+			contains: []string{
+				"Email change requested for Acme",
+				"Hi Ada",
+				"new@example.com",
+				"enter the verification code sent to the new address",
+				"The Acme Team",
+			},
+			notContains: []string{"click", "link", "http://", "https://"},
 		},
 		{
 			name: "oauth connected",
@@ -106,6 +114,12 @@ func TestEmailTemplatesRenderRequiredValues(t *testing.T) {
 			for _, want := range tt.contains {
 				if !strings.Contains(combined, want) {
 					t.Fatalf("template output missing %q:\n%s", want, combined)
+				}
+			}
+
+			for _, unwanted := range tt.notContains {
+				if strings.Contains(strings.ToLower(combined), strings.ToLower(unwanted)) {
+					t.Fatalf("template output unexpectedly contains %q:\n%s", unwanted, combined)
 				}
 			}
 

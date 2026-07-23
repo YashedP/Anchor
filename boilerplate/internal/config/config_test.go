@@ -57,6 +57,54 @@ func TestLoadStripePortalConfigurationID(t *testing.T) {
 }
 
 //nolint:paralleltest // These tests intentionally use t.Setenv for process-wide config loading.
+func TestNewsletterAudienceConfiguration(t *testing.T) {
+	t.Run("loads production audience", func(t *testing.T) {
+		setRequiredProductionEnv(t)
+
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+
+		if cfg.ResendAudienceID != "audience_test" {
+			t.Fatalf("ResendAudienceID = %q, want audience_test", cfg.ResendAudienceID)
+		}
+	})
+
+	t.Run("requires production audience", func(t *testing.T) {
+		setRequiredProductionEnv(t)
+		t.Setenv("RESEND_AUDIENCE_ID", "")
+
+		_, err := config.Load()
+		if !errors.Is(err, config.ErrProductionConfig) || !strings.Contains(err.Error(), "RESEND_AUDIENCE_ID") {
+			t.Fatalf("Load() error = %v, want missing RESEND_AUDIENCE_ID", err)
+		}
+	})
+
+	t.Run("allows empty development audience", func(t *testing.T) {
+		key := base64.StdEncoding.EncodeToString(make([]byte, 32))
+
+		t.Setenv("APP_ENV", "development")
+		t.Setenv("APP_URL", "http://localhost:8090")
+		t.Setenv("OAUTH_STATE_ENCRYPTION_KEY", key)
+		t.Setenv("API_KEY_PREFIX", "ak")
+		t.Setenv("API_KEY_HASH_PEPPER", key)
+		t.Setenv("S3_REGION", "us-east-1")
+		t.Setenv("S3_BUCKET", "bucket")
+		t.Setenv("RESEND_AUDIENCE_ID", "")
+
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+
+		if cfg.ResendAudienceID != "" {
+			t.Fatalf("ResendAudienceID = %q, want empty", cfg.ResendAudienceID)
+		}
+	})
+}
+
+//nolint:paralleltest // These tests intentionally use t.Setenv for process-wide config loading.
 func TestStripePriceCatalogValidation(t *testing.T) {
 	t.Run("rejects duplicate configured prices", func(t *testing.T) {
 		setRequiredProductionEnv(t)
@@ -157,6 +205,7 @@ func setRequiredProductionEnv(t *testing.T) {
 	t.Setenv("API_KEY_PREFIX", "ak")
 	t.Setenv("API_KEY_HASH_PEPPER", key)
 	t.Setenv("RESEND_API_KEY", "resend_test")
+	t.Setenv("RESEND_AUDIENCE_ID", "audience_test")
 	t.Setenv("STRIPE_SECRET_KEY", "sk_test_123")
 	t.Setenv("STRIPE_WEBHOOK_SECRET", "whsec_test")
 	t.Setenv("STRIPE_PRICE_ID_PRO_MONTHLY", "price_pro_monthly")
