@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jmoiron/sqlx"
@@ -19,6 +20,8 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/service/payment"
 	"github.com/YashedP/go-boilerplate/internal/storage"
 )
+
+var ErrBillingStatePresent = errors.New("billing cannot be disabled while provider state exists")
 
 type App struct {
 	Cfg                 *config.Config
@@ -110,12 +113,17 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	objectCleanupService := service.NewObjectCleanupService(objectCleanupRepository, fileStorage)
 	subscriptionService := service.NewSubscriptionService(subscriptionRepository, checkoutReservationRepository)
 
+	err = validateBillingState(ctx, cfg.BillingEnabled, subscriptionService)
+	if err != nil {
+		return nil, err
+	}
+
 	// Payment Provider
 	var (
 		paymentProvider        payment.Provider
 		defaultPaymentProvider string
 	)
-	if cfg.IsProduction() {
+	if cfg.BillingEnabled {
 		paymentProvider = payment.NewStripeProvider(cfg, subscriptionService, subscriptionService)
 		defaultPaymentProvider = string(model.ProviderStripe)
 	} else {
@@ -175,6 +183,30 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		LegalService:        legalService,
 		SitemapService:      sitemapService,
 	}, nil
+}
+
+type billingStateReader interface {
+	HasBillingState(ctx context.Context) (bool, error)
+}
+
+func validateBillingState(ctx context.Context, billingEnabled bool, subscriptions billingStateReader) error {
+	if billingEnabled {
+		return nil
+	}
+
+	hasBillingState, err := subscriptions.HasBillingState(ctx)
+	if err != nil {
+		return fmt.Errorf("validate disabled billing state: %w", err)
+	}
+
+	if hasBillingState {
+		return fmt.Errorf(
+			"%w: clear provider-backed subscriptions and pending or completed checkout reservations before setting BILLING_ENABLED=false",
+			ErrBillingStatePresent,
+		)
+	}
+
+	return nil
 }
 
 func (a *App) Close() error {

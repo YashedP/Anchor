@@ -20,6 +20,8 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
+var errBillingStateUnavailable = errors.New("billing state unavailable")
+
 func TestUserServiceUpdatePassword(t *testing.T) {
 	t.Parallel()
 
@@ -363,6 +365,18 @@ func TestSubscriptionServiceBusinessRules(t *testing.T) {
 	if !svc.IsNotFound(repository.ErrSubscriptionNotFound) {
 		t.Fatal("IsNotFound() = false, want true for repository.ErrSubscriptionNotFound")
 	}
+
+	repo.hasBillingState = true
+	hasBillingState, err := svc.HasBillingState(context.Background())
+	if err != nil || !hasBillingState {
+		t.Fatalf("HasBillingState() = %v/%v, want true/nil", hasBillingState, err)
+	}
+
+	repo.hasBillingStateErr = errBillingStateUnavailable
+	if _, err := svc.HasBillingState(context.Background()); !errors.Is(err, errBillingStateUnavailable) {
+		t.Fatalf("HasBillingState() error = %v, want wrapped repository error", err)
+	}
+	repo.hasBillingStateErr = nil
 
 	if _, err := svc.Subscription(context.Background(), serviceTestUserID); err != nil {
 		t.Fatalf("Subscription() error = %v", err)

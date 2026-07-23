@@ -339,7 +339,7 @@ func TestCustomerPortalPOSTReturnsPrivateURLResponse(t *testing.T) {
 	t.Parallel()
 
 	portalService := &routePortalService{}
-	billingHandler := handler.NewBillingHandler(portalService, nil, portalService)
+	billingHandler := handler.NewBillingHandler(portalService, nil, portalService, true)
 	router := routes.NewRouter()
 	router.HandleAPI(
 		"POST /api/v1/billing/portal",
@@ -373,6 +373,25 @@ func TestCustomerPortalPOSTReturnsPrivateURLResponse(t *testing.T) {
 
 	if got := response.Header().Get("Vary"); !strings.Contains(got, "Cookie") {
 		t.Fatalf("Vary = %q, want Cookie", got)
+	}
+}
+
+func TestSetupRoutesDisabledPaymentWebhookReturnsNotFound(t *testing.T) {
+	t.Parallel()
+
+	handler := routes.SetupRoutes(newSecurityRouteTestApp(t))
+	response := httptest.NewRecorder()
+	request := httptest.NewRequestWithContext(
+		context.Background(),
+		http.MethodPost,
+		"/webhooks/payment/stripe",
+		strings.NewReader(`{"id":"evt_disabled"}`),
+	)
+
+	handler.ServeHTTP(response, request)
+
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("disabled webhook = %d/%s, want 404", response.Code, response.Body.String())
 	}
 }
 
@@ -944,6 +963,7 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 		AppURL:           "https://api.example.com",
 		FrontendURL:      "https://app.example.com",
 		SupportEmail:     "support@example.com",
+		BillingEnabled:   true,
 		APIKeyPrefix:     "gbp",
 		EmailFrom:        "noreply@example.com",
 		SessionExpiry:    time.Hour,

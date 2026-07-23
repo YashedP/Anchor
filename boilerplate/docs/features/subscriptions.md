@@ -9,6 +9,12 @@ order: 12
 Subscriptions model what a customer can use and how Stripe should manage paid
 billing.
 
+## Availability
+
+`BILLING_ENABLED=false` keeps free entitlements but disables checkout and the
+customer portal. Frontends should use `public_config.billing_enabled` to control
+billing UI.
+
 ## Plans
 
 The product includes free and paid plans. Free access is represented locally.

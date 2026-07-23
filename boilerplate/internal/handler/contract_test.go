@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -797,6 +798,7 @@ func TestProfileSessionAndMeHandlerContracts(t *testing.T) {
 		assertJSONPath(t, response, "recent_auth.verified", false)
 		assertJSONPath(t, response, "recent_auth.expires_at", nil)
 		assertJSONPath(t, response, "public_config.app_name", "Contract App")
+		assertJSONPath(t, response, "public_config.billing_enabled", true)
 		if got := response.Header().Get("Cache-Control"); got != "private, no-store" {
 			t.Fatalf("Cache-Control = %q, want private, no-store", got)
 		}
@@ -823,6 +825,7 @@ func TestProfileSessionAndMeHandlerContracts(t *testing.T) {
 		assertJSONPath(t, response, "authenticated", true)
 		assertJSONPath(t, response, "requires_onboarding", false)
 		assertJSONPath(t, response, "recent_auth.verified", true)
+		assertJSONPath(t, response, "public_config.billing_enabled", true)
 		assertJSONPath(t, response, "recent_auth.expires_at", contractNow().Add(15*time.Minute).Format(time.RFC3339))
 		assertJSONPath(t, response, "entitlements.can_export", true)
 		if authService.recentAuthSessionID != contractSessionID {
@@ -1007,6 +1010,47 @@ func TestGoalHandlerContracts(t *testing.T) {
 	})
 }
 
+func TestDisabledBillingHandlerContracts(t *testing.T) {
+	t.Parallel()
+
+	t.Run("disabled checkout returns unavailable before parsing or dependency work", func(t *testing.T) {
+		t.Parallel()
+
+		billingHandler := handler.NewBillingHandler(nil, nil, nil, false)
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/billing/checkout", `{`, api.JSONContentType)
+		response := serveAPI(request, billingHandler.APICreateCheckout)
+
+		assertProblemResponse(t, response, http.StatusServiceUnavailable, "billing_unavailable")
+	})
+
+	t.Run("disabled portal returns unavailable before dependency work", func(t *testing.T) {
+		t.Parallel()
+
+		billingHandler := handler.NewBillingHandler(nil, nil, nil, false)
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/billing/portal", "", "")
+		response := serveAPI(request, billingHandler.APICustomerPortal)
+
+		assertProblemResponse(t, response, http.StatusServiceUnavailable, "billing_unavailable")
+	})
+
+	t.Run("disabled webhook returns not found without reading or provider work", func(t *testing.T) {
+		t.Parallel()
+
+		body := &contractUnreadBody{}
+		billingHandler := handler.NewBillingHandler(nil, nil, nil, false)
+		request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/webhooks/payment/stripe", body)
+		request.SetPathValue("provider", "stripe")
+		response := httptest.NewRecorder()
+
+		billingHandler.Webhook(response, request)
+
+		assertStatus(t, response, http.StatusNotFound)
+		if body.read || body.closed {
+			t.Fatalf("disabled webhook body read/closed = %v/%v, want untouched", body.read, body.closed)
+		}
+	})
+}
+
 func TestBillingHandlerContracts(t *testing.T) {
 	t.Parallel()
 
@@ -1014,7 +1058,7 @@ func TestBillingHandlerContracts(t *testing.T) {
 		t.Parallel()
 
 		subscriptionReader := newContractSubscriptionReader()
-		billingHandler := handler.NewBillingHandler(subscriptionReader, newContractUserReader(), newContractPaymentService())
+		billingHandler := handler.NewBillingHandler(subscriptionReader, newContractUserReader(), newContractPaymentService(), true)
 		request := newAPIRequest(contractCtx(), http.MethodGet, "/api/v1/billing/subscription", "", "")
 		response := serveAPI(request, billingHandler.APISubscription)
 
@@ -1032,7 +1076,7 @@ func TestBillingHandlerContracts(t *testing.T) {
 		userReader := newContractUserReader()
 		subscriptionReader := newContractSubscriptionReader()
 		subscriptionReader.subscription = contractFreeSubscription()
-		billingHandler := handler.NewBillingHandler(subscriptionReader, userReader, paymentService)
+		billingHandler := handler.NewBillingHandler(subscriptionReader, userReader, paymentService, true)
 		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/billing/checkout", `{"plan_id":"pro"}`, api.JSONContentType)
 		response := serveAPI(request, billingHandler.APICreateCheckout)
 
@@ -1056,7 +1100,7 @@ func TestBillingHandlerContracts(t *testing.T) {
 		paymentService.checkoutErr = payment.ErrProviderNotFound
 		subscriptionReader := newContractSubscriptionReader()
 		subscriptionReader.subscription = contractFreeSubscription()
-		billingHandler := handler.NewBillingHandler(subscriptionReader, newContractUserReader(), paymentService)
+		billingHandler := handler.NewBillingHandler(subscriptionReader, newContractUserReader(), paymentService, true)
 		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/billing/checkout", `{"plan_id":"pro","provider":"unknown"}`, api.JSONContentType)
 		response := serveAPI(request, billingHandler.APICreateCheckout)
 
@@ -1071,7 +1115,7 @@ func TestBillingHandlerContracts(t *testing.T) {
 		paymentService.checkoutErr = payment.ErrCheckoutPending
 		subscriptionReader := newContractSubscriptionReader()
 		subscriptionReader.subscription = contractFreeSubscription()
-		billingHandler := handler.NewBillingHandler(subscriptionReader, newContractUserReader(), paymentService)
+		billingHandler := handler.NewBillingHandler(subscriptionReader, newContractUserReader(), paymentService, true)
 		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/billing/checkout", `{"plan_id":"pro"}`, api.JSONContentType)
 		response := serveAPI(request, billingHandler.APICreateCheckout)
 
@@ -1082,7 +1126,7 @@ func TestBillingHandlerContracts(t *testing.T) {
 		t.Parallel()
 
 		paymentService := newContractPaymentService()
-		billingHandler := handler.NewBillingHandler(newContractSubscriptionReader(), newContractUserReader(), paymentService)
+		billingHandler := handler.NewBillingHandler(newContractSubscriptionReader(), newContractUserReader(), paymentService, true)
 		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/billing/checkout", `{"plan_id":"enterprise"}`, api.JSONContentType)
 		response := serveAPI(request, billingHandler.APICreateCheckout)
 
@@ -1098,7 +1142,7 @@ func TestBillingHandlerContracts(t *testing.T) {
 		subscriptionReader := newContractSubscriptionReader()
 		subscriptionReader.subscription = contractSubscription()
 		subscriptionReader.subscription.Provider = model.ProviderNone
-		billingHandler := handler.NewBillingHandler(subscriptionReader, newContractUserReader(), newContractPaymentService())
+		billingHandler := handler.NewBillingHandler(subscriptionReader, newContractUserReader(), newContractPaymentService(), true)
 		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/billing/portal", "", "")
 		response := serveAPI(request, billingHandler.APICustomerPortal)
 
@@ -1113,6 +1157,7 @@ func TestBillingHandlerContracts(t *testing.T) {
 			newContractSubscriptionReader(),
 			newContractUserReader(),
 			paymentService,
+			true,
 		)
 		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/billing/portal", "", "")
 		response := serveAPI(request, billingHandler.APICustomerPortal)
@@ -1128,7 +1173,7 @@ func TestBillingHandlerContracts(t *testing.T) {
 		t.Parallel()
 
 		paymentService := newContractPaymentService()
-		billingHandler := handler.NewBillingHandler(newContractSubscriptionReader(), newContractUserReader(), paymentService)
+		billingHandler := handler.NewBillingHandler(newContractSubscriptionReader(), newContractUserReader(), paymentService, true)
 		request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/webhooks/payment/stripe", strings.NewReader(`{"id":"evt_1"}`))
 		request.SetPathValue("provider", "stripe")
 		request.Header.Set("Stripe-Signature", "test-signature")
@@ -1148,7 +1193,7 @@ func TestBillingHandlerContracts(t *testing.T) {
 
 		paymentService := newContractPaymentService()
 		paymentService.webhookErr = fmt.Errorf("%w: invalid signature", payment.ErrInvalidWebhook)
-		billingHandler := handler.NewBillingHandler(newContractSubscriptionReader(), newContractUserReader(), paymentService)
+		billingHandler := handler.NewBillingHandler(newContractSubscriptionReader(), newContractUserReader(), paymentService, true)
 		request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/webhooks/payment/stripe", strings.NewReader(`{"id":"evt_bad"}`))
 		request.SetPathValue("provider", "stripe")
 		response := httptest.NewRecorder()
@@ -1164,7 +1209,7 @@ func TestBillingHandlerContracts(t *testing.T) {
 
 		paymentService := newContractPaymentService()
 		paymentService.webhookErr = errContractProviderDown
-		billingHandler := handler.NewBillingHandler(newContractSubscriptionReader(), newContractUserReader(), paymentService)
+		billingHandler := handler.NewBillingHandler(newContractSubscriptionReader(), newContractUserReader(), paymentService, true)
 		request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/webhooks/payment/stripe", strings.NewReader(`{"id":"evt_retry"}`))
 		request.SetPathValue("provider", "stripe")
 		response := httptest.NewRecorder()
@@ -1179,7 +1224,7 @@ func TestBillingHandlerContracts(t *testing.T) {
 		t.Parallel()
 
 		paymentService := newContractPaymentService()
-		billingHandler := handler.NewBillingHandler(newContractSubscriptionReader(), newContractUserReader(), paymentService)
+		billingHandler := handler.NewBillingHandler(newContractSubscriptionReader(), newContractUserReader(), paymentService, true)
 		request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/webhooks/payment/stripe", strings.NewReader(strings.Repeat("a", 1<<20+1)))
 		request.SetPathValue("provider", "stripe")
 		response := httptest.NewRecorder()
@@ -1286,6 +1331,7 @@ func contractConfigCtx(ctx context.Context) context.Context {
 		FrontendURL:    "https://app.example.test",
 		SupportEmail:   "support@example.test",
 		GoogleClientID: "google-client",
+		BillingEnabled: true,
 	})
 	ctx = ctxkeys.Set(ctx, ctxkeys.CSRFToken, "csrf-token-1")
 
@@ -2001,6 +2047,23 @@ type contractPaymentService struct {
 	webhookPayload  []byte
 	webhookHeaders  http.Header
 	webhookErr      error
+}
+
+type contractUnreadBody struct {
+	read   bool
+	closed bool
+}
+
+func (b *contractUnreadBody) Read([]byte) (int, error) {
+	b.read = true
+
+	return 0, io.EOF
+}
+
+func (b *contractUnreadBody) Close() error {
+	b.closed = true
+
+	return nil
 }
 
 func newContractPaymentService() *contractPaymentService {

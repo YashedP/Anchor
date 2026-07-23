@@ -82,15 +82,7 @@ func TestNewsletterAudienceConfiguration(t *testing.T) {
 	})
 
 	t.Run("allows empty development audience", func(t *testing.T) {
-		key := base64.StdEncoding.EncodeToString(make([]byte, 32))
-
-		t.Setenv("APP_ENV", "development")
-		t.Setenv("APP_URL", "http://localhost:8090")
-		t.Setenv("OAUTH_STATE_ENCRYPTION_KEY", key)
-		t.Setenv("API_KEY_PREFIX", "ak")
-		t.Setenv("API_KEY_HASH_PEPPER", key)
-		t.Setenv("S3_REGION", "us-east-1")
-		t.Setenv("S3_BUCKET", "bucket")
+		setRequiredDevelopmentEnv(t)
 		t.Setenv("RESEND_AUDIENCE_ID", "")
 
 		cfg, err := config.Load()
@@ -100,6 +92,104 @@ func TestNewsletterAudienceConfiguration(t *testing.T) {
 
 		if cfg.ResendAudienceID != "" {
 			t.Fatalf("ResendAudienceID = %q, want empty", cfg.ResendAudienceID)
+		}
+	})
+}
+
+//nolint:paralleltest // These tests intentionally use t.Setenv for process-wide config loading.
+func TestBillingConfiguration(t *testing.T) {
+	t.Run("loads enabled production billing", func(t *testing.T) {
+		setRequiredProductionEnv(t)
+
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+
+		if !cfg.BillingEnabled {
+			t.Fatal("BillingEnabled = false, want true")
+		}
+
+		if !cfg.Sanitized().BillingEnabled {
+			t.Fatal("Sanitized().BillingEnabled = false, want true")
+		}
+	})
+
+	t.Run("requires production billing choice", func(t *testing.T) {
+		setRequiredProductionEnv(t)
+		t.Setenv("BILLING_ENABLED", "")
+
+		_, err := config.Load()
+		if !errors.Is(err, config.ErrProductionConfig) || !strings.Contains(err.Error(), "BILLING_ENABLED") {
+			t.Fatalf("Load() error = %v, want missing BILLING_ENABLED", err)
+		}
+	})
+
+	for _, value := range []string{"yes", "TRUE", " true "} {
+		t.Run("rejects invalid production billing choice "+value, func(t *testing.T) {
+			setRequiredProductionEnv(t)
+			t.Setenv("BILLING_ENABLED", value)
+
+			_, err := config.Load()
+			if !errors.Is(err, config.ErrInvalidBillingEnabled) {
+				t.Fatalf("Load() error = %v, want ErrInvalidBillingEnabled", err)
+			}
+		})
+	}
+
+	t.Run("loads disabled production without Stripe configuration", func(t *testing.T) {
+		setRequiredProductionEnv(t)
+		t.Setenv("BILLING_ENABLED", "false")
+		clearStripeEnv(t)
+
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+
+		if cfg.BillingEnabled {
+			t.Fatal("BillingEnabled = true, want false")
+		}
+	})
+
+	t.Run("development defaults to disabled", func(t *testing.T) {
+		setRequiredDevelopmentEnv(t)
+		t.Setenv("BILLING_ENABLED", "")
+		clearStripeEnv(t)
+
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+
+		if cfg.BillingEnabled {
+			t.Fatal("BillingEnabled = true, want false")
+		}
+	})
+
+	t.Run("enabled development requires Stripe configuration", func(t *testing.T) {
+		setRequiredDevelopmentEnv(t)
+		t.Setenv("BILLING_ENABLED", "true")
+		clearStripeEnv(t)
+
+		_, err := config.Load()
+		if !errors.Is(err, config.ErrProductionConfig) || !strings.Contains(err.Error(), "STRIPE_SECRET_KEY") {
+			t.Fatalf("Load() error = %v, want missing Stripe configuration", err)
+		}
+	})
+
+	t.Run("loads enabled development with Stripe configuration", func(t *testing.T) {
+		setRequiredDevelopmentEnv(t)
+		t.Setenv("BILLING_ENABLED", "true")
+		setStripeEnv(t)
+
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+
+		if !cfg.BillingEnabled {
+			t.Fatal("BillingEnabled = false, want true")
 		}
 	})
 }
@@ -206,6 +296,16 @@ func setRequiredProductionEnv(t *testing.T) {
 	t.Setenv("API_KEY_HASH_PEPPER", key)
 	t.Setenv("RESEND_API_KEY", "resend_test")
 	t.Setenv("RESEND_AUDIENCE_ID", "audience_test")
+	t.Setenv("BILLING_ENABLED", "true")
+	setStripeEnv(t)
+	t.Setenv("S3_REGION", "us-east-1")
+	t.Setenv("S3_BUCKET", "bucket")
+	t.Setenv("S3_ENDPOINT", "https://s3.example.com")
+}
+
+func setStripeEnv(t *testing.T) {
+	t.Helper()
+
 	t.Setenv("STRIPE_SECRET_KEY", "sk_test_123")
 	t.Setenv("STRIPE_WEBHOOK_SECRET", "whsec_test")
 	t.Setenv("STRIPE_PRICE_ID_PRO_MONTHLY", "price_pro_monthly")
@@ -213,7 +313,34 @@ func setRequiredProductionEnv(t *testing.T) {
 	t.Setenv("STRIPE_PRICE_ID_ENTERPRISE_MONTHLY", "price_enterprise_monthly")
 	t.Setenv("STRIPE_PRICE_ID_ENTERPRISE_YEARLY", "price_enterprise_yearly")
 	t.Setenv("STRIPE_PORTAL_CONFIGURATION_ID", "bpc_test")
+}
+
+func setRequiredDevelopmentEnv(t *testing.T) {
+	t.Helper()
+
+	key := base64.StdEncoding.EncodeToString(make([]byte, 32))
+
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("APP_URL", "http://localhost:8090")
+	t.Setenv("OAUTH_STATE_ENCRYPTION_KEY", key)
+	t.Setenv("API_KEY_PREFIX", "ak")
+	t.Setenv("API_KEY_HASH_PEPPER", key)
 	t.Setenv("S3_REGION", "us-east-1")
 	t.Setenv("S3_BUCKET", "bucket")
-	t.Setenv("S3_ENDPOINT", "https://s3.example.com")
+}
+
+func clearStripeEnv(t *testing.T) {
+	t.Helper()
+
+	for _, key := range []string{
+		"STRIPE_SECRET_KEY",
+		"STRIPE_WEBHOOK_SECRET",
+		"STRIPE_PRICE_ID_PRO_MONTHLY",
+		"STRIPE_PRICE_ID_PRO_YEARLY",
+		"STRIPE_PRICE_ID_ENTERPRISE_MONTHLY",
+		"STRIPE_PRICE_ID_ENTERPRISE_YEARLY",
+		"STRIPE_PORTAL_CONFIGURATION_ID",
+	} {
+		t.Setenv(key, "")
+	}
 }

@@ -1093,6 +1093,8 @@ type fakeSubscriptionRepo struct {
 	byUserSub               *model.Subscription
 	byProviderSub           *model.Subscription
 	byProviderCustomerSub   *model.Subscription
+	hasBillingState         bool
+	hasBillingStateErr      error
 	err                     error
 	recordApplied           bool
 	recordErr               error
@@ -1141,6 +1143,10 @@ func (r *fakeSubscriptionRepo) ByUserID(_ context.Context, userID string) (*mode
 	}
 
 	return cloneSubscription(r.byUserSub), nil
+}
+
+func (r *fakeSubscriptionRepo) HasBillingState(context.Context) (bool, error) {
+	return r.hasBillingState, r.hasBillingStateErr
 }
 
 func (r *fakeSubscriptionRepo) ByProviderSubscriptionID(_ context.Context, provider model.SubscriptionProvider, providerSubID string) (*model.Subscription, error) {

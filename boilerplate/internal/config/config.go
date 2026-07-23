@@ -20,6 +20,7 @@ var (
 	ErrInvalidFrontendURL    = errors.New("FRONTEND_URL must be an exact http or https origin")
 	ErrInvalidOAuthStateKey  = errors.New("OAUTH_STATE_ENCRYPTION_KEY must be base64-encoded 32 bytes")
 	ErrInvalidAPIKeyPepper   = errors.New("API_KEY_HASH_PEPPER must be base64-encoded 32 bytes")
+	ErrInvalidBillingEnabled = errors.New("BILLING_ENABLED must be exactly true or false")
 	ErrInvalidCORSOrigin     = errors.New("CORS_ALLOWED_ORIGINS must contain exact http or https origins")
 	ErrS3CredentialPair      = errors.New("S3_ACCESS_KEY and S3_SECRET_KEY must be provided together")
 	ErrDuplicateStripePrice  = errors.New("configured Stripe Price IDs must be unique")
@@ -106,6 +107,7 @@ type Config struct {
 	ResendAudienceID string
 
 	// Payment - Stripe
+	BillingEnabled                            bool
 	StripeSecretKey                           string
 	StripeWebhookSecret                       string
 	StripePriceIDProMonthly                   string
@@ -156,6 +158,7 @@ func Load() (*Config, error) {
 	s3Endpoint := envURL("S3_ENDPOINT", "")
 	oauthStateKey, oauthStateKeyErr := envBase64KeyRequired(&missing, "OAUTH_STATE_ENCRYPTION_KEY", oauthStateKeyBytes, ErrInvalidOAuthStateKey)
 	apiKeyHashPepper, apiKeyPepperErr := envBase64KeyRequired(&missing, "API_KEY_HASH_PEPPER", apiKeyPepperBytes, ErrInvalidAPIKeyPepper)
+	billingEnabled, billingEnabledErr := envBillingEnabled(&missing, isProduction)
 
 	cfg := &Config{
 		// Application
@@ -207,17 +210,18 @@ func Load() (*Config, error) {
 		ResendAudienceID: envStringRequiredIfProduction(&missing, isProduction, "RESEND_AUDIENCE_ID"),
 
 		// Payment
-		StripeSecretKey:                           envStringRequiredIfProduction(&missing, isProduction, "STRIPE_SECRET_KEY"),
-		StripeWebhookSecret:                       envStringRequiredIfProduction(&missing, isProduction, "STRIPE_WEBHOOK_SECRET"),
-		StripePriceIDProMonthly:                   envStringRequiredIfProduction(&missing, isProduction, "STRIPE_PRICE_ID_PRO_MONTHLY"),
-		StripePriceIDProYearly:                    envStringRequiredIfProduction(&missing, isProduction, "STRIPE_PRICE_ID_PRO_YEARLY"),
-		StripePriceIDEnterpriseMonthly:            envStringRequiredIfProduction(&missing, isProduction, "STRIPE_PRICE_ID_ENTERPRISE_MONTHLY"),
-		StripePriceIDEnterpriseYearly:             envStringRequiredIfProduction(&missing, isProduction, "STRIPE_PRICE_ID_ENTERPRISE_YEARLY"),
+		BillingEnabled:                            billingEnabled,
+		StripeSecretKey:                           envStringRequiredIf(&missing, billingEnabled, "STRIPE_SECRET_KEY"),
+		StripeWebhookSecret:                       envStringRequiredIf(&missing, billingEnabled, "STRIPE_WEBHOOK_SECRET"),
+		StripePriceIDProMonthly:                   envStringRequiredIf(&missing, billingEnabled, "STRIPE_PRICE_ID_PRO_MONTHLY"),
+		StripePriceIDProYearly:                    envStringRequiredIf(&missing, billingEnabled, "STRIPE_PRICE_ID_PRO_YEARLY"),
+		StripePriceIDEnterpriseMonthly:            envStringRequiredIf(&missing, billingEnabled, "STRIPE_PRICE_ID_ENTERPRISE_MONTHLY"),
+		StripePriceIDEnterpriseYearly:             envStringRequiredIf(&missing, billingEnabled, "STRIPE_PRICE_ID_ENTERPRISE_YEARLY"),
 		StripeHistoricalPriceIDsProMonthly:        envStringList("STRIPE_HISTORICAL_PRICE_IDS_PRO_MONTHLY"),
 		StripeHistoricalPriceIDsProYearly:         envStringList("STRIPE_HISTORICAL_PRICE_IDS_PRO_YEARLY"),
 		StripeHistoricalPriceIDsEnterpriseMonthly: envStringList("STRIPE_HISTORICAL_PRICE_IDS_ENTERPRISE_MONTHLY"),
 		StripeHistoricalPriceIDsEnterpriseYearly:  envStringList("STRIPE_HISTORICAL_PRICE_IDS_ENTERPRISE_YEARLY"),
-		StripePortalConfigurationID:               envStringRequiredIfProduction(&missing, isProduction, "STRIPE_PORTAL_CONFIGURATION_ID"),
+		StripePortalConfigurationID:               envStringRequiredIf(&missing, billingEnabled, "STRIPE_PORTAL_CONFIGURATION_ID"),
 
 		// Analytics
 		UmamiWebsiteID:    envString("UMAMI_WEBSITE_ID", ""),
@@ -248,6 +252,10 @@ func Load() (*Config, error) {
 
 	if apiKeyPepperErr != nil {
 		return nil, apiKeyPepperErr
+	}
+
+	if billingEnabledErr != nil {
+		return nil, billingEnabledErr
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -298,11 +306,35 @@ func envURLRequired(missing *missingConfig, key string) string {
 }
 
 func envStringRequiredIfProduction(missing *missingConfig, isProduction bool, key string) string {
-	if isProduction {
+	return envStringRequiredIf(missing, isProduction, key)
+}
+
+func envStringRequiredIf(missing *missingConfig, required bool, key string) string {
+	if required {
 		return envStringRequired(missing, key)
 	}
 
 	return envString(key, "")
+}
+
+func envBillingEnabled(missing *missingConfig, isProduction bool) (bool, error) {
+	value := os.Getenv("BILLING_ENABLED")
+	if strings.TrimSpace(value) == "" {
+		if isProduction {
+			missing.add("BILLING_ENABLED")
+		}
+
+		return false, nil
+	}
+
+	switch value {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	default:
+		return false, ErrInvalidBillingEnabled
+	}
 }
 
 func envBase64KeyRequired(missing *missingConfig, key string, expectedBytes int, invalidErr error) ([]byte, error) {
@@ -605,6 +637,8 @@ func (c *Config) Sanitized() *Config {
 		CORSAllowedOrigins:  append([]string(nil), c.CORSAllowedOrigins...),
 
 		EmailFrom: c.EmailFrom,
+
+		BillingEnabled: c.BillingEnabled,
 
 		GoogleClientID: c.GoogleClientID,
 		GitHubClientID: c.GitHubClientID,

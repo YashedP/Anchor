@@ -593,6 +593,8 @@ components:
           type: string
         app_url:
           type: string
+        billing_enabled:
+          type: boolean
         github_oauth_enabled:
           type: boolean
         google_oauth_enabled:
@@ -2194,8 +2196,7 @@ paths:
   /api/v1/billing/checkout:
     post:
       description: Durably reserves a checkout session with the selected payment provider
-        and returns its URL. Identical pending requests reuse the URL; a different
-        pending selection returns checkout_pending.
+        and returns its URL. Identical pending requests reuse the URL.
       requestBody:
         content:
           application/json:
@@ -2248,6 +2249,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/api.Problem'
           description: Internal Server Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Service Unavailable
       security:
       - CSRFToken: []
         SessionCookie: []
@@ -2289,6 +2296,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/api.Problem'
           description: Internal Server Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Service Unavailable
       security:
       - CSRFToken: []
         SessionCookie: []
@@ -3374,7 +3387,7 @@ paths:
             application/json:
               schema:
                 type: string
-          description: Unknown payment provider
+          description: Unknown or disabled payment provider
         "413":
           content:
             application/json:

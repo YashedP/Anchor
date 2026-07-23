@@ -9,6 +9,12 @@ order: 34
 Stripe powers paid subscriptions, checkout, customer portal management, and
 billing webhooks.
 
+## Enable Billing
+
+Set `BILLING_ENABLED=true` and configure the Stripe secrets, Portal, and Price
+IDs. Before disabling billing, clear Stripe-linked subscriptions and pending or
+completed checkout reservations.
+
 ## Setup
 
 - Create products and recurring prices for the plans the product sells.

@@ -44,6 +44,13 @@ should know only the provider credentials and product-level identifiers it needs
 to operate; product copy, screens, and customer-facing decisions stay outside
 the backend.
 
+## Billing Mode
+
+Production requires an explicit `BILLING_ENABLED`; development defaults to
+`false`. Disabled billing keeps free entitlements but disables Stripe routes and
+requirements. Frontends should use `public_config.billing_enabled`, not the
+subscription provider.
+
 ## Operational Defaults
 
 Local SQLite is convenient for development. PostgreSQL is the production-ready
