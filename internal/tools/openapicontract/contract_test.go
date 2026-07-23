@@ -772,8 +772,13 @@ func TestVerifyBrunoEnvironments(t *testing.T) {
 		},
 		{
 			name:    "runtime value",
-			content: brunoEnvironment("api_key: gbp_ak123_secret_checksum"),
-			want:    "contains runtime value api_key",
+			content: brunoEnvironment("goal_id: goal-1"),
+			want:    "contains runtime value goal_id",
+		},
+		{
+			name:    "duplicate secret variable",
+			content: brunoEnvironment("email_code: ABCD-EFGH"),
+			want:    "must not declare email_code in both vars and vars:secret",
 		},
 	}
 
@@ -1441,18 +1446,10 @@ assert {
 
 func brunoEnvironment(extraVars string) string {
 	return `vars {
-  password: password
-  new_password: password2
-  csrf_token:
-  email_code:
-  recent_auth_email_code:
-  password_reset_code:
-  email_change_code:
   email_challenge_id:
   recent_email_challenge_id:
   password_reset_challenge_id:
   email_change_challenge_id:
-  api_key:
   api_key_id:
   account_session_id:
   goal_id:
@@ -1467,7 +1464,6 @@ vars:secret [
   recent_auth_email_code,
   password_reset_code,
   email_change_code,
-  email_challenge_id,
   recent_email_challenge_id,
   password_reset_challenge_id,
   email_change_challenge_id,

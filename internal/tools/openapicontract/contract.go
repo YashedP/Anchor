@@ -1687,10 +1687,6 @@ func verifyBrunoEnvironments(root string) error {
 		"recent_auth_email_code",
 		"password_reset_code",
 		"email_change_code",
-		"email_challenge_id",
-		"recent_email_challenge_id",
-		"password_reset_challenge_id",
-		"email_change_challenge_id",
 		"api_key",
 	}
 	runtimeValues := []string{
@@ -1726,6 +1722,9 @@ func verifyBrunoEnvironments(root string) error {
 		for _, name := range requiredSecrets {
 			if _, ok := secrets[name]; !ok {
 				return fmt.Errorf("bruno environment %s must mark %s secret", entry.Name(), name)
+			}
+			if _, ok := values[name]; ok {
+				return fmt.Errorf("bruno environment %s must not declare %s in both vars and vars:secret", entry.Name(), name)
 			}
 		}
 		for _, name := range runtimeValues {
