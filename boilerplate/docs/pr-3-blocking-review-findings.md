@@ -14,10 +14,10 @@ public contracts, and relevant cross-layer effects have all been verified.
 
 - Original review head: `0be6cf8dbd830c12360fa019f215d9ca75dfeb2b`
 - Original merge base: `a3e5ff03a7358dc54597b5378868c1398edf94f9`
-- Last audited branch: `fix/consolidate-stripe-billing-hardening` (based on `yash_work`)
-- Last audited baseline: `yash_work` at `b5b8850f`
+- Last audited branch: `fix/publish-compose-development-port` (based on `yash_work`)
+- Last audited baseline: `yash_work` at `6e7180f7`
 - Last audited: 2026-07-23
-- Progress: **17 of 19 resolved**
+- Progress: **18 of 19 resolved**
 
 Checkbox rules:
 
@@ -383,18 +383,19 @@ assertions, undocumented statuses, duplicate-request drift, body assertions
 against bodyless responses, documentation-only route expectations, and the
 five intentional exemptions.
 
-### [ ] P1 — Publish the documented Compose development port
+### [x] P1 — Publish the documented Compose development port
 
-**Current failure:** Compose only `expose`s internal port 80. It does not publish
-the `localhost:8090` endpoint used by the quick-start documentation and Bruno
-environments.
+**Resolved state:** Local Make targets combine the internal-only base Compose
+definition with a development overlay that publishes container port 80 on
+`127.0.0.1:8090`. Dokploy continues using `compose.yaml` alone, so production
+routing remains internal to the deployment network.
 
-**Evidence:** [`compose.yaml`](../compose.yaml), [`README.md`](../README.md), and
-[`environments/docker.bru`](../../bruno/environments/docker.bru).
+**Evidence:** [`compose.development.yaml`](../compose.development.yaml),
+[`Makefile`](../Makefile), and [`README.md`](../README.md).
 
-**Done when:** The documented host endpoint is published or the documentation is
-changed to a working access model. A clean host-level smoke test runs setup,
-starts Compose, reaches `/health`, runs bounded cleanup, and shuts down.
+**Regression coverage:** A clean host-level smoke test ran `make setup`, verified
+the loopback-only port mapping, started the service to healthy status, reached
+`/health`, ran bounded in-container cleanup, and removed the Compose project.
 
 ### [x] P1 — Derive email expiration copy from effective configuration
 
@@ -481,6 +482,15 @@ durations for the code templates and assert the rendered copy.
   retry instead of receiving a false-success response.
 - Added service-boundary and HTTP contract regression coverage and documented
   the logout `500` response in generated OpenAPI contracts.
+
+### 2026-07-16 — Compose development port published
+
+- Added a local-only Compose overlay that binds `127.0.0.1:8090` to the
+  container's internal port 80.
+- Routed `make setup` and `make run` through the base and development Compose
+  files while keeping Dokploy on the internal-only base definition.
+- Verified clean setup, container health, host `/health`, bounded cleanup, and
+  complete teardown.
 
 ### 2026-07-16 — Unknown Stripe prices rejected before state mutation
 

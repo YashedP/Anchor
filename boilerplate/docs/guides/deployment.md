@@ -28,6 +28,9 @@ with missing provider credentials or unsafe defaults.
 Dokploy deploys the repository through its Compose definition and supplies
 production configuration through its environment editor. The backend exposes
 only its internal port; routing and certificates remain deployment concerns.
+Configure Dokploy to use `compose.yaml` alone. The
+`compose.development.yaml` overlay is reserved for local Make targets because it
+publishes the API on the host development port.
 
 Use externally managed PostgreSQL and S3-compatible storage. Configure an
 hourly cleanup job, database and bucket backups, and the deployment-specific

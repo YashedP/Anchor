@@ -14,7 +14,9 @@ S3-compatible object storage.
 Clone the repository, copy the example environment file, fill in any required
 local provider values, and run the backend from the boilerplate app directory.
 The default workflow uses Docker Compose, with direct Go execution available for
-developers who do not want to run the container.
+developers who do not want to run the container. `make run` combines the
+internal-only base Compose definition with the development overlay and publishes
+the API at `http://localhost:8090`.
 
 For file features, start a local S3-compatible service or point the backend at an
 existing development bucket. Create the configured bucket before starting the
