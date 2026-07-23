@@ -15,6 +15,7 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/db"
 	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/service"
+	"github.com/YashedP/go-boilerplate/internal/storage"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
@@ -53,10 +54,42 @@ func runMain() error {
 		return fmt.Errorf("initialize database: %w", err)
 	}
 
-	cleanupService := service.NewDatabaseCleanupService(repository.NewDatabaseCleanupRepository(database))
+	objectStorage, err := storage.NewS3Storage(ctx, cfg)
+	if err != nil {
+		closeErr := database.Close()
+		if closeErr != nil {
+			return errors.Join(fmt.Errorf("initialize object storage: %w", err), fmt.Errorf("close database: %w", closeErr))
+		}
+
+		return fmt.Errorf("initialize object storage: %w", err)
+	}
+
+	objectCleanupService := service.NewObjectCleanupService(
+		repository.NewObjectCleanupRepository(database),
+		objectStorage,
+	)
+	cleanupService := service.NewDatabaseCleanupService(
+		repository.NewDatabaseCleanupRepository(database),
+		objectCleanupService,
+	)
 	startedAt := time.Now()
 	result, cleanupErr := cleanupService.Run(ctx, timestamp.Now(), *batchSize, *maxBatches)
 	closeErr := database.Close()
+
+	slog.Info(
+		"database cleanup run finished",
+		"duration_ms", time.Since(startedAt).Milliseconds(),
+		"auth_grants_deleted", result.AuthGrants.Deleted,
+		"auth_grants_limit_reached", result.AuthGrants.BatchLimitReached,
+		"email_auth_challenges_deleted", result.EmailAuthChallenges.Deleted,
+		"email_auth_challenges_limit_reached", result.EmailAuthChallenges.BatchLimitReached,
+		"sessions_deleted", result.Sessions.Deleted,
+		"sessions_limit_reached", result.Sessions.BatchLimitReached,
+		"objects_attempted", result.Objects.Attempted,
+		"objects_deleted", result.Objects.Deleted,
+		"objects_failed", result.Objects.Failed,
+		"objects_limit_reached", result.Objects.BatchLimitReached,
+	)
 
 	if cleanupErr != nil && closeErr != nil {
 		return errors.Join(cleanupErr, fmt.Errorf("close database: %w", closeErr))
@@ -69,17 +102,6 @@ func runMain() error {
 	if closeErr != nil {
 		return fmt.Errorf("close database: %w", closeErr)
 	}
-
-	slog.Info(
-		"database cleanup completed",
-		"duration_ms", time.Since(startedAt).Milliseconds(),
-		"auth_grants_deleted", result.AuthGrants.Deleted,
-		"auth_grants_limit_reached", result.AuthGrants.BatchLimitReached,
-		"email_auth_challenges_deleted", result.EmailAuthChallenges.Deleted,
-		"email_auth_challenges_limit_reached", result.EmailAuthChallenges.BatchLimitReached,
-		"sessions_deleted", result.Sessions.Deleted,
-		"sessions_limit_reached", result.Sessions.BatchLimitReached,
-	)
 
 	return nil
 }

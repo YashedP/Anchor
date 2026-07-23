@@ -970,10 +970,15 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 	sessionRepo := repository.NewSessionRepository(database)
 	emailChallengeRepo := repository.NewEmailAuthChallengeRepository(database)
 	fileRepo := repository.NewFileRepository(database)
+	objectCleanupRepo := repository.NewObjectCleanupRepository(database)
 	subscriptionRepo := repository.NewSubscriptionRepository(database)
 	emailService := email.NewDevEmailService(cfg.EmailFrom, "", cfg.AppName)
 	fileService := service.NewFileService(fileRepo, routeNoopStorage{})
-	subscriptionService := service.NewSubscriptionService(subscriptionRepo)
+	objectCleanupService := service.NewObjectCleanupService(objectCleanupRepo, routeNoopStorage{})
+	subscriptionService := service.NewSubscriptionService(
+		subscriptionRepo,
+		repository.NewCheckoutReservationRepository(database),
+	)
 	authService := service.NewAuthService(
 		authRepo,
 		userRepo,
@@ -985,7 +990,7 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 		cfg.SessionExpiry,
 		cfg.EmailTokenExpiry,
 	)
-	userService := service.NewUserService(authRepo, userRepo, profileRepo, fileService, emailService, subscriptionService)
+	userService := service.NewUserService(authRepo, userRepo, profileRepo, objectCleanupService, emailService, subscriptionService)
 	profileService := service.NewProfileService(profileRepo)
 	authCookies := httpcookie.NewAuthCookies(cfg)
 

@@ -127,12 +127,13 @@ func (s *GoalService) Entries(ctx context.Context, userID, goalID string) ([]*mo
 	return entries, nil
 }
 
-func (s *GoalService) Update(ctx context.Context, userID string, goal *model.Goal) (*model.Goal, error) {
-	goal.UserID = userID
-
-	goal, err := s.repo.Update(ctx, goal)
+func (s *GoalService) UpdateMetadata(
+	ctx context.Context,
+	userID, goalID, title, description string,
+) (*model.Goal, error) {
+	goal, err := s.repo.UpdateMetadata(ctx, userID, goalID, title, description)
 	if err != nil {
-		return nil, fmt.Errorf("update goal: %w", err)
+		return nil, fmt.Errorf("update goal metadata: %w", err)
 	}
 
 	return goal, nil

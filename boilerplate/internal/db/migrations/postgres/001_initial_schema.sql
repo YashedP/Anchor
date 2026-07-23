@@ -139,6 +139,22 @@ CREATE INDEX IF NOT EXISTS idx_files_owner ON files(owner_type, owner_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_files_owner_type ON files(owner_type, owner_id, type) WHERE type IN ('avatar');
 
 -- ============================================================================
+-- OBJECT CLEANUP JOBS TABLE
+-- Durable storage deletion work that survives deletion of its owning rows
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS object_cleanup_jobs (
+    id TEXT PRIMARY KEY,
+    storage_path TEXT UNIQUE NOT NULL,
+    attempt_count INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TIMESTAMPTZ(0) NOT NULL,
+    last_attempt_at TIMESTAMPTZ(0),
+    created_at TIMESTAMPTZ(0) NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_object_cleanup_jobs_ready
+ON object_cleanup_jobs(next_attempt_at, created_at, id);
+
+-- ============================================================================
 -- SUBSCRIPTIONS TABLE
 -- Subscription plans and billing information
 -- ============================================================================
@@ -156,10 +172,39 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     interval TEXT,
     latest_provider_event_at TIMESTAMPTZ(0) NULL,
     latest_provider_event_rank INTEGER NOT NULL DEFAULT 0,
+    latest_provider_event_id TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMPTZ(0) NOT NULL,
     updated_at TIMESTAMPTZ(0) NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
+
+-- ============================================================================
+-- CHECKOUT RESERVATIONS TABLE
+-- Durable, single-slot Stripe Checkout creation state
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS checkout_reservations (
+    id TEXT PRIMARY KEY,
+    subscription_id TEXT UNIQUE NOT NULL,
+    provider TEXT NOT NULL,
+    plan_id TEXT NOT NULL,
+    interval TEXT NOT NULL,
+    provider_price_id TEXT NOT NULL,
+    customer_email TEXT NOT NULL,
+    success_url TEXT NOT NULL,
+    cancel_url TEXT NOT NULL,
+    status TEXT NOT NULL,
+    provider_session_id TEXT NULL,
+    provider_subscription_id TEXT NULL,
+    checkout_url TEXT NULL,
+    expires_at TIMESTAMPTZ(0) NOT NULL,
+    created_at TIMESTAMPTZ(0) NOT NULL,
+    updated_at TIMESTAMPTZ(0) NOT NULL,
+    FOREIGN KEY (subscription_id) REFERENCES subscriptions(id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_checkout_reservations_provider_session
+ON checkout_reservations(provider, provider_session_id)
+WHERE provider_session_id IS NOT NULL;
 
 -- ============================================================================
 -- PROVIDER EVENTS TABLE
@@ -255,7 +300,13 @@ DROP TABLE IF EXISTS goals;
 DROP INDEX IF EXISTS idx_provider_events_subscription;
 DROP TABLE IF EXISTS provider_events;
 
+DROP INDEX IF EXISTS idx_checkout_reservations_provider_session;
+DROP TABLE IF EXISTS checkout_reservations;
+
 DROP TABLE IF EXISTS subscriptions;
+
+DROP INDEX IF EXISTS idx_object_cleanup_jobs_ready;
+DROP TABLE IF EXISTS object_cleanup_jobs;
 
 DROP INDEX IF EXISTS idx_files_owner_type;
 DROP INDEX IF EXISTS idx_files_owner;

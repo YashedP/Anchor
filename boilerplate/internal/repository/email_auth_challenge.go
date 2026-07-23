@@ -2,6 +2,8 @@ package repository
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -10,6 +12,8 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
+
+var ErrEmailAuthChallengeOwnerChanged = errors.New("email auth challenge owner changed")
 
 // EmailAuthChallengeRepository owns creation of browser-bound email challenges.
 // Cross-table verification and consumption are owned by AuthRepository.
@@ -29,7 +33,44 @@ func NewEmailAuthChallengeRepository(db *sqlx.DB) *emailAuthChallengeRepository 
 }
 
 func (r *emailAuthChallengeRepository) Create(ctx context.Context, challenge *model.EmailAuthChallenge) error {
-	return insertEmailAuthChallenge(ctx, r.db, challenge)
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin email auth challenge creation: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	if challenge.UserID != nil {
+		if err := lockUser(ctx, tx, *challenge.UserID, ErrUserNotFound); err != nil {
+			return fmt.Errorf("lock email auth challenge owner: %w", err)
+		}
+
+		var currentEmail string
+
+		err := tx.GetContext(ctx, &currentEmail, `SELECT email FROM users WHERE id = $1`, *challenge.UserID)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return ErrUserNotFound
+		case err != nil:
+			return fmt.Errorf("load email auth challenge owner: %w", err)
+		}
+
+		if challenge.Purpose == model.EmailAuthChallengePurposeRecentAuth {
+			challenge.Email = currentEmail
+		} else if challenge.Email != currentEmail {
+			return ErrEmailAuthChallengeOwnerChanged
+		}
+	}
+
+	if err := insertEmailAuthChallenge(ctx, tx, challenge); err != nil {
+		return err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit email auth challenge creation: %w", err)
+	}
+
+	return nil
 }
 
 func insertEmailAuthChallenge(ctx context.Context, executor sqlExecutor, challenge *model.EmailAuthChallenge) error {

@@ -12,6 +12,7 @@ var (
 	ErrCustomerPortalUnavailable = errors.New("customer portal unavailable")
 	ErrInvalidWebhook            = errors.New("invalid payment webhook")
 	ErrActiveSubscription        = errors.New("active subscription")
+	ErrCheckoutPending           = errors.New("checkout pending")
 )
 
 // Provider defines the interface that all payment providers must implement.

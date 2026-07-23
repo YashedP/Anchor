@@ -20,14 +20,28 @@ type DatabaseCleanupResult struct {
 	AuthGrants          DatabaseCleanupResourceResult
 	EmailAuthChallenges DatabaseCleanupResourceResult
 	Sessions            DatabaseCleanupResourceResult
+	Objects             ObjectCleanupResult
 }
 
 type DatabaseCleanupService struct {
-	repo repository.DatabaseCleanupRepository
+	repo          repository.DatabaseCleanupRepository
+	objectCleanup databaseObjectCleanupService
 }
 
-func NewDatabaseCleanupService(repo repository.DatabaseCleanupRepository) *DatabaseCleanupService {
-	return &DatabaseCleanupService{repo: repo}
+type databaseObjectCleanupService interface {
+	RunReady(ctx context.Context, now timestamp.Time, batchSize, maxBatches int) (ObjectCleanupResult, error)
+}
+
+var _ databaseObjectCleanupService = (*ObjectCleanupService)(nil)
+
+func NewDatabaseCleanupService(
+	repo repository.DatabaseCleanupRepository,
+	objectCleanup databaseObjectCleanupService,
+) *DatabaseCleanupService {
+	return &DatabaseCleanupService{
+		repo:          repo,
+		objectCleanup: objectCleanup,
+	}
 }
 
 func (s *DatabaseCleanupService) Run(
@@ -58,6 +72,13 @@ func (s *DatabaseCleanupService) Run(
 		if err != nil {
 			return result, fmt.Errorf("clean expired %s: %w", resource.name, err)
 		}
+	}
+
+	objectResult, err := s.objectCleanup.RunReady(ctx, expiredAt, batchSize, maxBatches)
+	result.Objects = objectResult
+
+	if err != nil {
+		return result, fmt.Errorf("clean queued objects: %w", err)
 	}
 
 	return result, nil

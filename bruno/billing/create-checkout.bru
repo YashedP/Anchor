@@ -31,6 +31,8 @@ assert {
 docs {
   # Create Checkout
 
-  Creates a checkout session with the selected provider and returns its URL.
+  Durably reserves one checkout session for the selected plan and returns its
+  URL. Identical retries reuse the reserved URL. A different selection while
+  checkout remains pending returns `409 checkout_pending`.
   Use a configured provider when running the happy-path assertion.
 }
