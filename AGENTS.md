@@ -31,7 +31,7 @@
 - Store opaque session and browser-handoff secrets as hashes, keep raw secrets limited to the client cookie or link that needs them, and use constant-time comparisons for security tokens where applicable.
 - API and DB timestamps controlled by this app must use `internal/timestamp`: emit RFC 3339 UTC second-precision strings such as `2026-07-05T15:19:23Z`, never expose timezone offsets or fractional seconds in API responses, and never rely on DB `CURRENT_TIMESTAMP` for app-owned timestamps. Use `timestamp.Time`/`*timestamp.Time` for serialized or persisted model, DTO, and service-boundary timestamp values; keep plain `time.Time` for internal clocks, durations, request timing, rate-limit windows, HTTP cache metadata, and other values that are not part of the API/DB timestamp contract. SQLite timestamp columns use `TEXT`; Postgres timestamp columns use `TIMESTAMPTZ(0)`. Date-only domains such as blog publish dates, sitemap `lastmod`, and legal display dates stay date-only.
 - Sanitize data at exposure boundaries: put only `Config.Sanitized()` into request context, mark sensitive model fields with `json:"-"`, and prepare account models before returning them so credentials cannot serialize.
-- Treat onboarding as frontend/account UX state, not backend route authorization. The canonical onboarding flag is `users.onboarded_at`; never infer onboarding from profile fields, store onboarding truth in request context, or add generic backend onboarding gates to boilerplate routes. Keep `requires_onboarding` from `/api/v1/session` as frontend routing state only.
+- Treat onboarding as frontend/account UX state, not backend route authorization. The canonical onboarding flag is `users.onboarded_at`; never infer onboarding from profile fields, store onboarding truth in request context, or add generic backend onboarding gates to boilerplate routes. Keep `requires_onboarding` from `/v1/session` as frontend routing state only.
 - Treat middleware order as application behavior. Preserve dependencies such as request correlation before logging, sanitized config before consumers, CSRF before protected handlers, and authentication context before authorization checks.
 - Client IP resolution must be deployment-explicit: default to generic forwarded headers, never globally trust provider-specific headers for every deployment, and keep all forwarded/provider header strategies gated by trusted proxy CIDRs.
 - Keep webhooks defensive: `/webhooks/*` is a reserved server-to-server namespace that bypasses CSRF by convention; never place browser/session/API routes there, verify provider signatures or equivalent authentication before processing, handle duplicate or out-of-order events idempotently when safe, and document intentionally ignored errors with narrow lint comments.
@@ -87,9 +87,9 @@ You are working inside **boilerplate**, a backend-only Go API boilerplate. This 
 
 - Use the stdlib router. Do not add Chi, Gin, Echo, or another web framework.
 - Keep Handler -> Service -> Repository boundaries clear.
-- API routes live under `/api/v1/*` and return JSON resources or Problem Details errors.
+- API routes live under `/v1/*` and return JSON resources or Problem Details errors.
 - New internal JSON keys use lower snake_case unless an external contract requires otherwise.
-- API mutations require `X-CSRF-Token`; `/api/v1/session` returns the current CSRF token.
+- API mutations require `X-CSRF-Token`; `/v1/session` returns the current CSRF token.
 - Browser auth uses `session_id` cookies only. Do not reintroduce stateless browser token sessions.
 - Billing is Stripe-only. Do not reintroduce payment-provider abstractions for removed providers.
 - Do not add backend-rendered UI, frontend assets, server-rendered files, or frontend routes.
@@ -114,7 +114,7 @@ Everything is wired in `internal/app/app.go`; routes are registered in `internal
 3. Add service behavior in `internal/service`.
 4. Add JSON handler methods in `internal/handler`.
 5. Wire dependencies in `internal/app/app.go`.
-6. Register `/api/v1/*` routes in `internal/routes/routes.go`.
+6. Register `/v1/*` routes in `internal/routes/routes.go`.
 7. Add Swagger annotations and focused tests.
 8. Add a migration if persistent storage changes.
 

@@ -106,7 +106,7 @@ type goalDetailResponse struct {
 //	@Failure		403	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/goals [get]
+//	@Router			/v1/goals [get]
 func (h *GoalHandler) APIGoals(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 
@@ -160,7 +160,7 @@ func (h *GoalHandler) APIGoals(w http.ResponseWriter, r *http.Request) error {
 //	@Failure		404	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/goals/{id} [get]
+//	@Router			/v1/goals/{id} [get]
 func (h *GoalHandler) APIGoal(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 
@@ -198,7 +198,7 @@ func (h *GoalHandler) APIGoal(w http.ResponseWriter, r *http.Request) error {
 //	@Failure		409	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/goals [post]
+//	@Router			/v1/goals [post]
 func (h *GoalHandler) APICreate(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 
@@ -239,7 +239,7 @@ func (h *GoalHandler) APICreate(w http.ResponseWriter, r *http.Request) error {
 //	@Failure		404	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/goals/{id} [patch]
+//	@Router			/v1/goals/{id} [patch]
 func (h *GoalHandler) APIUpdate(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 
@@ -291,7 +291,7 @@ func (h *GoalHandler) APIUpdate(w http.ResponseWriter, r *http.Request) error {
 //	@Failure		404	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/goals/{id} [delete]
+//	@Router			/v1/goals/{id} [delete]
 func (h *GoalHandler) APIDelete(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 
@@ -326,7 +326,7 @@ func (h *GoalHandler) APIDelete(w http.ResponseWriter, r *http.Request) error {
 //	@Failure		404	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/goals/{id}/entries/{step}/complete [post]
+//	@Router			/v1/goals/{id}/entries/{step}/complete [post]
 func (h *GoalHandler) APICompleteEntry(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 
@@ -372,7 +372,7 @@ func (h *GoalHandler) APICompleteEntry(w http.ResponseWriter, r *http.Request) e
 //	@Failure		404	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/goals/{id}/entries/{step} [patch]
+//	@Router			/v1/goals/{id}/entries/{step} [patch]
 func (h *GoalHandler) APIUpdateEntry(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 
@@ -444,7 +444,7 @@ func (h *GoalHandler) APIUpdateEntry(w http.ResponseWriter, r *http.Request) err
 //	@Failure		404	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/goals/{id}/entries/{step} [delete]
+//	@Router			/v1/goals/{id}/entries/{step} [delete]
 func (h *GoalHandler) APIUncompleteEntry(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 

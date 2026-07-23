@@ -35,39 +35,39 @@ func TestAPIKeyAuthMiddlewareRejectsBearerOnKnownNonAPIKeyRoute(t *testing.T) {
 		method string
 		path   string
 	}{
-		{name: "session", method: http.MethodGet, path: "/api/v1/session"},
-		{name: "email challenge", method: http.MethodPost, path: "/api/v1/auth/email-challenges"},
-		{name: "password auth", method: http.MethodPost, path: "/api/v1/auth/password"},
-		{name: "email challenge verify", method: http.MethodPost, path: "/api/v1/auth/email-challenges/00000000-0000-4000-8000-000000000001/verify"},
-		{name: "logout", method: http.MethodPost, path: "/api/v1/auth/logout"},
-		{name: "onboarding", method: http.MethodPost, path: "/api/v1/auth/onboarding"},
-		{name: "password reset challenge", method: http.MethodPost, path: "/api/v1/auth/password-reset/email-challenges"},
-		{name: "password reset challenge verify", method: http.MethodPost, path: "/api/v1/auth/password-reset/email-challenges/00000000-0000-4000-8000-000000000001/verify"},
-		{name: "reset password", method: http.MethodPost, path: "/api/v1/auth/reset-password"},
-		{name: "profile name", method: http.MethodPatch, path: "/api/v1/profile/name"},
-		{name: "email change challenge", method: http.MethodPost, path: "/api/v1/account/email-challenges"},
-		{name: "email change challenge verify", method: http.MethodPost, path: "/api/v1/account/email-challenges/00000000-0000-4000-8000-000000000001/verify"},
-		{name: "change password", method: http.MethodPost, path: "/api/v1/account/password"},
-		{name: "set password", method: http.MethodPost, path: "/api/v1/account/password/set"},
-		{name: "delete password", method: http.MethodDelete, path: "/api/v1/account/password"},
-		{name: "sign in methods", method: http.MethodGet, path: "/api/v1/account/sign-in-methods"},
-		{name: "oauth connect", method: http.MethodPost, path: "/api/v1/account/oauth/google/connect"},
-		{name: "oauth disconnect", method: http.MethodDelete, path: "/api/v1/account/oauth/google"},
-		{name: "avatar read", method: http.MethodGet, path: "/api/v1/account/avatar"},
-		{name: "avatar upload", method: http.MethodPost, path: "/api/v1/account/avatar"},
-		{name: "avatar delete", method: http.MethodDelete, path: "/api/v1/account/avatar"},
-		{name: "account delete", method: http.MethodDelete, path: "/api/v1/account"},
-		{name: "api key list", method: http.MethodGet, path: "/api/v1/account/api-keys"},
-		{name: "api key create", method: http.MethodPost, path: "/api/v1/account/api-keys"},
-		{name: "api key update", method: http.MethodPatch, path: "/api/v1/account/api-keys/4b7358f0-2b63-4b2c-9cf4-c108f3db69f5"},
-		{name: "api key revoke", method: http.MethodDelete, path: "/api/v1/account/api-keys/4b7358f0-2b63-4b2c-9cf4-c108f3db69f5"},
-		{name: "checkout", method: http.MethodPost, path: "/api/v1/billing/checkout"},
-		{name: "billing portal", method: http.MethodPost, path: "/api/v1/billing/portal"},
+		{name: "session", method: http.MethodGet, path: "/v1/session"},
+		{name: "email challenge", method: http.MethodPost, path: "/v1/auth/email-challenges"},
+		{name: "password auth", method: http.MethodPost, path: "/v1/auth/password"},
+		{name: "email challenge verify", method: http.MethodPost, path: "/v1/auth/email-challenges/00000000-0000-4000-8000-000000000001/verify"},
+		{name: "logout", method: http.MethodPost, path: "/v1/auth/logout"},
+		{name: "onboarding", method: http.MethodPost, path: "/v1/auth/onboarding"},
+		{name: "password reset challenge", method: http.MethodPost, path: "/v1/auth/password-reset/email-challenges"},
+		{name: "password reset challenge verify", method: http.MethodPost, path: "/v1/auth/password-reset/email-challenges/00000000-0000-4000-8000-000000000001/verify"},
+		{name: "reset password", method: http.MethodPost, path: "/v1/auth/reset-password"},
+		{name: "profile name", method: http.MethodPatch, path: "/v1/profile/name"},
+		{name: "email change challenge", method: http.MethodPost, path: "/v1/account/email-challenges"},
+		{name: "email change challenge verify", method: http.MethodPost, path: "/v1/account/email-challenges/00000000-0000-4000-8000-000000000001/verify"},
+		{name: "change password", method: http.MethodPost, path: "/v1/account/password"},
+		{name: "set password", method: http.MethodPost, path: "/v1/account/password/set"},
+		{name: "delete password", method: http.MethodDelete, path: "/v1/account/password"},
+		{name: "sign in methods", method: http.MethodGet, path: "/v1/account/sign-in-methods"},
+		{name: "oauth connect", method: http.MethodPost, path: "/v1/account/oauth/google/connect"},
+		{name: "oauth disconnect", method: http.MethodDelete, path: "/v1/account/oauth/google"},
+		{name: "avatar read", method: http.MethodGet, path: "/v1/account/avatar"},
+		{name: "avatar upload", method: http.MethodPost, path: "/v1/account/avatar"},
+		{name: "avatar delete", method: http.MethodDelete, path: "/v1/account/avatar"},
+		{name: "account delete", method: http.MethodDelete, path: "/v1/account"},
+		{name: "api key list", method: http.MethodGet, path: "/v1/account/api-keys"},
+		{name: "api key create", method: http.MethodPost, path: "/v1/account/api-keys"},
+		{name: "api key update", method: http.MethodPatch, path: "/v1/account/api-keys/4b7358f0-2b63-4b2c-9cf4-c108f3db69f5"},
+		{name: "api key revoke", method: http.MethodDelete, path: "/v1/account/api-keys/4b7358f0-2b63-4b2c-9cf4-c108f3db69f5"},
+		{name: "checkout", method: http.MethodPost, path: "/v1/billing/checkout"},
+		{name: "billing portal", method: http.MethodPost, path: "/v1/billing/portal"},
 		{name: "google oauth start", method: http.MethodGet, path: "/auth/google"},
 		{name: "google oauth callback", method: http.MethodGet, path: "/auth/google/callback"},
 		{name: "github oauth start", method: http.MethodGet, path: "/auth/github"},
 		{name: "github oauth callback", method: http.MethodGet, path: "/auth/github/callback"},
-		{name: "public content", method: http.MethodGet, path: "/api/v1/content/blog/posts"},
+		{name: "public content", method: http.MethodGet, path: "/v1/content/blog/posts"},
 	}
 
 	for _, route := range routes {
@@ -163,7 +163,7 @@ func TestAPIKeyAuthMiddlewarePopulatesContext(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/goals", nil)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/goals", nil)
 	request.Header.Set("Authorization", "Bearer "+validRawAPIKeyForTest("ak000000000000000001"))
 
 	response := httptest.NewRecorder()
@@ -183,16 +183,16 @@ func TestAPIKeyAuthMiddlewareAllowsBearerOnAPIKeyCapableRoutes(t *testing.T) {
 		method string
 		path   string
 	}{
-		{name: "me", method: http.MethodGet, path: "/api/v1/me"},
-		{name: "billing subscription", method: http.MethodGet, path: "/api/v1/billing/subscription"},
-		{name: "goals list", method: http.MethodGet, path: "/api/v1/goals"},
-		{name: "goals create", method: http.MethodPost, path: "/api/v1/goals"},
-		{name: "goal read", method: http.MethodGet, path: "/api/v1/goals/goal-1"},
-		{name: "goal update", method: http.MethodPatch, path: "/api/v1/goals/goal-1"},
-		{name: "goal delete", method: http.MethodDelete, path: "/api/v1/goals/goal-1"},
-		{name: "goal entry complete", method: http.MethodPost, path: "/api/v1/goals/goal-1/entries/1/complete"},
-		{name: "goal entry update", method: http.MethodPatch, path: "/api/v1/goals/goal-1/entries/1"},
-		{name: "goal entry delete", method: http.MethodDelete, path: "/api/v1/goals/goal-1/entries/1"},
+		{name: "me", method: http.MethodGet, path: "/v1/me"},
+		{name: "billing subscription", method: http.MethodGet, path: "/v1/billing/subscription"},
+		{name: "goals list", method: http.MethodGet, path: "/v1/goals"},
+		{name: "goals create", method: http.MethodPost, path: "/v1/goals"},
+		{name: "goal read", method: http.MethodGet, path: "/v1/goals/goal-1"},
+		{name: "goal update", method: http.MethodPatch, path: "/v1/goals/goal-1"},
+		{name: "goal delete", method: http.MethodDelete, path: "/v1/goals/goal-1"},
+		{name: "goal entry complete", method: http.MethodPost, path: "/v1/goals/goal-1/entries/1/complete"},
+		{name: "goal entry update", method: http.MethodPatch, path: "/v1/goals/goal-1/entries/1"},
+		{name: "goal entry delete", method: http.MethodDelete, path: "/v1/goals/goal-1/entries/1"},
 	}
 
 	for _, route := range routes {
@@ -269,7 +269,7 @@ func TestAPIKeyAuthMiddlewarePassesThroughBearerOnUnknownRoute(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/does-not-exist", nil)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/does-not-exist", nil)
 	request.Header.Set("Authorization", "Bearer "+validRawAPIKeyForTest("ak000000000000000001"))
 
 	response := httptest.NewRecorder()
@@ -311,7 +311,7 @@ func TestAPIKeyAuthMiddlewarePassesThroughNonBearerAuthorization(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/goals", nil)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/goals", nil)
 	request.Header.Set("Authorization", "Basic abc123")
 
 	response := httptest.NewRecorder()
@@ -354,7 +354,7 @@ func TestAPIKeyAuthMiddlewareDoesNotRateLimitMissingOrNonBearerAuthorization(t *
 				w.WriteHeader(http.StatusNoContent)
 			}))
 
-			request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/goals", nil)
+			request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/goals", nil)
 			if test.authorization != "" {
 				request.Header.Set("Authorization", test.authorization)
 			}
@@ -391,7 +391,7 @@ func TestAPIKeyAuthMiddlewareLimitsMalformedBearerByIP(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/goals", nil)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/goals", nil)
 	request.Header.Set("Authorization", "Bearer")
 
 	response := httptest.NewRecorder()
@@ -426,7 +426,7 @@ func TestAPIKeyAuthMiddlewareLimitsDuplicateBearerByIPOnce(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/goals", nil)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/goals", nil)
 	request.Header.Add("Authorization", "Bearer "+validRawAPIKeyForTest("ak000000000000000001"))
 	request.Header.Add("Authorization", "Bearer "+validRawAPIKeyForTest("ak000000000000000002"))
 
@@ -466,7 +466,7 @@ func TestAPIKeyAuthMiddlewareLimitsInvalidParseableBearerByIPAndKey(t *testing.T
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/goals", nil)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/goals", nil)
 	request.Header.Set("Authorization", "Bearer "+validRawAPIKeyForTest("ak000000000000000001"))
 
 	response := httptest.NewRecorder()
@@ -505,7 +505,7 @@ func TestAPIKeyAuthMiddlewareRotatingInvalidKeyIDsHitsIPLimit(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
-	first := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/goals", nil)
+	first := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/goals", nil)
 	first.Header.Set("Authorization", "Bearer "+validRawAPIKeyForTest("ak000000000000000001"))
 
 	firstResponse := httptest.NewRecorder()
@@ -515,7 +515,7 @@ func TestAPIKeyAuthMiddlewareRotatingInvalidKeyIDsHitsIPLimit(t *testing.T) {
 		t.Fatalf("first status = %d, want %d", firstResponse.Code, http.StatusUnauthorized)
 	}
 
-	second := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/goals", nil)
+	second := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/goals", nil)
 	second.Header.Set("Authorization", "Bearer "+validRawAPIKeyForTest("ak000000000000000002"))
 
 	secondResponse := httptest.NewRecorder()
@@ -579,7 +579,7 @@ func TestAPIKeyAuthMiddlewareAuthenticatedRateLimitOrderAndHeaders(t *testing.T)
 			handler := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusNoContent)
 			}))
-			request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/goals", nil)
+			request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/goals", nil)
 			request.Header.Set("Authorization", "Bearer "+validRawAPIKeyForTest("ak000000000000000001"))
 
 			response := httptest.NewRecorder()
@@ -690,7 +690,7 @@ func TestAPIKeyAuthMiddlewareCSRFBypassRequiresVerifiedAPIKey(t *testing.T) {
 				middleware.CSRFProtection(fakeClientIPResolver{ip: "127.0.0.1"}, authCookies),
 			)
 
-			request := httptest.NewRequestWithContext(test.ctx(), http.MethodPost, "/api/v1/goals", nil)
+			request := httptest.NewRequestWithContext(test.ctx(), http.MethodPost, "/v1/goals", nil)
 			if test.authHeader != "" {
 				request.Header.Set("Authorization", test.authHeader)
 			}
@@ -727,7 +727,7 @@ func TestRequireAPIAccessRejectsInsufficientAPIKeyScope(t *testing.T) {
 
 	ctx := ctxkeys.Set(context.Background(), ctxkeys.AuthKind, model.AuthKindAPIKey)
 	ctx = ctxkeys.Set(ctx, ctxkeys.APIKeyActions, model.APIKeyActions{model.APIActionGoalsRead})
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/goals", nil).WithContext(ctx)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/v1/goals", nil).WithContext(ctx)
 	response := httptest.NewRecorder()
 
 	err := handler(response, request)
@@ -787,7 +787,7 @@ func TestRequireAPIAccessActionBoundaries(t *testing.T) {
 
 			ctx := ctxkeys.Set(context.Background(), ctxkeys.AuthKind, model.AuthKindAPIKey)
 			ctx = ctxkeys.Set(ctx, ctxkeys.APIKeyActions, test.actions)
-			request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/goals", nil)
+			request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/goals", nil)
 			response := httptest.NewRecorder()
 
 			err := handler(response, request)
@@ -909,49 +909,49 @@ func testAPIKeyRoutePolicy() *routes.Router {
 		return nil
 	}
 
-	router.HandleFunc("GET /api/v1/session", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("POST /api/v1/auth/email-challenges", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("POST /api/v1/auth/email-challenges/{id}/verify", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("POST /api/v1/auth/password", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("POST /api/v1/auth/logout", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("POST /api/v1/auth/onboarding", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("POST /api/v1/auth/password-reset/email-challenges", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("POST /api/v1/auth/password-reset/email-challenges/{id}/verify", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("POST /api/v1/auth/reset-password", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("PATCH /api/v1/profile/name", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("POST /api/v1/account/email-challenges", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("POST /api/v1/account/email-challenges/{id}/verify", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("POST /api/v1/account/password", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("POST /api/v1/account/password/set", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("DELETE /api/v1/account/password", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("GET /api/v1/account/sign-in-methods", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("POST /api/v1/account/oauth/{provider}/connect", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("DELETE /api/v1/account/oauth/{provider}", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("GET /api/v1/account/avatar", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("POST /api/v1/account/avatar", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("DELETE /api/v1/account/avatar", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("DELETE /api/v1/account", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("GET /api/v1/account/api-keys", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("POST /api/v1/account/api-keys", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("PATCH /api/v1/account/api-keys/{id}", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("DELETE /api/v1/account/api-keys/{id}", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("POST /api/v1/billing/checkout", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("POST /api/v1/billing/portal", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("GET /v1/session", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("POST /v1/auth/email-challenges", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("POST /v1/auth/email-challenges/{id}/verify", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("POST /v1/auth/password", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("POST /v1/auth/logout", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("POST /v1/auth/onboarding", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("POST /v1/auth/password-reset/email-challenges", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("POST /v1/auth/password-reset/email-challenges/{id}/verify", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("POST /v1/auth/reset-password", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("PATCH /v1/profile/name", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("POST /v1/account/email-challenges", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("POST /v1/account/email-challenges/{id}/verify", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("POST /v1/account/password", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("POST /v1/account/password/set", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("DELETE /v1/account/password", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("GET /v1/account/sign-in-methods", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("POST /v1/account/oauth/{provider}/connect", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("DELETE /v1/account/oauth/{provider}", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("GET /v1/account/avatar", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("POST /v1/account/avatar", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("DELETE /v1/account/avatar", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("DELETE /v1/account", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("GET /v1/account/api-keys", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("POST /v1/account/api-keys", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("PATCH /v1/account/api-keys/{id}", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("DELETE /v1/account/api-keys/{id}", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("POST /v1/billing/checkout", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("POST /v1/billing/portal", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("GET /auth/google", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("GET /auth/google/callback", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("GET /auth/github", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("GET /auth/github/callback", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("GET /api/v1/content/blog/posts", func(http.ResponseWriter, *http.Request) {})
-	router.HandleAPIKey("GET /api/v1/me", model.APIActionAccountRead, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("GET /api/v1/billing/subscription", model.APIActionBillingSubscriptionRead, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("GET /api/v1/goals", model.APIActionGoalsRead, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("POST /api/v1/goals", model.APIActionGoalsWrite, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("GET /api/v1/goals/{id}", model.APIActionGoalsRead, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("PATCH /api/v1/goals/{id}", model.APIActionGoalsWrite, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("DELETE /api/v1/goals/{id}", model.APIActionGoalsWrite, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("POST /api/v1/goals/{id}/entries/{step}/complete", model.APIActionGoalsWrite, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("PATCH /api/v1/goals/{id}/entries/{step}", model.APIActionGoalsWrite, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("DELETE /api/v1/goals/{id}/entries/{step}", model.APIActionGoalsWrite, handler, middleware.RequireAPIAuth)
+	router.HandleFunc("GET /v1/content/blog/posts", func(http.ResponseWriter, *http.Request) {})
+	router.HandleAPIKey("GET /v1/me", model.APIActionAccountRead, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("GET /v1/billing/subscription", model.APIActionBillingSubscriptionRead, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("GET /v1/goals", model.APIActionGoalsRead, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/goals", model.APIActionGoalsWrite, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("GET /v1/goals/{id}", model.APIActionGoalsRead, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("PATCH /v1/goals/{id}", model.APIActionGoalsWrite, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("DELETE /v1/goals/{id}", model.APIActionGoalsWrite, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/goals/{id}/entries/{step}/complete", model.APIActionGoalsWrite, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("PATCH /v1/goals/{id}/entries/{step}", model.APIActionGoalsWrite, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("DELETE /v1/goals/{id}/entries/{step}", model.APIActionGoalsWrite, handler, middleware.RequireAPIAuth)
 
 	return router
 }

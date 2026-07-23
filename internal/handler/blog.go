@@ -53,7 +53,7 @@ type blogPostsResponse struct {
 //	@Success		200		{object}	blogPostsResponse
 //	@Failure		422		{object}	api.Problem
 //	@Failure		500		{object}	api.Problem
-//	@Router			/api/v1/content/blog/posts [get]
+//	@Router			/v1/content/blog/posts [get]
 func (h *BlogHandler) APIListPosts(w http.ResponseWriter, r *http.Request) error {
 	request := listBlogPostsRequest{
 		Limit: api.DefaultLimit,
@@ -93,7 +93,7 @@ func (h *BlogHandler) APIListPosts(w http.ResponseWriter, r *http.Request) error
 //	@Success		200		{object}	model.BlogPost
 //	@Failure		404		{object}	api.Problem
 //	@Failure		422		{object}	api.Problem
-//	@Router			/api/v1/content/blog/posts/{slug} [get]
+//	@Router			/v1/content/blog/posts/{slug} [get]
 func (h *BlogHandler) APIShowPost(w http.ResponseWriter, r *http.Request) error {
 	slug := r.PathValue("slug")
 
@@ -129,7 +129,7 @@ func (h *BlogHandler) APIShowPost(w http.ResponseWriter, r *http.Request) error 
 //	@Success		200		{object}	blogPostsResponse
 //	@Failure		422		{object}	api.Problem
 //	@Failure		500		{object}	api.Problem
-//	@Router			/api/v1/content/blog/tags/{tag}/posts [get]
+//	@Router			/v1/content/blog/tags/{tag}/posts [get]
 func (h *BlogHandler) APIListByTag(w http.ResponseWriter, r *http.Request) error {
 	tag := r.PathValue("tag")
 

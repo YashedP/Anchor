@@ -171,7 +171,7 @@ func TestAuthCookiesReadersRejectMissingAndEmptyValues(t *testing.T) {
 	t.Parallel()
 
 	cookies := httpcookie.NewAuthCookies(&config.Config{})
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/session", nil)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/session", nil)
 
 	if _, ok := cookies.SessionToken(request); ok {
 		t.Fatal("SessionToken() ok = true for missing cookie")
@@ -188,7 +188,7 @@ func TestAuthCookiesReadersReturnValues(t *testing.T) {
 	t.Parallel()
 
 	cookies := httpcookie.NewAuthCookies(&config.Config{})
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/session", nil)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/session", nil)
 	request.AddCookie(&http.Cookie{Name: cookies.SessionCookieName(), Value: "session-token"})
 	request.AddCookie(&http.Cookie{Name: cookies.CSRFCookieName(), Value: "csrf-token"})
 	request.AddCookie(&http.Cookie{Name: cookies.EmailSignInChallengeCookieName(), Value: "sign-in-secret"})

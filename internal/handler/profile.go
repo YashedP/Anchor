@@ -47,7 +47,7 @@ type apiNameRequest struct {
 //	@Failure		401	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/profile/name [patch]
+//	@Router			/v1/profile/name [patch]
 func (h *ProfileHandler) APIUpdateName(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 

@@ -59,7 +59,7 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		request := newAPIRequest(
 			context.Background(),
 			http.MethodPost,
-			"/api/v1/auth/password",
+			"/v1/auth/password",
 			`{"email":"  USER@Example.COM  ","password":"correct-password"}`,
 			api.JSONContentType,
 		)
@@ -93,7 +93,7 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 
 		authService := newContractAuthService()
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-		request := newAPIRequest(context.Background(), http.MethodPost, "/api/v1/auth/reset-password", `{"new_password":"correct horse battery","confirm_password":"correct horse battery"}`, api.JSONContentType)
+		request := newAPIRequest(context.Background(), http.MethodPost, "/v1/auth/reset-password", `{"new_password":"correct horse battery","confirm_password":"correct horse battery"}`, api.JSONContentType)
 		response := serveAPI(request, authHandler.APIResetPassword)
 
 		assertProblemResponse(t, response, http.StatusUnauthorized, "unauthorized")
@@ -107,7 +107,7 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 
 		authService := newContractAuthService()
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-		request := newAPIRequest(context.Background(), http.MethodPost, "/api/v1/auth/reset-password", `{"new_password":"correct horse battery","confirm_password":"correct horse battery"}`, api.JSONContentType)
+		request := newAPIRequest(context.Background(), http.MethodPost, "/v1/auth/reset-password", `{"new_password":"correct horse battery","confirm_password":"correct horse battery"}`, api.JSONContentType)
 		request.AddCookie(&http.Cookie{Name: "password_reset_grant", Value: "reset-grant-secret"})
 		response := serveAPI(request, authHandler.APIResetPassword)
 
@@ -130,7 +130,7 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 
 		authService := newContractAuthService()
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/auth/onboarding", `{"name":"  Ada Lovelace  "}`, api.JSONContentType)
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/auth/onboarding", `{"name":"  Ada Lovelace  "}`, api.JSONContentType)
 		response := serveAPI(request, authHandler.APICompleteOnboarding)
 
 		assertStatus(t, response, http.StatusNoContent)
@@ -145,7 +145,7 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 
 		authService := newContractAuthService()
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/auth/logout", "", "")
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/auth/logout", "", "")
 		request.AddCookie(&http.Cookie{Name: "session_id", Value: "raw-session-token"})
 		response := serveAPI(request, authHandler.APILogout)
 
@@ -164,7 +164,7 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		authService := newContractAuthService()
 		authService.deleteUserSessionErr = repository.ErrSessionNotFound
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/auth/logout", "", "")
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/auth/logout", "", "")
 		response := serveAPI(request, authHandler.APILogout)
 
 		assertStatus(t, response, http.StatusNoContent)
@@ -179,7 +179,7 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		authService := newContractAuthService()
 		authService.deleteUserSessionErr = errContractRepositoryDown
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/auth/logout", "", "")
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/auth/logout", "", "")
 		response := serveAPI(request, authHandler.APILogout)
 
 		assertProblemResponse(t, response, http.StatusInternalServerError, "internal_error")
@@ -194,7 +194,7 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 
 		authService := newContractAuthService()
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-		request := newAPIRequest(contractCtx(), http.MethodGet, "/api/v1/account/sign-in-methods", "", "")
+		request := newAPIRequest(contractCtx(), http.MethodGet, "/v1/account/sign-in-methods", "", "")
 		response := serveAPI(request, authHandler.APISignInMethods)
 
 		assertStatus(t, response, http.StatusOK)
@@ -211,7 +211,7 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 
 		authService := newContractAuthService()
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/auth/recent/password", `{"password":"correct-password"}`, api.JSONContentType)
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/auth/recent/password", `{"password":"correct-password"}`, api.JSONContentType)
 		response := serveAPI(request, authHandler.APIConfirmRecentAuthPassword)
 
 		assertStatus(t, response, http.StatusNoContent)
@@ -227,7 +227,7 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 
 		authService := newContractAuthService()
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-		request := newAPIRequest(contractConfigCtx(contractCtx()), http.MethodPost, "/api/v1/auth/recent/oauth/google", `{}`, api.JSONContentType)
+		request := newAPIRequest(contractConfigCtx(contractCtx()), http.MethodPost, "/v1/auth/recent/oauth/google", `{}`, api.JSONContentType)
 		request.SetPathValue("provider", "google")
 		response := serveAPI(request, authHandler.APIStartRecentAuthOAuth)
 
@@ -256,7 +256,7 @@ func TestEmailChallengeHandlerContracts(t *testing.T) {
 	t.Run("password reset challenge normalizes email and returns browser-bound challenge", func(t *testing.T) {
 		authService := newContractAuthService()
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-		request := newAPIRequest(context.Background(), http.MethodPost, "/api/v1/auth/password-reset/email-challenges", `{"email":" Missing@Example.COM "}`, api.JSONContentType)
+		request := newAPIRequest(context.Background(), http.MethodPost, "/v1/auth/password-reset/email-challenges", `{"email":" Missing@Example.COM "}`, api.JSONContentType)
 		response := serveAPI(request, authHandler.APIStartPasswordResetChallenge)
 
 		assertStatus(t, response, http.StatusAccepted)
@@ -274,7 +274,7 @@ func TestEmailChallengeHandlerContracts(t *testing.T) {
 	t.Run("password reset verification requires browser proof and creates grant", func(t *testing.T) {
 		authService := newContractAuthService()
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-		request := newAPIRequest(context.Background(), http.MethodPost, "/api/v1/auth/password-reset/email-challenges/id/verify", `{"code":" abcd-efgh "}`, api.JSONContentType)
+		request := newAPIRequest(context.Background(), http.MethodPost, "/v1/auth/password-reset/email-challenges/id/verify", `{"code":" abcd-efgh "}`, api.JSONContentType)
 		request.SetPathValue("id", "00000000-0000-4000-8000-000000000003")
 		request.AddCookie(&http.Cookie{Name: "password_reset_email_challenge_secret", Value: "password-reset-challenge-secret"})
 		response := serveAPI(request, authHandler.APIVerifyPasswordResetChallenge)
@@ -291,7 +291,7 @@ func TestEmailChallengeHandlerContracts(t *testing.T) {
 	t.Run("sign-in challenge normalizes email and never returns the code", func(t *testing.T) {
 		authService := newContractAuthService()
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-		request := newAPIRequest(context.Background(), http.MethodPost, "/api/v1/auth/email-challenges", `{"email":"  USER@Example.COM  "}`, api.JSONContentType)
+		request := newAPIRequest(context.Background(), http.MethodPost, "/v1/auth/email-challenges", `{"email":"  USER@Example.COM  "}`, api.JSONContentType)
 		response := serveAPI(request, authHandler.APIStartEmailChallenge)
 
 		assertStatus(t, response, http.StatusAccepted)
@@ -309,7 +309,7 @@ func TestEmailChallengeHandlerContracts(t *testing.T) {
 	t.Run("sign-in verification normalizes code and requires browser proof", func(t *testing.T) {
 		authService := newContractAuthService()
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-		request := newAPIRequest(contractConfigCtx(context.Background()), http.MethodPost, "/api/v1/auth/email-challenges/id/verify", `{"code":" abcd-efgh "}`, api.JSONContentType)
+		request := newAPIRequest(contractConfigCtx(context.Background()), http.MethodPost, "/v1/auth/email-challenges/id/verify", `{"code":" abcd-efgh "}`, api.JSONContentType)
 		request.SetPathValue("id", "00000000-0000-4000-8000-000000000001")
 		request.AddCookie(&http.Cookie{Name: "email_sign_in_challenge_secret", Value: "email-challenge-secret"})
 		response := serveAPI(request, authHandler.APIVerifyEmailChallenge)
@@ -327,7 +327,7 @@ func TestEmailChallengeHandlerContracts(t *testing.T) {
 	t.Run("malformed code is validation error before service", func(t *testing.T) {
 		authService := newContractAuthService()
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-		request := newAPIRequest(context.Background(), http.MethodPost, "/api/v1/auth/email-challenges/id/verify", `{"code":"O0IL-1234"}`, api.JSONContentType)
+		request := newAPIRequest(context.Background(), http.MethodPost, "/v1/auth/email-challenges/id/verify", `{"code":"O0IL-1234"}`, api.JSONContentType)
 		request.SetPathValue("id", "00000000-0000-4000-8000-000000000001")
 		request.AddCookie(&http.Cookie{Name: "email_sign_in_challenge_secret", Value: "email-challenge-secret"})
 		response := serveAPI(request, authHandler.APIVerifyEmailChallenge)
@@ -342,7 +342,7 @@ func TestEmailChallengeHandlerContracts(t *testing.T) {
 		authService := newContractAuthService()
 		authService.emailChallengeCompleteErr = service.ErrEmailAuthCodeInvalid
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-		request := newAPIRequest(context.Background(), http.MethodPost, "/api/v1/auth/email-challenges/id/verify", `{"code":"ABCD-EFGH"}`, api.JSONContentType)
+		request := newAPIRequest(context.Background(), http.MethodPost, "/v1/auth/email-challenges/id/verify", `{"code":"ABCD-EFGH"}`, api.JSONContentType)
 		request.SetPathValue("id", "00000000-0000-4000-8000-000000000001")
 		request.AddCookie(&http.Cookie{Name: "email_sign_in_challenge_secret", Value: "email-challenge-secret"})
 		response := serveAPI(request, authHandler.APIVerifyEmailChallenge)
@@ -359,10 +359,10 @@ func TestEmailChallengeHandlerContracts(t *testing.T) {
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
 		ctx := ctxkeys.Set(context.Background(), ctxkeys.UserID, contractUserID)
 		ctx = ctxkeys.Set(ctx, ctxkeys.SessionID, contractSessionID)
-		startResponse := serveAPI(newAPIRequest(ctx, http.MethodPost, "/api/v1/auth/recent/email-challenges", "", ""), authHandler.APIStartRecentEmailChallenge)
+		startResponse := serveAPI(newAPIRequest(ctx, http.MethodPost, "/v1/auth/recent/email-challenges", "", ""), authHandler.APIStartRecentEmailChallenge)
 		assertStatus(t, startResponse, http.StatusAccepted)
 
-		request := newAPIRequest(ctx, http.MethodPost, "/api/v1/auth/recent/email-challenges/id/verify", `{"code":"jkmn pqrs"}`, api.JSONContentType)
+		request := newAPIRequest(ctx, http.MethodPost, "/v1/auth/recent/email-challenges/id/verify", `{"code":"jkmn pqrs"}`, api.JSONContentType)
 		request.SetPathValue("id", "00000000-0000-4000-8000-000000000002")
 		request.AddCookie(&http.Cookie{Name: "recent_auth_email_challenge_secret", Value: "recent-email-challenge-secret"})
 		response := serveAPI(request, authHandler.APIVerifyRecentEmailChallenge)
@@ -406,7 +406,7 @@ func TestAccountSessionHandlerContracts(t *testing.T) {
 			},
 		}
 		accountHandler := handler.NewAccountHandler(authService, newContractUserReader(), &contractFileService{}, contractAuthCookies())
-		request := newAPIRequest(contractCtx(), http.MethodGet, "/api/v1/account/sessions", "", "")
+		request := newAPIRequest(contractCtx(), http.MethodGet, "/v1/account/sessions", "", "")
 		response := serveAPI(request, accountHandler.APIAccountSessions)
 
 		assertStatus(t, response, http.StatusOK)
@@ -442,7 +442,7 @@ func TestAccountSessionHandlerContracts(t *testing.T) {
 		accountHandler := handler.NewAccountHandler(authService, newContractUserReader(), &contractFileService{}, contractAuthCookies())
 		currentSessionID := "550e8400-e29b-41d4-a716-446655440000"
 		ctx := ctxkeys.Set(ctxkeys.Set(context.Background(), ctxkeys.UserID, contractUserID), ctxkeys.SessionID, currentSessionID)
-		request := newAPIRequest(ctx, http.MethodDelete, "/api/v1/account/sessions/"+currentSessionID, "", "")
+		request := newAPIRequest(ctx, http.MethodDelete, "/v1/account/sessions/"+currentSessionID, "", "")
 		request.SetPathValue("id", currentSessionID)
 		response := serveAPI(request, accountHandler.APIDeleteAccountSession)
 
@@ -461,7 +461,7 @@ func TestAccountSessionHandlerContracts(t *testing.T) {
 		authService := newContractAuthService()
 		accountHandler := handler.NewAccountHandler(authService, newContractUserReader(), &contractFileService{}, contractAuthCookies())
 		otherSessionID := "550e8400-e29b-41d4-a716-446655440001"
-		request := newAPIRequest(contractCtx(), http.MethodDelete, "/api/v1/account/sessions/"+otherSessionID, "", "")
+		request := newAPIRequest(contractCtx(), http.MethodDelete, "/v1/account/sessions/"+otherSessionID, "", "")
 		request.SetPathValue("id", otherSessionID)
 		response := serveAPI(request, accountHandler.APIDeleteAccountSession)
 
@@ -481,7 +481,7 @@ func TestAccountSessionHandlerContracts(t *testing.T) {
 		authService.deleteUserSessionErr = repository.ErrSessionNotFound
 		accountHandler := handler.NewAccountHandler(authService, newContractUserReader(), &contractFileService{}, contractAuthCookies())
 		sessionID := "550e8400-e29b-41d4-a716-446655440003"
-		request := newAPIRequest(contractCtx(), http.MethodDelete, "/api/v1/account/sessions/"+sessionID, "", "")
+		request := newAPIRequest(contractCtx(), http.MethodDelete, "/v1/account/sessions/"+sessionID, "", "")
 		request.SetPathValue("id", sessionID)
 		response := serveAPI(request, accountHandler.APIDeleteAccountSession)
 
@@ -499,7 +499,7 @@ func TestAccountHandlerContracts(t *testing.T) {
 		authService := newContractAuthService()
 		userReader := newContractUserReader()
 		accountHandler := handler.NewAccountHandler(authService, userReader, &contractFileService{}, contractAuthCookies())
-		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/account/email-challenges", `{"email":"  NEW@Example.COM  "}`, api.JSONContentType)
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/account/email-challenges", `{"email":"  NEW@Example.COM  "}`, api.JSONContentType)
 		response := serveAPI(request, accountHandler.APIStartEmailChangeChallenge)
 
 		assertStatus(t, response, http.StatusAccepted)
@@ -528,7 +528,7 @@ func TestAccountHandlerContracts(t *testing.T) {
 		authService := newContractAuthService()
 		authService.emailChangeErr = service.ErrEmailAlreadyExists
 		accountHandler := handler.NewAccountHandler(authService, newContractUserReader(), &contractFileService{}, contractAuthCookies())
-		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/account/email-challenges", `{"email":"new@example.com"}`, api.JSONContentType)
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/account/email-challenges", `{"email":"new@example.com"}`, api.JSONContentType)
 		response := serveAPI(request, accountHandler.APIStartEmailChangeChallenge)
 
 		assertProblemResponse(t, response, http.StatusUnprocessableEntity, "validation_error")
@@ -538,7 +538,7 @@ func TestAccountHandlerContracts(t *testing.T) {
 	t.Run("email change verification is bound to current user and session", func(t *testing.T) {
 		authService := newContractAuthService()
 		accountHandler := handler.NewAccountHandler(authService, newContractUserReader(), &contractFileService{}, contractAuthCookies())
-		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/account/email-challenges/id/verify", `{"code":" jkmn-pqrs "}`, api.JSONContentType)
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/account/email-challenges/id/verify", `{"code":" jkmn-pqrs "}`, api.JSONContentType)
 		request.SetPathValue("id", "00000000-0000-4000-8000-000000000004")
 		request.AddCookie(&http.Cookie{Name: "email_change_challenge_secret", Value: "email-change-challenge-secret"})
 		response := serveAPI(request, accountHandler.APIVerifyEmailChangeChallenge)
@@ -559,7 +559,7 @@ func TestAccountHandlerContracts(t *testing.T) {
 
 		userReader := newContractUserReader()
 		accountHandler := handler.NewAccountHandler(newContractAuthService(), userReader, &contractFileService{}, contractAuthCookies())
-		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/account/password", `{"current_password":"old","new_password":"correct horse battery","confirm_password":"correct horse battery"}`, api.JSONContentType)
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/account/password", `{"current_password":"old","new_password":"correct horse battery","confirm_password":"correct horse battery"}`, api.JSONContentType)
 		response := serveAPI(request, accountHandler.APIChangePassword)
 
 		assertStatus(t, response, http.StatusNoContent)
@@ -574,7 +574,7 @@ func TestAccountHandlerContracts(t *testing.T) {
 
 		authService := newContractAuthService()
 		accountHandler := handler.NewAccountHandler(authService, newContractUserReader(), &contractFileService{}, contractAuthCookies())
-		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/account/password/set", `{"new_password":"correct horse battery","confirm_password":"correct horse battery"}`, api.JSONContentType)
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/account/password/set", `{"new_password":"correct horse battery","confirm_password":"correct horse battery"}`, api.JSONContentType)
 		response := serveAPI(request, accountHandler.APISetPassword)
 
 		assertStatus(t, response, http.StatusNoContent)
@@ -588,7 +588,7 @@ func TestAccountHandlerContracts(t *testing.T) {
 		t.Parallel()
 
 		accountHandler := handler.NewAccountHandler(newContractAuthService(), newContractUserReader(), &contractFileService{}, contractAuthCookies())
-		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/account/password", `{"current_password":"old","new_password":"correct horse battery","confirm_password":"wrong horse battery"}`, api.JSONContentType)
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/account/password", `{"current_password":"old","new_password":"correct horse battery","confirm_password":"wrong horse battery"}`, api.JSONContentType)
 		response := serveAPI(request, accountHandler.APIChangePassword)
 
 		assertProblemResponse(t, response, http.StatusUnprocessableEntity, "validation_error")
@@ -600,7 +600,7 @@ func TestAccountHandlerContracts(t *testing.T) {
 
 		authService := newContractAuthService()
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-		request := newAPIRequest(contractCtx(), http.MethodDelete, "/api/v1/account/oauth/google", "", "")
+		request := newAPIRequest(contractCtx(), http.MethodDelete, "/v1/account/oauth/google", "", "")
 		request.SetPathValue("provider", "google")
 		response := serveAPI(request, authHandler.APIDisconnectOAuth)
 
@@ -615,7 +615,7 @@ func TestAccountHandlerContracts(t *testing.T) {
 
 		authService := newContractAuthService()
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/account/oauth/slack/connect", "", "")
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/account/oauth/slack/connect", "", "")
 		request.SetPathValue("provider", "slack")
 		response := serveAPI(request, authHandler.APIStartOAuthConnect)
 
@@ -630,7 +630,7 @@ func TestAccountHandlerContracts(t *testing.T) {
 		userReader := newContractUserReader()
 		userReader.deleteAccountErr = service.ErrActiveSubscription
 		accountHandler := handler.NewAccountHandler(authService, userReader, &contractFileService{}, contractAuthCookies())
-		request := newAPIRequest(contractCtx(), http.MethodDelete, "/api/v1/account", `{"delete_confirmation":" DELETE "}`, api.JSONContentType)
+		request := newAPIRequest(contractCtx(), http.MethodDelete, "/v1/account", `{"delete_confirmation":" DELETE "}`, api.JSONContentType)
 		request.AddCookie(&http.Cookie{Name: "session_id", Value: "raw-session-token"})
 		response := serveAPI(request, accountHandler.APIDeleteAccount)
 
@@ -650,7 +650,7 @@ func TestAccountHandlerContracts(t *testing.T) {
 		userReader := newContractUserReader()
 		userReader.deleteAccountErr = service.ErrCheckoutPending
 		accountHandler := handler.NewAccountHandler(authService, userReader, &contractFileService{}, contractAuthCookies())
-		request := newAPIRequest(contractCtx(), http.MethodDelete, "/api/v1/account", `{"delete_confirmation":"DELETE"}`, api.JSONContentType)
+		request := newAPIRequest(contractCtx(), http.MethodDelete, "/v1/account", `{"delete_confirmation":"DELETE"}`, api.JSONContentType)
 		request.AddCookie(&http.Cookie{Name: "session_id", Value: "raw-session-token"})
 		response := serveAPI(request, accountHandler.APIDeleteAccount)
 
@@ -666,7 +666,7 @@ func TestAccountHandlerContracts(t *testing.T) {
 		authService := newContractAuthService()
 		userReader := newContractUserReader()
 		accountHandler := handler.NewAccountHandler(authService, userReader, &contractFileService{}, contractAuthCookies())
-		request := newAPIRequest(contractCtx(), http.MethodDelete, "/api/v1/account", `{"delete_confirmation":" DELETE "}`, api.JSONContentType)
+		request := newAPIRequest(contractCtx(), http.MethodDelete, "/v1/account", `{"delete_confirmation":" DELETE "}`, api.JSONContentType)
 		response := serveAPI(request, accountHandler.APIDeleteAccount)
 
 		assertStatus(t, response, http.StatusNoContent)
@@ -709,33 +709,33 @@ func TestPasswordRequestByteLimitContracts(t *testing.T) {
 		{name: "change rejects multibyte over limit", password: overLimit, wantStatus: http.StatusUnprocessableEntity, serve: func(password string) *httptest.ResponseRecorder {
 			h := handler.NewAccountHandler(newContractAuthService(), newContractUserReader(), &contractFileService{}, contractAuthCookies())
 
-			return serveAPI(newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/account/password", requestBody("old", password), api.JSONContentType), h.APIChangePassword)
+			return serveAPI(newAPIRequest(contractCtx(), http.MethodPost, "/v1/account/password", requestBody("old", password), api.JSONContentType), h.APIChangePassword)
 		}},
 		{name: "change accepts exact byte limit", password: atLimit, wantStatus: http.StatusNoContent, serve: func(password string) *httptest.ResponseRecorder {
 			h := handler.NewAccountHandler(newContractAuthService(), newContractUserReader(), &contractFileService{}, contractAuthCookies())
 
-			return serveAPI(newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/account/password", requestBody("old", password), api.JSONContentType), h.APIChangePassword)
+			return serveAPI(newAPIRequest(contractCtx(), http.MethodPost, "/v1/account/password", requestBody("old", password), api.JSONContentType), h.APIChangePassword)
 		}},
 		{name: "set rejects multibyte over limit", password: overLimit, wantStatus: http.StatusUnprocessableEntity, serve: func(password string) *httptest.ResponseRecorder {
 			h := handler.NewAccountHandler(newContractAuthService(), newContractUserReader(), &contractFileService{}, contractAuthCookies())
 
-			return serveAPI(newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/account/password/set", requestBody("", password), api.JSONContentType), h.APISetPassword)
+			return serveAPI(newAPIRequest(contractCtx(), http.MethodPost, "/v1/account/password/set", requestBody("", password), api.JSONContentType), h.APISetPassword)
 		}},
 		{name: "set accepts exact byte limit", password: atLimit, wantStatus: http.StatusNoContent, serve: func(password string) *httptest.ResponseRecorder {
 			h := handler.NewAccountHandler(newContractAuthService(), newContractUserReader(), &contractFileService{}, contractAuthCookies())
 
-			return serveAPI(newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/account/password/set", requestBody("", password), api.JSONContentType), h.APISetPassword)
+			return serveAPI(newAPIRequest(contractCtx(), http.MethodPost, "/v1/account/password/set", requestBody("", password), api.JSONContentType), h.APISetPassword)
 		}},
 		{name: "reset rejects multibyte over limit", password: overLimit, wantStatus: http.StatusUnprocessableEntity, serve: func(password string) *httptest.ResponseRecorder {
 			h := newContractAuthHandler(newContractAuthService(), newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-			request := newAPIRequest(context.Background(), http.MethodPost, "/api/v1/auth/reset-password", requestBody("", password), api.JSONContentType)
+			request := newAPIRequest(context.Background(), http.MethodPost, "/v1/auth/reset-password", requestBody("", password), api.JSONContentType)
 			request.AddCookie(&http.Cookie{Name: "password_reset_grant", Value: "reset-grant-secret"})
 
 			return serveAPI(request, h.APIResetPassword)
 		}},
 		{name: "reset accepts exact byte limit", password: atLimit, wantStatus: http.StatusOK, serve: func(password string) *httptest.ResponseRecorder {
 			h := newContractAuthHandler(newContractAuthService(), newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-			request := newAPIRequest(context.Background(), http.MethodPost, "/api/v1/auth/reset-password", requestBody("", password), api.JSONContentType)
+			request := newAPIRequest(context.Background(), http.MethodPost, "/v1/auth/reset-password", requestBody("", password), api.JSONContentType)
 			request.AddCookie(&http.Cookie{Name: "password_reset_grant", Value: "reset-grant-secret"})
 
 			return serveAPI(request, h.APIResetPassword)
@@ -767,14 +767,14 @@ func TestProfileSessionAndMeHandlerContracts(t *testing.T) {
 		profileReader := newContractProfileReader()
 		profileHandler := handler.NewProfileHandler(profileReader)
 
-		rejected := newAPIRequest(contractCtx(), http.MethodPatch, "/api/v1/profile/name", `{"user_id":"attacker"}`, api.MergePatchContentType)
+		rejected := newAPIRequest(contractCtx(), http.MethodPatch, "/v1/profile/name", `{"user_id":"attacker"}`, api.MergePatchContentType)
 		rejectedResponse := serveAPI(rejected, profileHandler.APIUpdateName)
 		assertProblemResponse(t, rejectedResponse, http.StatusBadRequest, "bad_request")
 		if profileReader.updateNameCalls != 0 {
 			t.Fatalf("UpdateName calls = %d, want 0 for rejected patch", profileReader.updateNameCalls)
 		}
 
-		accepted := newAPIRequest(contractCtx(), http.MethodPatch, "/api/v1/profile/name", `{"name":"  Ada  "}`, api.MergePatchContentType)
+		accepted := newAPIRequest(contractCtx(), http.MethodPatch, "/v1/profile/name", `{"name":"  Ada  "}`, api.MergePatchContentType)
 		acceptedResponse := serveAPI(accepted, profileHandler.APIUpdateName)
 		assertStatus(t, acceptedResponse, http.StatusOK)
 		if profileReader.byUserID != contractUserID || profileReader.updateNameUserID != contractUserID || profileReader.updateName != "Ada" {
@@ -789,7 +789,7 @@ func TestProfileSessionAndMeHandlerContracts(t *testing.T) {
 		profileReader := newContractProfileReader()
 		subscriptionReader := newContractSubscriptionReader()
 		sessionHandler := handler.NewSessionHandler(userReader, profileReader, subscriptionReader, newContractAuthService())
-		request := newAPIRequest(contractConfigCtx(context.Background()), http.MethodGet, "/api/v1/session", "", "")
+		request := newAPIRequest(contractConfigCtx(context.Background()), http.MethodGet, "/v1/session", "", "")
 		response := serveAPI(request, sessionHandler.Session)
 
 		assertStatus(t, response, http.StatusOK)
@@ -818,7 +818,7 @@ func TestProfileSessionAndMeHandlerContracts(t *testing.T) {
 
 		authService := newContractAuthService()
 		sessionHandler := handler.NewSessionHandler(newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader(), authService)
-		request := newAPIRequest(contractConfigCtx(contractCtx()), http.MethodGet, "/api/v1/session", "", "")
+		request := newAPIRequest(contractConfigCtx(contractCtx()), http.MethodGet, "/v1/session", "", "")
 		response := serveAPI(request, sessionHandler.Session)
 
 		assertStatus(t, response, http.StatusOK)
@@ -841,7 +841,7 @@ func TestProfileSessionAndMeHandlerContracts(t *testing.T) {
 		authService := newContractAuthService()
 		authService.recentAuthState = &model.RecentAuthState{Verified: false, ExpiresAt: timestamp.Ptr(expiresAt)}
 		sessionHandler := handler.NewSessionHandler(newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader(), authService)
-		request := newAPIRequest(contractConfigCtx(contractCtx()), http.MethodGet, "/api/v1/session", "", "")
+		request := newAPIRequest(contractConfigCtx(contractCtx()), http.MethodGet, "/v1/session", "", "")
 		response := serveAPI(request, sessionHandler.Session)
 
 		assertStatus(t, response, http.StatusOK)
@@ -857,7 +857,7 @@ func TestProfileSessionAndMeHandlerContracts(t *testing.T) {
 		profileReader := newContractProfileReader()
 		subscriptionReader := newContractSubscriptionReader()
 		meHandler := handler.NewMeHandler(userReader, profileReader, subscriptionReader)
-		request := newAPIRequest(contractCtx(), http.MethodGet, "/api/v1/me", "", "")
+		request := newAPIRequest(contractCtx(), http.MethodGet, "/v1/me", "", "")
 		response := serveAPI(request, meHandler.APIGet)
 
 		assertStatus(t, response, http.StatusOK)
@@ -878,7 +878,7 @@ func TestGoalHandlerContracts(t *testing.T) {
 
 		goalService := newContractGoalService()
 		goalHandler := handler.NewGoalHandler(goalService)
-		request := newAPIRequest(contractCtx(), http.MethodGet, "/api/v1/goals?limit=2&cursor=1&sort=title&ignored=1", "", "")
+		request := newAPIRequest(contractCtx(), http.MethodGet, "/v1/goals?limit=2&cursor=1&sort=title&ignored=1", "", "")
 		response := serveAPI(request, goalHandler.APIGoals)
 
 		assertStatus(t, response, http.StatusOK)
@@ -894,7 +894,7 @@ func TestGoalHandlerContracts(t *testing.T) {
 
 		goalService := newContractGoalService()
 		goalHandler := handler.NewGoalHandler(goalService)
-		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/goals", `{"title":"Launch","description":"Ship it"}`, api.JSONContentType)
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/goals", `{"title":"Launch","description":"Ship it"}`, api.JSONContentType)
 		response := serveAPI(request, goalHandler.APICreate)
 
 		assertStatus(t, response, http.StatusCreated)
@@ -909,7 +909,7 @@ func TestGoalHandlerContracts(t *testing.T) {
 		goalService := newContractGoalService()
 		goalService.createErr = service.ErrGoalCreationConflict
 		goalHandler := handler.NewGoalHandler(goalService)
-		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/goals", `{"title":"Launch"}`, api.JSONContentType)
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/goals", `{"title":"Launch"}`, api.JSONContentType)
 		response := serveAPI(request, goalHandler.APICreate)
 
 		assertProblemResponse(t, response, http.StatusConflict, "goal_creation_conflict")
@@ -920,7 +920,7 @@ func TestGoalHandlerContracts(t *testing.T) {
 
 		goalService := newContractGoalService()
 		goalHandler := handler.NewGoalHandler(goalService)
-		request := newAPIRequest(contractCtx(), http.MethodPatch, "/api/v1/goals/"+contractGoalID, `{"status":"completed"}`, api.MergePatchContentType)
+		request := newAPIRequest(contractCtx(), http.MethodPatch, "/v1/goals/"+contractGoalID, `{"status":"completed"}`, api.MergePatchContentType)
 		request.SetPathValue("id", contractGoalID)
 		response := serveAPI(request, goalHandler.APIUpdate)
 
@@ -935,7 +935,7 @@ func TestGoalHandlerContracts(t *testing.T) {
 
 		goalService := newContractGoalService()
 		goalHandler := handler.NewGoalHandler(goalService)
-		request := newAPIRequest(contractCtx(), http.MethodPatch, "/api/v1/goals/"+contractGoalID, `{"current_step":2}`, api.MergePatchContentType)
+		request := newAPIRequest(contractCtx(), http.MethodPatch, "/v1/goals/"+contractGoalID, `{"current_step":2}`, api.MergePatchContentType)
 		request.SetPathValue("id", contractGoalID)
 		response := serveAPI(request, goalHandler.APIUpdate)
 
@@ -950,7 +950,7 @@ func TestGoalHandlerContracts(t *testing.T) {
 
 		goalService := newContractGoalService()
 		goalHandler := handler.NewGoalHandler(goalService)
-		request := newAPIRequest(contractCtx(), http.MethodPatch, "/api/v1/goals/"+contractGoalID, `{"title":"Updated"}`, api.MergePatchContentType)
+		request := newAPIRequest(contractCtx(), http.MethodPatch, "/v1/goals/"+contractGoalID, `{"title":"Updated"}`, api.MergePatchContentType)
 		request.SetPathValue("id", contractGoalID)
 		response := serveAPI(request, goalHandler.APIUpdate)
 
@@ -976,7 +976,7 @@ func TestGoalHandlerContracts(t *testing.T) {
 
 		goalService := newContractGoalService()
 		goalHandler := handler.NewGoalHandler(goalService)
-		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/goals/"+contractGoalID+"/entries/101/complete", "", "")
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/goals/"+contractGoalID+"/entries/101/complete", "", "")
 		request.SetPathValue("id", contractGoalID)
 		request.SetPathValue("step", "101")
 		response := serveAPI(request, goalHandler.APICompleteEntry)
@@ -993,13 +993,13 @@ func TestGoalHandlerContracts(t *testing.T) {
 		goalService := newContractGoalService()
 		goalHandler := handler.NewGoalHandler(goalService)
 
-		rejected := newAPIRequest(contractCtx(), http.MethodPatch, "/api/v1/goals/"+contractGoalID+"/entries/1", `{"goal_id":"attacker"}`, api.MergePatchContentType)
+		rejected := newAPIRequest(contractCtx(), http.MethodPatch, "/v1/goals/"+contractGoalID+"/entries/1", `{"goal_id":"attacker"}`, api.MergePatchContentType)
 		rejected.SetPathValue("id", contractGoalID)
 		rejected.SetPathValue("step", "1")
 		rejectedResponse := serveAPI(rejected, goalHandler.APIUpdateEntry)
 		assertProblemResponse(t, rejectedResponse, http.StatusBadRequest, "bad_request")
 
-		accepted := newAPIRequest(contractCtx(), http.MethodPatch, "/api/v1/goals/"+contractGoalID+"/entries/1", `{"note":"Updated note"}`, api.MergePatchContentType)
+		accepted := newAPIRequest(contractCtx(), http.MethodPatch, "/v1/goals/"+contractGoalID+"/entries/1", `{"note":"Updated note"}`, api.MergePatchContentType)
 		accepted.SetPathValue("id", contractGoalID)
 		accepted.SetPathValue("step", "1")
 		acceptedResponse := serveAPI(accepted, goalHandler.APIUpdateEntry)
@@ -1017,7 +1017,7 @@ func TestDisabledBillingHandlerContracts(t *testing.T) {
 		t.Parallel()
 
 		billingHandler := handler.NewBillingHandler(nil, nil, nil, false)
-		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/billing/checkout", `{`, api.JSONContentType)
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/billing/checkout", `{`, api.JSONContentType)
 		response := serveAPI(request, billingHandler.APICreateCheckout)
 
 		assertProblemResponse(t, response, http.StatusServiceUnavailable, "billing_unavailable")
@@ -1027,7 +1027,7 @@ func TestDisabledBillingHandlerContracts(t *testing.T) {
 		t.Parallel()
 
 		billingHandler := handler.NewBillingHandler(nil, nil, nil, false)
-		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/billing/portal", "", "")
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/billing/portal", "", "")
 		response := serveAPI(request, billingHandler.APICustomerPortal)
 
 		assertProblemResponse(t, response, http.StatusServiceUnavailable, "billing_unavailable")
@@ -1059,7 +1059,7 @@ func TestBillingHandlerContracts(t *testing.T) {
 
 		subscriptionReader := newContractSubscriptionReader()
 		billingHandler := handler.NewBillingHandler(subscriptionReader, newContractUserReader(), newContractPaymentService(), true)
-		request := newAPIRequest(contractCtx(), http.MethodGet, "/api/v1/billing/subscription", "", "")
+		request := newAPIRequest(contractCtx(), http.MethodGet, "/v1/billing/subscription", "", "")
 		response := serveAPI(request, billingHandler.APISubscription)
 
 		assertStatus(t, response, http.StatusOK)
@@ -1077,7 +1077,7 @@ func TestBillingHandlerContracts(t *testing.T) {
 		subscriptionReader := newContractSubscriptionReader()
 		subscriptionReader.subscription = contractFreeSubscription()
 		billingHandler := handler.NewBillingHandler(subscriptionReader, userReader, paymentService, true)
-		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/billing/checkout", `{"plan_id":"pro"}`, api.JSONContentType)
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/billing/checkout", `{"plan_id":"pro"}`, api.JSONContentType)
 		response := serveAPI(request, billingHandler.APICreateCheckout)
 
 		assertStatus(t, response, http.StatusOK)
@@ -1101,7 +1101,7 @@ func TestBillingHandlerContracts(t *testing.T) {
 		subscriptionReader := newContractSubscriptionReader()
 		subscriptionReader.subscription = contractFreeSubscription()
 		billingHandler := handler.NewBillingHandler(subscriptionReader, newContractUserReader(), paymentService, true)
-		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/billing/checkout", `{"plan_id":"pro","provider":"unknown"}`, api.JSONContentType)
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/billing/checkout", `{"plan_id":"pro","provider":"unknown"}`, api.JSONContentType)
 		response := serveAPI(request, billingHandler.APICreateCheckout)
 
 		assertProblemResponse(t, response, http.StatusUnprocessableEntity, "validation_error")
@@ -1116,7 +1116,7 @@ func TestBillingHandlerContracts(t *testing.T) {
 		subscriptionReader := newContractSubscriptionReader()
 		subscriptionReader.subscription = contractFreeSubscription()
 		billingHandler := handler.NewBillingHandler(subscriptionReader, newContractUserReader(), paymentService, true)
-		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/billing/checkout", `{"plan_id":"pro"}`, api.JSONContentType)
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/billing/checkout", `{"plan_id":"pro"}`, api.JSONContentType)
 		response := serveAPI(request, billingHandler.APICreateCheckout)
 
 		assertProblemResponse(t, response, http.StatusConflict, "checkout_pending")
@@ -1127,7 +1127,7 @@ func TestBillingHandlerContracts(t *testing.T) {
 
 		paymentService := newContractPaymentService()
 		billingHandler := handler.NewBillingHandler(newContractSubscriptionReader(), newContractUserReader(), paymentService, true)
-		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/billing/checkout", `{"plan_id":"enterprise"}`, api.JSONContentType)
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/billing/checkout", `{"plan_id":"enterprise"}`, api.JSONContentType)
 		response := serveAPI(request, billingHandler.APICreateCheckout)
 
 		assertProblemResponse(t, response, http.StatusConflict, "active_subscription")
@@ -1143,7 +1143,7 @@ func TestBillingHandlerContracts(t *testing.T) {
 		subscriptionReader.subscription = contractSubscription()
 		subscriptionReader.subscription.Provider = model.ProviderNone
 		billingHandler := handler.NewBillingHandler(subscriptionReader, newContractUserReader(), newContractPaymentService(), true)
-		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/billing/portal", "", "")
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/billing/portal", "", "")
 		response := serveAPI(request, billingHandler.APICustomerPortal)
 
 		assertProblemResponse(t, response, http.StatusUnprocessableEntity, "billing_portal_unavailable")
@@ -1159,7 +1159,7 @@ func TestBillingHandlerContracts(t *testing.T) {
 			paymentService,
 			true,
 		)
-		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/billing/portal", "", "")
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/billing/portal", "", "")
 		response := serveAPI(request, billingHandler.APICustomerPortal)
 
 		assertStatus(t, response, http.StatusOK)
@@ -1246,7 +1246,7 @@ func TestContentAndNewsletterSmokeContracts(t *testing.T) {
 
 		blogService := newContractBlogService()
 		blogHandler := handler.NewBlogHandler(blogService)
-		request := newAPIRequest(context.Background(), http.MethodGet, "/api/v1/content/blog/posts?limit=1&cursor=0&sort=title", "", "")
+		request := newAPIRequest(context.Background(), http.MethodGet, "/v1/content/blog/posts?limit=1&cursor=0&sort=title", "", "")
 		response := serveAPI(request, blogHandler.APIListPosts)
 
 		assertStatus(t, response, http.StatusOK)
@@ -1256,7 +1256,7 @@ func TestContentAndNewsletterSmokeContracts(t *testing.T) {
 		assertJSONPath(t, response, "limit", float64(1))
 		assertJSONPath(t, response, "next_cursor", "1")
 
-		invalid := newAPIRequest(context.Background(), http.MethodGet, "/api/v1/content/blog/posts?limit=0", "", "")
+		invalid := newAPIRequest(context.Background(), http.MethodGet, "/v1/content/blog/posts?limit=0", "", "")
 		invalidResponse := serveAPI(invalid, blogHandler.APIListPosts)
 		assertProblemResponse(t, invalidResponse, http.StatusUnprocessableEntity, "validation_error")
 	})
@@ -1265,19 +1265,19 @@ func TestContentAndNewsletterSmokeContracts(t *testing.T) {
 		t.Parallel()
 
 		blogHandler := handler.NewBlogHandler(newContractBlogService())
-		request := newAPIRequest(context.Background(), http.MethodGet, "/api/v1/content/blog/posts/../secret", "", "")
+		request := newAPIRequest(context.Background(), http.MethodGet, "/v1/content/blog/posts/../secret", "", "")
 		request.SetPathValue("slug", "../secret")
 		response := serveAPI(request, blogHandler.APIShowPost)
 		assertProblemResponse(t, response, http.StatusUnprocessableEntity, "validation_error")
 
 		docsHandler := handler.NewDocsHandler(newContractDocsService())
-		docsRequest := newAPIRequest(context.Background(), http.MethodGet, "/api/v1/content/docs/../secret", "", "")
+		docsRequest := newAPIRequest(context.Background(), http.MethodGet, "/v1/content/docs/../secret", "", "")
 		docsRequest.SetPathValue("path", "../secret")
 		docsResponse := serveAPI(docsRequest, docsHandler.APIDocsPage)
 		assertProblemResponse(t, docsResponse, http.StatusUnprocessableEntity, "validation_error")
 
 		legalHandler := handler.NewLegalHandler(newContractLegalService())
-		legalRequest := newAPIRequest(context.Background(), http.MethodGet, "/api/v1/content/legal/../secret", "", "")
+		legalRequest := newAPIRequest(context.Background(), http.MethodGet, "/v1/content/legal/../secret", "", "")
 		legalRequest.SetPathValue("page", "../secret")
 		legalResponse := serveAPI(legalRequest, legalHandler.APIShowPage)
 		assertProblemResponse(t, legalResponse, http.StatusUnprocessableEntity, "validation_error")
@@ -1288,7 +1288,7 @@ func TestContentAndNewsletterSmokeContracts(t *testing.T) {
 
 		emailService := &contractNewsletterService{err: errContractProviderDown}
 		newsletterHandler := handler.NewNewsletterHandler(emailService)
-		request := newAPIRequest(context.Background(), http.MethodPost, "/api/v1/newsletter/subscribe", `{"email":"  USER@Example.COM "}`, api.JSONContentType)
+		request := newAPIRequest(context.Background(), http.MethodPost, "/v1/newsletter/subscribe", `{"email":"  USER@Example.COM "}`, api.JSONContentType)
 		response := serveAPI(request, newsletterHandler.APISubscribe)
 
 		assertStatus(t, response, http.StatusAccepted)

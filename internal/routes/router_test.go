@@ -18,12 +18,12 @@ func TestRouterTracksKnownAndAPIKeyCapableRoutes(t *testing.T) {
 	t.Parallel()
 
 	router := routes.NewRouter()
-	router.Handle("GET /api/v1/session", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	router.HandleFunc("POST /api/v1/auth/password", func(http.ResponseWriter, *http.Request) {})
-	router.HandleAPI("GET /api/v1/account", func(http.ResponseWriter, *http.Request) error {
+	router.Handle("GET /v1/session", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	router.HandleFunc("POST /v1/auth/password", func(http.ResponseWriter, *http.Request) {})
+	router.HandleAPI("GET /v1/account", func(http.ResponseWriter, *http.Request) error {
 		return nil
 	})
-	router.HandleAPIKey("GET /api/v1/goals/{id}", model.APIActionGoalsRead, func(http.ResponseWriter, *http.Request) error {
+	router.HandleAPIKey("GET /v1/goals/{id}", model.APIActionGoalsRead, func(http.ResponseWriter, *http.Request) error {
 		return nil
 	})
 
@@ -34,13 +34,13 @@ func TestRouterTracksKnownAndAPIKeyCapableRoutes(t *testing.T) {
 		wantExists    bool
 		wantAllowsAPI bool
 	}{
-		{name: "known handle", method: http.MethodGet, path: "/api/v1/session", wantExists: true},
-		{name: "known handle func", method: http.MethodPost, path: "/api/v1/auth/password", wantExists: true},
-		{name: "known api", method: http.MethodGet, path: "/api/v1/account", wantExists: true},
-		{name: "api key route", method: http.MethodGet, path: "/api/v1/goals/goal-1", wantExists: true, wantAllowsAPI: true},
-		{name: "wrong method", method: http.MethodPost, path: "/api/v1/session"},
-		{name: "lookalike path", method: http.MethodGet, path: "/api/v1/goals/goal-1/extra"},
-		{name: "unknown", method: http.MethodGet, path: "/api/v1/missing"},
+		{name: "known handle", method: http.MethodGet, path: "/v1/session", wantExists: true},
+		{name: "known handle func", method: http.MethodPost, path: "/v1/auth/password", wantExists: true},
+		{name: "known api", method: http.MethodGet, path: "/v1/account", wantExists: true},
+		{name: "api key route", method: http.MethodGet, path: "/v1/goals/goal-1", wantExists: true, wantAllowsAPI: true},
+		{name: "wrong method", method: http.MethodPost, path: "/v1/session"},
+		{name: "lookalike path", method: http.MethodGet, path: "/v1/goals/goal-1/extra"},
+		{name: "unknown", method: http.MethodGet, path: "/v1/missing"},
 	}
 
 	for _, tt := range tests {
@@ -71,7 +71,7 @@ func TestRouterHandleAPIAppliesWrappers(t *testing.T) {
 			return next(w, r)
 		}
 	}
-	router.HandleAPI("GET /api/v1/session", func(w http.ResponseWriter, _ *http.Request) error {
+	router.HandleAPI("GET /v1/session", func(w http.ResponseWriter, _ *http.Request) error {
 		handlerCalled = true
 
 		w.WriteHeader(http.StatusNoContent)
@@ -80,7 +80,7 @@ func TestRouterHandleAPIAppliesWrappers(t *testing.T) {
 	}, wrapper)
 
 	response := httptest.NewRecorder()
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/session", nil)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/session", nil)
 
 	router.Handler().ServeHTTP(response, request)
 
@@ -92,7 +92,7 @@ func TestRouterHandleAPIAppliesWrappers(t *testing.T) {
 		t.Fatalf("wrapper called = %t handler called = %t, want both true", wrapperCalled, handlerCalled)
 	}
 
-	if router.AllowsAPIKey(http.MethodGet, "/api/v1/session") {
+	if router.AllowsAPIKey(http.MethodGet, "/v1/session") {
 		t.Fatal("HandleAPI route is API-key-capable")
 	}
 }
@@ -104,7 +104,7 @@ func TestRouterFallbackDoesNotMakeUnknownPathsKnown(t *testing.T) {
 	router.HandleFallback("/{path...}", http.NotFound)
 
 	response := httptest.NewRecorder()
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/missing", nil)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/missing", nil)
 
 	router.Handler().ServeHTTP(response, request)
 
@@ -112,11 +112,11 @@ func TestRouterFallbackDoesNotMakeUnknownPathsKnown(t *testing.T) {
 		t.Fatalf("fallback status = %d, want %d", response.Code, http.StatusNotFound)
 	}
 
-	if router.Exists(http.MethodGet, "/api/v1/missing") {
+	if router.Exists(http.MethodGet, "/v1/missing") {
 		t.Fatal("fallback route made unknown path known")
 	}
 
-	if router.AllowsAPIKey(http.MethodGet, "/api/v1/missing") {
+	if router.AllowsAPIKey(http.MethodGet, "/v1/missing") {
 		t.Fatal("fallback route made unknown path API-key-capable")
 	}
 }
@@ -125,7 +125,7 @@ func TestRouterFallbackReturnsMethodNotAllowedForKnownPath(t *testing.T) {
 	t.Parallel()
 
 	router := routes.NewRouter()
-	router.HandleAPI("POST /api/v1/billing/portal", func(http.ResponseWriter, *http.Request) error {
+	router.HandleAPI("POST /v1/billing/portal", func(http.ResponseWriter, *http.Request) error {
 		t.Fatal("wrong-method request invoked portal handler")
 
 		return nil
@@ -133,7 +133,7 @@ func TestRouterFallbackReturnsMethodNotAllowedForKnownPath(t *testing.T) {
 	router.HandleFallback("/{path...}", http.NotFound)
 
 	response := httptest.NewRecorder()
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/billing/portal", nil)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/billing/portal", nil)
 	router.Handler().ServeHTTP(response, request)
 
 	if response.Code != http.StatusMethodNotAllowed {
@@ -156,7 +156,7 @@ func TestRouterHandleAPIKeyRequiresAccessBeforeRouteWrappers(t *testing.T) {
 		}
 	}
 	router.HandleAPIKey(
-		"GET /api/v1/goals",
+		"GET /v1/goals",
 		model.APIActionGoalsWrite,
 		func(w http.ResponseWriter, _ *http.Request) error {
 			handlerCalled = true
@@ -171,7 +171,7 @@ func TestRouterHandleAPIKeyRequiresAccessBeforeRouteWrappers(t *testing.T) {
 	ctx := ctxkeys.Set(context.Background(), ctxkeys.AuthKind, model.AuthKindAPIKey)
 	ctx = ctxkeys.Set(ctx, ctxkeys.UserID, "user-1")
 	ctx = ctxkeys.Set(ctx, ctxkeys.APIKeyActions, model.APIKeyActions{model.APIActionGoalsRead})
-	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/goals", nil)
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/goals", nil)
 	response := httptest.NewRecorder()
 
 	router.Handler().ServeHTTP(response, request)
@@ -196,7 +196,7 @@ func TestRouterHandleAPIKeyAllowsAuthorizedAPIKeyThroughAuthWrapper(t *testing.T
 	handlerCalled := false
 
 	router.HandleAPIKey(
-		"GET /api/v1/goals",
+		"GET /v1/goals",
 		model.APIActionGoalsWrite,
 		func(w http.ResponseWriter, _ *http.Request) error {
 			handlerCalled = true
@@ -211,7 +211,7 @@ func TestRouterHandleAPIKeyAllowsAuthorizedAPIKeyThroughAuthWrapper(t *testing.T
 	ctx := ctxkeys.Set(context.Background(), ctxkeys.AuthKind, model.AuthKindAPIKey)
 	ctx = ctxkeys.Set(ctx, ctxkeys.UserID, "user-1")
 	ctx = ctxkeys.Set(ctx, ctxkeys.APIKeyActions, model.APIKeyActions{model.APIActionGoalsWrite})
-	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/goals", nil)
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/goals", nil)
 	response := httptest.NewRecorder()
 
 	router.Handler().ServeHTTP(response, request)
@@ -232,7 +232,7 @@ func TestRouterHandleAPIKeyRequiresBrowserAuthWithoutOnboardingGate(t *testing.T
 	handlerCalled := false
 
 	router.HandleAPIKey(
-		"GET /api/v1/goals",
+		"GET /v1/goals",
 		model.APIActionGoalsWrite,
 		func(w http.ResponseWriter, _ *http.Request) error {
 			handlerCalled = true
@@ -244,7 +244,7 @@ func TestRouterHandleAPIKeyRequiresBrowserAuthWithoutOnboardingGate(t *testing.T
 		middleware.RequireAPIAuth,
 	)
 
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/goals", nil)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/goals", nil)
 	response := httptest.NewRecorder()
 
 	router.Handler().ServeHTTP(response, request)

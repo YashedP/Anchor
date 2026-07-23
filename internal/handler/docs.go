@@ -56,7 +56,7 @@ func NewDocsHandler(docsService docsService) *DocsHandler {
 //	@Success		200	{object}	docsResponse
 //	@Failure		404	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/content/docs [get]
+//	@Router			/v1/content/docs [get]
 func (h *DocsHandler) APIDocs(w http.ResponseWriter, r *http.Request) error {
 	return h.apiDocsPage(r.Context(), w, "")
 }
@@ -74,7 +74,7 @@ func (h *DocsHandler) APIDocs(w http.ResponseWriter, r *http.Request) error {
 //	@Failure		404		{object}	api.Problem
 //	@Failure		422		{object}	api.Problem
 //	@Failure		500		{object}	api.Problem
-//	@Router			/api/v1/content/docs/{path} [get]
+//	@Router			/v1/content/docs/{path} [get]
 //
 //nolint:dupword // Swagger path parameter syntax requires both parameter name and location.
 func (h *DocsHandler) APIDocsPage(w http.ResponseWriter, r *http.Request) error {

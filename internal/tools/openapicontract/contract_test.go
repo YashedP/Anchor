@@ -26,7 +26,7 @@ func TestNormalizeRewritesSwagGaps(t *testing.T) {
 	}
 
 	spec := readTestJSONSpec(t, jsonPath)
-	profile := operation(t, spec, operationKey{Method: "PATCH", Path: "/api/v1/account/profile"})
+	profile := operation(t, spec, operationKey{Method: "PATCH", Path: "/v1/account/profile"})
 	profileContent := requestContent(t, profile)
 	if len(profileContent) != 1 {
 		t.Fatalf("profile patch content length = %d, want 1", len(profileContent))
@@ -40,7 +40,7 @@ func TestNormalizeRewritesSwagGaps(t *testing.T) {
 		t.Fatalf("profile patch schema = %v, want %v", got, want)
 	}
 
-	upload := operation(t, spec, operationKey{Method: "POST", Path: "/api/v1/examples/upload"})
+	upload := operation(t, spec, operationKey{Method: "POST", Path: "/v1/examples/upload"})
 	uploadMedia, ok := object(requestContent(t, upload)["multipart/form-data"])
 	if !ok {
 		t.Fatalf("file upload missing multipart/form-data")
@@ -137,9 +137,9 @@ func TestNormalizeReportsContractErrors(t *testing.T) {
 		},
 		{
 			name:    "missing merge patch operation",
-			spec:    specWithoutPath(normalizeInputSpec(), "/api/v1/account/profile"),
+			spec:    specWithoutPath(normalizeInputSpec(), "/v1/account/profile"),
 			handler: writeHandlerFixture,
-			want:    "missing path /api/v1/account/profile",
+			want:    "missing path /v1/account/profile",
 		},
 		{
 			name:    "invalid security requirements",
@@ -157,7 +157,7 @@ func TestNormalizeReportsContractErrors(t *testing.T) {
 			name:    "obsolete multipart normalization",
 			spec:    normalizeInputSpecWithNormalizedMultipart(),
 			handler: writeHandlerFixture,
-			want:    "POST /api/v1/examples/upload no longer needs multipart normalization",
+			want:    "POST /v1/examples/upload no longer needs multipart normalization",
 		},
 	}
 
@@ -199,19 +199,19 @@ func TestGenerateAPIDocsKeepsOnlyBearerOperations(t *testing.T) {
 
 	apiSpec := readTestJSONSpec(t, apiJSON)
 	for _, key := range []operationKey{
-		{Method: "GET", Path: "/api/v1/me"},
-		{Method: "GET", Path: "/api/v1/billing/subscription"},
-		{Method: "DELETE", Path: "/api/v1/goals/{id}/entries/{step}"},
+		{Method: "GET", Path: "/v1/me"},
+		{Method: "GET", Path: "/v1/billing/subscription"},
+		{Method: "DELETE", Path: "/v1/goals/{id}/entries/{step}"},
 	} {
 		if _, err := getOperation(apiSpec, key); err != nil {
 			t.Fatalf("API docs missing bearer operation %s %s: %v", key.Method, key.Path, err)
 		}
 	}
 	for _, key := range []operationKey{
-		{Method: "PATCH", Path: "/api/v1/account/profile"},
-		{Method: "POST", Path: "/api/v1/account/avatar"},
-		{Method: "POST", Path: "/api/v1/billing/checkout"},
-		{Method: "POST", Path: "/api/v1/billing/portal"},
+		{Method: "PATCH", Path: "/v1/account/profile"},
+		{Method: "POST", Path: "/v1/account/avatar"},
+		{Method: "POST", Path: "/v1/billing/checkout"},
+		{Method: "POST", Path: "/v1/billing/portal"},
 		{Method: "POST", Path: "/webhooks/payment/{provider}"},
 	} {
 		if _, err := getOperation(apiSpec, key); err == nil {
@@ -262,7 +262,7 @@ func TestVerifiedFixturePublishesSourceDerivedEnums(t *testing.T) {
 	if !ok || !enumEquals(actionEnum, []string{"read:item", "write:item"}) {
 		t.Fatalf("actions enum = %v, want [read:item write:item]", items["enum"])
 	}
-	enumOperation := operation(t, spec, operationKey{Method: "POST", Path: "/api/v1/examples/enums"})
+	enumOperation := operation(t, spec, operationKey{Method: "POST", Path: "/v1/examples/enums"})
 	parameter, ok := operationParameter(enumOperation, "mode", "query")
 	if !ok {
 		t.Fatal("mode query parameter is missing")
@@ -286,17 +286,17 @@ func TestVerifyDetectsContractDrift(t *testing.T) {
 		{
 			name: "session openapi missing registered route",
 			mutateSpec: func(_ *testing.T, fixture *contractFixture) {
-				deleteOperation(fixture.sessionSpec, operationKey{Method: "GET", Path: "/api/v1/me"})
-				deleteOperation(fixture.apiSpec, operationKey{Method: "GET", Path: "/api/v1/me"})
+				deleteOperation(fixture.sessionSpec, operationKey{Method: "GET", Path: "/v1/me"})
+				deleteOperation(fixture.apiSpec, operationKey{Method: "GET", Path: "/v1/me"})
 			},
-			want: "GET /api/v1/me missing from session OpenAPI",
+			want: "GET /v1/me missing from session OpenAPI",
 		},
 		{
 			name: "openapi exposes unregistered route",
 			mutateSpec: func(_ *testing.T, fixture *contractFixture) {
-				putOperation(fixture.sessionSpec, operationKey{Method: "GET", Path: "/api/v1/extra"}, basicOperation("200"))
+				putOperation(fixture.sessionSpec, operationKey{Method: "GET", Path: "/v1/extra"}, basicOperation("200"))
 			},
-			want: "GET /api/v1/extra missing from routes",
+			want: "GET /v1/extra missing from routes",
 		},
 		{
 			name: "session openapi uses removed internal tag",
@@ -312,12 +312,12 @@ func TestVerifyDetectsContractDrift(t *testing.T) {
 			mutateSpec: func(t *testing.T, fixture *contractFixture) {
 				t.Helper()
 
-				create := operation(t, fixture.sessionSpec, operationKey{Method: "POST", Path: "/api/v1/examples/enums"})
+				create := operation(t, fixture.sessionSpec, operationKey{Method: "POST", Path: "/v1/examples/enums"})
 				requestContent(t, create)["application/json"] = map[string]any{
 					"schema": emptyObjectRefOneOf("handler.enumBodyRequest"),
 				}
 			},
-			want: "POST /api/v1/examples/enums application/json request body uses empty-object oneOf schema",
+			want: "POST /v1/examples/enums application/json request body uses empty-object oneOf schema",
 		},
 		{
 			name: "source scalar enum drift",
@@ -368,47 +368,47 @@ func TestVerifyDetectsContractDrift(t *testing.T) {
 			mutateSpec: func(t *testing.T, fixture *contractFixture) {
 				t.Helper()
 
-				enumOperation := operation(t, fixture.sessionSpec, operationKey{Method: "POST", Path: "/api/v1/examples/enums"})
+				enumOperation := operation(t, fixture.sessionSpec, operationKey{Method: "POST", Path: "/v1/examples/enums"})
 				parameter, _ := operationParameter(enumOperation, "mode", "query")
 				schema, _ := object(parameter["schema"])
 				delete(schema, "enum")
 			},
-			want: "POST /api/v1/examples/enums query parameter mode enum is missing",
+			want: "POST /v1/examples/enums query parameter mode enum is missing",
 		},
 		{
 			name: "documented response drift",
 			mutateSpec: func(t *testing.T, fixture *contractFixture) {
 				t.Helper()
 
-				enumOperation := operation(t, fixture.sessionSpec, operationKey{Method: "POST", Path: "/api/v1/examples/enums"})
+				enumOperation := operation(t, fixture.sessionSpec, operationKey{Method: "POST", Path: "/v1/examples/enums"})
 				responses, _ := object(enumOperation["responses"])
 				delete(responses, "422")
 			},
-			want: "POST /api/v1/examples/enums is missing documented response 422",
+			want: "POST /v1/examples/enums is missing documented response 422",
 		},
 		{
 			name: "api openapi missing bearer operation",
 			mutateSpec: func(_ *testing.T, fixture *contractFixture) {
-				deleteOperation(fixture.apiSpec, operationKey{Method: "GET", Path: "/api/v1/me"})
+				deleteOperation(fixture.apiSpec, operationKey{Method: "GET", Path: "/v1/me"})
 			},
-			want: "GET /api/v1/me missing from api OpenAPI",
+			want: "GET /v1/me missing from api OpenAPI",
 		},
 		{
 			name: "api openapi exposes non bearer operation",
 			mutateSpec: func(_ *testing.T, fixture *contractFixture) {
-				putOperation(fixture.apiSpec, operationKey{Method: "POST", Path: "/api/v1/billing/checkout"}, basicOperation("200"))
+				putOperation(fixture.apiSpec, operationKey{Method: "POST", Path: "/v1/billing/checkout"}, basicOperation("200"))
 			},
-			want: "POST /api/v1/billing/checkout missing from session bearer OpenAPI",
+			want: "POST /v1/billing/checkout missing from session bearer OpenAPI",
 		},
 		{
 			name: "api openapi operation missing bearer security",
 			mutateSpec: func(t *testing.T, fixture *contractFixture) {
 				t.Helper()
 
-				me := operation(t, fixture.apiSpec, operationKey{Method: "GET", Path: "/api/v1/me"})
+				me := operation(t, fixture.apiSpec, operationKey{Method: "GET", Path: "/v1/me"})
 				me["security"] = []any{map[string]any{sessionCookieScheme: []any{}}}
 			},
-			want: "api OpenAPI operation GET /api/v1/me is missing BearerAPIKey security",
+			want: "api OpenAPI operation GET /v1/me is missing BearerAPIKey security",
 		},
 		{
 			name: "missing bearer security scheme",
@@ -424,46 +424,46 @@ func TestVerifyDetectsContractDrift(t *testing.T) {
 			mutateSpec: func(t *testing.T, fixture *contractFixture) {
 				t.Helper()
 
-				profile := operation(t, fixture.sessionSpec, operationKey{Method: "PATCH", Path: "/api/v1/account/profile"})
+				profile := operation(t, fixture.sessionSpec, operationKey{Method: "PATCH", Path: "/v1/account/profile"})
 				requestBody, _ := object(profile["requestBody"])
 				requestBody["content"] = map[string]any{"application/json": mergePatchMedia()}
 			},
-			want: "PATCH /api/v1/account/profile is missing merge-patch media type",
+			want: "PATCH /v1/account/profile is missing merge-patch media type",
 		},
 		{
 			name: "multipart schema drift",
 			mutateSpec: func(t *testing.T, fixture *contractFixture) {
 				t.Helper()
 
-				upload := operation(t, fixture.sessionSpec, operationKey{Method: "POST", Path: "/api/v1/examples/upload"})
+				upload := operation(t, fixture.sessionSpec, operationKey{Method: "POST", Path: "/v1/examples/upload"})
 				media, _ := object(requestContent(t, upload)["multipart/form-data"])
 				schema, _ := object(media["schema"])
 				delete(schema, "required")
 			},
-			want: "POST /api/v1/examples/upload multipart upload schema does not match source file parameters",
+			want: "POST /v1/examples/upload multipart upload schema does not match source file parameters",
 		},
 		{
 			name: "204 response has body",
 			mutateSpec: func(t *testing.T, fixture *contractFixture) {
 				t.Helper()
 
-				deletePassword := operation(t, fixture.sessionSpec, operationKey{Method: "DELETE", Path: "/api/v1/account/password"})
+				deletePassword := operation(t, fixture.sessionSpec, operationKey{Method: "DELETE", Path: "/v1/account/password"})
 				responses, _ := object(deletePassword["responses"])
 				noContent, _ := object(responses["204"])
 				noContent["content"] = map[string]any{"application/json": map[string]any{}}
 			},
-			want: "DELETE /api/v1/account/password response 204 must not have a body",
+			want: "DELETE /v1/account/password response 204 must not have a body",
 		},
 		{
 			name: "structured error response does not use problem details",
 			mutateSpec: func(t *testing.T, fixture *contractFixture) {
 				t.Helper()
 
-				enumOperation := operation(t, fixture.sessionSpec, operationKey{Method: "POST", Path: "/api/v1/examples/enums"})
+				enumOperation := operation(t, fixture.sessionSpec, operationKey{Method: "POST", Path: "/v1/examples/enums"})
 				responses, _ := object(enumOperation["responses"])
 				responses["422"] = jsonResponse("#/components/schemas/handler.enumBodyRequest")
 			},
-			want: "POST /api/v1/examples/enums response 422 must use api.Problem for structured JSON errors",
+			want: "POST /v1/examples/enums response 422 must use api.Problem for structured JSON errors",
 		},
 		{
 			name: "bruno missing expected route",
@@ -473,15 +473,15 @@ func TestVerifyDetectsContractDrift(t *testing.T) {
 					t.Fatalf("remove Bruno request: %v", err)
 				}
 			},
-			want: "GET /api/v1/me missing from Bruno",
+			want: "GET /v1/me missing from Bruno",
 		},
 		{
 			name: "bruno includes stale route",
 			mutateFiles: func(t *testing.T, fixture *contractFixture) {
 				t.Helper()
-				writeBrunoRequest(t, fixture.brunoDir, "stale-route.bru", "get", "/api/v1/stale", "200")
+				writeBrunoRequest(t, fixture.brunoDir, "stale-route.bru", "get", "/v1/stale", "200")
 			},
-			want: "GET /api/v1/stale missing from expected Bruno",
+			want: "GET /v1/stale missing from expected Bruno",
 		},
 	}
 
@@ -521,24 +521,24 @@ func TestVerifyDetectsBrunoResponseAssertionDrift(t *testing.T) {
 			name: "missing response assertion",
 			mutateFiles: func(t *testing.T, fixture *contractFixture) {
 				t.Helper()
-				writeBrunoRequest(t, fixture.brunoDir, "account/get-me.bru", "get", "/api/v1/me", "")
+				writeBrunoRequest(t, fixture.brunoDir, "account/get-me.bru", "get", "/v1/me", "")
 			},
-			want: "bruno request account/get-me.bru for GET /api/v1/me must assert exactly one response status",
+			want: "bruno request account/get-me.bru for GET /v1/me must assert exactly one response status",
 		},
 		{
 			name: "response status drift",
 			mutateFiles: func(t *testing.T, fixture *contractFixture) {
 				t.Helper()
-				writeBrunoRequest(t, fixture.brunoDir, "account/get-me.bru", "get", "/api/v1/me", "204")
+				writeBrunoRequest(t, fixture.brunoDir, "account/get-me.bru", "get", "/v1/me", "204")
 			},
-			want: "bruno request account/get-me.bru asserts undocumented response 204 for GET /api/v1/me",
+			want: "bruno request account/get-me.bru asserts undocumented response 204 for GET /v1/me",
 		},
 		{
 			name: "body assertion for bodyless response",
 			mutateFiles: func(t *testing.T, fixture *contractFixture) {
 				t.Helper()
 				path := filepath.Join(fixture.brunoDir, "account/delete-password.bru")
-				content := brunoRequest("delete", "/api/v1/account/password", "204")
+				content := brunoRequest("delete", "/v1/account/password", "204")
 				content = strings.Replace(content, "  res.status: eq 204\n", "  res.status: eq 204\n  res.body.deleted: eq true\n", 1)
 				writeFile(t, path, content)
 			},
@@ -548,9 +548,9 @@ func TestVerifyDetectsBrunoResponseAssertionDrift(t *testing.T) {
 			name: "duplicate request has stale response assertion",
 			mutateFiles: func(t *testing.T, fixture *contractFixture) {
 				t.Helper()
-				writeBrunoRequest(t, fixture.brunoDir, "account/get-me-stale.bru", "get", "/api/v1/me", "204")
+				writeBrunoRequest(t, fixture.brunoDir, "account/get-me-stale.bru", "get", "/v1/me", "204")
 			},
-			want: "bruno request account/get-me-stale.bru asserts undocumented response 204 for GET /api/v1/me",
+			want: "bruno request account/get-me-stale.bru asserts undocumented response 204 for GET /v1/me",
 		},
 		{
 			name: "bruno-only documentation response drift",
@@ -594,23 +594,23 @@ func TestParseBrunoRequests(t *testing.T) {
 		{
 			name:       "goal entry aliases and query stripping",
 			method:     "delete",
-			path:       "/api/v1/goals/{{goal_id}}/entries/{{goal_step}}?include=debug",
+			path:       "/v1/goals/{{goal_id}}/entries/{{goal_step}}?include=debug",
 			wantMethod: "DELETE",
-			wantPath:   "/api/v1/goals/{id}/entries/{step}",
+			wantPath:   "/v1/goals/{id}/entries/{step}",
 		},
 		{
 			name:       "api key id alias",
 			method:     "patch",
-			path:       "/api/v1/account/api-keys/{{api_key_id}}",
+			path:       "/v1/account/api-keys/{{api_key_id}}",
 			wantMethod: "PATCH",
-			wantPath:   "/api/v1/account/api-keys/{id}",
+			wantPath:   "/v1/account/api-keys/{id}",
 		},
 		{
 			name:       "account session id alias",
 			method:     "delete",
-			path:       "/api/v1/account/sessions/{{account_session_id}}",
+			path:       "/v1/account/sessions/{{account_session_id}}",
 			wantMethod: "DELETE",
-			wantPath:   "/api/v1/account/sessions/{id}",
+			wantPath:   "/v1/account/sessions/{id}",
 		},
 		{
 			name:       "payment provider alias",
@@ -725,9 +725,9 @@ func TestParseBrunoCollection(t *testing.T) {
 
 	root := t.TempDir()
 	writeBrunoRequest(t, root, "docs.bru", "get", "/docs/api", "200")
-	writeBrunoRequest(t, root, "goals.bru", "get", "/api/v1/goals?limit=10", "200")
-	writeBrunoRequest(t, root, "goals-api-key.bru", "get", "/api/v1/goals?limit=10", "200")
-	writeFile(t, filepath.Join(root, "environments", "local.bru"), brunoRequest("get", "/api/v1/should-not-parse", "200"))
+	writeBrunoRequest(t, root, "goals.bru", "get", "/v1/goals?limit=10", "200")
+	writeBrunoRequest(t, root, "goals-api-key.bru", "get", "/v1/goals?limit=10", "200")
+	writeFile(t, filepath.Join(root, "environments", "local.bru"), brunoRequest("get", "/v1/should-not-parse", "200"))
 
 	collection, err := parseBruno(root)
 	if err != nil {
@@ -736,13 +736,13 @@ func TestParseBrunoCollection(t *testing.T) {
 
 	for _, key := range []operationKey{
 		{Method: "GET", Path: "/docs/api/"},
-		{Method: "GET", Path: "/api/v1/goals"},
+		{Method: "GET", Path: "/v1/goals"},
 	} {
 		if _, ok := collection.Operations[key]; !ok {
 			t.Fatalf("parseBruno() missing %s %s in %#v", key.Method, key.Path, collection.Operations)
 		}
 	}
-	if _, ok := collection.Operations[operationKey{Method: "GET", Path: "/api/v1/should-not-parse"}]; ok {
+	if _, ok := collection.Operations[operationKey{Method: "GET", Path: "/v1/should-not-parse"}]; ok {
 		t.Fatalf("parseBruno() parsed environment request: %#v", collection.Operations)
 	}
 	if got := len(collection.Operations); got != 2 {
@@ -821,21 +821,21 @@ func newContractFixture(t *testing.T) *contractFixture {
 
 	root := t.TempDir()
 	routes := []operationKey{
-		{Method: "PATCH", Path: "/api/v1/account/profile"},
-		{Method: "PATCH", Path: "/api/v1/account/email"},
-		{Method: "GET", Path: "/api/v1/account/sessions"},
-		{Method: "DELETE", Path: "/api/v1/account/sessions/{id}"},
-		{Method: "POST", Path: "/api/v1/account/avatar"},
-		{Method: "POST", Path: "/api/v1/account/api-keys"},
-		{Method: "DELETE", Path: "/api/v1/account/avatar"},
-		{Method: "DELETE", Path: "/api/v1/account/password"},
-		{Method: "GET", Path: "/api/v1/me"},
-		{Method: "GET", Path: "/api/v1/billing/subscription"},
-		{Method: "POST", Path: "/api/v1/billing/portal"},
-		{Method: "POST", Path: "/api/v1/billing/checkout"},
-		{Method: "POST", Path: "/api/v1/examples/enums"},
-		{Method: "POST", Path: "/api/v1/examples/upload"},
-		{Method: "DELETE", Path: "/api/v1/goals/{id}/entries/{step}"},
+		{Method: "PATCH", Path: "/v1/account/profile"},
+		{Method: "PATCH", Path: "/v1/account/email"},
+		{Method: "GET", Path: "/v1/account/sessions"},
+		{Method: "DELETE", Path: "/v1/account/sessions/{id}"},
+		{Method: "POST", Path: "/v1/account/avatar"},
+		{Method: "POST", Path: "/v1/account/api-keys"},
+		{Method: "DELETE", Path: "/v1/account/avatar"},
+		{Method: "DELETE", Path: "/v1/account/password"},
+		{Method: "GET", Path: "/v1/me"},
+		{Method: "GET", Path: "/v1/billing/subscription"},
+		{Method: "POST", Path: "/v1/billing/portal"},
+		{Method: "POST", Path: "/v1/billing/checkout"},
+		{Method: "POST", Path: "/v1/examples/enums"},
+		{Method: "POST", Path: "/v1/examples/upload"},
+		{Method: "DELETE", Path: "/v1/goals/{id}/entries/{step}"},
 		{Method: "POST", Path: "/webhooks/payment/{provider}"},
 	}
 
@@ -878,7 +878,7 @@ func (fixture *contractFixture) verify() error {
 
 func normalizeInputSpec() map[string]any {
 	spec := baseSpec()
-	putOperation(spec, operationKey{Method: "PATCH", Path: "/api/v1/account/profile"}, map[string]any{
+	putOperation(spec, operationKey{Method: "PATCH", Path: "/v1/account/profile"}, map[string]any{
 		"security": []any{map[string]any{
 			"SessionCookie && CSRFToken": []any{},
 			"BearerAPIKey":               []any{},
@@ -892,7 +892,7 @@ func normalizeInputSpec() map[string]any {
 		},
 		"responses": map[string]any{"200": response("OK")},
 	})
-	putOperation(spec, operationKey{Method: "POST", Path: "/api/v1/examples/upload"}, map[string]any{
+	putOperation(spec, operationKey{Method: "POST", Path: "/v1/examples/upload"}, map[string]any{
 		"requestBody": map[string]any{
 			"content": map[string]any{
 				"application/octet-stream": map[string]any{"schema": map[string]any{"type": "string"}},
@@ -915,7 +915,7 @@ func normalizeInputSpecWithoutPatchSchema() map[string]any {
 
 func normalizeInputSpecWithNormalizedMultipart() map[string]any {
 	spec := normalizeInputSpec()
-	upload := operationForFixture(spec, operationKey{Method: "POST", Path: "/api/v1/examples/upload"})
+	upload := operationForFixture(spec, operationKey{Method: "POST", Path: "/v1/examples/upload"})
 	requestBody, _ := object(upload["requestBody"])
 	requestBody["content"] = map[string]any{"multipart/form-data": fileUploadMedia("attachment")}
 
@@ -924,7 +924,7 @@ func normalizeInputSpecWithNormalizedMultipart() map[string]any {
 
 func normalizeInputSpecWithoutComponents() map[string]any {
 	spec := normalizeInputSpec()
-	deleteOperation(spec, operationKey{Method: "PATCH", Path: "/api/v1/account/profile"})
+	deleteOperation(spec, operationKey{Method: "PATCH", Path: "/v1/account/profile"})
 	delete(spec, "components")
 
 	return spec
@@ -932,10 +932,10 @@ func normalizeInputSpecWithoutComponents() map[string]any {
 
 func normalizeSpecWithInvalidSecurity() map[string]any {
 	spec := normalizeInputSpec()
-	deleteOperation(spec, operationKey{Method: "PATCH", Path: "/api/v1/account/profile"})
+	deleteOperation(spec, operationKey{Method: "PATCH", Path: "/v1/account/profile"})
 	profile := basicOperation("200")
 	profile["security"] = []any{"not-an-object"}
-	putOperation(spec, operationKey{Method: "GET", Path: "/api/v1/me"}, profile)
+	putOperation(spec, operationKey{Method: "GET", Path: "/v1/me"}, profile)
 
 	return spec
 }
@@ -943,14 +943,14 @@ func normalizeSpecWithInvalidSecurity() map[string]any {
 func verifiedSessionSpec() map[string]any {
 	spec := baseSpec()
 	addSharedVerifiedOperations(spec)
-	putOperation(spec, operationKey{Method: "GET", Path: "/api/v1/me"}, map[string]any{
+	putOperation(spec, operationKey{Method: "GET", Path: "/v1/me"}, map[string]any{
 		"security": []any{
 			map[string]any{sessionCookieScheme: []any{}},
 			map[string]any{bearerAPIKeyScheme: []any{}},
 		},
 		"responses": map[string]any{"200": response("OK")},
 	})
-	putOperation(spec, operationKey{Method: "GET", Path: "/api/v1/billing/subscription"}, map[string]any{
+	putOperation(spec, operationKey{Method: "GET", Path: "/v1/billing/subscription"}, map[string]any{
 		"security": []any{
 			map[string]any{sessionCookieScheme: []any{}},
 			map[string]any{bearerAPIKeyScheme: []any{}},
@@ -976,27 +976,27 @@ func verifiedAPISpec(t *testing.T) map[string]any {
 }
 
 func addSharedVerifiedOperations(spec map[string]any) {
-	putOperation(spec, operationKey{Method: "PATCH", Path: "/api/v1/account/profile"}, map[string]any{
+	putOperation(spec, operationKey{Method: "PATCH", Path: "/v1/account/profile"}, map[string]any{
 		"requestBody": map[string]any{"content": map[string]any{"application/merge-patch+json": mergePatchMedia()}},
 		"responses":   map[string]any{"200": response("OK")},
 	})
-	putOperation(spec, operationKey{Method: "PATCH", Path: "/api/v1/account/email"}, map[string]any{
+	putOperation(spec, operationKey{Method: "PATCH", Path: "/v1/account/email"}, map[string]any{
 		"requestBody": jsonRequestBody("Email change request", "handler.apiChangeEmailRequest"),
 		"responses":   map[string]any{"200": response("OK")},
 	})
-	putOperation(spec, operationKey{Method: "GET", Path: "/api/v1/account/sessions"}, map[string]any{
+	putOperation(spec, operationKey{Method: "GET", Path: "/v1/account/sessions"}, map[string]any{
 		"responses": map[string]any{"200": response("OK")},
 	})
-	putOperation(spec, operationKey{Method: "DELETE", Path: "/api/v1/account/sessions/{id}"}, basicOperation("204"))
-	putOperation(spec, operationKey{Method: "POST", Path: "/api/v1/account/avatar"}, map[string]any{
+	putOperation(spec, operationKey{Method: "DELETE", Path: "/v1/account/sessions/{id}"}, basicOperation("204"))
+	putOperation(spec, operationKey{Method: "POST", Path: "/v1/account/avatar"}, map[string]any{
 		"requestBody": map[string]any{"content": map[string]any{"multipart/form-data": fileUploadMedia("avatar")}},
 		"responses":   map[string]any{"200": response("OK")},
 	})
-	putOperation(spec, operationKey{Method: "POST", Path: "/api/v1/account/api-keys"}, map[string]any{
+	putOperation(spec, operationKey{Method: "POST", Path: "/v1/account/api-keys"}, map[string]any{
 		"requestBody": jsonRequestBody("API key request", "handler.apiKeyCreateRequest"),
 		"responses":   map[string]any{"201": response("Created")},
 	})
-	putOperation(spec, operationKey{Method: "POST", Path: "/api/v1/examples/enums"}, map[string]any{
+	putOperation(spec, operationKey{Method: "POST", Path: "/v1/examples/enums"}, map[string]any{
 		"parameters": []any{
 			map[string]any{
 				"name":     "mode",
@@ -1014,15 +1014,15 @@ func addSharedVerifiedOperations(spec map[string]any) {
 			"422": jsonResponse("#/components/schemas/api.Problem"),
 		},
 	})
-	putOperation(spec, operationKey{Method: "POST", Path: "/api/v1/examples/upload"}, map[string]any{
+	putOperation(spec, operationKey{Method: "POST", Path: "/v1/examples/upload"}, map[string]any{
 		"requestBody": map[string]any{"content": map[string]any{"multipart/form-data": fileUploadMedia("attachment")}},
 		"responses":   map[string]any{"200": response("OK")},
 	})
-	putOperation(spec, operationKey{Method: "DELETE", Path: "/api/v1/account/avatar"}, basicOperation("204"))
-	putOperation(spec, operationKey{Method: "DELETE", Path: "/api/v1/account/password"}, basicOperation("204"))
-	putOperation(spec, operationKey{Method: "POST", Path: "/api/v1/billing/portal"}, basicOperation("200", "422"))
-	putOperation(spec, operationKey{Method: "POST", Path: "/api/v1/billing/checkout"}, basicOperation("200"))
-	putOperation(spec, operationKey{Method: "DELETE", Path: "/api/v1/goals/{id}/entries/{step}"}, operationWithPathParameters(
+	putOperation(spec, operationKey{Method: "DELETE", Path: "/v1/account/avatar"}, basicOperation("204"))
+	putOperation(spec, operationKey{Method: "DELETE", Path: "/v1/account/password"}, basicOperation("204"))
+	putOperation(spec, operationKey{Method: "POST", Path: "/v1/billing/portal"}, basicOperation("200", "422"))
+	putOperation(spec, operationKey{Method: "POST", Path: "/v1/billing/checkout"}, basicOperation("200"))
+	putOperation(spec, operationKey{Method: "DELETE", Path: "/v1/goals/{id}/entries/{step}"}, operationWithPathParameters(
 		bearerOperation("204"),
 		"id",
 		"step",
@@ -1323,7 +1323,7 @@ type enumBodyRequest struct {
 }
 
 // UpdateProfile godoc
-// @Router /api/v1/account/profile [patch]
+// @Router /v1/account/profile [patch]
 func UpdateProfile(w http.ResponseWriter, r *http.Request) {
 	var current ProfileResource
 	_, _ = api.MergePatch[ProfileResource, ProfilePatchRequest](r, current)
@@ -1334,14 +1334,14 @@ func UpdateProfile(w http.ResponseWriter, r *http.Request) {
 // @Param request body enumBodyRequest true "Enum request"
 // @Success 200 {object} api.StatusResponse
 // @Failure 422 {object} api.Problem
-// @Router /api/v1/examples/enums [post]
+// @Router /v1/examples/enums [post]
 func CreateEnumExample(w http.ResponseWriter, r *http.Request) {}
 
 // UploadExample godoc
 // @Accept multipart/form-data
 // @Param attachment formData file true "Attachment"
 // @Success 200 {object} api.StatusResponse
-// @Router /api/v1/examples/upload [post]
+// @Router /v1/examples/upload [post]
 func UploadExample(w http.ResponseWriter, r *http.Request) {}
 `)
 }
@@ -1360,7 +1360,7 @@ func writeRoutes(t *testing.T, path string, routes []operationKey) {
 	var builder strings.Builder
 	builder.WriteString("package routes\n\nfunc setup() {\n")
 	for _, route := range routes {
-		if route.Path == "/api/v1/me" {
+		if route.Path == "/v1/me" {
 			builder.WriteString("\trouter.HandleAPIKey(\"")
 		} else {
 			builder.WriteString("\trouter.HandleAPI(\"")
@@ -1382,27 +1382,27 @@ func writeBrunoFixture(t *testing.T, root string) {
 		path   string
 		status string
 	}{
-		"account/update-profile.bru":     {"patch", "/api/v1/account/profile", "200"},
-		"account/change-email.bru":       {"patch", "/api/v1/account/email", "200"},
-		"account/upload-avatar.bru":      {"post", "/api/v1/account/avatar", "200"},
-		"account/create-api-key.bru":     {"post", "/api/v1/account/api-keys", "201"},
-		"account/list-sessions.bru":      {"get", "/api/v1/account/sessions", "200"},
-		"account/delete-session.bru":     {"delete", "/api/v1/account/sessions/{{account_session_id}}", "204"},
-		"account/delete-avatar.bru":      {"delete", "/api/v1/account/avatar", "204"},
-		"account/delete-password.bru":    {"delete", "/api/v1/account/password", "204"},
-		"account/get-me.bru":             {"get", "/api/v1/me", "200"},
-		"billing/get-subscription.bru":   {"get", "/api/v1/billing/subscription", "200"},
-		"billing/create-portal.bru":      {"post", "/api/v1/billing/portal", "200"},
-		"billing/create-checkout.bru":    {"post", "/api/v1/billing/checkout", "200"},
+		"account/update-profile.bru":     {"patch", "/v1/account/profile", "200"},
+		"account/change-email.bru":       {"patch", "/v1/account/email", "200"},
+		"account/upload-avatar.bru":      {"post", "/v1/account/avatar", "200"},
+		"account/create-api-key.bru":     {"post", "/v1/account/api-keys", "201"},
+		"account/list-sessions.bru":      {"get", "/v1/account/sessions", "200"},
+		"account/delete-session.bru":     {"delete", "/v1/account/sessions/{{account_session_id}}", "204"},
+		"account/delete-avatar.bru":      {"delete", "/v1/account/avatar", "204"},
+		"account/delete-password.bru":    {"delete", "/v1/account/password", "204"},
+		"account/get-me.bru":             {"get", "/v1/me", "200"},
+		"billing/get-subscription.bru":   {"get", "/v1/billing/subscription", "200"},
+		"billing/create-portal.bru":      {"post", "/v1/billing/portal", "200"},
+		"billing/create-checkout.bru":    {"post", "/v1/billing/checkout", "200"},
 		"billing/payment-webhook.bru":    {"post", "/webhooks/payment/{{payment_provider}}", ""},
-		"examples/enums.bru":             {"post", "/api/v1/examples/enums", "200"},
-		"examples/upload.bru":            {"post", "/api/v1/examples/upload", "200"},
+		"examples/enums.bru":             {"post", "/v1/examples/enums", "200"},
+		"examples/upload.bru":            {"post", "/v1/examples/upload", "200"},
 		"docs/api-swagger-ui.bru":        {"get", "/docs/api", "200"},
 		"docs/api-openapi-json.bru":      {"get", "/docs/api/doc.json", "200"},
 		"docs/session-swagger-ui.bru":    {"get", "/docs/session", "200"},
 		"docs/session-openapi-json.bru":  {"get", "/docs/session/doc.json", "200"},
-		"goals/delete-entry.bru":         {"delete", "/api/v1/goals/{{goal_id}}/entries/{{goal_step}}", "204"},
-		"goals/delete-entry-api-key.bru": {"delete", "/api/v1/goals/{{goal_id}}/entries/{{goal_step}}", "204"},
+		"goals/delete-entry.bru":         {"delete", "/v1/goals/{{goal_id}}/entries/{{goal_step}}", "204"},
+		"goals/delete-entry-api-key.bru": {"delete", "/v1/goals/{{goal_id}}/entries/{{goal_step}}", "204"},
 	}
 	for name, request := range requests {
 		writeBrunoRequest(t, root, name, request.method, request.path, request.status)

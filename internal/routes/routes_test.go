@@ -38,7 +38,7 @@ func TestSetupRoutesRejectsBearerBeforeCSRFOnSessionOnlyMutation(t *testing.T) {
 	t.Parallel()
 
 	handler := routes.SetupRoutes(newSecurityRouteTestApp(t))
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/account/password", nil)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/v1/account/password", nil)
 	request.Header.Set("Authorization", "Bearer "+validRouteRawAPIKeyForTest())
 
 	response := httptest.NewRecorder()
@@ -66,9 +66,9 @@ func TestSetupRoutesRejectsBearerOnRecentAuthRoutes(t *testing.T) {
 		method string
 		path   string
 	}{
-		{name: "password", method: http.MethodPost, path: "/api/v1/auth/recent/password"},
-		{name: "email challenge", method: http.MethodPost, path: "/api/v1/auth/recent/email-challenges"},
-		{name: "oauth", method: http.MethodPost, path: "/api/v1/auth/recent/oauth/google"},
+		{name: "password", method: http.MethodPost, path: "/v1/auth/recent/password"},
+		{name: "email challenge", method: http.MethodPost, path: "/v1/auth/recent/email-challenges"},
+		{name: "oauth", method: http.MethodPost, path: "/v1/auth/recent/oauth/google"},
 	}
 
 	for _, test := range tests {
@@ -101,9 +101,9 @@ func TestSetupRoutesRejectsBearerOnBrowserOnlyRoutes(t *testing.T) {
 		method string
 		path   string
 	}{
-		{name: "list sessions", method: http.MethodGet, path: "/api/v1/account/sessions"},
-		{name: "delete session", method: http.MethodDelete, path: "/api/v1/account/sessions/550e8400-e29b-41d4-a716-446655440000"},
-		{name: "create billing portal", method: http.MethodPost, path: "/api/v1/billing/portal"},
+		{name: "list sessions", method: http.MethodGet, path: "/v1/account/sessions"},
+		{name: "delete session", method: http.MethodDelete, path: "/v1/account/sessions/550e8400-e29b-41d4-a716-446655440000"},
+		{name: "create billing portal", method: http.MethodPost, path: "/v1/billing/portal"},
 	}
 
 	for _, test := range tests {
@@ -179,8 +179,8 @@ func TestSetupRoutesRemovedEmailAuthHandoffRoutesReturnNotFound(t *testing.T) {
 	}{
 		{method: http.MethodGet, path: "/auth/magic-link/token"},
 		{method: http.MethodGet, path: "/auth/recent/magic-link/token"},
-		{method: http.MethodGet, path: "/api/v1/auth/login-attempts/00000000-0000-4000-8000-000000000001"},
-		{method: http.MethodPost, path: "/api/v1/auth/login-attempts/00000000-0000-4000-8000-000000000001/complete"},
+		{method: http.MethodGet, path: "/v1/auth/login-attempts/00000000-0000-4000-8000-000000000001"},
+		{method: http.MethodPost, path: "/v1/auth/login-attempts/00000000-0000-4000-8000-000000000001/complete"},
 	}
 
 	for _, test := range tests {
@@ -212,9 +212,23 @@ func TestSetupRoutesUnknownBearerRouteReturnsNotFound(t *testing.T) {
 	t.Parallel()
 
 	handler := routes.SetupRoutes(newSecurityRouteTestApp(t))
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/does-not-exist", nil)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/does-not-exist", nil)
 	request.Header.Set("Authorization", "Bearer "+validRouteRawAPIKeyForTest())
 
+	response := httptest.NewRecorder()
+
+	handler.ServeHTTP(response, request)
+
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusNotFound)
+	}
+}
+
+func TestSetupRoutesRemovedAPIPrefixReturnsNotFound(t *testing.T) {
+	t.Parallel()
+
+	handler := routes.SetupRoutes(newSecurityRouteTestApp(t))
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/session", nil)
 	response := httptest.NewRecorder()
 
 	handler.ServeHTTP(response, request)
@@ -228,7 +242,7 @@ func TestSetupRoutesBrowserMutationWithoutCSRFReturnsForbidden(t *testing.T) {
 	t.Parallel()
 
 	handler := routes.SetupRoutes(newSecurityRouteTestApp(t))
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/account/password", nil)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/v1/account/password", nil)
 	response := httptest.NewRecorder()
 
 	handler.ServeHTTP(response, request)
@@ -247,7 +261,7 @@ func TestSetupRoutesListsAccountSessionsForBrowserSession(t *testing.T) {
 	fixture := newAuthenticatedSecurityRouteFixture(t)
 	response := httptest.NewRecorder()
 
-	fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(http.MethodGet, "/api/v1/account/sessions", ""))
+	fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(http.MethodGet, "/v1/account/sessions", ""))
 
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body = %s", response.Code, http.StatusOK, response.Body.String())
@@ -280,7 +294,7 @@ func TestSetupRoutesCustomerPortalUsesSessionPOST(t *testing.T) {
 	oldMethodResponse := httptest.NewRecorder()
 	fixture.handler.ServeHTTP(
 		oldMethodResponse,
-		fixture.authenticatedJSONRequest(http.MethodGet, "/api/v1/billing/portal", ""),
+		fixture.authenticatedJSONRequest(http.MethodGet, "/v1/billing/portal", ""),
 	)
 
 	if oldMethodResponse.Code != http.StatusMethodNotAllowed {
@@ -291,7 +305,7 @@ func TestSetupRoutesCustomerPortalUsesSessionPOST(t *testing.T) {
 		t.Fatalf("GET portal Allow = %q, want POST", got)
 	}
 
-	missingCSRFRequest := fixture.authenticatedJSONRequest(http.MethodPost, "/api/v1/billing/portal", "")
+	missingCSRFRequest := fixture.authenticatedJSONRequest(http.MethodPost, "/v1/billing/portal", "")
 	missingCSRFRequest.Header.Del("X-Csrf-Token")
 
 	missingCSRFResponse := httptest.NewRecorder()
@@ -306,7 +320,7 @@ func TestSetupRoutesCustomerPortalUsesSessionPOST(t *testing.T) {
 	missingSessionRequest := httptest.NewRequestWithContext(
 		context.Background(),
 		http.MethodPost,
-		"/api/v1/billing/portal",
+		"/v1/billing/portal",
 		nil,
 	)
 	missingSessionRequest.Header.Set("X-Csrf-Token", csrfToken)
@@ -322,7 +336,7 @@ func TestSetupRoutesCustomerPortalUsesSessionPOST(t *testing.T) {
 	response := httptest.NewRecorder()
 	fixture.handler.ServeHTTP(
 		response,
-		fixture.authenticatedJSONRequest(http.MethodPost, "/api/v1/billing/portal", ""),
+		fixture.authenticatedJSONRequest(http.MethodPost, "/v1/billing/portal", ""),
 	)
 
 	if response.Code != http.StatusUnprocessableEntity ||
@@ -342,7 +356,7 @@ func TestCustomerPortalPOSTReturnsPrivateURLResponse(t *testing.T) {
 	billingHandler := handler.NewBillingHandler(portalService, nil, portalService, true)
 	router := routes.NewRouter()
 	router.HandleAPI(
-		"POST /api/v1/billing/portal",
+		"POST /v1/billing/portal",
 		billingHandler.APICustomerPortal,
 		middleware.RequireAPISessionAuth,
 	)
@@ -350,7 +364,7 @@ func TestCustomerPortalPOSTReturnsPrivateURLResponse(t *testing.T) {
 	ctx := ctxkeys.Set(context.Background(), ctxkeys.AuthKind, model.AuthKindSession)
 	ctx = ctxkeys.Set(ctx, ctxkeys.SessionID, "portal-session-1")
 	ctx = ctxkeys.Set(ctx, ctxkeys.UserID, "portal-user-1")
-	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/billing/portal", nil)
+	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/billing/portal", nil)
 	response := httptest.NewRecorder()
 	router.Handler().ServeHTTP(response, request)
 
@@ -401,7 +415,7 @@ func TestSetupRoutesAccountSessionsRequireBrowserAuth(t *testing.T) {
 	handler := routes.SetupRoutes(newSecurityRouteTestApp(t))
 	response := httptest.NewRecorder()
 
-	handler.ServeHTTP(response, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/account/sessions", nil))
+	handler.ServeHTTP(response, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/account/sessions", nil))
 
 	if response.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want %d; body = %s", response.Code, http.StatusUnauthorized, response.Body.String())
@@ -415,7 +429,7 @@ func TestSetupRoutesRevokeAccountSessionRequiresCSRF(t *testing.T) {
 	request := httptest.NewRequestWithContext(
 		context.Background(),
 		http.MethodDelete,
-		"/api/v1/account/sessions/"+targetSessionID,
+		"/v1/account/sessions/"+targetSessionID,
 		nil,
 	)
 	csrfToken := strings.Repeat("A", 43)
@@ -451,13 +465,13 @@ func TestSetupRoutesRequiresRecentAuthForSensitiveAccountMutations(t *testing.T)
 		{
 			name:   "email change",
 			method: http.MethodPost,
-			path:   "/api/v1/account/email-challenges",
+			path:   "/v1/account/email-challenges",
 			body:   `{"email":"new-route@example.com"}`,
 		},
 		{
 			name:   "account deletion",
 			method: http.MethodDelete,
-			path:   "/api/v1/account",
+			path:   "/v1/account",
 			body:   `{"delete_confirmation":"DELETE"}`,
 		},
 		{
@@ -474,7 +488,7 @@ func TestSetupRoutesRequiresRecentAuthForSensitiveAccountMutations(t *testing.T)
 
 			path := test.path
 			if path == "" {
-				path = "/api/v1/account/sessions/" + fixture.sessionStart.Session.ID
+				path = "/v1/account/sessions/" + fixture.sessionStart.Session.ID
 			}
 
 			staleVerifiedAt := timestamp.Now().Add(-time.Hour)
@@ -523,7 +537,7 @@ func TestSetupRoutesFreshRecentAuthReachesSensitiveAccountHandlers(t *testing.T)
 		{
 			name:       "email change",
 			method:     http.MethodPost,
-			path:       "/api/v1/account/email-challenges",
+			path:       "/v1/account/email-challenges",
 			body:       `{"email":"new-route@example.com"}`,
 			wantStatus: http.StatusAccepted,
 			assert: func(t *testing.T, fixture *authenticatedSecurityRouteFixture) {
@@ -542,7 +556,7 @@ func TestSetupRoutesFreshRecentAuthReachesSensitiveAccountHandlers(t *testing.T)
 		{
 			name:       "account deletion",
 			method:     http.MethodDelete,
-			path:       "/api/v1/account",
+			path:       "/v1/account",
 			body:       `{"delete_confirmation":"DELETE"}`,
 			wantStatus: http.StatusNoContent,
 			assert: func(t *testing.T, fixture *authenticatedSecurityRouteFixture) {
@@ -576,7 +590,7 @@ func TestSetupRoutesFreshRecentAuthReachesSensitiveAccountHandlers(t *testing.T)
 
 			path := test.path
 			if path == "" {
-				path = "/api/v1/account/sessions/" + fixture.sessionStart.Session.ID
+				path = "/v1/account/sessions/" + fixture.sessionStart.Session.ID
 			}
 
 			response := httptest.NewRecorder()
@@ -601,7 +615,7 @@ func TestSetupRoutesRateLimitsRecentAuthPassword(t *testing.T) {
 		response := httptest.NewRecorder()
 		fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(
 			http.MethodPost,
-			"/api/v1/auth/recent/password",
+			"/v1/auth/recent/password",
 			`{"password":"wrong-password"}`,
 		))
 
@@ -613,7 +627,7 @@ func TestSetupRoutesRateLimitsRecentAuthPassword(t *testing.T) {
 	response := httptest.NewRecorder()
 	fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(
 		http.MethodPost,
-		"/api/v1/auth/recent/password",
+		"/v1/auth/recent/password",
 		`{"password":"wrong-password"}`,
 	))
 
@@ -638,7 +652,7 @@ func TestSetupRoutesRateLimitsRecentAuthEmailChallenge(t *testing.T) {
 		response := httptest.NewRecorder()
 		fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(
 			http.MethodPost,
-			"/api/v1/auth/recent/email-challenges",
+			"/v1/auth/recent/email-challenges",
 			`{}`,
 		))
 
@@ -650,7 +664,7 @@ func TestSetupRoutesRateLimitsRecentAuthEmailChallenge(t *testing.T) {
 	response := httptest.NewRecorder()
 	fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(
 		http.MethodPost,
-		"/api/v1/auth/recent/email-challenges",
+		"/v1/auth/recent/email-challenges",
 		`{}`,
 	))
 
@@ -675,7 +689,7 @@ func TestSetupRoutesEmailChallengeSendLimitDoesNotBlockPasswordLogin(t *testing.
 		response := httptest.NewRecorder()
 		fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(
 			http.MethodPost,
-			"/api/v1/auth/email-challenges",
+			"/v1/auth/email-challenges",
 			`{"email":"route@example.com"}`,
 		))
 
@@ -687,7 +701,7 @@ func TestSetupRoutesEmailChallengeSendLimitDoesNotBlockPasswordLogin(t *testing.
 	magicResponse := httptest.NewRecorder()
 	fixture.handler.ServeHTTP(magicResponse, fixture.authenticatedJSONRequest(
 		http.MethodPost,
-		"/api/v1/auth/email-challenges",
+		"/v1/auth/email-challenges",
 		`{"email":"route@example.com"}`,
 	))
 
@@ -698,7 +712,7 @@ func TestSetupRoutesEmailChallengeSendLimitDoesNotBlockPasswordLogin(t *testing.
 	passwordResponse := httptest.NewRecorder()
 	fixture.handler.ServeHTTP(passwordResponse, fixture.authenticatedJSONRequest(
 		http.MethodPost,
-		"/api/v1/auth/password",
+		"/v1/auth/password",
 		`{"email":"route@example.com","password":"wrong-password"}`,
 	))
 
@@ -716,7 +730,7 @@ func TestSetupRoutesFailedPasswordAuthConsumesGeneralRateLimit(t *testing.T) {
 		response := httptest.NewRecorder()
 		fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(
 			http.MethodPost,
-			"/api/v1/auth/password",
+			"/v1/auth/password",
 			`{"email":"route@example.com","password":"wrong-password"}`,
 		))
 
@@ -728,7 +742,7 @@ func TestSetupRoutesFailedPasswordAuthConsumesGeneralRateLimit(t *testing.T) {
 	response := httptest.NewRecorder()
 	fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(
 		http.MethodPost,
-		"/api/v1/auth/password",
+		"/v1/auth/password",
 		`{"email":"route@example.com","password":"wrong-password"}`,
 	))
 
@@ -746,7 +760,7 @@ func TestSetupRoutesPasswordSuccessResetKeepsIPFailureBucket(t *testing.T) {
 		response := httptest.NewRecorder()
 		fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(
 			http.MethodPost,
-			"/api/v1/auth/password",
+			"/v1/auth/password",
 			`{"email":"route@example.com","password":"wrong-password"}`,
 		))
 
@@ -758,7 +772,7 @@ func TestSetupRoutesPasswordSuccessResetKeepsIPFailureBucket(t *testing.T) {
 	success := httptest.NewRecorder()
 	fixture.handler.ServeHTTP(success, fixture.authenticatedJSONRequest(
 		http.MethodPost,
-		"/api/v1/auth/password",
+		"/v1/auth/password",
 		`{"email":"route@example.com","password":"correct-password"}`,
 	))
 
@@ -769,7 +783,7 @@ func TestSetupRoutesPasswordSuccessResetKeepsIPFailureBucket(t *testing.T) {
 	fifthFailure := httptest.NewRecorder()
 	fixture.handler.ServeHTTP(fifthFailure, fixture.authenticatedJSONRequest(
 		http.MethodPost,
-		"/api/v1/auth/password",
+		"/v1/auth/password",
 		`{"email":"route@example.com","password":"wrong-password"}`,
 	))
 
@@ -780,7 +794,7 @@ func TestSetupRoutesPasswordSuccessResetKeepsIPFailureBucket(t *testing.T) {
 	blocked := httptest.NewRecorder()
 	fixture.handler.ServeHTTP(blocked, fixture.authenticatedJSONRequest(
 		http.MethodPost,
-		"/api/v1/auth/password",
+		"/v1/auth/password",
 		`{"email":"fresh@example.com","password":"wrong-password"}`,
 	))
 
@@ -793,7 +807,7 @@ func TestSetupRoutesPasswordSuccessResetKeepsIPFailureBucket(t *testing.T) {
 func TestSetupRoutesRateLimitsEmailCodeVerificationMissingCookie(t *testing.T) {
 	fixture := newAuthenticatedSecurityRouteFixture(t)
 	challengeID := "00000000-0000-4000-8000-000000000001"
-	verifyPath := "/api/v1/auth/email-challenges/" + challengeID + "/verify"
+	verifyPath := "/v1/auth/email-challenges/" + challengeID + "/verify"
 
 	for range 5 {
 		response := httptest.NewRecorder()
@@ -818,7 +832,7 @@ func TestSetupRoutesRecentAuthCSRFRejectionDoesNotConsumeRateLimit(t *testing.T)
 
 	for range 6 {
 		response := httptest.NewRecorder()
-		request := fixture.authenticatedJSONRequest(http.MethodPost, "/api/v1/auth/recent/password", `{"password":"wrong-password"}`)
+		request := fixture.authenticatedJSONRequest(http.MethodPost, "/v1/auth/recent/password", `{"password":"wrong-password"}`)
 		request.Header.Del("X-Csrf-Token")
 
 		fixture.handler.ServeHTTP(response, request)
@@ -835,7 +849,7 @@ func TestSetupRoutesRecentAuthCSRFRejectionDoesNotConsumeRateLimit(t *testing.T)
 	response := httptest.NewRecorder()
 	fixture.handler.ServeHTTP(response, fixture.authenticatedJSONRequest(
 		http.MethodPost,
-		"/api/v1/auth/recent/password",
+		"/v1/auth/recent/password",
 		`{"password":"wrong-password"}`,
 	))
 
@@ -852,7 +866,7 @@ func TestSetupRoutesCORSPreflightRunsBeforeAuthAndCSRF(t *testing.T) {
 	t.Parallel()
 
 	handler := routes.SetupRoutes(newSecurityRouteTestApp(t))
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodOptions, "/api/v1/account/password", nil)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodOptions, "/v1/account/password", nil)
 	request.Header.Set("Origin", "https://app.example.com")
 
 	response := httptest.NewRecorder()
@@ -878,7 +892,7 @@ func TestSetupRoutesAddsRequestAndSecurityHeaders(t *testing.T) {
 	handler := routes.SetupRoutes(newSecurityRouteTestApp(t))
 	response := httptest.NewRecorder()
 
-	handler.ServeHTTP(response, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/session", nil))
+	handler.ServeHTTP(response, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/session", nil))
 
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", response.Code, http.StatusOK)

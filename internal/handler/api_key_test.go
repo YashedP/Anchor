@@ -84,7 +84,7 @@ func TestAPIKeyManagementRequiresSessionAndRecentAuth(t *testing.T) {
 			apiKeyService := &fakeAPIKeyHandlerService{listKeys: []*model.APIKey{apiKeyFixture()}}
 			recentAuth := &fakeRecentAuthService{err: test.recentErr}
 			apiKeyHandler := handler.NewAPIKeyHandler(apiKeyService)
-			request := httptest.NewRequestWithContext(test.ctx(), http.MethodGet, "/api/v1/account/api-keys", nil)
+			request := httptest.NewRequestWithContext(test.ctx(), http.MethodGet, "/v1/account/api-keys", nil)
 			response := httptest.NewRecorder()
 
 			api.Handle(middleware.RequireAPIRecentAuth(recentAuth, apiKeyHandler.APIKeys)).ServeHTTP(response, request)
@@ -133,21 +133,21 @@ func TestAPIKeyManagementMutationsRequireCSRF(t *testing.T) {
 		{
 			name:    "create",
 			method:  http.MethodPost,
-			path:    "/api/v1/account/api-keys",
+			path:    "/v1/account/api-keys",
 			body:    `{"name":"Worker","actions":["goals:read"]}`,
 			handler: func(h *handler.APIKeyHandler) api.HandlerFunc { return h.APICreate },
 		},
 		{
 			name:    "patch",
 			method:  http.MethodPatch,
-			path:    "/api/v1/account/api-keys/" + apiKeyIDForHandlerTest,
+			path:    "/v1/account/api-keys/" + apiKeyIDForHandlerTest,
 			body:    `{"name":"Updated"}`,
 			handler: func(h *handler.APIKeyHandler) api.HandlerFunc { return h.APIUpdate },
 		},
 		{
 			name:    "delete",
 			method:  http.MethodDelete,
-			path:    "/api/v1/account/api-keys/" + apiKeyIDForHandlerTest,
+			path:    "/v1/account/api-keys/" + apiKeyIDForHandlerTest,
 			handler: func(h *handler.APIKeyHandler) api.HandlerFunc { return h.APIRevoke },
 		},
 	}
@@ -199,10 +199,10 @@ func TestAPIKeyManagementRejectsAPIKeyAuthForAllHandlers(t *testing.T) {
 		body    string
 		handler func(*handler.APIKeyHandler) api.HandlerFunc
 	}{
-		{name: "list", method: http.MethodGet, path: "/api/v1/account/api-keys", handler: func(h *handler.APIKeyHandler) api.HandlerFunc { return h.APIKeys }},
-		{name: "create", method: http.MethodPost, path: "/api/v1/account/api-keys", body: `{"name":"Worker","actions":["goals:read"]}`, handler: func(h *handler.APIKeyHandler) api.HandlerFunc { return h.APICreate }},
-		{name: "patch", method: http.MethodPatch, path: "/api/v1/account/api-keys/" + apiKeyIDForHandlerTest, body: `{"name":"Updated"}`, handler: func(h *handler.APIKeyHandler) api.HandlerFunc { return h.APIUpdate }},
-		{name: "delete", method: http.MethodDelete, path: "/api/v1/account/api-keys/" + apiKeyIDForHandlerTest, handler: func(h *handler.APIKeyHandler) api.HandlerFunc { return h.APIRevoke }},
+		{name: "list", method: http.MethodGet, path: "/v1/account/api-keys", handler: func(h *handler.APIKeyHandler) api.HandlerFunc { return h.APIKeys }},
+		{name: "create", method: http.MethodPost, path: "/v1/account/api-keys", body: `{"name":"Worker","actions":["goals:read"]}`, handler: func(h *handler.APIKeyHandler) api.HandlerFunc { return h.APICreate }},
+		{name: "patch", method: http.MethodPatch, path: "/v1/account/api-keys/" + apiKeyIDForHandlerTest, body: `{"name":"Updated"}`, handler: func(h *handler.APIKeyHandler) api.HandlerFunc { return h.APIUpdate }},
+		{name: "delete", method: http.MethodDelete, path: "/v1/account/api-keys/" + apiKeyIDForHandlerTest, handler: func(h *handler.APIKeyHandler) api.HandlerFunc { return h.APIRevoke }},
 	}
 
 	for _, test := range tests {
@@ -248,7 +248,7 @@ func TestAPIKeyHandlerResponsesDoNotLeakSecretsOrHashes(t *testing.T) {
 	apiKeyHandler := handler.NewAPIKeyHandler(apiKeyService)
 	ctx := withUserID(context.Background(), handlerTestUserID)
 
-	createRequest := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/account/api-keys", strings.NewReader(`{"name":"Worker","actions":["goals:read","account:read"]}`))
+	createRequest := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/account/api-keys", strings.NewReader(`{"name":"Worker","actions":["goals:read","account:read"]}`))
 	createRequest.Header.Set("Content-Type", api.JSONContentType)
 
 	createResponse := httptest.NewRecorder()
@@ -270,7 +270,7 @@ func TestAPIKeyHandlerResponsesDoNotLeakSecretsOrHashes(t *testing.T) {
 		t.Fatalf("create input user ID = %q, want authenticated user", apiKeyService.createInput.UserID)
 	}
 
-	listRequest := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/account/api-keys", nil)
+	listRequest := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/account/api-keys", nil)
 	listResponse := httptest.NewRecorder()
 
 	if err := apiKeyHandler.APIKeys(listResponse, listRequest); err != nil {
@@ -288,7 +288,7 @@ func TestAPIKeyHandlerResponsesDoNotLeakSecretsOrHashes(t *testing.T) {
 
 	assertNoSecretOrHash(t, "patch", patchResponse.Body.String())
 
-	deleteRequest := httptest.NewRequestWithContext(ctx, http.MethodDelete, "/api/v1/account/api-keys/"+apiKeyIDForHandlerTest, nil)
+	deleteRequest := httptest.NewRequestWithContext(ctx, http.MethodDelete, "/v1/account/api-keys/"+apiKeyIDForHandlerTest, nil)
 	deleteRequest.SetPathValue("id", apiKeyIDForHandlerTest)
 
 	deleteResponse := httptest.NewRecorder()
@@ -323,7 +323,7 @@ func TestAPIKeyHandlerListPaginationAndStatusFilters(t *testing.T) {
 	}{
 		{
 			name:           "defaults to active first page",
-			path:           "/api/v1/account/api-keys",
+			path:           "/v1/account/api-keys",
 			listKeys:       []*model.APIKey{apiKeyFixture()},
 			wantStatusCode: http.StatusOK,
 			wantStatus:     string(model.APIKeyStatusActive),
@@ -333,7 +333,7 @@ func TestAPIKeyHandlerListPaginationAndStatusFilters(t *testing.T) {
 		},
 		{
 			name:           "revoked filter and cursor",
-			path:           "/api/v1/account/api-keys?status=revoked&limit=2&cursor=4",
+			path:           "/v1/account/api-keys?status=revoked&limit=2&cursor=4",
 			listKeys:       []*model.APIKey{apiKeyFixture(), apiKeyFixture(), apiKeyFixture()},
 			wantStatusCode: http.StatusOK,
 			wantStatus:     string(model.APIKeyStatusRevoked),
@@ -345,7 +345,7 @@ func TestAPIKeyHandlerListPaginationAndStatusFilters(t *testing.T) {
 		},
 		{
 			name:           "all filter without next cursor",
-			path:           "/api/v1/account/api-keys?status=all&limit=2",
+			path:           "/v1/account/api-keys?status=all&limit=2",
 			listKeys:       []*model.APIKey{apiKeyFixture(), apiKeyFixture()},
 			wantStatusCode: http.StatusOK,
 			wantStatus:     service.APIKeyListStatusAll,
@@ -355,17 +355,17 @@ func TestAPIKeyHandlerListPaginationAndStatusFilters(t *testing.T) {
 		},
 		{
 			name:           "invalid status",
-			path:           "/api/v1/account/api-keys?status=suspended",
+			path:           "/v1/account/api-keys?status=suspended",
 			wantStatusCode: http.StatusUnprocessableEntity,
 		},
 		{
 			name:           "invalid limit",
-			path:           "/api/v1/account/api-keys?limit=0",
+			path:           "/v1/account/api-keys?limit=0",
 			wantStatusCode: http.StatusUnprocessableEntity,
 		},
 		{
 			name:           "invalid cursor",
-			path:           "/api/v1/account/api-keys?cursor=-1",
+			path:           "/v1/account/api-keys?cursor=-1",
 			wantStatusCode: http.StatusUnprocessableEntity,
 		},
 	}
@@ -503,7 +503,7 @@ func TestAPIKeyHandlerRevokeIsIdempotent(t *testing.T) {
 		request := httptest.NewRequestWithContext(
 			withUserID(context.Background(), handlerTestUserID),
 			http.MethodDelete,
-			"/api/v1/account/api-keys/"+apiKeyIDForHandlerTest,
+			"/v1/account/api-keys/"+apiKeyIDForHandlerTest,
 			nil,
 		)
 		request.SetPathValue("id", apiKeyIDForHandlerTest)
@@ -795,7 +795,7 @@ func withAPIKeyAuth(ctx context.Context, userID string) context.Context {
 }
 
 func apiKeyPatchRequest(ctx context.Context, body string) *http.Request {
-	request := httptest.NewRequestWithContext(ctx, http.MethodPatch, "/api/v1/account/api-keys/"+apiKeyIDForHandlerTest, strings.NewReader(body))
+	request := httptest.NewRequestWithContext(ctx, http.MethodPatch, "/v1/account/api-keys/"+apiKeyIDForHandlerTest, strings.NewReader(body))
 	request.Header.Set("Content-Type", api.MergePatchContentType)
 	request.SetPathValue("id", apiKeyIDForHandlerTest)
 

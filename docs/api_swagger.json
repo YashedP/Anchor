@@ -353,7 +353,7 @@
                 "type": "http"
             },
             "CSRFToken": {
-                "description": "CSRF token returned by GET /api/v1/session.",
+                "description": "CSRF token returned by GET /v1/session.",
                 "in": "header",
                 "name": "X-CSRF-Token",
                 "type": "apiKey"
@@ -377,7 +377,7 @@
     },
     "openapi": "3.1.0",
     "paths": {
-        "/api/v1/billing/subscription": {
+        "/v1/billing/subscription": {
             "get": {
                 "description": "Returns the authenticated user's current subscription and entitlements.",
                 "responses": {
@@ -436,7 +436,7 @@
                 ]
             }
         },
-        "/api/v1/goals": {
+        "/v1/goals": {
             "get": {
                 "description": "Returns the authenticated user's goals sorted by recent, progress, or title.",
                 "parameters": [
@@ -643,7 +643,7 @@
                 ]
             }
         },
-        "/api/v1/goals/{id}": {
+        "/v1/goals/{id}": {
             "delete": {
                 "description": "Deletes a goal owned by the authenticated user.",
                 "parameters": [
@@ -925,7 +925,7 @@
                 ]
             }
         },
-        "/api/v1/goals/{id}/entries/{step}": {
+        "/v1/goals/{id}/entries/{step}": {
             "delete": {
                 "description": "Uncompletes the current completed entry.",
                 "parameters": [
@@ -1147,7 +1147,7 @@
                 ]
             }
         },
-        "/api/v1/goals/{id}/entries/{step}/complete": {
+        "/v1/goals/{id}/entries/{step}/complete": {
             "post": {
                 "description": "Completes a goal entry by step and returns the updated goal with entries.",
                 "parameters": [
@@ -1257,7 +1257,7 @@
                 ]
             }
         },
-        "/api/v1/me": {
+        "/v1/me": {
             "get": {
                 "description": "Returns stable user, profile, subscription, and entitlement data for browser sessions or API keys with account:read access.",
                 "responses": {
