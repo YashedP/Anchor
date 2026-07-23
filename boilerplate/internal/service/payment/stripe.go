@@ -58,6 +58,9 @@ var (
 
 	errUnsupportedStripeSubscriptionStatus = errors.New("unsupported stripe subscription status")
 	errUnsupportedStripePriceInterval      = errors.New("unsupported stripe price interval")
+	errStripePriceUnrecognized             = errors.New("stripe price is not configured")
+	errStripePriceIntervalMismatch         = errors.New("stripe price interval does not match configuration")
+	errStripeSubscriptionItemCount         = errors.New("stripe subscription must contain exactly one item")
 	errUnsupportedStripeCheckoutStatus     = errors.New("unsupported stripe checkout status")
 )
 
@@ -84,6 +87,33 @@ const (
 
 	stripeCheckoutLifetime = 30 * time.Minute
 )
+
+type stripeSubscriptionPayload struct {
+	ID                string                  `json:"id"`
+	CustomerID        string                  `json:"customer"`
+	Status            string                  `json:"status"`
+	CurrentPeriodEnd  int64                   `json:"current_period_end"`
+	CancelAtPeriodEnd bool                    `json:"cancel_at_period_end"`
+	Items             stripeSubscriptionItems `json:"items"`
+	Metadata          map[string]string       `json:"metadata"`
+}
+
+type stripeSubscriptionItems struct {
+	Data []stripeSubscriptionItem `json:"data"`
+}
+
+type stripeSubscriptionItem struct {
+	Price stripeSubscriptionPrice `json:"price"`
+}
+
+type stripeSubscriptionPrice struct {
+	ID         string `json:"id"`
+	UnitAmount int64  `json:"unit_amount"`
+	Currency   string `json:"currency"`
+	Recurring  struct {
+		Interval string `json:"interval"`
+	} `json:"recurring"`
+}
 
 func NewStripeProvider(
 	cfg *config.Config,
@@ -446,26 +476,7 @@ func (s *StripeProvider) handleCheckoutSessionExpired(ctx context.Context, event
 }
 
 func (s *StripeProvider) handleSubscriptionCreated(ctx context.Context, event stripe.Event) error {
-	var subscription struct {
-		ID                string `json:"id"`
-		CustomerID        string `json:"customer"`
-		Status            string `json:"status"`
-		CurrentPeriodEnd  int64  `json:"current_period_end"`
-		CancelAtPeriodEnd bool   `json:"cancel_at_period_end"`
-		Items             struct {
-			Data []struct {
-				Price struct {
-					ID         string `json:"id"`
-					UnitAmount int64  `json:"unit_amount"`
-					Currency   string `json:"currency"`
-					Recurring  struct {
-						Interval string `json:"interval"`
-					} `json:"recurring"`
-				} `json:"price"`
-			} `json:"data"`
-		} `json:"items"`
-		Metadata map[string]string `json:"metadata"`
-	}
+	var subscription stripeSubscriptionPayload
 
 	err := json.Unmarshal(event.Data.Raw, &subscription)
 	if err != nil {
@@ -486,21 +497,12 @@ func (s *StripeProvider) handleSubscriptionCreated(ctx context.Context, event st
 		return err
 	}
 
-	if len(subscription.Items.Data) == 0 {
-		return fmt.Errorf("%w: %w", ErrInvalidWebhook, ErrStripeSubscriptionItemsMissing)
+	update, err := s.stripeSubscriptionPriceUpdate(subscription.Items.Data)
+	if err != nil {
+		return classifyStripeSubscriptionPriceError(err)
 	}
-
-	planID := s.getLocalPlanID(subscription.Items.Data[0].Price.ID)
 
 	status, err := s.mapStripeStatus(subscription.Status)
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrInvalidWebhook, err)
-	}
-
-	amount := int(subscription.Items.Data[0].Price.UnitAmount)
-	currency := subscription.Items.Data[0].Price.Currency
-
-	interval, err := s.mapStripeInterval(subscription.Items.Data[0].Price.Recurring.Interval)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidWebhook, err)
 	}
@@ -508,19 +510,11 @@ func (s *StripeProvider) handleSubscriptionCreated(ctx context.Context, event st
 	periodEnd := timestamp.From(time.Unix(subscription.CurrentPeriodEnd, 0))
 	cancelAtPeriodEnd := subscription.CancelAtPeriodEnd
 
-	update := model.ProviderSubscriptionUpdate{
-		Status:                 &status,
-		ProviderCustomerID:     &subscription.CustomerID,
-		ProviderSubscriptionID: &subscription.ID,
-		CurrentPeriodEnd:       &periodEnd,
-		CancelAtPeriodEnd:      &cancelAtPeriodEnd,
-		Amount:                 &amount,
-		Currency:               &currency,
-		Interval:               &interval,
-	}
-	if planID != "" {
-		update.PlanID = &planID
-	}
+	update.Status = &status
+	update.ProviderCustomerID = &subscription.CustomerID
+	update.ProviderSubscriptionID = &subscription.ID
+	update.CurrentPeriodEnd = &periodEnd
+	update.CancelAtPeriodEnd = &cancelAtPeriodEnd
 
 	applied, err := s.subscriptionService.ApplyProviderEvent(
 		ctx,
@@ -536,7 +530,7 @@ func (s *StripeProvider) handleSubscriptionCreated(ctx context.Context, event st
 	stripeWebhookLogger(event).InfoContext(ctx, "stripe subscription created",
 		"user_id", sub.UserID,
 		"subscription_id", sub.ID,
-		"plan_id", planID,
+		"plan_id", *update.PlanID,
 		"stripe_sub_id", subscription.ID,
 		"applied", applied,
 		"outcome", appliedWebhookOutcome(applied),
@@ -546,26 +540,7 @@ func (s *StripeProvider) handleSubscriptionCreated(ctx context.Context, event st
 }
 
 func (s *StripeProvider) handleSubscriptionUpdated(ctx context.Context, event stripe.Event) error {
-	var subscription struct {
-		ID                string            `json:"id"`
-		CustomerID        string            `json:"customer"`
-		Status            string            `json:"status"`
-		CurrentPeriodEnd  int64             `json:"current_period_end"`
-		CancelAtPeriodEnd bool              `json:"cancel_at_period_end"`
-		Metadata          map[string]string `json:"metadata"`
-		Items             struct {
-			Data []struct {
-				Price struct {
-					ID         string `json:"id"`
-					UnitAmount int64  `json:"unit_amount"`
-					Currency   string `json:"currency"`
-					Recurring  struct {
-						Interval string `json:"interval"`
-					} `json:"recurring"`
-				} `json:"price"`
-			} `json:"data"`
-		} `json:"items"`
-	}
+	var subscription stripeSubscriptionPayload
 
 	err := json.Unmarshal(event.Data.Raw, &subscription)
 	if err != nil {
@@ -586,27 +561,9 @@ func (s *StripeProvider) handleSubscriptionUpdated(ctx context.Context, event st
 		return err
 	}
 
-	update := model.ProviderSubscriptionUpdate{}
-
-	if len(subscription.Items.Data) > 0 {
-		priceID := subscription.Items.Data[0].Price.ID
-
-		planID := s.getLocalPlanID(priceID)
-		if planID != "" {
-			update.PlanID = &planID
-		}
-
-		amount := int(subscription.Items.Data[0].Price.UnitAmount)
-		update.Amount = &amount
-		currency := subscription.Items.Data[0].Price.Currency
-		update.Currency = &currency
-
-		interval, err := s.mapStripeInterval(subscription.Items.Data[0].Price.Recurring.Interval)
-		if err != nil {
-			return fmt.Errorf("%w: %w", ErrInvalidWebhook, err)
-		}
-
-		update.Interval = &interval
+	update, err := s.stripeSubscriptionPriceUpdate(subscription.Items.Data)
+	if err != nil {
+		return classifyStripeSubscriptionPriceError(err)
 	}
 
 	status, err := s.mapStripeStatus(subscription.Status)
@@ -895,17 +852,6 @@ func (s *StripeProvider) getStripePriceID(planID model.SubscriptionPlanID, inter
 	}
 }
 
-func (s *StripeProvider) getLocalPlanID(priceID string) model.SubscriptionPlanID {
-	switch priceID {
-	case s.cfg.StripePriceIDProMonthly, s.cfg.StripePriceIDProYearly:
-		return model.SubscriptionPlanPro
-	case s.cfg.StripePriceIDEnterpriseMonthly, s.cfg.StripePriceIDEnterpriseYearly:
-		return model.SubscriptionPlanEnterprise
-	default:
-		return ""
-	}
-}
-
 func (s *StripeProvider) mapStripeStatus(status string) (model.SubscriptionStatus, error) {
 	switch status {
 	case stripeSubscriptionStatusActive:
@@ -938,4 +884,88 @@ func (s *StripeProvider) mapStripeInterval(interval string) (model.SubscriptionI
 	default:
 		return "", fmt.Errorf("%w: %s", errUnsupportedStripePriceInterval, interval)
 	}
+}
+
+func (s *StripeProvider) stripeSubscriptionPriceUpdate(items []stripeSubscriptionItem) (model.ProviderSubscriptionUpdate, error) {
+	switch len(items) {
+	case 0:
+		return model.ProviderSubscriptionUpdate{}, ErrStripeSubscriptionItemsMissing
+	case 1:
+		// Continue with the single subscription price represented by the local model.
+	default:
+		return model.ProviderSubscriptionUpdate{}, fmt.Errorf("%w: got %d", errStripeSubscriptionItemCount, len(items))
+	}
+
+	price := items[0].Price
+
+	planID, interval, err := s.resolveStripePrice(price.ID, price.Recurring.Interval)
+	if err != nil {
+		return model.ProviderSubscriptionUpdate{}, err
+	}
+
+	amount := int(price.UnitAmount)
+	currency := price.Currency
+
+	return model.ProviderSubscriptionUpdate{
+		PlanID:   &planID,
+		Amount:   &amount,
+		Currency: &currency,
+		Interval: &interval,
+	}, nil
+}
+
+func (s *StripeProvider) resolveStripePrice(
+	priceID, providerInterval string,
+) (model.SubscriptionPlanID, model.SubscriptionInterval, error) {
+	if priceID == "" {
+		return "", "", fmt.Errorf("%w: empty price ID", errStripePriceUnrecognized)
+	}
+
+	var (
+		planID           model.SubscriptionPlanID
+		expectedInterval model.SubscriptionInterval
+	)
+
+	switch priceID {
+	case s.cfg.StripePriceIDProMonthly:
+		planID = model.SubscriptionPlanPro
+		expectedInterval = model.SubscriptionIntervalMonthly
+	case s.cfg.StripePriceIDProYearly:
+		planID = model.SubscriptionPlanPro
+		expectedInterval = model.SubscriptionIntervalYearly
+	case s.cfg.StripePriceIDEnterpriseMonthly:
+		planID = model.SubscriptionPlanEnterprise
+		expectedInterval = model.SubscriptionIntervalMonthly
+	case s.cfg.StripePriceIDEnterpriseYearly:
+		planID = model.SubscriptionPlanEnterprise
+		expectedInterval = model.SubscriptionIntervalYearly
+	default:
+		return "", "", fmt.Errorf("%w: %s", errStripePriceUnrecognized, priceID)
+	}
+
+	interval, err := s.mapStripeInterval(providerInterval)
+	if err != nil {
+		return "", "", err
+	}
+
+	if interval != expectedInterval {
+		return "", "", fmt.Errorf(
+			"%w: price %s is configured as %s but Stripe sent %s",
+			errStripePriceIntervalMismatch,
+			priceID,
+			expectedInterval,
+			interval,
+		)
+	}
+
+	return planID, interval, nil
+}
+
+func classifyStripeSubscriptionPriceError(err error) error {
+	if errors.Is(err, ErrStripeSubscriptionItemsMissing) ||
+		errors.Is(err, errUnsupportedStripePriceInterval) {
+		return fmt.Errorf("%w: %w", ErrInvalidWebhook, err)
+	}
+
+	return err
 }

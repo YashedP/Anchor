@@ -14,10 +14,10 @@ public contracts, and relevant cross-layer effects have all been verified.
 
 - Original review head: `0be6cf8dbd830c12360fa019f215d9ca75dfeb2b`
 - Original merge base: `a3e5ff03a7358dc54597b5378868c1398edf94f9`
-- Last audited branch: `fix/durable-checkout-reservations` (based on `yash_work`)
-- Last audited baseline: `yash_work` at `44e01ba3`
+- Last audited branch: `fix/reject-unknown-stripe-prices` (based on `yash_work`)
+- Last audited baseline: `yash_work` at `3b59040e`
 - Last audited: 2026-07-23
-- Progress: **13 of 18 resolved**
+- Progress: **14 of 18 resolved**
 
 Checkbox rules:
 
@@ -272,18 +272,25 @@ tests cover stable idempotency and request parameters, finalization retry,
 webhooks. Handler contracts cover `checkout_pending` for Checkout and account
 deletion.
 
-### [ ] P1 — Reject or quarantine unknown Stripe prices
+### [x] P1 — Reject or quarantine unknown Stripe prices
 
-**Current failure:** Unknown Price IDs leave `plan_id` unchanged while provider
+**Original failure:** Unknown Price IDs left `plan_id` unchanged while provider
 status, amount, period, identifiers, and the event watermark are still applied.
 This can charge a user without granting entitlements or preserve an obsolete
 higher plan.
 
+**Resolved state:** Subscription creation and update events now require exactly
+one Stripe Price whose ID and recurring interval match the unique configured
+catalog. Unknown prices and catalog drift return a retryable `500` before any
+subscription update, provider-event record, or event watermark is persisted.
+
 **Evidence:** [`internal/service/payment/stripe.go`](../internal/service/payment/stripe.go).
 
-**Done when:** Unknown prices cannot advance authoritative subscription state
-silently. Tests cover creation and update events, later configuration changes,
-and safe replay/reconciliation.
+**Regression coverage:** Provider tests cover all configured mappings, creation
+and update rejection without mutation, empty and multiple items, interval
+mismatch, duplicate configuration, and successful replay of the original event
+after configuration correction. Handler contracts preserve sanitized `500`
+responses for retryable failures and `400` for malformed webhooks.
 
 ### [ ] P1 — Do not accept newsletter signups when the feature is globally disabled
 
@@ -399,6 +406,17 @@ durations for the code templates and assert the rendered copy.
   retry instead of receiving a false-success response.
 - Added service-boundary and HTTP contract regression coverage and documented
   the logout `500` response in generated OpenAPI contracts.
+
+### 2026-07-16 — Unknown Stripe prices rejected before state mutation
+
+- Required subscription creation and update events to contain exactly one
+  configured Price ID with its expected recurring interval.
+- Rejected unknown prices and catalog drift with a retryable `500` before
+  subscription fields, provider event identity, or event watermarks can change.
+- Validated unique configured Price IDs, documented recovery through Stripe
+  redelivery, and added creation, update, replay, configuration, and handler
+  regression coverage.
+- Passed the full `make verify` release gate with stable generated contracts.
 
 ### 2026-07-16 — Stripe Checkout creation reserved durably
 
