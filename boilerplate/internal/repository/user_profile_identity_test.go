@@ -79,6 +79,7 @@ func TestAccountDeletionSerializesWithCheckoutReconciliationPostgres(t *testing.
 				CreatedAt: eventTime,
 			},
 			"checkout-race-subscription",
+			50,
 			"cus_checkout_race",
 			"sub_checkout_race",
 		)

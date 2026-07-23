@@ -156,6 +156,7 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     interval TEXT,
     latest_provider_event_at TIMESTAMPTZ(0) NULL,
     latest_provider_event_rank INTEGER NOT NULL DEFAULT 0,
+    latest_provider_event_id TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMPTZ(0) NOT NULL,
     updated_at TIMESTAMPTZ(0) NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE

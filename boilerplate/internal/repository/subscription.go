@@ -14,7 +14,7 @@ import (
 
 var ErrSubscriptionNotFound = errors.New("subscription not found")
 
-const subscriptionColumns = "id, user_id, plan_id, status, provider, provider_customer_id, provider_subscription_id, current_period_end, cancel_at_period_end, amount, currency, interval, latest_provider_event_at, latest_provider_event_rank, created_at, updated_at"
+const subscriptionColumns = "id, user_id, plan_id, status, provider, provider_customer_id, provider_subscription_id, current_period_end, cancel_at_period_end, amount, currency, interval, latest_provider_event_at, latest_provider_event_rank, latest_provider_event_id, created_at, updated_at"
 
 // SubscriptionRepository defines persistence operations for subscriptions.
 // consumeriface:ignore
@@ -25,7 +25,7 @@ type SubscriptionRepository interface {
 	ByProviderSubscriptionID(ctx context.Context, provider model.SubscriptionProvider, providerSubID string) (*model.Subscription, error)
 	ByProviderCustomerID(ctx context.Context, provider model.SubscriptionProvider, providerCustomerID string) (*model.Subscription, error)
 	RecordProviderEvent(ctx context.Context, event model.ProviderEvent, subscriptionID string) (bool, error)
-	ReconcileProviderIdentifiers(ctx context.Context, event model.ProviderEvent, subscriptionID, providerCustomerID, providerSubscriptionID string) (bool, error)
+	ReconcileProviderIdentifiers(ctx context.Context, event model.ProviderEvent, subscriptionID string, rank int, providerCustomerID, providerSubscriptionID string) (bool, error)
 	ApplyProviderEvent(ctx context.Context, event model.ProviderEvent, subscriptionID string, rank int, update model.ProviderSubscriptionUpdate) (bool, error)
 }
 
@@ -136,7 +136,9 @@ func (r *subscriptionRepository) ByProviderCustomerID(ctx context.Context, provi
 func (r *subscriptionRepository) ReconcileProviderIdentifiers(
 	ctx context.Context,
 	event model.ProviderEvent,
-	subscriptionID, providerCustomerID, providerSubscriptionID string,
+	subscriptionID string,
+	rank int,
+	providerCustomerID, providerSubscriptionID string,
 ) (bool, error) {
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
@@ -160,17 +162,27 @@ func (r *subscriptionRepository) ReconcileProviderIdentifiers(
 
 	result, err := tx.ExecContext(ctx, `
 		UPDATE subscriptions
-		SET provider = CASE
-		        WHEN latest_provider_event_at IS NULL OR latest_provider_event_at <= $1 THEN $2
-		        ELSE provider
-		    END,
-		    provider_customer_id = $3,
-		    provider_subscription_id = $4,
-		    updated_at = $5
-		WHERE id = $6
-		  AND (latest_provider_event_at IS NULL OR latest_provider_event_at <= $1)
-	`, event.CreatedAt, event.Provider, nullableString(providerCustomerID),
-		nullableString(providerSubscriptionID), timestamp.Now(), subscriptionID)
+		SET provider = $1,
+		    provider_customer_id = $2,
+		    provider_subscription_id = $3,
+		    latest_provider_event_at = $4,
+		    latest_provider_event_rank = $5,
+		    latest_provider_event_id = $6,
+		    updated_at = $7
+		WHERE id = $8
+		  AND (
+		    latest_provider_event_at IS NULL
+		    OR latest_provider_event_at < $4
+		    OR (
+		      latest_provider_event_at = $4
+		      AND (
+		        latest_provider_event_rank < $5
+		        OR (latest_provider_event_rank = $5 AND latest_provider_event_id < $6)
+		      )
+		    )
+		  )
+	`, event.Provider, nullableString(providerCustomerID), nullableString(providerSubscriptionID),
+		event.CreatedAt, rank, event.ID, timestamp.Now(), subscriptionID)
 	if err != nil {
 		return false, fmt.Errorf("reconcile provider identifiers: %w", err)
 	}
@@ -266,18 +278,25 @@ func (r *subscriptionRepository) ApplyProviderEvent(
 		    interval = CASE WHEN $18 THEN $19 ELSE interval END,
 		    latest_provider_event_at = $20,
 		    latest_provider_event_rank = $21,
-		    updated_at = $22
-		WHERE id = $23
+		    latest_provider_event_id = $22,
+		    updated_at = $23
+		WHERE id = $24
 		  AND (
 		    latest_provider_event_at IS NULL
 		    OR latest_provider_event_at < $20
-		    OR (latest_provider_event_at = $20 AND latest_provider_event_rank < $21)
+		    OR (
+		      latest_provider_event_at = $20
+		      AND (
+		        latest_provider_event_rank < $21
+		        OR (latest_provider_event_rank = $21 AND latest_provider_event_id < $22)
+		      )
+		    )
 		  )
 	`, values.planSet, values.planID, values.statusSet, values.status, values.provider,
 		values.customerSet, values.customerID, values.subscriptionSet, values.subscriptionID,
 		values.periodEndSet, values.periodEnd, values.cancelAtPeriodEndSet, values.cancelAtPeriodEnd,
 		values.amountSet, values.amount, values.currencySet, values.currency, values.intervalSet, values.interval,
-		event.CreatedAt, rank, timestamp.Now(), subscriptionID)
+		event.CreatedAt, rank, event.ID, timestamp.Now(), subscriptionID)
 	if err != nil {
 		return false, fmt.Errorf("apply provider subscription event: %w", err)
 	}

@@ -14,10 +14,10 @@ public contracts, and relevant cross-layer effects have all been verified.
 
 - Original review head: `0be6cf8dbd830c12360fa019f215d9ca75dfeb2b`
 - Original merge base: `a3e5ff03a7358dc54597b5378868c1398edf94f9`
-- Last audited branch: `fix/block-live-stripe-account-deletion` (based on `yash_work`)
-- Last audited baseline: `yash_work` at `19bd4590`
+- Last audited branch: `fix/order-equal-time-stripe-events` (based on `yash_work`)
+- Last audited baseline: `yash_work` at `8bed0383`
 - Last audited: 2026-07-23
-- Progress: **10 of 18 resolved**
+- Progress: **11 of 18 resolved**
 
 Checkbox rules:
 
@@ -191,18 +191,31 @@ accounts remain durable and terminal accounts are deleted. PostgreSQL race
 coverage proves Checkout identifier reconciliation and account deletion
 serialize so only one operation can win.
 
-### [ ] P1 — Order equal-time Stripe events deterministically
+### [x] P1 — Order equal-time Stripe events deterministically
 
-**Current failure:** Distinct Stripe events with the same second-precision
-timestamp and rank are not ordered. The first delivered update wins permanently,
-even when a different valid event follows in the same second.
+**Original failure:** Distinct Stripe events with the same second-precision
+timestamp and semantic rank were not ordered. The first delivered update won
+permanently, even when a different valid event followed in the same second.
 
-**Evidence:** [`internal/repository/subscription.go`](../internal/repository/subscription.go)
-and [`internal/service/payment/stripe.go`](../internal/service/payment/stripe.go).
+**Resolved state:** Subscription state now stores and compares the complete
+provider-event tuple `(created_at, semantic_rank, event_id)`. A later timestamp,
+higher semantic rank, or lexicographically greater event ID wins in that order.
+Checkout reconciliation has rank `50`, while lifecycle ranks retain their
+existing ordering and terminal deletion remains rank `400`.
 
-**Done when:** A durable deterministic tie-breaker orders distinct events.
-Regression tests cover equal-time/equal-rank updates and equal-time checkout
-reconciliation versus subscription deletion.
+**Evidence:**
+
+- [`internal/repository/subscription.go`](../internal/repository/subscription.go)
+- [`internal/service/payment/stripe.go`](../internal/service/payment/stripe.go)
+- [`internal/db/migrations/sqlite/001_initial_schema.sql`](../internal/db/migrations/sqlite/001_initial_schema.sql)
+- [`internal/db/migrations/postgres/001_initial_schema.sql`](../internal/db/migrations/postgres/001_initial_schema.sql)
+- [`internal/repository/subscription_test.go`](../internal/repository/subscription_test.go)
+
+**Regression coverage:** Equal-time/equal-rank permutations converge on the
+same event, lower IDs are stale after a higher ID, replays remain idempotent,
+concurrent delivery converges, and checkout reconciliation cannot revive an
+equal-time terminal deletion. The same suite passes on SQLite and PostgreSQL,
+including the PostgreSQL race detector.
 
 ### [ ] P1 — Persist failed object cleanup after account deletion
 
@@ -360,6 +373,15 @@ durations for the code templates and assert the rendered copy.
 - Added service-boundary and HTTP contract regression coverage and documented
   the logout `500` response in generated OpenAPI contracts.
 
+### 2026-07-16 — Equal-time Stripe events ordered deterministically
+
+- Added a durable Stripe event-ID watermark to SQLite and PostgreSQL
+  subscriptions.
+- Ordered provider mutations by timestamp, semantic rank, then event ID while
+  preserving terminal deletion precedence.
+- Added permutation, stale/replay, checkout/deletion, concurrent-delivery, and
+  cross-database regression coverage.
+
 ### 2026-07-16 — Live Stripe relationships block account deletion
 
 - Made every nonterminal or unknown locally known Stripe relationship block
@@ -376,4 +398,4 @@ durations for the code templates and assert the rendered copy.
 - Updated only metadata columns while returning durable status and progress.
 - Added stale-snapshot regressions for active and completed goals in SQLite and
   PostgreSQL, plus service and HTTP contract coverage.
-- Reconciled the summary total with all ten findings marked resolved.
+- Reconciled the summary total with all eleven findings marked resolved.

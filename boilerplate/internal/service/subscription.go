@@ -65,12 +65,15 @@ func (s *SubscriptionService) ByProviderCustomerID(ctx context.Context, provider
 func (s *SubscriptionService) ReconcileProviderIdentifiers(
 	ctx context.Context,
 	event model.ProviderEvent,
-	subscriptionID, providerCustomerID, providerSubscriptionID string,
+	subscriptionID string,
+	rank int,
+	providerCustomerID, providerSubscriptionID string,
 ) (bool, error) {
 	applied, err := s.repo.ReconcileProviderIdentifiers(
 		ctx,
 		event,
 		subscriptionID,
+		rank,
 		providerCustomerID,
 		providerSubscriptionID,
 	)
