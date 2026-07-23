@@ -170,6 +170,7 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 		"goal_entries",
 		"files",
 		"api_keys",
+		"object_cleanup_jobs",
 	} {
 		assertSQLiteObjectExists(t, database, "table", table)
 	}
@@ -181,6 +182,7 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 		"idx_subscriptions_provider_subscription",
 		"idx_api_keys_user_status",
 		"idx_email_auth_challenges_expires_at",
+		"idx_object_cleanup_jobs_ready",
 	} {
 		assertSQLiteObjectExists(t, database, "index", index)
 	}
@@ -205,11 +207,13 @@ func TestMigrateDownSQLiteLatestMigrationAndBackUp(t *testing.T) {
 		t.Fatalf("RunMigrations() error = %v", err)
 	}
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
+	assertSQLiteObjectExists(t, database, "table", "object_cleanup_jobs")
 
 	if err := MigrateDown(database, "sqlite"); err != nil {
 		t.Fatalf("MigrateDown() error = %v", err)
 	}
 	assertSQLiteColumnMissing(t, database, "subscriptions", "provider")
+	assertSQLiteObjectExists(t, database, "table", "object_cleanup_jobs")
 	assertSQLiteColumnExists(t, database, "subscriptions", "latest_provider_event_id")
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
 
@@ -219,6 +223,7 @@ func TestMigrateDownSQLiteLatestMigrationAndBackUp(t *testing.T) {
 	assertSQLiteColumnExists(t, database, "subscriptions", "provider")
 	assertSQLiteColumnExists(t, database, "subscriptions", "latest_provider_event_id")
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
+	assertSQLiteObjectExists(t, database, "table", "object_cleanup_jobs")
 }
 
 func TestInitialSchemaEnforcesCanonicalEmailAndAuthArtifactConstraints(t *testing.T) {
@@ -340,13 +345,16 @@ func TestRunMigrationsPostgresCompatibility(t *testing.T) {
 
 	assertPostgresTableExists(t, database, schema, "users")
 	assertPostgresTableExists(t, database, schema, "api_keys")
+	assertPostgresTableExists(t, database, schema, "object_cleanup_jobs")
 	assertPostgresColumnExists(t, database, schema, "users", "email")
 	assertPostgresColumnExists(t, database, schema, "subscriptions", "latest_provider_event_id")
 	assertPostgresIndexExists(t, database, schema, "idx_api_keys_user_status")
 	assertPostgresIndexExists(t, database, schema, "idx_email_auth_challenges_expires_at")
+	assertPostgresIndexExists(t, database, schema, "idx_object_cleanup_jobs_ready")
 	assertPostgresTimestampColumn(t, database, schema, "users", "created_at")
 	assertPostgresTimestampColumn(t, database, schema, "sessions", "expires_at")
 	assertPostgresTimestampColumn(t, database, schema, "api_keys", "created_at")
+	assertPostgresTimestampColumn(t, database, schema, "object_cleanup_jobs", "next_attempt_at")
 }
 
 func openSQLiteMigrationDB(t *testing.T) *sql.DB {

@@ -222,15 +222,3 @@ func (s *FileService) AllUserFiles(ctx context.Context, userID string) ([]*model
 
 	return files, nil
 }
-
-func (s *FileService) DeleteFilesFromStorage(ctx context.Context, files []*model.File) error {
-	for _, file := range files {
-		err := s.storage.DeleteObject(ctx, file.StoragePath)
-		if err != nil {
-			// Log but continue - physical file may already be gone
-			slog.WarnContext(ctx, "failed to delete file from storage", "storage_path", file.StoragePath, "error", err)
-		}
-	}
-
-	return nil
-}

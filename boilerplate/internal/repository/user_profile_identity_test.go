@@ -263,7 +263,10 @@ func TestUserRepositoryDeleteAccountIfAllowed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DeleteAccountIfAllowed() allowed error = %v", err)
 	}
-	if deleted.Email != "allowed@example.com" || deleted.DisplayName != "Ada" || len(deleted.Files) != 1 || deleted.Files[0].ID != file.ID {
+	if deleted.Email != "allowed@example.com" ||
+		deleted.DisplayName != "Ada" ||
+		len(deleted.CleanupJobs) != 1 ||
+		deleted.CleanupJobs[0].StoragePath != file.StoragePath {
 		t.Fatalf("DeleteAccountIfAllowed() = %#v, want deletion side-effect data", deleted)
 	}
 	if got := mustCount(t, database, `SELECT COUNT(*) FROM users WHERE id = $1`, "allowed-user"); got != 0 {
@@ -271,6 +274,9 @@ func TestUserRepositoryDeleteAccountIfAllowed(t *testing.T) {
 	}
 	if got := mustCount(t, database, `SELECT COUNT(*) FROM files WHERE user_id = $1`, "allowed-user"); got != 0 {
 		t.Fatalf("allowed user file count after delete = %d, want cascade delete", got)
+	}
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM object_cleanup_jobs WHERE storage_path = $1`, file.StoragePath); got != 1 {
+		t.Fatalf("allowed user object cleanup count = %d, want 1 durable job", got)
 	}
 }
 

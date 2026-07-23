@@ -37,7 +37,6 @@ var (
 	errStorageDown           = errors.New("storage down")
 	errEmailDown             = errors.New("email down")
 	errAlreadyGone           = errors.New("already gone")
-	errDeleteFailed          = errors.New("delete failed")
 	errMissingObject         = errors.New("missing object")
 )
 
@@ -1678,9 +1677,10 @@ func cloneAccountDeletionData(data *repository.AccountDeletionData) *repository.
 	}
 
 	cloned := *data
-	cloned.Files = make([]*model.File, 0, len(data.Files))
-	for _, file := range data.Files {
-		cloned.Files = append(cloned.Files, cloneFile(file))
+	cloned.CleanupJobs = make([]*model.ObjectCleanupJob, 0, len(data.CleanupJobs))
+	for _, job := range data.CleanupJobs {
+		clonedJob := *job
+		cloned.CleanupJobs = append(cloned.CleanupJobs, &clonedJob)
 	}
 
 	return &cloned
