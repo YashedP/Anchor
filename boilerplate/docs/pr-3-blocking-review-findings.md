@@ -14,10 +14,10 @@ public contracts, and relevant cross-layer effects have all been verified.
 
 - Original review head: `0be6cf8dbd830c12360fa019f215d9ca75dfeb2b`
 - Original merge base: `a3e5ff03a7358dc54597b5378868c1398edf94f9`
-- Last audited branch: `fix/synchronize-bruno-response-assertions` (based on `yash_work`)
-- Last audited baseline: `yash_work` at `22c98c55`
+- Last audited branch: `fix/remove-stripe-managed-payments` (based on `yash_work`)
+- Last audited baseline: `yash_work` at `530eb483`
 - Last audited: 2026-07-23
-- Progress: **15 of 18 resolved**
+- Progress: **16 of 18 resolved**
 
 Checkbox rules:
 
@@ -306,19 +306,24 @@ contact, queue item, or retryable work is created.
 or explicitly disables the route and documents that state. Tests cover startup
 and request behavior for both configurations.
 
-### [ ] P1 — Make Managed Payments an explicit deployment choice
+### [x] P1 — Make Managed Payments an explicit deployment choice
 
-**Current failure:** Every Checkout Session unconditionally enables Stripe
+**Original failure:** Every Checkout Session unconditionally enabled Stripe
 Managed Payments, while setup documentation describes ordinary Stripe Billing
 and does not cover eligibility, activation, product/tax requirements, or
 merchant-of-record consequences.
 
+**Resolved state:** Checkout now uses standard Stripe Billing without Managed
+Payments or automatic tax. The deployment guide makes merchant-of-record and
+tax responsibilities explicit and does not claim that Checkout restricts
+customers to the United States.
+
 **Evidence:** [`internal/service/payment/stripe.go`](../internal/service/payment/stripe.go)
 and [`docs/guides/stripe.md`](guides/stripe.md).
 
-**Done when:** Managed Payments is removed from the default or controlled by a
-validated explicit setting with complete deployment documentation and tests for
-both modes.
+**Regression coverage:** Provider request tests assert that neither Managed
+Payments nor automatic tax is enabled while preserving prices, reservation
+metadata, promotion codes, URLs, expiry, and idempotency.
 
 ## Contracts And Operations
 
@@ -382,6 +387,15 @@ and [`internal/service/auth.go`](../internal/service/auth.go).
 durations for the code templates and assert the rendered copy.
 
 ## Resolution Log
+
+### 2026-07-23 — Stripe Managed Payments removed
+
+- Made standard Stripe Checkout and Billing the only fresh-install billing
+  mode.
+- Documented that the deploying business is the merchant of record, automatic
+  tax is disabled, and customer geography is not restricted by Checkout.
+- Added request-level regression coverage proving billing parameters and
+  durable reservation behavior remain intact.
 
 ### 2026-07-16 — Executable Bruno response assertions synchronized
 

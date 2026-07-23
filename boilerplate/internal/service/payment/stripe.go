@@ -213,9 +213,6 @@ func (s *StripeProvider) createReservedCheckout(
 			},
 		},
 		AllowPromotionCodes: stripe.Bool(true),
-		ManagedPayments: &stripe.CheckoutSessionManagedPaymentsParams{
-			Enabled: stripe.Bool(true),
-		},
 	}
 	params.SetIdempotencyKey("checkout_session:" + reservation.ID)
 
