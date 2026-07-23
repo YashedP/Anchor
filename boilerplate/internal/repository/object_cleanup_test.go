@@ -4,6 +4,8 @@ package repository_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -142,6 +144,54 @@ func runAccountDeletionObjectCleanupOutbox(t *testing.T, database *sqlx.DB) {
 	}
 	if got := mustCount(t, database, `SELECT COUNT(*) FROM object_cleanup_jobs WHERE id = $1`, "other-object-cleanup-job"); got != 1 {
 		t.Fatalf("other cleanup job count = %d, want preserved", got)
+	}
+}
+
+func TestAccountDeletionBatchesObjectCleanupJobsSQLite(t *testing.T) {
+	runAccountDeletionBatchesObjectCleanupJobs(t, newRepositoryTestDB(t))
+}
+
+func TestAccountDeletionBatchesObjectCleanupJobsPostgres(t *testing.T) {
+	runAccountDeletionBatchesObjectCleanupJobs(t, newPostgresRepositoryTestDB(t))
+}
+
+func runAccountDeletionBatchesObjectCleanupJobs(t *testing.T, database *sqlx.DB) {
+	t.Helper()
+
+	const fileCount = 101
+
+	repo := repository.NewUserRepository(database)
+	now := repositoryTestNow()
+	userID := "object-cleanup-batch-user"
+
+	seedUserWithEmail(t, database, userID, "cleanup-batch@example.com")
+	seedSubscription(t, database, "object-cleanup-batch-subscription", userID)
+
+	wantPaths := make([]string, 0, fileCount)
+	for index := range fileCount {
+		id := fmt.Sprintf("object-cleanup-batch-file-%03d", index)
+		file := seedFile(t, database, id, userID, id, model.FileType("document"), now.Add(time.Duration(index)*time.Second))
+		wantPaths = append(wantPaths, file.StoragePath)
+	}
+	slices.Reverse(wantPaths)
+
+	deleted, err := repo.DeleteAccountIfAllowed(context.Background(), userID, timestamp.From(now))
+	if err != nil {
+		t.Fatalf("DeleteAccountIfAllowed() error = %v", err)
+	}
+
+	if len(deleted.CleanupJobs) != fileCount {
+		t.Fatalf("DeleteAccountIfAllowed() cleanup job count = %d, want %d", len(deleted.CleanupJobs), fileCount)
+	}
+
+	for index, job := range deleted.CleanupJobs {
+		if job.StoragePath != wantPaths[index] {
+			t.Fatalf("cleanup job %d storage path = %q, want %q", index, job.StoragePath, wantPaths[index])
+		}
+	}
+
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM object_cleanup_jobs`); got != fileCount {
+		t.Fatalf("durable cleanup job count = %d, want %d", got, fileCount)
 	}
 }
 

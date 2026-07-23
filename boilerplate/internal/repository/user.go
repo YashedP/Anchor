@@ -250,7 +250,9 @@ func enqueueObjectCleanupJobs(
 	files []*model.File,
 	now timestamp.Time,
 ) ([]*model.ObjectCleanupJob, error) {
-	jobs := make([]*model.ObjectCleanupJob, 0, len(files))
+	const batchSize = 100
+
+	paths := make([]string, 0, len(files))
 	seenPaths := make(map[string]struct{}, len(files))
 
 	for _, file := range files {
@@ -259,26 +261,88 @@ func enqueueObjectCleanupJobs(
 		}
 
 		seenPaths[file.StoragePath] = struct{}{}
+		paths = append(paths, file.StoragePath)
+	}
 
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO object_cleanup_jobs (
-				id, storage_path, attempt_count, next_attempt_at, last_attempt_at, created_at
-			) VALUES ($1, $2, 0, $3, NULL, $3)
-			ON CONFLICT(storage_path) DO NOTHING
-		`, uuid.NewString(), file.StoragePath, now); err != nil {
-			return nil, fmt.Errorf("enqueue account object cleanup: %w", err)
+	jobs := make([]*model.ObjectCleanupJob, 0, len(paths))
+
+	for start := 0; start < len(paths); start += batchSize {
+		end := min(start+batchSize, len(paths))
+		batchPaths := paths[start:end]
+
+		if err := insertObjectCleanupJobs(ctx, tx, batchPaths, now); err != nil {
+			return nil, err
 		}
 
-		job := &model.ObjectCleanupJob{}
-		if err := tx.GetContext(ctx, job, `
-			SELECT `+objectCleanupJobColumns+`
-			FROM object_cleanup_jobs
-			WHERE storage_path = $1
-		`, file.StoragePath); err != nil {
-			return nil, fmt.Errorf("load account object cleanup job: %w", err)
+		batchJobs, err := selectObjectCleanupJobs(ctx, tx, batchPaths)
+		if err != nil {
+			return nil, err
 		}
 
-		jobs = append(jobs, job)
+		jobsByPath := make(map[string]*model.ObjectCleanupJob, len(batchJobs))
+		for _, job := range batchJobs {
+			jobsByPath[job.StoragePath] = job
+		}
+
+		for _, storagePath := range batchPaths {
+			job, exists := jobsByPath[storagePath]
+			if !exists {
+				return nil, fmt.Errorf("load account object cleanup job for storage path %q: %w", storagePath, sql.ErrNoRows)
+			}
+
+			jobs = append(jobs, job)
+		}
+	}
+
+	return jobs, nil
+}
+
+func insertObjectCleanupJobs(
+	ctx context.Context,
+	tx *sqlx.Tx,
+	storagePaths []string,
+	now timestamp.Time,
+) error {
+	const parametersPerJob = 4
+
+	valueClauses := make([]string, 0, len(storagePaths))
+	args := make([]any, 0, len(storagePaths)*parametersPerJob)
+
+	for _, storagePath := range storagePaths {
+		valueClauses = append(valueClauses, "(?, ?, 0, ?, NULL, ?)")
+		args = append(args, uuid.NewString(), storagePath, now, now)
+	}
+
+	query := tx.Rebind(`
+		INSERT INTO object_cleanup_jobs (
+			id, storage_path, attempt_count, next_attempt_at, last_attempt_at, created_at
+		) VALUES ` + strings.Join(valueClauses, ", ") + `
+		ON CONFLICT(storage_path) DO NOTHING
+	`)
+	if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+		return fmt.Errorf("enqueue account object cleanup: %w", err)
+	}
+
+	return nil
+}
+
+func selectObjectCleanupJobs(
+	ctx context.Context,
+	tx *sqlx.Tx,
+	storagePaths []string,
+) ([]*model.ObjectCleanupJob, error) {
+	query, args, err := sqlx.In(`
+		SELECT `+objectCleanupJobColumns+`
+		FROM object_cleanup_jobs
+		WHERE storage_path IN (?)
+	`, storagePaths)
+	if err != nil {
+		return nil, fmt.Errorf("build account object cleanup query: %w", err)
+	}
+
+	jobs := []*model.ObjectCleanupJob{}
+	if err := tx.SelectContext(ctx, &jobs, tx.Rebind(query), args...); err != nil {
+		return nil, fmt.Errorf("load account object cleanup jobs: %w", err)
 	}
 
 	return jobs, nil
