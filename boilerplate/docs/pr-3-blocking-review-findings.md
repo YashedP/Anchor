@@ -14,10 +14,10 @@ public contracts, and relevant cross-layer effects have all been verified.
 
 - Original review head: `0be6cf8dbd830c12360fa019f215d9ca75dfeb2b`
 - Original merge base: `a3e5ff03a7358dc54597b5378868c1398edf94f9`
-- Last audited branch: `fix/preserve-concurrent-goal-progress` (based on `yash_work`)
-- Last audited baseline: `yash_work` at `cb1e73a8`
+- Last audited branch: `fix/block-live-stripe-account-deletion` (based on `yash_work`)
+- Last audited baseline: `yash_work` at `19bd4590`
 - Last audited: 2026-07-23
-- Progress: **9 of 18 resolved**
+- Progress: **10 of 18 resolved**
 
 Checkbox rules:
 
@@ -166,18 +166,30 @@ completed progress remains durable. Service and HTTP contract tests cover
 owner scoping, explicit metadata inputs, managed-field rejection, and returned
 progress.
 
-### [ ] P1 — Block account deletion for every live Stripe relationship
+### [x] P1 — Block account deletion for every live Stripe relationship
 
-**Current failure:** The deletion guard permits locally free subscriptions even
-when provider identifiers exist and incompletely handles recoverable statuses
-such as `trialing`, `past_due`, `incomplete`, `paused`, and `unpaid`.
+**Original failure:** The deletion guard permitted locally free subscriptions
+even when provider identifiers existed and incompletely handled recoverable
+statuses such as `trialing`, `past_due`, `incomplete`, `paused`, and `unpaid`.
 
-**Evidence:** [`internal/model/subscription.go`](../internal/model/subscription.go)
-and [`internal/repository/user.go`](../internal/repository/user.go).
+**Resolved state:** Account deletion now fails closed for every locally known
+nonterminal or unknown Stripe state once a billing relationship exists. A paid
+plan, Stripe provider assignment, customer ID, or subscription ID establishes
+that relationship even when the local plan is still free. `incomplete_expired`
+is terminal; `canceled` remains blocked only while its current period is in the
+future. Scheduled period-end cancellations remain active and blocked until
+Stripe ends the subscription.
 
-**Done when:** Any nonterminal provider relationship blocks deletion until it is
-durably canceled or otherwise reconciled. Tests cover every public status,
-identifier-only checkout reconciliation, nil/past periods, and future periods.
+**Evidence:** [`internal/model/subscription.go`](../internal/model/subscription.go),
+[`internal/repository/user.go`](../internal/repository/user.go), and
+[`internal/repository/subscription.go`](../internal/repository/subscription.go).
+
+**Regression coverage:** Model tests cover all public statuses, unknown status,
+provider/customer/subscription identifier-only relationships, and
+nil/past/exact/future periods. Migration-backed SQLite tests verify blocked
+accounts remain durable and terminal accounts are deleted. PostgreSQL race
+coverage proves Checkout identifier reconciliation and account deletion
+serialize so only one operation can win.
 
 ### [ ] P1 — Order equal-time Stripe events deterministically
 
@@ -348,6 +360,15 @@ durations for the code templates and assert the rendered copy.
 - Added service-boundary and HTTP contract regression coverage and documented
   the logout `500` response in generated OpenAPI contracts.
 
+### 2026-07-16 — Live Stripe relationships block account deletion
+
+- Made every nonterminal or unknown locally known Stripe relationship block
+  account deletion, including free-plan rows with reconciled identifiers.
+- Preserved period-end cancellation semantics and allowed only terminal
+  `incomplete_expired` or elapsed `canceled` relationships.
+- Added full status/period model coverage, migration-backed SQLite durability
+  checks, and PostgreSQL reconciliation-versus-deletion race coverage.
+
 ### 2026-07-16 — Goal metadata updates isolated from progress
 
 - Replaced the broad goal update boundary with explicit owner, ID, title, and
@@ -355,4 +376,4 @@ durations for the code templates and assert the rendered copy.
 - Updated only metadata columns while returning durable status and progress.
 - Added stale-snapshot regressions for active and completed goals in SQLite and
   PostgreSQL, plus service and HTTP contract coverage.
-- Reconciled the summary total with all nine findings marked resolved.
+- Reconciled the summary total with all ten findings marked resolved.

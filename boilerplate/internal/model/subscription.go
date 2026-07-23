@@ -120,12 +120,19 @@ func (s *Subscription) HasExistingBillingRelationship() bool {
 }
 
 func (s *Subscription) BlocksAccountDeletionAt(now time.Time) bool {
-	if s.PlanID == SubscriptionPlanFree {
+	if !s.HasExistingBillingRelationship() {
 		return false
 	}
 
-	return s.Status == SubscriptionStatusActive ||
-		(s.CurrentPeriodEnd != nil && s.CurrentPeriodEnd.After(now))
+	switch s.Status {
+	case SubscriptionStatusIncompleteExpired:
+		return false
+	case SubscriptionStatusCanceled:
+		return s.CurrentPeriodEnd != nil && s.CurrentPeriodEnd.After(now)
+	default:
+		// Known nonterminal statuses and unknown provider states fail closed.
+		return true
+	}
 }
 
 func (s *Subscription) FormatPrice() string {
