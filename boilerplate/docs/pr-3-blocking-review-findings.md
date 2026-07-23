@@ -14,10 +14,10 @@ public contracts, and relevant cross-layer effects have all been verified.
 
 - Original review head: `0be6cf8dbd830c12360fa019f215d9ca75dfeb2b`
 - Original merge base: `a3e5ff03a7358dc54597b5378868c1398edf94f9`
-- Last audited branch: `fix/reject-unknown-stripe-prices` (based on `yash_work`)
-- Last audited baseline: `yash_work` at `3b59040e`
+- Last audited branch: `fix/synchronize-bruno-response-assertions` (based on `yash_work`)
+- Last audited baseline: `yash_work` at `22c98c55`
 - Last audited: 2026-07-23
-- Progress: **14 of 18 resolved**
+- Progress: **15 of 18 resolved**
 
 Checkbox rules:
 
@@ -322,23 +322,38 @@ both modes.
 
 ## Contracts And Operations
 
-### [ ] P1 — Synchronize executable Bruno response assertions
+### [x] P1 — Synchronize executable Bruno response assertions
 
-**Current failure:** Four requests still assert obsolete contracts:
+**Original failure:** Four requests asserted obsolete contracts. The original
+email-change fixture was subsequently replaced by challenge-based requests, but
+three stale assertions remained:
 
-- [`account/change-email.bru`](../../bruno/account/change-email.bru) expects
-  `200`; implementation and OpenAPI return `202`.
 - [`account/change-password.bru`](../../bruno/account/change-password.bru)
-  expects `200`; implementation and OpenAPI return empty `204`.
-- [`account/set-password.bru`](../../bruno/account/set-password.bru) expects a
+  expected `200`; implementation and OpenAPI return empty `204`.
+- [`account/set-password.bru`](../../bruno/account/set-password.bru) expected a
   `200` body; implementation and OpenAPI return empty `204`.
 - [`auth/complete-onboarding.bru`](../../bruno/auth/complete-onboarding.bru)
-  expects a `200` session body and still claims backend onboarding gates;
+  expected a `200` session body and still claimed backend onboarding gates;
   implementation returns empty `204`, and onboarding is frontend UX state.
 
-**Done when:** The fixtures match handlers and generated OpenAPI, and the
-contract verifier validates Bruno response assertions rather than only routes,
-methods, and structural metadata.
+**Resolved state:** All three fixtures now assert their empty `204` response,
+and onboarding documentation matches frontend-routing semantics. The contract
+verifier preserves every Bruno request, requires a response assertion for
+deterministic requests, supports declarative and JavaScript status assertions,
+compares statuses with OpenAPI, and rejects body assertions for bodyless
+responses. OAuth and sample-webhook requests remain narrowly exempt because
+their checked-in inputs cannot produce a stable success response.
+
+**Evidence:** [`internal/tools/openapicontract/contract.go`](../internal/tools/openapicontract/contract.go),
+[`internal/tools/openapicontract/contract_test.go`](../internal/tools/openapicontract/contract_test.go),
+[`account/change-password.bru`](../../bruno/account/change-password.bru),
+[`account/set-password.bru`](../../bruno/account/set-password.bru), and
+[`auth/complete-onboarding.bru`](../../bruno/auth/complete-onboarding.bru).
+
+**Regression coverage:** Declarative and JavaScript assertion parsing, missing
+assertions, undocumented statuses, duplicate-request drift, body assertions
+against bodyless responses, documentation-only route expectations, and the
+five intentional exemptions.
 
 ### [ ] P1 — Publish the documented Compose development port
 
@@ -367,6 +382,15 @@ and [`internal/service/auth.go`](../internal/service/auth.go).
 durations for the code templates and assert the rendered copy.
 
 ## Resolution Log
+
+### 2026-07-16 — Executable Bruno response assertions synchronized
+
+- Corrected password-change, password-setup, and onboarding fixtures to assert
+  their empty `204` responses and removed obsolete body expectations.
+- Made the OpenAPI contract verifier validate every deterministic Bruno
+  request's response status without collapsing duplicate operations.
+- Added bodyless-response enforcement, JavaScript assertion support, narrow
+  OAuth/webhook exemptions, and focused drift regressions.
 
 ### 2026-07-14 — Scanner-followable magic-link authentication resolved
 

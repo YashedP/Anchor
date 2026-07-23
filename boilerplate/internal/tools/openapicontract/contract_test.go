@@ -479,7 +479,7 @@ func TestVerifyDetectsContractDrift(t *testing.T) {
 			name: "bruno includes stale route",
 			mutateFiles: func(t *testing.T, fixture *contractFixture) {
 				t.Helper()
-				writeBrunoRequest(t, fixture.brunoDir, "stale-route.bru", "get", "/api/v1/stale")
+				writeBrunoRequest(t, fixture.brunoDir, "stale-route.bru", "get", "/api/v1/stale", "200")
 			},
 			want: "GET /api/v1/stale missing from expected Bruno",
 		},
@@ -497,6 +497,78 @@ func TestVerifyDetectsContractDrift(t *testing.T) {
 			if tt.mutateFiles != nil {
 				tt.mutateFiles(t, fixture)
 			}
+
+			err := fixture.verify()
+			if err == nil {
+				t.Fatal("Verify() error = nil, want error")
+			}
+			if !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("Verify() error = %q, want substring %q", err.Error(), tt.want)
+			}
+		})
+	}
+}
+
+func TestVerifyDetectsBrunoResponseAssertionDrift(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		mutateFiles func(t *testing.T, fixture *contractFixture)
+		want        string
+	}{
+		{
+			name: "missing response assertion",
+			mutateFiles: func(t *testing.T, fixture *contractFixture) {
+				t.Helper()
+				writeBrunoRequest(t, fixture.brunoDir, "account/get-me.bru", "get", "/api/v1/me", "")
+			},
+			want: "bruno request account/get-me.bru for GET /api/v1/me must assert exactly one response status",
+		},
+		{
+			name: "response status drift",
+			mutateFiles: func(t *testing.T, fixture *contractFixture) {
+				t.Helper()
+				writeBrunoRequest(t, fixture.brunoDir, "account/get-me.bru", "get", "/api/v1/me", "204")
+			},
+			want: "bruno request account/get-me.bru asserts undocumented response 204 for GET /api/v1/me",
+		},
+		{
+			name: "body assertion for bodyless response",
+			mutateFiles: func(t *testing.T, fixture *contractFixture) {
+				t.Helper()
+				path := filepath.Join(fixture.brunoDir, "account/delete-password.bru")
+				content := brunoRequest("delete", "/api/v1/account/password", "204")
+				content = strings.Replace(content, "  res.status: eq 204\n", "  res.status: eq 204\n  res.body.deleted: eq true\n", 1)
+				writeFile(t, path, content)
+			},
+			want: "bruno request account/delete-password.bru asserts a response body for bodyless response 204",
+		},
+		{
+			name: "duplicate request has stale response assertion",
+			mutateFiles: func(t *testing.T, fixture *contractFixture) {
+				t.Helper()
+				writeBrunoRequest(t, fixture.brunoDir, "account/get-me-stale.bru", "get", "/api/v1/me", "204")
+			},
+			want: "bruno request account/get-me-stale.bru asserts undocumented response 204 for GET /api/v1/me",
+		},
+		{
+			name: "bruno-only documentation response drift",
+			mutateFiles: func(t *testing.T, fixture *contractFixture) {
+				t.Helper()
+				writeBrunoRequest(t, fixture.brunoDir, "docs/api-swagger-ui.bru", "get", "/docs/api", "204")
+			},
+			want: "bruno request docs/api-swagger-ui.bru asserts response 204 for GET /docs/api/, want 200",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			fixture := newContractFixture(t)
+			fixture.write(t)
+			tt.mutateFiles(t, fixture)
 
 			err := fixture.verify()
 			if err == nil {
@@ -553,7 +625,7 @@ func TestParseBrunoRequests(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			method, path, ok := parseBrunoRequest([]byte(brunoRequest(tt.method, tt.path)))
+			method, path, ok := parseBrunoRequest([]byte(brunoRequest(tt.method, tt.path, "200")))
 			if !ok {
 				t.Fatal("parseBrunoRequest() ok = false, want true")
 			}
@@ -564,16 +636,100 @@ func TestParseBrunoRequests(t *testing.T) {
 	}
 }
 
+func TestParseBrunoResponseAssertions(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		content    string
+		wantStatus string
+		wantBody   bool
+		wantErr    string
+	}{
+		{
+			name:       "declarative status and body",
+			content:    "assert {\n  res.status: eq 200\n  res.body.id: isString\n}\n",
+			wantStatus: "200",
+			wantBody:   true,
+		},
+		{
+			name:       "javascript status and body",
+			content:    "tests {\n  test(\"returns no content\", function() {\n    expect(res.status).to.equal(204);\n    expect(res.body).to.equal(null);\n  });\n}\n",
+			wantStatus: "204",
+			wantBody:   true,
+		},
+		{
+			name:    "missing status",
+			content: "docs {\n  # Documentation only\n}\n",
+		},
+		{
+			name:    "multiple statuses",
+			content: "assert {\n  res.status: eq 200\n}\ntests {\n  expect(res.status).to.equal(200);\n}\n",
+			wantErr: "found 2 response status assertions",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			status, hasBody, err := parseBrunoResponseAssertions([]byte(tt.content))
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("parseBrunoResponseAssertions() error = %v, want %q", err, tt.wantErr)
+				}
+
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseBrunoResponseAssertions() error = %v", err)
+			}
+			if status != tt.wantStatus || hasBody != tt.wantBody {
+				t.Fatalf("parseBrunoResponseAssertions() = %q/%t, want %q/%t", status, hasBody, tt.wantStatus, tt.wantBody)
+			}
+		})
+	}
+}
+
+func TestBrunoAssertionOptionalOperations(t *testing.T) {
+	t.Parallel()
+
+	expected := []operationKey{
+		{Method: "GET", Path: "/auth/google"},
+		{Method: "GET", Path: "/auth/google/callback"},
+		{Method: "GET", Path: "/auth/github"},
+		{Method: "GET", Path: "/auth/github/callback"},
+		{Method: "POST", Path: "/webhooks/payment/{provider}"},
+	}
+	if got := len(brunoAssertionOptionalOperations); got != len(expected) {
+		t.Fatalf("brunoAssertionOptionalOperations length = %d, want %d narrow exemptions", got, len(expected))
+	}
+
+	requests := make([]brunoRequestContract, 0, len(expected))
+	for _, operation := range expected {
+		if _, ok := brunoAssertionOptionalOperations[operation]; !ok {
+			t.Fatalf("brunoAssertionOptionalOperations missing %s %s", operation.Method, operation.Path)
+		}
+		requests = append(requests, brunoRequestContract{
+			Operation: operation,
+			File:      strings.ToLower(operation.Method) + ".bru",
+		})
+	}
+	if err := verifyBrunoResponseAssertions(map[string]any{}, requests); err != nil {
+		t.Fatalf("verifyBrunoResponseAssertions() error = %v", err)
+	}
+}
+
 func TestParseBrunoCollection(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	writeBrunoRequest(t, root, "docs.bru", "get", "/docs/api")
-	writeBrunoRequest(t, root, "goals.bru", "get", "/api/v1/goals?limit=10")
-	writeBrunoRequest(t, root, "goals-api-key.bru", "get", "/api/v1/goals?limit=10")
-	writeFile(t, filepath.Join(root, "environments", "local.bru"), brunoRequest("get", "/api/v1/should-not-parse"))
+	writeBrunoRequest(t, root, "docs.bru", "get", "/docs/api", "200")
+	writeBrunoRequest(t, root, "goals.bru", "get", "/api/v1/goals?limit=10", "200")
+	writeBrunoRequest(t, root, "goals-api-key.bru", "get", "/api/v1/goals?limit=10", "200")
+	writeFile(t, filepath.Join(root, "environments", "local.bru"), brunoRequest("get", "/api/v1/should-not-parse", "200"))
 
-	operations, err := parseBruno(root)
+	collection, err := parseBruno(root)
 	if err != nil {
 		t.Fatalf("parseBruno() error = %v", err)
 	}
@@ -582,15 +738,18 @@ func TestParseBrunoCollection(t *testing.T) {
 		{Method: "GET", Path: "/docs/api/"},
 		{Method: "GET", Path: "/api/v1/goals"},
 	} {
-		if _, ok := operations[key]; !ok {
-			t.Fatalf("parseBruno() missing %s %s in %#v", key.Method, key.Path, operations)
+		if _, ok := collection.Operations[key]; !ok {
+			t.Fatalf("parseBruno() missing %s %s in %#v", key.Method, key.Path, collection.Operations)
 		}
 	}
-	if _, ok := operations[operationKey{Method: "GET", Path: "/api/v1/should-not-parse"}]; ok {
-		t.Fatalf("parseBruno() parsed environment request: %#v", operations)
+	if _, ok := collection.Operations[operationKey{Method: "GET", Path: "/api/v1/should-not-parse"}]; ok {
+		t.Fatalf("parseBruno() parsed environment request: %#v", collection.Operations)
 	}
-	if got := len(operations); got != 2 {
+	if got := len(collection.Operations); got != 2 {
 		t.Fatalf("parseBruno() operation count = %d, want 2", got)
+	}
+	if got := len(collection.Requests); got != 3 {
+		t.Fatalf("parseBruno() request count = %d, want duplicate operation preserved across 3 requests", got)
 	}
 }
 
@@ -1221,43 +1380,44 @@ func writeBrunoFixture(t *testing.T, root string) {
 	requests := map[string]struct {
 		method string
 		path   string
+		status string
 	}{
-		"account/update-profile.bru":     {"patch", "/api/v1/account/profile"},
-		"account/change-email.bru":       {"patch", "/api/v1/account/email"},
-		"account/upload-avatar.bru":      {"post", "/api/v1/account/avatar"},
-		"account/create-api-key.bru":     {"post", "/api/v1/account/api-keys"},
-		"account/list-sessions.bru":      {"get", "/api/v1/account/sessions"},
-		"account/delete-session.bru":     {"delete", "/api/v1/account/sessions/{{account_session_id}}"},
-		"account/delete-avatar.bru":      {"delete", "/api/v1/account/avatar"},
-		"account/delete-password.bru":    {"delete", "/api/v1/account/password"},
-		"account/get-me.bru":             {"get", "/api/v1/me"},
-		"billing/get-subscription.bru":   {"get", "/api/v1/billing/subscription"},
-		"billing/create-portal.bru":      {"post", "/api/v1/billing/portal"},
-		"billing/create-checkout.bru":    {"post", "/api/v1/billing/checkout"},
-		"billing/payment-webhook.bru":    {"post", "/webhooks/payment/{{payment_provider}}"},
-		"examples/enums.bru":             {"post", "/api/v1/examples/enums"},
-		"examples/upload.bru":            {"post", "/api/v1/examples/upload"},
-		"docs/api-swagger-ui.bru":        {"get", "/docs/api"},
-		"docs/api-openapi-json.bru":      {"get", "/docs/api/doc.json"},
-		"docs/session-swagger-ui.bru":    {"get", "/docs/session"},
-		"docs/session-openapi-json.bru":  {"get", "/docs/session/doc.json"},
-		"goals/delete-entry.bru":         {"delete", "/api/v1/goals/{{goal_id}}/entries/{{goal_step}}"},
-		"goals/delete-entry-api-key.bru": {"delete", "/api/v1/goals/{{goal_id}}/entries/{{goal_step}}"},
+		"account/update-profile.bru":     {"patch", "/api/v1/account/profile", "200"},
+		"account/change-email.bru":       {"patch", "/api/v1/account/email", "200"},
+		"account/upload-avatar.bru":      {"post", "/api/v1/account/avatar", "200"},
+		"account/create-api-key.bru":     {"post", "/api/v1/account/api-keys", "201"},
+		"account/list-sessions.bru":      {"get", "/api/v1/account/sessions", "200"},
+		"account/delete-session.bru":     {"delete", "/api/v1/account/sessions/{{account_session_id}}", "204"},
+		"account/delete-avatar.bru":      {"delete", "/api/v1/account/avatar", "204"},
+		"account/delete-password.bru":    {"delete", "/api/v1/account/password", "204"},
+		"account/get-me.bru":             {"get", "/api/v1/me", "200"},
+		"billing/get-subscription.bru":   {"get", "/api/v1/billing/subscription", "200"},
+		"billing/create-portal.bru":      {"post", "/api/v1/billing/portal", "200"},
+		"billing/create-checkout.bru":    {"post", "/api/v1/billing/checkout", "200"},
+		"billing/payment-webhook.bru":    {"post", "/webhooks/payment/{{payment_provider}}", ""},
+		"examples/enums.bru":             {"post", "/api/v1/examples/enums", "200"},
+		"examples/upload.bru":            {"post", "/api/v1/examples/upload", "200"},
+		"docs/api-swagger-ui.bru":        {"get", "/docs/api", "200"},
+		"docs/api-openapi-json.bru":      {"get", "/docs/api/doc.json", "200"},
+		"docs/session-swagger-ui.bru":    {"get", "/docs/session", "200"},
+		"docs/session-openapi-json.bru":  {"get", "/docs/session/doc.json", "200"},
+		"goals/delete-entry.bru":         {"delete", "/api/v1/goals/{{goal_id}}/entries/{{goal_step}}", "204"},
+		"goals/delete-entry-api-key.bru": {"delete", "/api/v1/goals/{{goal_id}}/entries/{{goal_step}}", "204"},
 	}
 	for name, request := range requests {
-		writeBrunoRequest(t, root, name, request.method, request.path)
+		writeBrunoRequest(t, root, name, request.method, request.path, request.status)
 	}
 	writeFile(t, filepath.Join(root, "environments", "local.bru"), brunoEnvironment(""))
 }
 
-func writeBrunoRequest(t *testing.T, root, name, method, path string) {
+func writeBrunoRequest(t *testing.T, root, name, method, path, status string) {
 	t.Helper()
 
-	writeFile(t, filepath.Join(root, name), brunoRequest(method, path))
+	writeFile(t, filepath.Join(root, name), brunoRequest(method, path, status))
 }
 
-func brunoRequest(method, path string) string {
-	return `meta {
+func brunoRequest(method, path, status string) string {
+	request := `meta {
   name: Test
   type: http
 }
@@ -1268,6 +1428,15 @@ func brunoRequest(method, path string) string {
   auth: none
 }
 `
+	if status != "" {
+		request += `
+assert {
+  res.status: eq ` + status + `
+}
+`
+	}
+
+	return request
 }
 
 func brunoEnvironment(extraVars string) string {
