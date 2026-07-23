@@ -106,13 +106,17 @@ type Config struct {
 	ResendAudienceID string
 
 	// Payment - Stripe
-	StripeSecretKey                string
-	StripeWebhookSecret            string
-	StripePriceIDProMonthly        string
-	StripePriceIDProYearly         string
-	StripePriceIDEnterpriseMonthly string
-	StripePriceIDEnterpriseYearly  string
-	StripePortalConfigurationID    string
+	StripeSecretKey                           string
+	StripeWebhookSecret                       string
+	StripePriceIDProMonthly                   string
+	StripePriceIDProYearly                    string
+	StripePriceIDEnterpriseMonthly            string
+	StripePriceIDEnterpriseYearly             string
+	StripeHistoricalPriceIDsProMonthly        []string
+	StripeHistoricalPriceIDsProYearly         []string
+	StripeHistoricalPriceIDsEnterpriseMonthly []string
+	StripeHistoricalPriceIDsEnterpriseYearly  []string
+	StripePortalConfigurationID               string
 
 	// Analytics (all optional, can be used simultaneously)
 	UmamiWebsiteID    string
@@ -203,13 +207,17 @@ func Load() (*Config, error) {
 		ResendAudienceID: envString("RESEND_AUDIENCE_ID", ""),
 
 		// Payment
-		StripeSecretKey:                envStringRequiredIfProduction(&missing, isProduction, "STRIPE_SECRET_KEY"),
-		StripeWebhookSecret:            envStringRequiredIfProduction(&missing, isProduction, "STRIPE_WEBHOOK_SECRET"),
-		StripePriceIDProMonthly:        envStringRequiredIfProduction(&missing, isProduction, "STRIPE_PRICE_ID_PRO_MONTHLY"),
-		StripePriceIDProYearly:         envStringRequiredIfProduction(&missing, isProduction, "STRIPE_PRICE_ID_PRO_YEARLY"),
-		StripePriceIDEnterpriseMonthly: envStringRequiredIfProduction(&missing, isProduction, "STRIPE_PRICE_ID_ENTERPRISE_MONTHLY"),
-		StripePriceIDEnterpriseYearly:  envStringRequiredIfProduction(&missing, isProduction, "STRIPE_PRICE_ID_ENTERPRISE_YEARLY"),
-		StripePortalConfigurationID:    envStringRequiredIfProduction(&missing, isProduction, "STRIPE_PORTAL_CONFIGURATION_ID"),
+		StripeSecretKey:                           envStringRequiredIfProduction(&missing, isProduction, "STRIPE_SECRET_KEY"),
+		StripeWebhookSecret:                       envStringRequiredIfProduction(&missing, isProduction, "STRIPE_WEBHOOK_SECRET"),
+		StripePriceIDProMonthly:                   envStringRequiredIfProduction(&missing, isProduction, "STRIPE_PRICE_ID_PRO_MONTHLY"),
+		StripePriceIDProYearly:                    envStringRequiredIfProduction(&missing, isProduction, "STRIPE_PRICE_ID_PRO_YEARLY"),
+		StripePriceIDEnterpriseMonthly:            envStringRequiredIfProduction(&missing, isProduction, "STRIPE_PRICE_ID_ENTERPRISE_MONTHLY"),
+		StripePriceIDEnterpriseYearly:             envStringRequiredIfProduction(&missing, isProduction, "STRIPE_PRICE_ID_ENTERPRISE_YEARLY"),
+		StripeHistoricalPriceIDsProMonthly:        envStringList("STRIPE_HISTORICAL_PRICE_IDS_PRO_MONTHLY"),
+		StripeHistoricalPriceIDsProYearly:         envStringList("STRIPE_HISTORICAL_PRICE_IDS_PRO_YEARLY"),
+		StripeHistoricalPriceIDsEnterpriseMonthly: envStringList("STRIPE_HISTORICAL_PRICE_IDS_ENTERPRISE_MONTHLY"),
+		StripeHistoricalPriceIDsEnterpriseYearly:  envStringList("STRIPE_HISTORICAL_PRICE_IDS_ENTERPRISE_YEARLY"),
+		StripePortalConfigurationID:               envStringRequiredIfProduction(&missing, isProduction, "STRIPE_PORTAL_CONFIGURATION_ID"),
 
 		// Analytics
 		UmamiWebsiteID:    envString("UMAMI_WEBSITE_ID", ""),
@@ -351,6 +359,24 @@ func envStringListRequiredIfProduction(missing *missingConfig, isProduction bool
 
 		seen[item] = struct{}{}
 		values = append(values, item)
+	}
+
+	return values
+}
+
+func envStringList(key string) []string {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return nil
+	}
+
+	parts := strings.Split(value, ",")
+	values := make([]string, 0, len(parts))
+
+	for _, part := range parts {
+		if item := strings.TrimSpace(part); item != "" {
+			values = append(values, item)
+		}
 	}
 
 	return values
@@ -503,12 +529,23 @@ func (c *Config) Validate() error {
 
 	c.CORSAllowedOrigins = normalizedOrigins
 
-	stripePrices := []string{
+	stripePrices := make([]string, 0,
+		4+
+			len(c.StripeHistoricalPriceIDsProMonthly)+
+			len(c.StripeHistoricalPriceIDsProYearly)+
+			len(c.StripeHistoricalPriceIDsEnterpriseMonthly)+
+			len(c.StripeHistoricalPriceIDsEnterpriseYearly),
+	)
+	stripePrices = append(stripePrices,
 		c.StripePriceIDProMonthly,
 		c.StripePriceIDProYearly,
 		c.StripePriceIDEnterpriseMonthly,
 		c.StripePriceIDEnterpriseYearly,
-	}
+	)
+	stripePrices = append(stripePrices, c.StripeHistoricalPriceIDsProMonthly...)
+	stripePrices = append(stripePrices, c.StripeHistoricalPriceIDsProYearly...)
+	stripePrices = append(stripePrices, c.StripeHistoricalPriceIDsEnterpriseMonthly...)
+	stripePrices = append(stripePrices, c.StripeHistoricalPriceIDsEnterpriseYearly...)
 	seenStripePrices := map[string]struct{}{}
 
 	for _, priceID := range stripePrices {

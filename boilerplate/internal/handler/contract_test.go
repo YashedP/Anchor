@@ -1014,7 +1014,7 @@ func TestBillingHandlerContracts(t *testing.T) {
 		t.Parallel()
 
 		subscriptionReader := newContractSubscriptionReader()
-		billingHandler := handler.NewBillingHandler(subscriptionReader, newContractUserReader(), newContractProfileReader(), newContractPaymentService())
+		billingHandler := handler.NewBillingHandler(subscriptionReader, newContractUserReader(), newContractPaymentService())
 		request := newAPIRequest(contractCtx(), http.MethodGet, "/api/v1/billing/subscription", "", "")
 		response := serveAPI(request, billingHandler.APISubscription)
 
@@ -1030,10 +1030,9 @@ func TestBillingHandlerContracts(t *testing.T) {
 
 		paymentService := newContractPaymentService()
 		userReader := newContractUserReader()
-		profileReader := newContractProfileReader()
 		subscriptionReader := newContractSubscriptionReader()
 		subscriptionReader.subscription = contractFreeSubscription()
-		billingHandler := handler.NewBillingHandler(subscriptionReader, userReader, profileReader, paymentService)
+		billingHandler := handler.NewBillingHandler(subscriptionReader, userReader, paymentService)
 		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/billing/checkout", `{"plan_id":"pro"}`, api.JSONContentType)
 		response := serveAPI(request, billingHandler.APICreateCheckout)
 
@@ -1044,8 +1043,8 @@ func TestBillingHandlerContracts(t *testing.T) {
 		if paymentService.checkoutProvider != "stripe" || paymentService.checkoutUserID != contractUserID || paymentService.checkoutInterval != model.SubscriptionIntervalMonthly {
 			t.Fatalf("checkout input = provider %q userID %q interval %q", paymentService.checkoutProvider, paymentService.checkoutUserID, paymentService.checkoutInterval)
 		}
-		if paymentService.checkoutEmail != contractEmail || paymentService.checkoutName != "Ada Lovelace" {
-			t.Fatalf("checkout account data = email %q name %q", paymentService.checkoutEmail, paymentService.checkoutName)
+		if paymentService.checkoutEmail != contractEmail {
+			t.Fatalf("checkout account email = %q", paymentService.checkoutEmail)
 		}
 		assertJSONPath(t, response, "url", "https://billing.example/checkout")
 	})
@@ -1057,7 +1056,7 @@ func TestBillingHandlerContracts(t *testing.T) {
 		paymentService.checkoutErr = payment.ErrProviderNotFound
 		subscriptionReader := newContractSubscriptionReader()
 		subscriptionReader.subscription = contractFreeSubscription()
-		billingHandler := handler.NewBillingHandler(subscriptionReader, newContractUserReader(), newContractProfileReader(), paymentService)
+		billingHandler := handler.NewBillingHandler(subscriptionReader, newContractUserReader(), paymentService)
 		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/billing/checkout", `{"plan_id":"pro","provider":"unknown"}`, api.JSONContentType)
 		response := serveAPI(request, billingHandler.APICreateCheckout)
 
@@ -1072,7 +1071,7 @@ func TestBillingHandlerContracts(t *testing.T) {
 		paymentService.checkoutErr = payment.ErrCheckoutPending
 		subscriptionReader := newContractSubscriptionReader()
 		subscriptionReader.subscription = contractFreeSubscription()
-		billingHandler := handler.NewBillingHandler(subscriptionReader, newContractUserReader(), newContractProfileReader(), paymentService)
+		billingHandler := handler.NewBillingHandler(subscriptionReader, newContractUserReader(), paymentService)
 		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/billing/checkout", `{"plan_id":"pro"}`, api.JSONContentType)
 		response := serveAPI(request, billingHandler.APICreateCheckout)
 
@@ -1083,7 +1082,7 @@ func TestBillingHandlerContracts(t *testing.T) {
 		t.Parallel()
 
 		paymentService := newContractPaymentService()
-		billingHandler := handler.NewBillingHandler(newContractSubscriptionReader(), newContractUserReader(), newContractProfileReader(), paymentService)
+		billingHandler := handler.NewBillingHandler(newContractSubscriptionReader(), newContractUserReader(), paymentService)
 		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/billing/checkout", `{"plan_id":"enterprise"}`, api.JSONContentType)
 		response := serveAPI(request, billingHandler.APICreateCheckout)
 
@@ -1099,7 +1098,7 @@ func TestBillingHandlerContracts(t *testing.T) {
 		subscriptionReader := newContractSubscriptionReader()
 		subscriptionReader.subscription = contractSubscription()
 		subscriptionReader.subscription.Provider = model.ProviderNone
-		billingHandler := handler.NewBillingHandler(subscriptionReader, newContractUserReader(), newContractProfileReader(), newContractPaymentService())
+		billingHandler := handler.NewBillingHandler(subscriptionReader, newContractUserReader(), newContractPaymentService())
 		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/billing/portal", "", "")
 		response := serveAPI(request, billingHandler.APICustomerPortal)
 
@@ -1113,7 +1112,6 @@ func TestBillingHandlerContracts(t *testing.T) {
 		billingHandler := handler.NewBillingHandler(
 			newContractSubscriptionReader(),
 			newContractUserReader(),
-			newContractProfileReader(),
 			paymentService,
 		)
 		request := newAPIRequest(contractCtx(), http.MethodPost, "/api/v1/billing/portal", "", "")
@@ -1130,7 +1128,7 @@ func TestBillingHandlerContracts(t *testing.T) {
 		t.Parallel()
 
 		paymentService := newContractPaymentService()
-		billingHandler := handler.NewBillingHandler(newContractSubscriptionReader(), newContractUserReader(), newContractProfileReader(), paymentService)
+		billingHandler := handler.NewBillingHandler(newContractSubscriptionReader(), newContractUserReader(), paymentService)
 		request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/webhooks/payment/stripe", strings.NewReader(`{"id":"evt_1"}`))
 		request.SetPathValue("provider", "stripe")
 		request.Header.Set("Stripe-Signature", "test-signature")
@@ -1150,7 +1148,7 @@ func TestBillingHandlerContracts(t *testing.T) {
 
 		paymentService := newContractPaymentService()
 		paymentService.webhookErr = fmt.Errorf("%w: invalid signature", payment.ErrInvalidWebhook)
-		billingHandler := handler.NewBillingHandler(newContractSubscriptionReader(), newContractUserReader(), newContractProfileReader(), paymentService)
+		billingHandler := handler.NewBillingHandler(newContractSubscriptionReader(), newContractUserReader(), paymentService)
 		request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/webhooks/payment/stripe", strings.NewReader(`{"id":"evt_bad"}`))
 		request.SetPathValue("provider", "stripe")
 		response := httptest.NewRecorder()
@@ -1166,7 +1164,7 @@ func TestBillingHandlerContracts(t *testing.T) {
 
 		paymentService := newContractPaymentService()
 		paymentService.webhookErr = errContractProviderDown
-		billingHandler := handler.NewBillingHandler(newContractSubscriptionReader(), newContractUserReader(), newContractProfileReader(), paymentService)
+		billingHandler := handler.NewBillingHandler(newContractSubscriptionReader(), newContractUserReader(), paymentService)
 		request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/webhooks/payment/stripe", strings.NewReader(`{"id":"evt_retry"}`))
 		request.SetPathValue("provider", "stripe")
 		response := httptest.NewRecorder()
@@ -1181,7 +1179,7 @@ func TestBillingHandlerContracts(t *testing.T) {
 		t.Parallel()
 
 		paymentService := newContractPaymentService()
-		billingHandler := handler.NewBillingHandler(newContractSubscriptionReader(), newContractUserReader(), newContractProfileReader(), paymentService)
+		billingHandler := handler.NewBillingHandler(newContractSubscriptionReader(), newContractUserReader(), paymentService)
 		request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/webhooks/payment/stripe", strings.NewReader(strings.Repeat("a", 1<<20+1)))
 		request.SetPathValue("provider", "stripe")
 		response := httptest.NewRecorder()
@@ -1993,7 +1991,6 @@ type contractPaymentService struct {
 	checkoutPlanID   model.SubscriptionPlanID
 	checkoutInterval model.SubscriptionInterval
 	checkoutEmail    string
-	checkoutName     string
 	checkoutErr      error
 
 	portalProvider string
@@ -2014,13 +2011,12 @@ func (s *contractPaymentService) DefaultName() string {
 	return string(model.ProviderStripe)
 }
 
-func (s *contractPaymentService) CreateCheckoutURL(_ context.Context, providerName, userID string, planID model.SubscriptionPlanID, interval model.SubscriptionInterval, customerEmail, customerName string) (string, error) {
+func (s *contractPaymentService) CreateCheckoutURL(_ context.Context, providerName, userID string, planID model.SubscriptionPlanID, interval model.SubscriptionInterval, customerEmail string) (string, error) {
 	s.checkoutProvider = providerName
 	s.checkoutUserID = userID
 	s.checkoutPlanID = planID
 	s.checkoutInterval = interval
 	s.checkoutEmail = customerEmail
-	s.checkoutName = customerName
 	if s.checkoutErr != nil {
 		return "", s.checkoutErr
 	}

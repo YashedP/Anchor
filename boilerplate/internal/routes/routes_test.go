@@ -339,7 +339,7 @@ func TestCustomerPortalPOSTReturnsPrivateURLResponse(t *testing.T) {
 	t.Parallel()
 
 	portalService := &routePortalService{}
-	billingHandler := handler.NewBillingHandler(portalService, nil, nil, portalService)
+	billingHandler := handler.NewBillingHandler(portalService, nil, portalService)
 	router := routes.NewRouter()
 	router.HandleAPI(
 		"POST /api/v1/billing/portal",
@@ -1160,7 +1160,6 @@ func (s *routePortalService) CreateCheckoutURL(
 	string,
 	model.SubscriptionPlanID,
 	model.SubscriptionInterval,
-	string,
 	string,
 ) (string, error) {
 	return "", errUnexpectedRouteCheckout

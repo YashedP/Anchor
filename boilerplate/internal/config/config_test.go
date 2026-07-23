@@ -3,6 +3,7 @@ package config_test
 import (
 	"encoding/base64"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -66,6 +67,69 @@ func TestStripePriceCatalogValidation(t *testing.T) {
 			t.Fatalf("Load() error = %v, want ErrDuplicateStripePrice", err)
 		}
 	})
+
+	t.Run("loads trimmed historical price lists", func(t *testing.T) {
+		setRequiredProductionEnv(t)
+		t.Setenv("STRIPE_HISTORICAL_PRICE_IDS_PRO_MONTHLY", " price_pro_monthly_v1, ,price_pro_monthly_v2 ")
+		t.Setenv("STRIPE_HISTORICAL_PRICE_IDS_ENTERPRISE_YEARLY", "price_enterprise_yearly_v1")
+
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+
+		if got := cfg.StripeHistoricalPriceIDsProMonthly; !slices.Equal(got, []string{"price_pro_monthly_v1", "price_pro_monthly_v2"}) {
+			t.Fatalf("StripeHistoricalPriceIDsProMonthly = %#v", got)
+		}
+
+		if got := cfg.StripeHistoricalPriceIDsEnterpriseYearly; !slices.Equal(got, []string{"price_enterprise_yearly_v1"}) {
+			t.Fatalf("StripeHistoricalPriceIDsEnterpriseYearly = %#v", got)
+		}
+
+		if len(cfg.Sanitized().StripeHistoricalPriceIDsProMonthly) != 0 {
+			t.Fatal("Sanitized() exposed historical Stripe Price IDs")
+		}
+	})
+
+	duplicateTests := []struct {
+		name string
+		env  map[string]string
+	}{
+		{
+			name: "within a historical list",
+			env: map[string]string{
+				"STRIPE_HISTORICAL_PRICE_IDS_PRO_MONTHLY": "price_pro_monthly_v1,price_pro_monthly_v1",
+			},
+		},
+		{
+			name: "between current and historical prices",
+			env: map[string]string{
+				"STRIPE_HISTORICAL_PRICE_IDS_PRO_MONTHLY": "price_pro_monthly",
+			},
+		},
+		{
+			name: "across historical mappings",
+			env: map[string]string{
+				"STRIPE_HISTORICAL_PRICE_IDS_PRO_MONTHLY":        "price_shared",
+				"STRIPE_HISTORICAL_PRICE_IDS_ENTERPRISE_MONTHLY": "price_shared",
+			},
+		},
+	}
+
+	for _, tt := range duplicateTests {
+		t.Run("rejects duplicates "+tt.name, func(t *testing.T) {
+			setRequiredProductionEnv(t)
+
+			for key, value := range tt.env {
+				t.Setenv(key, value)
+			}
+
+			_, err := config.Load()
+			if !errors.Is(err, config.ErrDuplicateStripePrice) {
+				t.Fatalf("Load() error = %v, want ErrDuplicateStripePrice", err)
+			}
+		})
+	}
 
 	t.Run("allows an empty development catalog", func(t *testing.T) {
 		cfg := &config.Config{

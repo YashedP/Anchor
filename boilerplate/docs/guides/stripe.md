@@ -53,9 +53,13 @@ for setup details.
 
 ## Webhook Price Drift
 
-Subscription webhooks require one configured Price ID with the expected
-interval. Invalid catalog events return a retryable error without changing
-local state.
+Checkout uses the current Price ID for each plan and interval. When replacing a
+Price, move its ID into the matching comma-separated
+`STRIPE_HISTORICAL_PRICE_IDS_*` setting before deploying the replacement.
+Historical IDs are accepted from subscription webhooks but are never offered
+to new Checkout customers.
 
-Correct the configuration, redeploy, then let Stripe retry or
+Keep an old ID configured while any subscription or pending Checkout can use
+it. Unknown IDs and interval mismatches return a retryable error without
+changing local state; correct the catalog and let Stripe retry or
 [redeliver the event](https://docs.stripe.com/webhooks).
