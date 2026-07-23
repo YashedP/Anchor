@@ -365,13 +365,16 @@ func TestStripeCreateCheckoutURLUsesConfiguredPricesAndMetadata(t *testing.T) {
 			})
 
 			provider := newStripeProviderForTest(newStripeCheckoutSubscriptionFake())
+			provider.cfg.StripeHistoricalPriceIDsProMonthly = []string{"price_historical_pro_monthly"}
+			provider.cfg.StripeHistoricalPriceIDsProYearly = []string{"price_historical_pro_yearly"}
+			provider.cfg.StripeHistoricalPriceIDsEnterpriseMonthly = []string{"price_historical_enterprise_monthly"}
+			provider.cfg.StripeHistoricalPriceIDsEnterpriseYearly = []string{"price_historical_enterprise_yearly"}
 			checkoutURL, err := provider.CreateCheckoutURL(
 				context.Background(),
 				stripeTestUserID,
 				tt.planID,
 				tt.interval,
 				"ada@example.com",
-				"Ada Lovelace",
 			)
 			if err != nil {
 				t.Fatalf("CreateCheckoutURL() error = %v", err)
@@ -423,7 +426,7 @@ func TestStripeCreateCheckoutURLFailuresDoNotCallStripeWhenLocalDataIsInvalid(t 
 		service.subscriptionErr = errStripeRepositoryFailure
 		provider := newStripeProviderForTest(service)
 
-		_, err := provider.CreateCheckoutURL(context.Background(), stripeTestUserID, model.SubscriptionPlanPro, model.SubscriptionIntervalMonthly, "", "")
+		_, err := provider.CreateCheckoutURL(context.Background(), stripeTestUserID, model.SubscriptionPlanPro, model.SubscriptionIntervalMonthly, "")
 		if !errors.Is(err, errStripeRepositoryFailure) {
 			t.Fatalf("CreateCheckoutURL() error = %v, want repository failure", err)
 		}
@@ -440,7 +443,7 @@ func TestStripeCreateCheckoutURLFailuresDoNotCallStripeWhenLocalDataIsInvalid(t 
 
 		provider := newStripeProviderForTest(newStripeCheckoutSubscriptionFake())
 
-		_, err := provider.CreateCheckoutURL(context.Background(), stripeTestUserID, model.SubscriptionPlanFree, model.SubscriptionIntervalMonthly, "", "")
+		_, err := provider.CreateCheckoutURL(context.Background(), stripeTestUserID, model.SubscriptionPlanFree, model.SubscriptionIntervalMonthly, "")
 		if !errors.Is(err, ErrStripePriceNotConfigured) {
 			t.Fatalf("CreateCheckoutURL() error = %v, want ErrStripePriceNotConfigured", err)
 		}
@@ -460,7 +463,7 @@ func TestStripeCreateCheckoutURLFailuresDoNotCallStripeWhenLocalDataIsInvalid(t 
 		service.subscription.Provider = model.ProviderStripe
 		provider := newStripeProviderForTest(service)
 
-		_, err := provider.CreateCheckoutURL(context.Background(), stripeTestUserID, model.SubscriptionPlanEnterprise, model.SubscriptionIntervalMonthly, "", "")
+		_, err := provider.CreateCheckoutURL(context.Background(), stripeTestUserID, model.SubscriptionPlanEnterprise, model.SubscriptionIntervalMonthly, "")
 		if !errors.Is(err, ErrActiveSubscription) {
 			t.Fatalf("CreateCheckoutURL() error = %v, want ErrActiveSubscription", err)
 		}
@@ -476,7 +479,7 @@ func TestStripeCreateCheckoutURLWrapsBackendErrors(t *testing.T) {
 	})
 
 	provider := newStripeProviderForTest(newStripeCheckoutSubscriptionFake())
-	_, err := provider.CreateCheckoutURL(context.Background(), stripeTestUserID, model.SubscriptionPlanPro, model.SubscriptionIntervalMonthly, "", "")
+	_, err := provider.CreateCheckoutURL(context.Background(), stripeTestUserID, model.SubscriptionPlanPro, model.SubscriptionIntervalMonthly, "")
 	if err == nil || errors.Is(err, ErrStripePriceNotConfigured) {
 		t.Fatalf("CreateCheckoutURL() error = %v, want wrapped Stripe backend error", err)
 	}
@@ -499,7 +502,6 @@ func TestStripeCreateCheckoutURLReusesFinalizedReservationWithoutAnotherProvider
 			model.SubscriptionPlanPro,
 			model.SubscriptionIntervalMonthly,
 			"ada@example.com",
-			"Ada Lovelace",
 		)
 		if err != nil {
 			t.Fatalf("CreateCheckoutURL() error = %v", err)
@@ -539,7 +541,6 @@ func TestStripeCreateCheckoutURLRetriesAmbiguousFinalizationWithIdenticalRequest
 		model.SubscriptionPlanPro,
 		model.SubscriptionIntervalMonthly,
 		"ada@example.com",
-		"Ada Lovelace",
 	)
 	if !errors.Is(err, errStripeRepositoryFailure) {
 		t.Fatalf("CreateCheckoutURL() first error = %v, want finalization failure", err)
@@ -547,6 +548,7 @@ func TestStripeCreateCheckoutURLRetriesAmbiguousFinalizationWithIdenticalRequest
 
 	subscriptions.finalizeErr = nil
 	provider.cfg.StripePriceIDProMonthly = "price_changed_after_reservation"
+	provider.cfg.StripeHistoricalPriceIDsProMonthly = []string{"price_pro_monthly"}
 	provider.cfg.FrontendURL = "https://changed.example.com"
 	checkoutURL, err := provider.CreateCheckoutURL(
 		context.Background(),
@@ -554,7 +556,6 @@ func TestStripeCreateCheckoutURLRetriesAmbiguousFinalizationWithIdenticalRequest
 		model.SubscriptionPlanPro,
 		model.SubscriptionIntervalMonthly,
 		"changed@example.com",
-		"Ada Lovelace",
 	)
 	if err != nil {
 		t.Fatalf("CreateCheckoutURL() retry error = %v", err)
@@ -570,6 +571,21 @@ func TestStripeCreateCheckoutURLRetriesAmbiguousFinalizationWithIdenticalRequest
 		idempotencyHeaders[1] != idempotencyHeaders[0] {
 		t.Fatalf("Stripe retry idempotency headers = %#v", idempotencyHeaders)
 	}
+
+	payload, headers := signedStripeEvent(t, "evt_rotated_reservation", "customer.subscription.created", stripeSubscriptionObject(
+		stripeTestProviderSubID,
+		stripeTestCustomerID,
+		"active",
+		"price_pro_monthly",
+		"month",
+		2900,
+		map[string]string{"user_id": stripeTestUserID, "subscription_id": stripeTestSubscriptionID},
+	))
+	if err := provider.HandleWebhook(context.Background(), payload, headers); err != nil {
+		t.Fatalf("HandleWebhook() historical reservation price error = %v", err)
+	}
+	assertPtr(t, subscriptions.lastApplySubscriptionData.PlanID, model.SubscriptionPlanPro)
+	assertPtr(t, subscriptions.lastApplySubscriptionData.Interval, model.SubscriptionIntervalMonthly)
 }
 
 func TestStripeCreateCheckoutURLReplacesOnlyProviderConfirmedExpiredSession(t *testing.T) {
@@ -613,7 +629,6 @@ func TestStripeCreateCheckoutURLReplacesOnlyProviderConfirmedExpiredSession(t *t
 		model.SubscriptionPlanPro,
 		model.SubscriptionIntervalMonthly,
 		"ada@example.com",
-		"Ada Lovelace",
 	)
 	if err != nil {
 		t.Fatalf("CreateCheckoutURL() error = %v", err)
@@ -660,6 +675,26 @@ func TestStripeCustomerPortalURL(t *testing.T) {
 		assertFormValue(t, requestForm, "customer", stripeTestCustomerID)
 		assertFormValue(t, requestForm, "configuration", "bpc_test")
 		assertFormValue(t, requestForm, "return_url", "https://frontend.example.com/app/billing")
+	})
+
+	t.Run("request cancellation reaches Stripe", func(t *testing.T) {
+		var called bool
+		withStripeAPIBackend(t, func(w http.ResponseWriter, _ *http.Request) {
+			called = true
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"bps_test","object":"billing_portal.session","url":"https://portal.stripe.test/session"}`))
+		})
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		provider := newStripeProviderForTest(newStripeSubscriptionFake())
+		if _, err := provider.CustomerPortalURL(ctx, stripeTestUserID); err == nil {
+			t.Fatal("CustomerPortalURL() error = nil, want canceled request error")
+		}
+		if called {
+			t.Fatal("CustomerPortalURL() reached Stripe after its context was canceled")
+		}
 	})
 
 	t.Run("missing customer", func(t *testing.T) {
@@ -1159,8 +1194,38 @@ func TestStripeHandleSubscriptionUpdatedAndDeleted(t *testing.T) {
 	})
 }
 
+func TestStripeHistoricalPriceUpdateRemainsSynchronizedAfterRotation(t *testing.T) {
+	service := newStripeSubscriptionFake()
+	provider := newStripeProviderForTest(service)
+	provider.cfg.StripePriceIDProMonthly = "price_pro_monthly_v3"
+	provider.cfg.StripeHistoricalPriceIDsProMonthly = []string{"price_pro_monthly", "price_pro_monthly_v2"}
+	payload, headers := signedStripeEvent(t, "evt_updated_historical_price", "customer.subscription.updated", stripeSubscriptionObject(
+		stripeTestProviderSubID,
+		stripeTestCustomerID,
+		"past_due",
+		"price_pro_monthly",
+		"month",
+		2900,
+		nil,
+	))
+
+	if err := provider.HandleWebhook(context.Background(), payload, headers); err != nil {
+		t.Fatalf("HandleWebhook() error = %v", err)
+	}
+	if service.applyCalls != 1 || service.lastApplyEvent.ID != "evt_updated_historical_price" {
+		t.Fatalf("ApplyProviderEvent() calls/event = %d/%q", service.applyCalls, service.lastApplyEvent.ID)
+	}
+	assertPtr(t, service.lastApplySubscriptionData.PlanID, model.SubscriptionPlanPro)
+	assertPtr(t, service.lastApplySubscriptionData.Status, model.SubscriptionStatusPastDue)
+	assertPtr(t, service.lastApplySubscriptionData.Interval, model.SubscriptionIntervalMonthly)
+}
+
 func TestStripeResolvePriceCatalog(t *testing.T) {
 	provider := newStripeProviderForTest(newStripeSubscriptionFake())
+	provider.cfg.StripeHistoricalPriceIDsProMonthly = []string{"price_pro_monthly_v1", "price_pro_monthly_v2"}
+	provider.cfg.StripeHistoricalPriceIDsProYearly = []string{"price_pro_yearly_v1"}
+	provider.cfg.StripeHistoricalPriceIDsEnterpriseMonthly = []string{"price_enterprise_monthly_v1"}
+	provider.cfg.StripeHistoricalPriceIDsEnterpriseYearly = []string{"price_enterprise_yearly_v1"}
 	tests := []struct {
 		name         string
 		priceID      string
@@ -1173,11 +1238,17 @@ func TestStripeResolvePriceCatalog(t *testing.T) {
 		{name: "pro yearly", priceID: "price_pro_yearly", interval: "year", wantPlan: model.SubscriptionPlanPro, wantInterval: model.SubscriptionIntervalYearly},
 		{name: "enterprise monthly", priceID: "price_enterprise_monthly", interval: "month", wantPlan: model.SubscriptionPlanEnterprise, wantInterval: model.SubscriptionIntervalMonthly},
 		{name: "enterprise yearly", priceID: "price_enterprise_yearly", interval: "year", wantPlan: model.SubscriptionPlanEnterprise, wantInterval: model.SubscriptionIntervalYearly},
+		{name: "historical pro monthly first generation", priceID: "price_pro_monthly_v1", interval: "month", wantPlan: model.SubscriptionPlanPro, wantInterval: model.SubscriptionIntervalMonthly},
+		{name: "historical pro monthly second generation", priceID: "price_pro_monthly_v2", interval: "month", wantPlan: model.SubscriptionPlanPro, wantInterval: model.SubscriptionIntervalMonthly},
+		{name: "historical pro yearly", priceID: "price_pro_yearly_v1", interval: "year", wantPlan: model.SubscriptionPlanPro, wantInterval: model.SubscriptionIntervalYearly},
+		{name: "historical enterprise monthly", priceID: "price_enterprise_monthly_v1", interval: "month", wantPlan: model.SubscriptionPlanEnterprise, wantInterval: model.SubscriptionIntervalMonthly},
+		{name: "historical enterprise yearly", priceID: "price_enterprise_yearly_v1", interval: "year", wantPlan: model.SubscriptionPlanEnterprise, wantInterval: model.SubscriptionIntervalYearly},
 		{name: "empty", interval: "month", wantErr: errStripePriceUnrecognized},
 		{name: "unknown", priceID: "price_unknown", interval: "month", wantErr: errStripePriceUnrecognized},
 		{name: "unknown with unsupported interval", priceID: "price_unknown", interval: "week", wantErr: errStripePriceUnrecognized},
 		{name: "unsupported interval", priceID: "price_pro_monthly", interval: "week", wantErr: errUnsupportedStripePriceInterval},
 		{name: "mismatched interval", priceID: "price_pro_monthly", interval: "year", wantErr: errStripePriceIntervalMismatch},
+		{name: "historical mismatched interval", priceID: "price_pro_monthly_v1", interval: "year", wantErr: errStripePriceIntervalMismatch},
 	}
 
 	for _, tt := range tests {
@@ -1197,6 +1268,20 @@ func TestStripeResolvePriceCatalog(t *testing.T) {
 				t.Fatalf("resolveStripePrice() = %q/%q, want %q/%q", planID, interval, tt.wantPlan, tt.wantInterval)
 			}
 		})
+	}
+}
+
+func TestStripeResolvePriceCatalogRejectsEmptyUnconfiguredPrice(t *testing.T) {
+	provider := newStripeProviderForTest(newStripeSubscriptionFake())
+	provider.cfg.StripePriceIDProMonthly = ""
+	provider.cfg.StripePriceIDProYearly = ""
+	provider.cfg.StripePriceIDEnterpriseMonthly = ""
+	provider.cfg.StripePriceIDEnterpriseYearly = ""
+	provider.cfg.StripeHistoricalPriceIDsProMonthly = []string{""}
+
+	_, _, err := provider.resolveStripePrice("", "month")
+	if !errors.Is(err, errStripePriceUnrecognized) {
+		t.Fatalf("resolveStripePrice() error = %v, want errStripePriceUnrecognized", err)
 	}
 }
 

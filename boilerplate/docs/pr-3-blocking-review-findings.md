@@ -14,10 +14,10 @@ public contracts, and relevant cross-layer effects have all been verified.
 
 - Original review head: `0be6cf8dbd830c12360fa019f215d9ca75dfeb2b`
 - Original merge base: `a3e5ff03a7358dc54597b5378868c1398edf94f9`
-- Last audited branch: `fix/remove-stripe-managed-payments` (based on `yash_work`)
-- Last audited baseline: `yash_work` at `530eb483`
+- Last audited branch: `fix/consolidate-stripe-billing-hardening` (based on `yash_work`)
+- Last audited baseline: `yash_work` at `b5b8850f`
 - Last audited: 2026-07-23
-- Progress: **16 of 18 resolved**
+- Progress: **17 of 19 resolved**
 
 Checkbox rules:
 
@@ -292,6 +292,29 @@ mismatch, duplicate configuration, and successful replay of the original event
 after configuration correction. Handler contracts preserve sanitized `500`
 responses for retryable failures and `400` for malformed webhooks.
 
+### [x] P1 — Preserve Stripe subscriptions across Price rotation
+
+**Original failure:** Replacing a configured Price ID caused legitimate
+webhooks from existing subscriptions and durable Checkout retries to be
+rejected indefinitely as unknown. The catalog could represent only the current
+Price for each plan and interval.
+
+**Resolved state:** Each plan and interval now has one current Price for new
+Checkout sessions and an optional list of historical Prices accepted only from
+subscription webhooks. All current and historical IDs remain globally unique,
+and unknown or interval-mismatched events retain retryable rejection without
+state mutation.
+
+**Evidence:** [`internal/config/config.go`](../internal/config/config.go),
+[`internal/service/payment/stripe.go`](../internal/service/payment/stripe.go),
+and [`docs/guides/stripe.md`](guides/stripe.md).
+
+**Regression coverage:** Configuration tests cover parsing, empty values, and
+duplicates within and across current/historical mappings. Provider tests cover
+multiple generations, every plan/interval mapping, interval mismatch, stable
+reservation retries after rotation, and successful application of the
+resulting historical-price webhook.
+
 ### [ ] P1 — Do not accept newsletter signups when the feature is globally disabled
 
 **Current failure:** Production permits an empty `RESEND_AUDIENCE_ID`, while the
@@ -387,6 +410,20 @@ and [`internal/service/auth.go`](../internal/service/auth.go).
 durations for the code templates and assert the rendered copy.
 
 ## Resolution Log
+
+### 2026-07-23 — Stripe billing consolidation completed
+
+- Kept one current Price per plan and interval for new Checkout sessions.
+- Added optional historical Price lists for existing subscriptions, delayed
+  webhooks, and durable reservation retries.
+- Preserved global catalog uniqueness and retryable rejection of unknown or
+  interval-mismatched events.
+- Propagated request cancellation into Customer Portal calls and documented the
+  route's enforced CSRF requirement in generated OpenAPI.
+- Removed unused Checkout profile loading and the unused provider webhook
+  capability flag.
+- Passed `make verify` plus fresh PostgreSQL migration, repository, and
+  repository race suites.
 
 ### 2026-07-23 — Stripe Managed Payments removed
 

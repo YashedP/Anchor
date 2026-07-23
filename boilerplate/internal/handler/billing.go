@@ -19,24 +19,22 @@ const paymentWebhookBodyLimit = 1 << 20
 type BillingHandler struct {
 	subscriptionService subscriptionReader
 	userService         userReader
-	profileService      profileReader
 	paymentService      billingPaymentService
 }
 
 type billingPaymentService interface {
 	DefaultName() string
-	CreateCheckoutURL(ctx context.Context, providerName, userID string, planID model.SubscriptionPlanID, interval model.SubscriptionInterval, customerEmail, customerName string) (string, error)
+	CreateCheckoutURL(ctx context.Context, providerName, userID string, planID model.SubscriptionPlanID, interval model.SubscriptionInterval, customerEmail string) (string, error)
 	CustomerPortalURL(ctx context.Context, providerName, userID string) (string, error)
 	HandleWebhook(ctx context.Context, providerName string, payload []byte, headers http.Header) error
 }
 
 var _ billingPaymentService = (*payment.Registry)(nil)
 
-func NewBillingHandler(subscriptionService subscriptionReader, userService userReader, profileService profileReader, paymentService billingPaymentService) *BillingHandler {
+func NewBillingHandler(subscriptionService subscriptionReader, userService userReader, paymentService billingPaymentService) *BillingHandler {
 	return &BillingHandler{
 		subscriptionService: subscriptionService,
 		userService:         userService,
-		profileService:      profileService,
 		paymentService:      paymentService,
 	}
 }
@@ -137,17 +135,12 @@ func (h *BillingHandler) APICreateCheckout(w http.ResponseWriter, r *http.Reques
 		return fmt.Errorf("load checkout user: %w", err)
 	}
 
-	profile, err := h.profileService.ByUserID(r.Context(), userID)
-	if err != nil {
-		return fmt.Errorf("load checkout profile: %w", err)
-	}
-
 	providerName := body.Provider
 	if providerName == "" {
 		providerName = h.paymentService.DefaultName()
 	}
 
-	checkoutURL, err := h.paymentService.CreateCheckoutURL(r.Context(), providerName, userID, model.SubscriptionPlanID(body.PlanID), model.SubscriptionInterval(interval), user.Email, profile.Name)
+	checkoutURL, err := h.paymentService.CreateCheckoutURL(r.Context(), providerName, userID, model.SubscriptionPlanID(body.PlanID), model.SubscriptionInterval(interval), user.Email)
 	if err != nil {
 		switch {
 		case errors.Is(err, payment.ErrProviderNotFound):
@@ -189,7 +182,7 @@ func (h *BillingHandler) APICreateCheckout(w http.ResponseWriter, r *http.Reques
 //	@Description	Creates a customer portal session using the provider associated with the current subscription.
 //	@Tags			billing
 //	@Produce		json
-//	@Security		SessionCookie
+//	@Security		SessionCookie && CSRFToken
 //	@Success		200	{object}	URLResponse
 //	@Failure		401	{object}	api.Problem
 //	@Failure		403	{object}	api.Problem

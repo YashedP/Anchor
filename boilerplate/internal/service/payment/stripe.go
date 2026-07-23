@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/stripe/stripe-go/v85"
@@ -136,11 +137,7 @@ func (s *StripeProvider) Name() string {
 	return string(model.ProviderStripe)
 }
 
-func (s *StripeProvider) WebhookEnabled() bool {
-	return true
-}
-
-func (s *StripeProvider) CreateCheckoutURL(ctx context.Context, userID string, planID model.SubscriptionPlanID, interval model.SubscriptionInterval, customerEmail, customerName string) (string, error) {
+func (s *StripeProvider) CreateCheckoutURL(ctx context.Context, userID string, planID model.SubscriptionPlanID, interval model.SubscriptionInterval, customerEmail string) (string, error) {
 	priceID := s.getStripePriceID(planID, interval)
 	if priceID == "" {
 		return "", fmt.Errorf("%w: %s (%s)", ErrStripePriceNotConfigured, planID, interval)
@@ -173,16 +170,16 @@ func (s *StripeProvider) CreateCheckoutURL(ctx context.Context, userID string, p
 			return *reservation.CheckoutURL, nil
 		}
 
-		return s.recoverExpiredCheckout(ctx, userID, planID, interval, customerEmail, customerName, reservation)
+		return s.recoverExpiredCheckout(ctx, userID, planID, interval, customerEmail, reservation)
 	}
 
-	return s.createReservedCheckout(ctx, userID, customerName, reservation)
+	return s.createReservedCheckout(ctx, userID, reservation)
 }
 
 //nolint:funcorder // Checkout lifecycle helpers stay adjacent to CreateCheckoutURL.
 func (s *StripeProvider) createReservedCheckout(
 	ctx context.Context,
-	userID, _ string,
+	userID string,
 	reservation *model.CheckoutReservation,
 ) (string, error) {
 	params := &stripe.CheckoutSessionParams{
@@ -242,7 +239,7 @@ func (s *StripeProvider) recoverExpiredCheckout(
 	userID string,
 	planID model.SubscriptionPlanID,
 	interval model.SubscriptionInterval,
-	customerEmail, customerName string,
+	customerEmail string,
 	reservation *model.CheckoutReservation,
 ) (string, error) {
 	params := &stripe.CheckoutSessionParams{Params: stripe.Params{Context: ctx}}
@@ -284,7 +281,7 @@ func (s *StripeProvider) recoverExpiredCheckout(
 			return "", fmt.Errorf("replace expired checkout: %w", err)
 		}
 
-		return s.createReservedCheckout(ctx, userID, customerName, replacement)
+		return s.createReservedCheckout(ctx, userID, replacement)
 	default:
 		return "", fmt.Errorf("%w: %s", errUnsupportedStripeCheckoutStatus, sess.Status)
 	}
@@ -303,6 +300,7 @@ func (s *StripeProvider) CustomerPortalURL(ctx context.Context, userID string) (
 	returnURL := s.cfg.FrontendURLFor(s.cfg.FrontendBillingPath)
 
 	params := &stripe.BillingPortalSessionParams{
+		Params:        stripe.Params{Context: ctx},
 		Customer:      stripe.String(*sub.ProviderCustomerID),
 		ReturnURL:     stripe.String(returnURL),
 		Configuration: stripe.String(s.cfg.StripePortalConfigurationID),
@@ -923,17 +921,33 @@ func (s *StripeProvider) resolveStripePrice(
 		expectedInterval model.SubscriptionInterval
 	)
 
-	switch priceID {
-	case s.cfg.StripePriceIDProMonthly:
+	switch {
+	case stripePriceIDConfigured(
+		priceID,
+		s.cfg.StripePriceIDProMonthly,
+		s.cfg.StripeHistoricalPriceIDsProMonthly,
+	):
 		planID = model.SubscriptionPlanPro
 		expectedInterval = model.SubscriptionIntervalMonthly
-	case s.cfg.StripePriceIDProYearly:
+	case stripePriceIDConfigured(
+		priceID,
+		s.cfg.StripePriceIDProYearly,
+		s.cfg.StripeHistoricalPriceIDsProYearly,
+	):
 		planID = model.SubscriptionPlanPro
 		expectedInterval = model.SubscriptionIntervalYearly
-	case s.cfg.StripePriceIDEnterpriseMonthly:
+	case stripePriceIDConfigured(
+		priceID,
+		s.cfg.StripePriceIDEnterpriseMonthly,
+		s.cfg.StripeHistoricalPriceIDsEnterpriseMonthly,
+	):
 		planID = model.SubscriptionPlanEnterprise
 		expectedInterval = model.SubscriptionIntervalMonthly
-	case s.cfg.StripePriceIDEnterpriseYearly:
+	case stripePriceIDConfigured(
+		priceID,
+		s.cfg.StripePriceIDEnterpriseYearly,
+		s.cfg.StripeHistoricalPriceIDsEnterpriseYearly,
+	):
 		planID = model.SubscriptionPlanEnterprise
 		expectedInterval = model.SubscriptionIntervalYearly
 	default:
@@ -956,6 +970,18 @@ func (s *StripeProvider) resolveStripePrice(
 	}
 
 	return planID, interval, nil
+}
+
+func stripePriceIDConfigured(priceID, current string, historical []string) bool {
+	if priceID == "" {
+		return false
+	}
+
+	if priceID == current {
+		return true
+	}
+
+	return slices.Contains(historical, priceID)
 }
 
 func classifyStripeSubscriptionPriceError(err error) error {

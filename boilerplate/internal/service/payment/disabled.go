@@ -20,7 +20,7 @@ func NewDisabledProvider() *disabledProvider {
 	return &disabledProvider{}
 }
 
-func (p *disabledProvider) CreateCheckoutURL(_ context.Context, _ string, _ model.SubscriptionPlanID, _ model.SubscriptionInterval, _, _ string) (string, error) {
+func (p *disabledProvider) CreateCheckoutURL(_ context.Context, _ string, _ model.SubscriptionPlanID, _ model.SubscriptionInterval, _ string) (string, error) {
 	return "", ErrProviderNotConfigured
 }
 
@@ -34,8 +34,4 @@ func (p *disabledProvider) HandleWebhook(_ context.Context, _ []byte, _ http.Hea
 
 func (p *disabledProvider) Name() string {
 	return disabledProviderName
-}
-
-func (p *disabledProvider) WebhookEnabled() bool {
-	return false
 }

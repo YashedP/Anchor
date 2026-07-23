@@ -13,19 +13,16 @@ import (
 var errPaymentProviderFailure = errors.New("payment provider failure")
 
 type registryTestProvider struct {
-	name           string
-	checkoutURL    string
-	portalURL      string
-	checkoutErr    error
-	portalErr      error
-	webhookErr     error
-	webhookEnabled bool
-
+	name                  string
+	checkoutURL           string
+	portalURL             string
+	checkoutErr           error
+	portalErr             error
+	webhookErr            error
 	checkoutUserID        string
 	checkoutPlanID        model.SubscriptionPlanID
 	checkoutInterval      model.SubscriptionInterval
 	checkoutCustomerEmail string
-	checkoutCustomerName  string
 	portalUserID          string
 	webhookPayload        []byte
 	webhookHeaders        http.Header
@@ -36,13 +33,12 @@ func (p *registryTestProvider) CreateCheckoutURL(
 	userID string,
 	planID model.SubscriptionPlanID,
 	interval model.SubscriptionInterval,
-	customerEmail, customerName string,
+	customerEmail string,
 ) (string, error) {
 	p.checkoutUserID = userID
 	p.checkoutPlanID = planID
 	p.checkoutInterval = interval
 	p.checkoutCustomerEmail = customerEmail
-	p.checkoutCustomerName = customerName
 
 	return p.checkoutURL, p.checkoutErr
 }
@@ -62,10 +58,6 @@ func (p *registryTestProvider) HandleWebhook(_ context.Context, payload []byte, 
 
 func (p *registryTestProvider) Name() string {
 	return p.name
-}
-
-func (p *registryTestProvider) WebhookEnabled() bool {
-	return p.webhookEnabled
 }
 
 func TestNewRegistryValidation(t *testing.T) {
@@ -137,14 +129,13 @@ func TestRegistryDelegatesToSelectedProvider(t *testing.T) {
 		model.SubscriptionPlanPro,
 		model.SubscriptionIntervalMonthly,
 		"ada@example.com",
-		"Ada",
 	)
 	if err != nil {
 		t.Fatalf("CreateCheckoutURL() error = %v", err)
 	}
 	if checkoutURL != stripeProvider.checkoutURL || stripeProvider.checkoutUserID != "user-1" ||
 		stripeProvider.checkoutPlanID != model.SubscriptionPlanPro || stripeProvider.checkoutInterval != model.SubscriptionIntervalMonthly ||
-		stripeProvider.checkoutCustomerEmail != "ada@example.com" || stripeProvider.checkoutCustomerName != "Ada" {
+		stripeProvider.checkoutCustomerEmail != "ada@example.com" {
 		t.Fatalf("CreateCheckoutURL() delegated incorrectly, url=%q provider=%#v", checkoutURL, stripeProvider)
 	}
 
@@ -178,7 +169,7 @@ func TestRegistryWrapsProviderErrors(t *testing.T) {
 		t.Fatalf("NewRegistry() error = %v", err)
 	}
 
-	if _, err := registry.CreateCheckoutURL(context.Background(), "stripe", "user-1", model.SubscriptionPlanPro, model.SubscriptionIntervalMonthly, "", ""); !errors.Is(err, errPaymentProviderFailure) {
+	if _, err := registry.CreateCheckoutURL(context.Background(), "stripe", "user-1", model.SubscriptionPlanPro, model.SubscriptionIntervalMonthly, ""); !errors.Is(err, errPaymentProviderFailure) {
 		t.Fatalf("CreateCheckoutURL() error = %v, want provider sentinel", err)
 	}
 	if _, err := registry.CustomerPortalURL(context.Background(), "stripe", "user-1"); !errors.Is(err, errPaymentProviderFailure) {
@@ -195,7 +186,7 @@ func TestRegistryUnknownProvider(t *testing.T) {
 		t.Fatalf("NewRegistry() error = %v", err)
 	}
 
-	if _, err := registry.CreateCheckoutURL(context.Background(), "missing", "user-1", model.SubscriptionPlanPro, model.SubscriptionIntervalMonthly, "", ""); !errors.Is(err, ErrProviderNotFound) {
+	if _, err := registry.CreateCheckoutURL(context.Background(), "missing", "user-1", model.SubscriptionPlanPro, model.SubscriptionIntervalMonthly, ""); !errors.Is(err, ErrProviderNotFound) {
 		t.Fatalf("CreateCheckoutURL() error = %v, want ErrProviderNotFound", err)
 	}
 }
@@ -206,10 +197,7 @@ func TestDisabledProvider(t *testing.T) {
 	if provider.Name() != disabledProviderName {
 		t.Fatalf("Name() = %q, want %q", provider.Name(), disabledProviderName)
 	}
-	if provider.WebhookEnabled() {
-		t.Fatal("WebhookEnabled() = true, want false")
-	}
-	if _, err := provider.CreateCheckoutURL(context.Background(), "", "", "", "", ""); !errors.Is(err, ErrProviderNotConfigured) {
+	if _, err := provider.CreateCheckoutURL(context.Background(), "", "", "", ""); !errors.Is(err, ErrProviderNotConfigured) {
 		t.Fatalf("CreateCheckoutURL() error = %v, want ErrProviderNotConfigured", err)
 	}
 	if _, err := provider.CustomerPortalURL(context.Background(), ""); !errors.Is(err, ErrProviderNotConfigured) {
