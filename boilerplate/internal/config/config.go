@@ -201,10 +201,10 @@ func Load() (*Config, error) {
 		GitHubClientID:     envString("GITHUB_CLIENT_ID", ""),
 		GitHubClientSecret: envString("GITHUB_CLIENT_SECRET", ""),
 
-		// Email (RESEND_API_KEY optional in development, required in production)
+		// Email (Resend configuration optional in development, required in production)
 		EmailFrom:        envString("EMAIL_FROM", "noreply@example.com"),
 		ResendAPIKey:     envStringRequiredIfProduction(&missing, isProduction, "RESEND_API_KEY"),
-		ResendAudienceID: envString("RESEND_AUDIENCE_ID", ""),
+		ResendAudienceID: envStringRequiredIfProduction(&missing, isProduction, "RESEND_AUDIENCE_ID"),
 
 		// Payment
 		StripeSecretKey:                           envStringRequiredIfProduction(&missing, isProduction, "STRIPE_SECRET_KEY"),
