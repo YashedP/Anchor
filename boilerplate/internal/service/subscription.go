@@ -74,6 +74,15 @@ func (s *SubscriptionService) Subscription(ctx context.Context, userID string) (
 	return sub, nil
 }
 
+func (s *SubscriptionService) HasBillingState(ctx context.Context) (bool, error) {
+	hasBillingState, err := s.repo.HasBillingState(ctx)
+	if err != nil {
+		return false, fmt.Errorf("check subscription billing state: %w", err)
+	}
+
+	return hasBillingState, nil
+}
+
 func (s *SubscriptionService) ByID(ctx context.Context, userID, subscriptionID string) (*model.Subscription, error) {
 	sub, err := s.repo.ByID(ctx, userID, subscriptionID)
 	if err != nil {

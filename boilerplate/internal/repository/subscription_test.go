@@ -106,6 +106,78 @@ func TestSubscriptionRepositoryCreateProviderLookupsAndUniqueness(t *testing.T) 
 	}
 }
 
+func TestSubscriptionRepositoryHasBillingState(t *testing.T) {
+	verifySubscriptionRepositoryHasBillingState(t, newRepositoryTestDB(t))
+}
+
+func TestSubscriptionRepositoryHasBillingStatePostgres(t *testing.T) {
+	verifySubscriptionRepositoryHasBillingState(t, newPostgresRepositoryTestDB(t))
+}
+
+func verifySubscriptionRepositoryHasBillingState(t *testing.T, database *sqlx.DB) {
+	t.Helper()
+
+	ctx := context.Background()
+	seedUser(t, database, "billing-state-user")
+	subscription := seedSubscription(t, database, "billing-state-subscription", "billing-state-user")
+	subscriptions := repository.NewSubscriptionRepository(database)
+	reservations := repository.NewCheckoutReservationRepository(database)
+
+	hasBillingState, err := subscriptions.HasBillingState(ctx)
+	if err != nil {
+		t.Fatalf("HasBillingState() free database error = %v", err)
+	}
+	if hasBillingState {
+		t.Fatal("HasBillingState() free database = true, want false")
+	}
+
+	now := timestamp.From(repositoryTestNow())
+	reservation := newCheckoutReservation(
+		"billing-state-reservation",
+		model.SubscriptionPlanPro,
+		model.SubscriptionIntervalMonthly,
+		now,
+	)
+	reservation.ProviderPriceID = "price_billing_state"
+	reservation.CustomerEmail = "billing-state@example.com"
+	reservation.SuccessURL = "https://app.example.com/billing/success"
+	reservation.CancelURL = "https://app.example.com/billing/cancel"
+	if _, err := reservations.Acquire(ctx, "billing-state-user", reservation); err != nil {
+		t.Fatalf("Acquire() error = %v", err)
+	}
+
+	hasBillingState, err = subscriptions.HasBillingState(ctx)
+	if err != nil || !hasBillingState {
+		t.Fatalf("HasBillingState() pending reservation = %v/%v, want true/nil", hasBillingState, err)
+	}
+
+	mustExec(t, database, `UPDATE checkout_reservations SET status = $1 WHERE id = $2`,
+		model.CheckoutReservationExpired, reservation.ID)
+	hasBillingState, err = subscriptions.HasBillingState(ctx)
+	if err != nil || hasBillingState {
+		t.Fatalf("HasBillingState() expired reservation = %v/%v, want false/nil", hasBillingState, err)
+	}
+
+	mustExec(t, database, `UPDATE checkout_reservations SET status = $1 WHERE id = $2`,
+		model.CheckoutReservationCompleted, reservation.ID)
+	hasBillingState, err = subscriptions.HasBillingState(ctx)
+	if err != nil || !hasBillingState {
+		t.Fatalf("HasBillingState() completed reservation = %v/%v, want true/nil", hasBillingState, err)
+	}
+
+	mustExec(t, database, `UPDATE checkout_reservations SET status = $1 WHERE id = $2`,
+		model.CheckoutReservationExpired, reservation.ID)
+	mustExec(t, database, `
+		UPDATE subscriptions
+		SET provider = $1, provider_customer_id = $2
+		WHERE id = $3
+	`, model.ProviderStripe, "cus_billing_state", subscription.ID)
+	hasBillingState, err = subscriptions.HasBillingState(ctx)
+	if err != nil || !hasBillingState {
+		t.Fatalf("HasBillingState() provider-linked subscription = %v/%v, want true/nil", hasBillingState, err)
+	}
+}
+
 func TestSubscriptionRepositoryProviderEventRecordingAndReconciliation(t *testing.T) {
 	database := newRepositoryTestDB(t)
 	seedUser(t, database, "user-1")

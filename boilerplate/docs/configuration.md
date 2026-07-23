@@ -44,6 +44,21 @@ should know only the provider credentials and product-level identifiers it needs
 to operate; product copy, screens, and customer-facing decisions stay outside
 the backend.
 
+## Billing Mode
+
+Every production deployment must explicitly set `BILLING_ENABLED=true` or
+`BILLING_ENABLED=false`. Development defaults to disabled billing.
+
+When billing is disabled, Stripe credentials and Price IDs are optional.
+Subscription and entitlement reads continue to use the built-in free plan, but
+checkout and customer-portal requests return `503 billing_unavailable` and
+payment webhooks return `404`.
+
+The session bootstrap response exposes `public_config.billing_enabled`.
+Frontends should use that field to show or hide pricing, checkout, and
+billing-portal UI. Do not infer availability from `subscription.provider`;
+free accounts use `provider: "none"` even when billing is enabled.
+
 ## Operational Defaults
 
 Local SQLite is convenient for development. PostgreSQL is the production-ready

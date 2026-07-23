@@ -24,7 +24,7 @@ func SetupRoutes(app *app.App) http.Handler {
 	goal := handler.NewGoalHandler(app.GoalService)
 	apiKey := handler.NewAPIKeyHandler(app.APIKeyService)
 	me := handler.NewMeHandler(app.UserService, app.ProfileService, app.SubscriptionService)
-	billing := handler.NewBillingHandler(app.SubscriptionService, app.UserService, app.PaymentService)
+	billing := handler.NewBillingHandler(app.SubscriptionService, app.UserService, app.PaymentService, app.Cfg.BillingEnabled)
 	apiSession := handler.NewSessionHandler(app.UserService, app.ProfileService, app.SubscriptionService, app.AuthService)
 
 	router := NewRouter()

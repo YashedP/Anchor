@@ -20,6 +20,7 @@ type BillingHandler struct {
 	subscriptionService subscriptionReader
 	userService         userReader
 	paymentService      billingPaymentService
+	billingEnabled      bool
 }
 
 type billingPaymentService interface {
@@ -31,11 +32,12 @@ type billingPaymentService interface {
 
 var _ billingPaymentService = (*payment.Registry)(nil)
 
-func NewBillingHandler(subscriptionService subscriptionReader, userService userReader, paymentService billingPaymentService) *BillingHandler {
+func NewBillingHandler(subscriptionService subscriptionReader, userService userReader, paymentService billingPaymentService, billingEnabled bool) *BillingHandler {
 	return &BillingHandler{
 		subscriptionService: subscriptionService,
 		userService:         userService,
 		paymentService:      paymentService,
+		billingEnabled:      billingEnabled,
 	}
 }
 
@@ -85,7 +87,7 @@ func (h *BillingHandler) APISubscription(w http.ResponseWriter, r *http.Request)
 // APICreateCheckout creates a payment-provider checkout session.
 //
 //	@Summary		Create checkout session
-//	@Description	Durably reserves a checkout session with the selected payment provider and returns its URL. Identical pending requests reuse the URL; a different pending selection returns checkout_pending.
+//	@Description	Durably reserves a checkout session with the selected payment provider and returns its URL. Identical pending requests reuse the URL; a different pending selection returns checkout_pending. Returns billing_unavailable when billing is disabled.
 //	@Tags			billing
 //	@Produce		json
 //	@Param			request	body	apiCreateCheckoutRequest	true	"Checkout request"
@@ -97,8 +99,13 @@ func (h *BillingHandler) APISubscription(w http.ResponseWriter, r *http.Request)
 //	@Failure		409	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
+//	@Failure		503	{object}	api.Problem
 //	@Router			/api/v1/billing/checkout [post]
 func (h *BillingHandler) APICreateCheckout(w http.ResponseWriter, r *http.Request) error {
+	if !h.billingEnabled {
+		return billingUnavailableError()
+	}
+
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 
 	var body apiCreateCheckoutRequest
@@ -179,7 +186,7 @@ func (h *BillingHandler) APICreateCheckout(w http.ResponseWriter, r *http.Reques
 // APICustomerPortal creates the current subscription provider's customer portal session.
 //
 //	@Summary		Create customer portal session
-//	@Description	Creates a customer portal session using the provider associated with the current subscription.
+//	@Description	Creates a customer portal session using the provider associated with the current subscription. Returns billing_unavailable when billing is disabled.
 //	@Tags			billing
 //	@Produce		json
 //	@Security		SessionCookie && CSRFToken
@@ -188,8 +195,13 @@ func (h *BillingHandler) APICreateCheckout(w http.ResponseWriter, r *http.Reques
 //	@Failure		403	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
+//	@Failure		503	{object}	api.Problem
 //	@Router			/api/v1/billing/portal [post]
 func (h *BillingHandler) APICustomerPortal(w http.ResponseWriter, r *http.Request) error {
+	if !h.billingEnabled {
+		return billingUnavailableError()
+	}
+
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 
 	subscription, err := h.subscriptionService.Subscription(r.Context(), userID)
@@ -234,18 +246,24 @@ func (h *BillingHandler) APICustomerPortal(w http.ResponseWriter, r *http.Reques
 // Webhook handles payment provider webhook events.
 //
 //	@Summary		Handle payment webhook
-//	@Description	Receives provider-signed webhook events, verifies the provider signature, and applies subscription updates. This route does not use browser session or CSRF authentication.
+//	@Description	Receives provider-signed webhook events, verifies the provider signature, and applies subscription updates. This route does not use browser session or CSRF authentication. Returns 404 without processing the request when billing is disabled.
 //	@Tags			webhooks
 //	@Accept			json
 //	@Produce		json
 //	@Param			provider	path		string	true	"Payment provider name"
 //	@Success		200			{object}	WebhookResponse
 //	@Failure		400			{string}	string	"Failed to process webhook"
-//	@Failure		404			{string}	string	"Unknown payment provider"
+//	@Failure		404			{string}	string	"Unknown or disabled payment provider"
 //	@Failure		413			{string}	string	"Webhook payload too large"
 //	@Failure		500			{string}	string	"Failed to process webhook"
 //	@Router			/webhooks/payment/{provider} [post]
 func (h *BillingHandler) Webhook(w http.ResponseWriter, r *http.Request) {
+	if !h.billingEnabled {
+		http.Error(w, "Unknown payment provider", http.StatusNotFound)
+
+		return
+	}
+
 	r.Body = http.MaxBytesReader(w, r.Body, paymentWebhookBodyLimit)
 	defer func(ctx context.Context) {
 		closeErr := r.Body.Close()
@@ -291,4 +309,13 @@ func (h *BillingHandler) Webhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	api.WriteJSON(r.Context(), w, http.StatusOK, WebhookResponse{Received: true})
+}
+
+func billingUnavailableError() error {
+	return api.Error( //nolint:wrapcheck
+		http.StatusServiceUnavailable,
+		"billing_unavailable",
+		"Billing unavailable",
+		"Billing is not configured in this environment.",
+	)
 }

@@ -19,9 +19,17 @@ frontend rather than backend verification links.
 
 ## Production Readiness
 
-Before production, configure real database, storage, email, billing, OAuth,
-cookie, CORS, and secret values. Production startup should fail rather than run
-with missing provider credentials or unsafe defaults.
+Before production, configure real database, storage, email, OAuth, cookie,
+CORS, and secret values. Explicitly set `BILLING_ENABLED=true` or
+`BILLING_ENABLED=false`; Stripe configuration is required only in the enabled
+mode. Production startup should fail rather than run with missing required
+provider credentials or unsafe defaults.
+
+All application instances that share a database must use the same billing
+setting. Before changing an existing Stripe deployment to disabled billing,
+clear its provider-backed subscription relationships and pending or completed
+checkout reservations. Startup rejects disabled billing while that durable
+state remains; expired reservations do not block startup.
 
 ## Dokploy Compose
 

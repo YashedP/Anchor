@@ -9,6 +9,18 @@ order: 12
 Subscriptions model what a customer can use and how Stripe should manage paid
 billing.
 
+## Availability
+
+Deployments choose whether to offer paid billing with `BILLING_ENABLED`.
+Disabled billing preserves subscription reads and the existing free-plan
+entitlements, including the free goal limit, while making checkout and the
+customer portal unavailable.
+
+`GET /api/v1/session` exposes `public_config.billing_enabled` as the canonical
+frontend signal for pricing and billing UI. The subscription provider is not an
+availability signal because free accounts use `provider: "none"` in either
+mode.
+
 ## Plans
 
 The product includes free and paid plans. Free access is represented locally.

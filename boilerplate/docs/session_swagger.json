@@ -887,6 +887,9 @@
                     "app_url": {
                         "type": "string"
                     },
+                    "billing_enabled": {
+                        "type": "boolean"
+                    },
                     "github_oauth_enabled": {
                         "type": "boolean"
                     },
@@ -3449,7 +3452,7 @@
         },
         "/api/v1/billing/checkout": {
             "post": {
-                "description": "Durably reserves a checkout session with the selected payment provider and returns its URL. Identical pending requests reuse the URL; a different pending selection returns checkout_pending.",
+                "description": "Durably reserves a checkout session with the selected payment provider and returns its URL. Identical pending requests reuse the URL; a different pending selection returns checkout_pending. Returns billing_unavailable when billing is disabled.",
                 "requestBody": {
                     "content": {
                         "application/json": {
@@ -3533,6 +3536,16 @@
                             }
                         },
                         "description": "Internal Server Error"
+                    },
+                    "503": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
                     }
                 },
                 "security": [
@@ -3549,7 +3562,7 @@
         },
         "/api/v1/billing/portal": {
             "post": {
-                "description": "Creates a customer portal session using the provider associated with the current subscription.",
+                "description": "Creates a customer portal session using the provider associated with the current subscription. Returns billing_unavailable when billing is disabled.",
                 "responses": {
                     "200": {
                         "content": {
@@ -3600,6 +3613,16 @@
                             }
                         },
                         "description": "Internal Server Error"
+                    },
+                    "503": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
                     }
                 },
                 "security": [
@@ -5302,7 +5325,7 @@
         },
         "/webhooks/payment/{provider}": {
             "post": {
-                "description": "Receives provider-signed webhook events, verifies the provider signature, and applies subscription updates. This route does not use browser session or CSRF authentication.",
+                "description": "Receives provider-signed webhook events, verifies the provider signature, and applies subscription updates. This route does not use browser session or CSRF authentication. Returns 404 without processing the request when billing is disabled.",
                 "parameters": [
                     {
                         "description": "Payment provider name",
@@ -5352,7 +5375,7 @@
                                 }
                             }
                         },
-                        "description": "Unknown payment provider"
+                        "description": "Unknown or disabled payment provider"
                     },
                     "413": {
                         "content": {

@@ -22,6 +22,7 @@ type SubscriptionRepository interface {
 	Create(ctx context.Context, sub *model.Subscription) error
 	ByID(ctx context.Context, userID, subscriptionID string) (*model.Subscription, error)
 	ByUserID(ctx context.Context, userID string) (*model.Subscription, error)
+	HasBillingState(ctx context.Context) (bool, error)
 	ByProviderSubscriptionID(ctx context.Context, provider model.SubscriptionProvider, providerSubID string) (*model.Subscription, error)
 	ByProviderCustomerID(ctx context.Context, provider model.SubscriptionProvider, providerCustomerID string) (*model.Subscription, error)
 	RecordProviderEvent(ctx context.Context, event model.ProviderEvent, subscriptionID string) (bool, error)
@@ -101,6 +102,29 @@ func (r *subscriptionRepository) ByUserID(ctx context.Context, userID string) (*
 	}
 
 	return sub, nil
+}
+
+func (r *subscriptionRepository) HasBillingState(ctx context.Context) (bool, error) {
+	var exists int
+	if err := r.db.GetContext(ctx, &exists, `
+		SELECT CASE WHEN EXISTS (
+			SELECT 1
+			FROM subscriptions
+			WHERE provider <> $1
+			   OR plan_id <> $2
+			   OR provider_customer_id IS NOT NULL
+			   OR provider_subscription_id IS NOT NULL
+			UNION ALL
+			SELECT 1
+			FROM checkout_reservations
+			WHERE status IN ($3, $4)
+		) THEN 1 ELSE 0 END
+	`, model.ProviderNone, model.SubscriptionPlanFree,
+		model.CheckoutReservationPending, model.CheckoutReservationCompleted); err != nil {
+		return false, fmt.Errorf("check billing state: %w", err)
+	}
+
+	return exists == 1, nil
 }
 
 func (r *subscriptionRepository) ByProviderSubscriptionID(ctx context.Context, provider model.SubscriptionProvider, providerSubID string) (*model.Subscription, error) {

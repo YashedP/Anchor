@@ -9,6 +9,23 @@ order: 34
 Stripe powers paid subscriptions, checkout, customer portal management, and
 billing webhooks.
 
+## Enable Billing
+
+Set `BILLING_ENABLED=true` and configure the Stripe secret key, webhook secret,
+Customer Portal configuration, and all four current Price IDs. Production must
+explicitly choose `true` or `false`; development defaults to `false`.
+
+With `BILLING_ENABLED=false`, Stripe configuration is optional, checkout and
+portal requests return `503 billing_unavailable`, and payment webhook routes
+return `404` without processing the request. Free-plan subscriptions and
+entitlements remain available.
+
+Do not disable billing while the database still contains Stripe-linked
+subscriptions or pending or completed checkout reservations. Startup rejects
+that transition until provider relationships are safely cleared. Expired
+reservations do not block it, and every instance sharing the database must use
+the same setting.
+
 ## Setup
 
 - Create products and recurring prices for the plans the product sells.

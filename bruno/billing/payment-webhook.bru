@@ -26,5 +26,6 @@ docs {
   Backend-owned provider-specific payment webhook route. This route is normally
   called by the payment provider with a valid signed payload and signature
   headers; the sample body is documentation only and is not expected to pass
-  verification as a manual request.
+  verification as a manual request. When billing is disabled, payment webhook
+  routes return `404` without reading or processing the request body.
 }

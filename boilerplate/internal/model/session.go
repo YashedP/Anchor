@@ -64,6 +64,7 @@ type SessionPublicConfig struct {
 	AppEnv             string `json:"app_env"`
 	AppURL             string `json:"app_url"`
 	SupportEmail       string `json:"support_email"`
+	BillingEnabled     bool   `json:"billing_enabled"`
 	GoogleOAuthEnabled bool   `json:"google_oauth_enabled"`
 	GitHubOAuthEnabled bool   `json:"github_oauth_enabled"`
 }
