@@ -384,7 +384,8 @@ durations for the code templates and assert the rendered copy.
 
 ### 2026-07-16 — Account object cleanup made durable
 
-- Added dialect-equivalent cleanup-job migrations without a user foreign key so
+- Added dialect-equivalent cleanup-job tables to the initial schemas without a
+  user foreign key so
   queued work survives account deletion.
 - Enqueued storage paths atomically with user deletion, attempted them
   immediately, and retained failures for bounded retries with capped backoff.

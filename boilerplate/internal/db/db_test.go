@@ -212,14 +212,8 @@ func TestMigrateDownSQLiteLatestMigrationAndBackUp(t *testing.T) {
 	if err := MigrateDown(database, "sqlite"); err != nil {
 		t.Fatalf("MigrateDown() error = %v", err)
 	}
-	assertSQLiteTableMissing(t, database, "object_cleanup_jobs")
-	assertSQLiteColumnExists(t, database, "subscriptions", "provider")
-	assertSQLiteObjectExists(t, database, "table", "api_keys")
-
-	if err := MigrateDown(database, "sqlite"); err != nil {
-		t.Fatalf("MigrateDown() payment provider error = %v", err)
-	}
 	assertSQLiteColumnMissing(t, database, "subscriptions", "provider")
+	assertSQLiteObjectExists(t, database, "table", "object_cleanup_jobs")
 	assertSQLiteColumnExists(t, database, "subscriptions", "latest_provider_event_id")
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
 
@@ -306,7 +300,7 @@ func TestMigrateDownSQLiteInitialSchemaWithChallengeAndSession(t *testing.T) {
 		t.Fatalf("seed challenge and session: %v", err)
 	}
 
-	for version := 3; version >= 1; version-- {
+	for version := 2; version >= 1; version-- {
 		if err := MigrateDown(database, "sqlite"); err != nil {
 			t.Fatalf("MigrateDown() version %d error = %v", version, err)
 		}
@@ -351,13 +345,16 @@ func TestRunMigrationsPostgresCompatibility(t *testing.T) {
 
 	assertPostgresTableExists(t, database, schema, "users")
 	assertPostgresTableExists(t, database, schema, "api_keys")
+	assertPostgresTableExists(t, database, schema, "object_cleanup_jobs")
 	assertPostgresColumnExists(t, database, schema, "users", "email")
 	assertPostgresColumnExists(t, database, schema, "subscriptions", "latest_provider_event_id")
 	assertPostgresIndexExists(t, database, schema, "idx_api_keys_user_status")
 	assertPostgresIndexExists(t, database, schema, "idx_email_auth_challenges_expires_at")
+	assertPostgresIndexExists(t, database, schema, "idx_object_cleanup_jobs_ready")
 	assertPostgresTimestampColumn(t, database, schema, "users", "created_at")
 	assertPostgresTimestampColumn(t, database, schema, "sessions", "expires_at")
 	assertPostgresTimestampColumn(t, database, schema, "api_keys", "created_at")
+	assertPostgresTimestampColumn(t, database, schema, "object_cleanup_jobs", "next_attempt_at")
 }
 
 func openSQLiteMigrationDB(t *testing.T) *sql.DB {
