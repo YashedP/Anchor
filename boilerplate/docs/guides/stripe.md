@@ -12,6 +12,8 @@ billing webhooks.
 ## Setup
 
 - Create products and recurring prices for the plans the product sells.
+- Configure a distinct Price ID for each Pro and Enterprise monthly and yearly
+  price. The four configured Price IDs must be unique.
 - Configure the Customer Portal for plan changes, payment methods, invoices,
   and cancellation.
 - Configure billing webhooks so the backend stays synchronized with Stripe.
@@ -34,3 +36,12 @@ on Stripe's account-wide default configuration.
 
 See [Stripe's Customer Portal guide](https://docs.stripe.com/customer-management/configure-portal)
 for setup details.
+
+## Webhook Price Drift
+
+Subscription webhooks require one configured Price ID with the expected
+interval. Invalid catalog events return a retryable error without changing
+local state.
+
+Correct the configuration, redeploy, then let Stripe retry or
+[redeliver the event](https://docs.stripe.com/webhooks).

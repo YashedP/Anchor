@@ -2193,8 +2193,9 @@ paths:
       - auth
   /api/v1/billing/checkout:
     post:
-      description: Creates a checkout session with the selected payment provider and
-        returns its URL.
+      description: Durably reserves a checkout session with the selected payment provider
+        and returns its URL. Identical pending requests reuse the URL; a different
+        pending selection returns checkout_pending.
       requestBody:
         content:
           application/json:

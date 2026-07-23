@@ -200,8 +200,8 @@ func seedSubscription(t *testing.T, database *sqlx.DB, id, userID string) *model
 			provider_customer_id, provider_subscription_id, current_period_end,
 			cancel_at_period_end, amount, currency, interval,
 			latest_provider_event_at, latest_provider_event_rank,
-			created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+			latest_provider_event_id, created_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
 		sub.ID,
 		sub.UserID,
 		sub.PlanID,
@@ -216,6 +216,7 @@ func seedSubscription(t *testing.T, database *sqlx.DB, id, userID string) *model
 		sub.Interval,
 		sub.LatestProviderEventAt,
 		sub.LatestProviderEventRank,
+		sub.LatestProviderEventID,
 		sub.CreatedAt,
 		sub.UpdatedAt,
 	)

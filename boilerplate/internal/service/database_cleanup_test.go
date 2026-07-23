@@ -20,7 +20,10 @@ func TestDatabaseCleanupServiceUsesBoundedBatches(t *testing.T) {
 		emailAuthChallenges: cleanupSequence{batches: []cleanupBatch{{deleted: 0}}},
 		sessions:            cleanupSequence{batches: []cleanupBatch{{deleted: 2}, {deleted: 1}}},
 	}
-	svc := service.NewDatabaseCleanupService(repo)
+	objectCleanup := &fakeDatabaseObjectCleanup{
+		result: service.ObjectCleanupResult{Attempted: 2, Deleted: 2},
+	}
+	svc := service.NewDatabaseCleanupService(repo, objectCleanup)
 	cutoff := timestamp.From(time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC))
 
 	result, err := svc.Run(context.Background(), cutoff, 2, 2)
@@ -40,7 +43,12 @@ func TestDatabaseCleanupServiceUsesBoundedBatches(t *testing.T) {
 		t.Fatalf("session result = %#v, want 3 deleted without limit", result.Sessions)
 	}
 
-	if repo.lastCutoff != cutoff || repo.lastLimit != 2 {
+	if result.Objects.Attempted != 2 || result.Objects.Deleted != 2 {
+		t.Fatalf("object cleanup result = %#v, want 2 attempted and deleted", result.Objects)
+	}
+
+	if repo.lastCutoff != cutoff || repo.lastLimit != 2 ||
+		objectCleanup.lastNow != cutoff || objectCleanup.lastBatchSize != 2 || objectCleanup.lastMaxBatches != 2 {
 		t.Fatalf("repository inputs = cutoff:%v limit:%d, want %v and 2", repo.lastCutoff, repo.lastLimit, cutoff)
 	}
 }
@@ -48,7 +56,7 @@ func TestDatabaseCleanupServiceUsesBoundedBatches(t *testing.T) {
 func TestDatabaseCleanupServiceRejectsInvalidLimits(t *testing.T) {
 	t.Parallel()
 
-	svc := service.NewDatabaseCleanupService(&fakeDatabaseCleanupRepository{})
+	svc := service.NewDatabaseCleanupService(&fakeDatabaseCleanupRepository{}, &fakeDatabaseObjectCleanup{})
 	for _, limits := range []struct {
 		batchSize  int
 		maxBatches int
@@ -66,15 +74,35 @@ func TestDatabaseCleanupServiceStopsAfterRepositoryFailure(t *testing.T) {
 		authGrants:          cleanupSequence{batches: []cleanupBatch{{deleted: 1}}},
 		emailAuthChallenges: cleanupSequence{batches: []cleanupBatch{{err: errCleanupUnavailable}}},
 	}
-	svc := service.NewDatabaseCleanupService(repo)
+	objectCleanup := &fakeDatabaseObjectCleanup{}
+	svc := service.NewDatabaseCleanupService(repo, objectCleanup)
 
 	result, err := svc.Run(context.Background(), timestamp.Now(), 2, 2)
 	if !errors.Is(err, errCleanupUnavailable) {
 		t.Fatalf("Run() error = %v, want wrapped repository failure", err)
 	}
 
-	if result.AuthGrants.Deleted != 1 || repo.sessions.calls != 0 {
+	if result.AuthGrants.Deleted != 1 || repo.sessions.calls != 0 || objectCleanup.calls != 0 {
 		t.Fatalf("partial result/repository calls = %#v/%#v, want stop after email challenges", result, repo)
+	}
+}
+
+func TestDatabaseCleanupServiceReturnsObjectCleanupFailure(t *testing.T) {
+	t.Parallel()
+
+	objectCleanup := &fakeDatabaseObjectCleanup{
+		result: service.ObjectCleanupResult{Attempted: 2, Deleted: 1, Failed: 1},
+		err:    errCleanupUnavailable,
+	}
+	svc := service.NewDatabaseCleanupService(&fakeDatabaseCleanupRepository{}, objectCleanup)
+
+	result, err := svc.Run(context.Background(), timestamp.Now(), 2, 2)
+	if !errors.Is(err, errCleanupUnavailable) {
+		t.Fatalf("Run() error = %v, want object cleanup failure", err)
+	}
+
+	if result.Objects.Attempted != 2 || result.Objects.Deleted != 1 || result.Objects.Failed != 1 {
+		t.Fatalf("Run() objects = %#v, want partial object cleanup result", result.Objects)
 	}
 }
 
@@ -94,6 +122,28 @@ type fakeDatabaseCleanupRepository struct {
 	sessions            cleanupSequence
 	lastCutoff          timestamp.Time
 	lastLimit           int
+}
+
+type fakeDatabaseObjectCleanup struct {
+	result         service.ObjectCleanupResult
+	err            error
+	calls          int
+	lastNow        timestamp.Time
+	lastBatchSize  int
+	lastMaxBatches int
+}
+
+func (s *fakeDatabaseObjectCleanup) RunReady(
+	_ context.Context,
+	now timestamp.Time,
+	batchSize, maxBatches int,
+) (service.ObjectCleanupResult, error) {
+	s.calls++
+	s.lastNow = now
+	s.lastBatchSize = batchSize
+	s.lastMaxBatches = maxBatches
+
+	return s.result, s.err
 }
 
 func (r *fakeDatabaseCleanupRepository) DeleteExpiredAuthGrants(_ context.Context, cutoff timestamp.Time, limit int) (int64, error) {

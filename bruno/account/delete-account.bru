@@ -28,5 +28,6 @@ assert {
 docs {
   # Delete Account
 
-  Permanently deletes the authenticated account. Run this last.
+  Permanently deletes the authenticated account. A pending or provider-completed
+  checkout reservation returns `409 checkout_pending`. Run this last.
 }

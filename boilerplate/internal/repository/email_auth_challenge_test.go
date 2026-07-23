@@ -144,6 +144,32 @@ func TestEmailAuthChallengeResolvesCurrentEmailOwnerInsteadOfStaleUser(t *testin
 	}
 }
 
+func TestEmailAuthChallengeCreationHandlesChangedOwnerByPurpose(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	challengeRepo := repository.NewEmailAuthChallengeRepository(database)
+	now := timestamp.From(repositoryTestNow())
+	userID, sessionID := "changed-owner", "changed-owner-session"
+	seedUserWithEmail(t, database, userID, "new@example.com")
+	seedSession(t, database, sessionID, userID, "changed-owner-session-hash")
+
+	signIn := newEmailAuthChallenge("changed-owner-sign-in", "old@example.com", &userID, nil, model.EmailAuthChallengePurposeSignIn, now)
+	if err := challengeRepo.Create(context.Background(), signIn); !errors.Is(err, repository.ErrEmailAuthChallengeOwnerChanged) {
+		t.Fatalf("Create(sign-in) error = %v, want ErrEmailAuthChallengeOwnerChanged", err)
+	}
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM email_auth_challenges WHERE id = $1`, signIn.ID); got != 0 {
+		t.Fatalf("stale sign-in challenge count = %d, want 0", got)
+	}
+
+	recent := newEmailAuthChallenge("changed-owner-recent", "old@example.com", &userID, &sessionID, model.EmailAuthChallengePurposeRecentAuth, now)
+	recent.BrowserSecretHash = "changed-owner-recent-browser"
+	if err := challengeRepo.Create(context.Background(), recent); err != nil {
+		t.Fatalf("Create(recent) error = %v", err)
+	}
+	if recent.Email != "new@example.com" {
+		t.Fatalf("recent challenge email = %q, want current owner email", recent.Email)
+	}
+}
+
 func TestEmailAuthChallengeCompletionRollsBackConsumptionAndProvisioningOnSessionFailure(t *testing.T) {
 	database := newRepositoryTestDB(t)
 	challengeRepo := repository.NewEmailAuthChallengeRepository(database)
