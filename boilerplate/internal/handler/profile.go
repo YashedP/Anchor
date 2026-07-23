@@ -9,6 +9,7 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/service"
 )
 
 type ProfileHandler struct {
@@ -17,8 +18,10 @@ type ProfileHandler struct {
 
 type profileService interface {
 	ByUserID(ctx context.Context, userID string) (*model.Profile, error)
-	UpdateName(ctx context.Context, userID, name string) error
+	UpdateName(ctx context.Context, userID, name string) (*model.Profile, error)
 }
+
+var _ profileService = (*service.ProfileService)(nil)
 
 func NewProfileHandler(profileService profileService) *ProfileHandler {
 	return &ProfileHandler{
@@ -37,12 +40,13 @@ type apiNameRequest struct {
 //	@Tags			profile
 //	@Accept			application/merge-patch+json
 //	@Produce		json
-//	@Param			request	body		apiNameRequest	true	"Profile name merge patch"
-//	@Success		200		{object}	model.Profile
-//	@Failure		400		{object}	api.Problem
-//	@Failure		401		{object}	api.Problem
-//	@Failure		422		{object}	api.Problem
-//	@Failure		500		{object}	api.Problem
+//	@Param			request	body	apiNameRequest	true	"Profile name merge patch"
+//	@Security		SessionCookie && CSRFToken
+//	@Success		200	{object}	model.Profile
+//	@Failure		400	{object}	api.Problem
+//	@Failure		401	{object}	api.Problem
+//	@Failure		422	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
 //	@Router			/api/v1/profile/name [patch]
 func (h *ProfileHandler) APIUpdateName(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
@@ -52,11 +56,9 @@ func (h *ProfileHandler) APIUpdateName(w http.ResponseWriter, r *http.Request) e
 		return fmt.Errorf("load api profile: %w", err)
 	}
 
-	body := apiNameRequest{Name: profile.Name}
-
-	body, err = api.DecodeMergePatch(r, body, "name")
+	profile, body, err := api.MergePatch[*model.Profile, apiNameRequest](r, profile)
 	if err != nil {
-		return err //nolint:wrapcheck
+		return err
 	}
 
 	body.Name = strings.TrimSpace(body.Name)
@@ -64,16 +66,14 @@ func (h *ProfileHandler) APIUpdateName(w http.ResponseWriter, r *http.Request) e
 		return err //nolint:wrapcheck
 	}
 
-	if err := h.profileService.UpdateName(r.Context(), userID, body.Name); err != nil {
+	profile.Name = body.Name
+
+	profile, err = h.profileService.UpdateName(r.Context(), userID, profile.Name)
+	if err != nil {
 		return fmt.Errorf("update profile name: %w", err)
 	}
 
-	profile, err = h.profileService.ByUserID(r.Context(), userID)
-	if err != nil {
-		return fmt.Errorf("load updated api profile: %w", err)
-	}
-
-	api.WriteJSON(w, http.StatusOK, profile)
+	api.WriteJSON(r.Context(), w, http.StatusOK, profile)
 
 	return nil
 }

@@ -17,7 +17,7 @@ var publicRoutes = []struct {
 	Priority   string
 	ChangeFreq string
 }{
-	{"/docs/", "0.3", "monthly"},
+	{"/docs/api/", "0.3", "monthly"},
 }
 
 type SitemapService struct {

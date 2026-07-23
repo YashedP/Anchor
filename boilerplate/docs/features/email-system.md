@@ -6,16 +6,16 @@ order: 14
 
 # Email System
 
-Email is handled by Resend in production and logged in development when no API key is configured.
+Email supports browser-bound sign-in codes, password recovery, email
+changes, product notifications, and newsletter signup.
 
-## Transactional Email
+Production sends through Resend. Development can log messages locally so the
+same flows can be tested without sending real email. Production requires both
+`RESEND_API_KEY` for transactional email and `RESEND_AUDIENCE_ID` for newsletter
+subscriptions; development can leave both values empty.
 
-Auth and account flows send emails for verification, magic links, password recovery, and email changes. Email links point to backend-owned verification routes, which then redirect to the frontend.
-
-## Newsletter
-
-```text
-POST /api/v1/newsletter/subscribe
-```
-
-The endpoint accepts JSON `{ "email": "person@example.com" }`, normalizes the email, and returns `202 Accepted` for valid requests.
+Sign-in, recent-auth, password-reset, and email-change messages contain a code
+only. They never contain an authentication URL, so automated link scanners
+cannot consume or approve a challenge. Each flow requires browser-held proof;
+recent authentication and email changes are additionally bound to the current
+user and session where appropriate.

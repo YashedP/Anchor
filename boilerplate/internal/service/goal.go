@@ -4,17 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
-	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/repository"
+	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
 var (
 	ErrGoalLimitReached     = errors.New("free plan goal limit reached")
+	ErrGoalCreationConflict = errors.New("subscription changed while creating goal")
 	ErrInvalidStep          = errors.New("invalid step: must complete previous steps first")
 	ErrGoalAlreadyCompleted = errors.New("goal already completed")
 	ErrEntryIncomplete      = errors.New("cannot update incomplete entry")
@@ -24,7 +24,6 @@ var (
 const (
 	goalTotalSteps  = 100
 	initialGoalStep = 0
-	unlimitedGoals  = -1
 )
 
 type subscriptionReader interface {
@@ -49,26 +48,22 @@ func NewGoalService(
 	}
 }
 
+func (s *GoalService) ByID(ctx context.Context, userID, goalID string) (*model.Goal, error) {
+	goal, err := s.repo.ByID(ctx, userID, goalID)
+	if err != nil {
+		return nil, fmt.Errorf("get goal: %w", err)
+	}
+
+	return goal, nil
+}
+
 func (s *GoalService) Create(ctx context.Context, userID, title, description string) (*model.Goal, error) {
 	subscription, err := s.subscriptionService.Subscription(ctx, userID)
 	if err != nil {
 		return nil, fmt.Errorf("load subscription: %w", err)
 	}
 
-	// Check goal limit based on plan
-	limit := subscription.GetGoalLimit()
-	if limit != unlimitedGoals {
-		count, err := s.repo.CountUserGoals(ctx, userID)
-		if err != nil {
-			return nil, fmt.Errorf("count active goals: %w", err)
-		}
-
-		if count >= limit {
-			return nil, ErrGoalLimitReached
-		}
-	}
-
-	now := time.Now()
+	now := timestamp.Now()
 	goal := &model.Goal{
 		ID:          uuid.New().String(),
 		UserID:      userID,
@@ -80,33 +75,24 @@ func (s *GoalService) Create(ctx context.Context, userID, title, description str
 		UpdatedAt:   now,
 	}
 
-	err = s.repo.Create(ctx, goal)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create goal: %w", err)
+	constraint := repository.GoalCreationConstraint{
+		SubscriptionID: subscription.ID,
+		PlanID:         subscription.PlanID,
+		Status:         subscription.Status,
+		Limit:          subscription.GetGoalLimit(),
 	}
 
-	// Create entries for every step in the goal.
-	err = s.entryRepo.CreateEntries(ctx, goal.ID, goalTotalSteps)
-	if err != nil {
-		// Rollback: delete the goal if entries creation fails
-		delErr := s.repo.Delete(ctx, userID, goal.ID)
-		if delErr != nil {
-			slog.Error("failed to delete goal during rollback", "error", delErr, "goalID", goal.ID)
-		}
-
-		return nil, fmt.Errorf("failed to create goal entries: %w", err)
+	err = s.repo.CreateWithEntriesWithinLimit(ctx, goal, goalTotalSteps, constraint)
+	switch {
+	case err == nil:
+		return goal, nil
+	case errors.Is(err, repository.ErrSubscriptionChanged):
+		return nil, ErrGoalCreationConflict
+	case errors.Is(err, repository.ErrGoalLimitReached):
+		return nil, ErrGoalLimitReached
+	default:
+		return nil, fmt.Errorf("failed to create goal and entries: %w", err)
 	}
-
-	return goal, nil
-}
-
-func (s *GoalService) ByID(ctx context.Context, userID, goalID string) (*model.Goal, error) {
-	goal, err := s.repo.ByID(ctx, userID, goalID)
-	if err != nil {
-		return nil, fmt.Errorf("get goal: %w", err)
-	}
-
-	return goal, nil
 }
 
 func (s *GoalService) Goals(ctx context.Context, userID, sortBy string, limit, offset int) ([]*model.Goal, error) {
@@ -119,13 +105,12 @@ func (s *GoalService) Goals(ctx context.Context, userID, sortBy string, limit, o
 }
 
 func (s *GoalService) GoalWithEntries(ctx context.Context, userID, goalID string) (*model.Goal, []*model.GoalEntry, error) {
-	// Verify ownership
 	goal, err := s.repo.ByID(ctx, userID, goalID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("get goal: %w", err)
 	}
 
-	entries, err := s.entryRepo.Entries(ctx, goalID)
+	entries, err := s.entryRepo.Entries(ctx, userID, goalID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("list goal entries: %w", err)
 	}
@@ -133,76 +118,44 @@ func (s *GoalService) GoalWithEntries(ctx context.Context, userID, goalID string
 	return goal, entries, nil
 }
 
-func (s *GoalService) CountUserGoals(ctx context.Context, userID string) (int, error) {
-	count, err := s.repo.CountUserGoals(ctx, userID)
+func (s *GoalService) Entries(ctx context.Context, userID, goalID string) ([]*model.GoalEntry, error) {
+	entries, err := s.entryRepo.Entries(ctx, userID, goalID)
 	if err != nil {
-		return 0, fmt.Errorf("count active goals: %w", err)
+		return nil, fmt.Errorf("list goal entries: %w", err)
 	}
 
-	return count, nil
+	return entries, nil
 }
 
-func (s *GoalService) Update(ctx context.Context, userID, goalID, title, description, status string) error {
-	// Verify ownership
-	goal, err := s.repo.ByID(ctx, userID, goalID)
+func (s *GoalService) UpdateMetadata(
+	ctx context.Context,
+	userID, goalID, title, description string,
+) (*model.Goal, error) {
+	goal, err := s.repo.UpdateMetadata(ctx, userID, goalID, title, description)
 	if err != nil {
-		return fmt.Errorf("get goal before update: %w", err)
+		return nil, fmt.Errorf("update goal metadata: %w", err)
 	}
 
-	goal.Title = title
-	goal.Description = description
-	goal.Status = status
-	goal.UpdatedAt = time.Now()
-
-	if err := s.repo.Update(ctx, goal); err != nil {
-		return fmt.Errorf("update goal: %w", err)
-	}
-
-	return nil
+	return goal, nil
 }
 
-func (s *GoalService) CompleteEntry(ctx context.Context, userID, goalID string, step int) error {
-	// Verify ownership
-	goal, err := s.repo.ByID(ctx, userID, goalID)
+func (s *GoalService) CompleteEntry(ctx context.Context, userID, goalID string, step int) (*model.Goal, error) {
+	goal, err := s.repo.CompleteEntry(ctx, userID, goalID, step, goalTotalSteps)
 	if err != nil {
-		return fmt.Errorf("get goal before completing entry: %w", err)
+		switch {
+		case errors.Is(err, repository.ErrGoalAlreadyCompleted):
+			return nil, ErrGoalAlreadyCompleted
+		case errors.Is(err, repository.ErrGoalTransitionConflict):
+			return nil, ErrInvalidStep
+		}
+
+		return nil, fmt.Errorf("complete goal entry: %w", err)
 	}
 
-	if goal.Status == model.GoalStatusCompleted {
-		return ErrGoalAlreadyCompleted
-	}
-
-	if step != goal.CurrentStep+1 {
-		return ErrInvalidStep
-	}
-
-	err = s.entryRepo.CompleteEntry(ctx, goalID, step)
-	if err != nil {
-		return fmt.Errorf("complete goal entry: %w", err)
-	}
-
-	goal.CurrentStep = step
-
-	if step == goalTotalSteps {
-		goal.Status = model.GoalStatusCompleted
-	}
-
-	goal.UpdatedAt = time.Now()
-
-	if err := s.repo.Update(ctx, goal); err != nil {
-		return fmt.Errorf("update goal after completing entry: %w", err)
-	}
-
-	return nil
+	return goal, nil
 }
 
 func (s *GoalService) Delete(ctx context.Context, userID, goalID string) error {
-	// Verify ownership
-	_, err := s.repo.ByID(ctx, userID, goalID)
-	if err != nil {
-		return fmt.Errorf("get goal before delete: %w", err)
-	}
-
 	if err := s.repo.Delete(ctx, userID, goalID); err != nil {
 		return fmt.Errorf("delete goal: %w", err)
 	}
@@ -210,32 +163,12 @@ func (s *GoalService) Delete(ctx context.Context, userID, goalID string) error {
 	return nil
 }
 
-func (s *GoalService) EntryByGoalAndStep(ctx context.Context, goalID string, step int) (*model.GoalEntry, error) {
-	entry, err := s.entryRepo.Entry(ctx, goalID, step)
-	if err != nil {
-		return nil, fmt.Errorf("get goal entry: %w", err)
-	}
-
-	return entry, nil
-}
-
-func (s *GoalService) UpdateEntry(ctx context.Context, userID, goalID string, step int, note string, completedAt *time.Time) error {
-	// Verify ownership
-	_, err := s.repo.ByID(ctx, userID, goalID)
-	if err != nil {
-		return fmt.Errorf("get goal before updating entry: %w", err)
-	}
-
-	entry, err := s.entryRepo.Entry(ctx, goalID, step)
-	if err != nil {
-		return fmt.Errorf("get goal entry before update: %w", err)
-	}
-
+func (s *GoalService) UpdateEntry(ctx context.Context, userID, goalID string, entry *model.GoalEntry) error {
 	if !entry.Completed {
 		return ErrEntryIncomplete
 	}
 
-	if err := s.entryRepo.UpdateEntry(ctx, goalID, step, note, completedAt); err != nil {
+	if err := s.entryRepo.UpdateEntry(ctx, userID, goalID, entry.Step, entry.Note, entry.CompletedAt); err != nil {
 		return fmt.Errorf("update goal entry: %w", err)
 	}
 
@@ -243,31 +176,13 @@ func (s *GoalService) UpdateEntry(ctx context.Context, userID, goalID string, st
 }
 
 func (s *GoalService) UncompleteEntry(ctx context.Context, userID, goalID string, step int) error {
-	// Verify ownership
-	goal, err := s.repo.ByID(ctx, userID, goalID)
+	_, err := s.repo.UncompleteEntry(ctx, userID, goalID, step)
 	if err != nil {
-		return fmt.Errorf("get goal before uncompleting entry: %w", err)
-	}
+		if errors.Is(err, repository.ErrGoalTransitionConflict) {
+			return ErrUncompleteLatestOnly
+		}
 
-	if step != goal.CurrentStep {
-		return ErrUncompleteLatestOnly
-	}
-
-	err = s.entryRepo.UncompleteEntry(ctx, goalID, step)
-	if err != nil {
 		return fmt.Errorf("uncomplete goal entry: %w", err)
-	}
-
-	goal.CurrentStep = step - 1
-
-	if goal.Status == model.GoalStatusCompleted {
-		goal.Status = model.GoalStatusActive
-	}
-
-	goal.UpdatedAt = time.Now()
-
-	if err := s.repo.Update(ctx, goal); err != nil {
-		return fmt.Errorf("update goal after uncompleting entry: %w", err)
 	}
 
 	return nil

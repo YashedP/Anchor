@@ -6,35 +6,51 @@ order: 31
 
 # Deployment
 
-Deploy Boilerplate as a Go backend API service.
+Deploy Boilerplate as the backend half of a product. The frontend owns user
+screens, while the backend owns APIs, browser auth handoffs, webhooks, storage,
+email, billing, and content data.
 
-## Routing
+## Routing Model
 
-Use a same-site proxy:
+Use a clear split between frontend pages and backend-owned traffic. Browser
+users should land on the frontend. OAuth callbacks, API requests, and provider
+webhooks should reach the backend; credential emails use codes submitted by the
+frontend rather than backend verification links.
 
-- `/api/*` -> backend
-- `/auth/*` -> backend
-- `/webhooks/*` -> backend
-- `/docs/*` -> backend Swagger UI
-- frontend UI paths -> external frontend app
+## Production Readiness
 
-## Environment
+Before production, configure real database, storage, email, OAuth, cookie,
+CORS, and secret values. Set `BILLING_ENABLED` explicitly; Stripe configuration
+is required only when enabled.
 
-Set production values for:
+Instances sharing a database must use the same billing setting. Clear
+provider-linked subscriptions and pending or completed checkout reservations
+before disabling billing.
 
-- `APP_ENV=production`
-- `APP_URL`
-- database connection
-- `SESSION_EXPIRY`
-- token expiries
-- frontend redirect paths
-- Stripe secrets and price IDs
-- Resend, storage, analytics, and Sentry as needed
+## Dokploy Compose
 
-## Build
+Dokploy deploys the repository through its Compose definition and supplies
+production configuration through its environment editor. The backend exposes
+only its internal port; routing and certificates remain deployment concerns.
+Configure Dokploy to use `compose.yaml` alone. The
+`compose.development.yaml` overlay is reserved for local Make targets because it
+publishes the API on the host development port.
 
-```bash
-go build ./cmd/server
-```
+Use externally managed PostgreSQL and S3-compatible storage. Configure an
+hourly cleanup job, database and bucket backups, and the deployment-specific
+trusted proxy network.
 
-Run the resulting server with the configured `PORT`.
+The cleanup command processes both expired database state and durable
+object-deletion jobs left by account removal. It requires the same object
+storage configuration as the API; failed deletions remain queued with capped
+backoff and make the cleanup run report failure for operational alerting.
+
+The process-only health check bypasses application middleware and external
+dependencies. After deployment, verify authentication callbacks, webhooks,
+storage operations, cleanup logs, and client IP resolution.
+
+## Operational Expectations
+
+Keep object storage private unless the product intentionally supports direct
+browser file access. Run database migrations, health checks, logs, backups, and
+provider webhook monitoring as normal production operations.

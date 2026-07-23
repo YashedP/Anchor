@@ -6,29 +6,29 @@ order: 4
 
 # Architecture
 
-Boilerplate is a single Go backend service with explicit layers.
+Boilerplate is a single backend service organized around clear ownership
+boundaries. HTTP code handles requests and responses, service code owns product
+workflows, repository code owns persistence, and models describe shared domain
+state.
 
-```text
-HTTP request
-  -> Handler
-  -> Service
-  -> Repository
-  -> Database
-```
+## Why It Is Structured This Way
 
-## Layers
+The architecture is intentionally direct. A product team should be able to trace
+an account, billing, content, or storage behavior from the browser-facing
+boundary to the database without learning a large framework or hidden runtime.
 
-- `internal/routes`: stdlib `net/http` route registration and middleware chain.
-- `internal/handler`: JSON request parsing, validation, and response serialization.
-- `internal/service`: business rules, transactions, external services.
-- `internal/repository`: raw SQL data access through sqlx.
-- `internal/model`: shared domain/data structs.
-- `internal/api`: response, request, pagination, and Problem Details helpers.
+## Layering Principles
 
-## API Surface
+- Request handling stays thin and contract-focused.
+- Services make product decisions and coordinate workflows.
+- Repositories keep data access explicit and ownership-scoped.
+- Cross-cutting behavior such as sessions, CSRF, logging, and rate limits stays
+  at the request boundary.
+- Generated contracts exist for developer accuracy, but narrative docs should
+  explain product behavior rather than mirror implementation details.
 
-All application APIs live under `/api/v1/*`. Non-API backend-owned routes are limited to OAuth/verification callbacks, payment webhooks, SEO endpoints, and Swagger.
+## Adding Product Behavior
 
-## Adding A Feature
-
-Add model, repository, service, handler, route, migration, Swagger annotations, and tests. Keep the response shape resource-oriented and use Problem Details for errors.
+New capabilities should move through the same path: define the domain shape,
+persist it clearly, add service rules, expose a small API, and cover the
+important risks with focused tests.

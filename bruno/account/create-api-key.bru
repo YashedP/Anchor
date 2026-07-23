@@ -1,0 +1,40 @@
+meta {
+  name: Create API Key
+  type: http
+  seq: 21
+}
+
+post {
+  url: {{base_url}}/api/v1/account/api-keys
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+  X-CSRF-Token: {{csrf_token}}
+}
+
+body:json {
+  {
+    "name": "Bruno test key",
+    "actions": ["goals:read"],
+    "expires_at": null,
+    "not_before": null,
+    "ip_allowlist": []
+  }
+}
+
+assert {
+  res.status: eq 201
+  res.body.api_key.id: isString
+  res.body.secret: isString
+}
+
+docs {
+  # Create API Key
+
+  Creates an API key and returns the raw secret exactly once. Copy the returned
+  `secret` into `api_key` and `api_key.id` into `api_key_id` for follow-up
+  requests.
+}

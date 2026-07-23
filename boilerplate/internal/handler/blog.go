@@ -21,6 +21,8 @@ type blogService interface {
 	PostsByTag(tag, sortBy string) ([]*model.BlogPost, error)
 }
 
+var _ blogService = (*service.BlogService)(nil)
+
 func NewBlogHandler(blogService blogService) *BlogHandler {
 	return &BlogHandler{
 		blogService: blogService,
@@ -72,7 +74,7 @@ func (h *BlogHandler) APIListPosts(w http.ResponseWriter, r *http.Request) error
 	}
 
 	page, nextCursor := sliceBlogPosts(posts, request.Limit, request.Cursor)
-	api.WriteJSON(w, http.StatusOK, blogPostsResponse{
+	api.WriteJSON(r.Context(), w, http.StatusOK, blogPostsResponse{
 		Items:      page,
 		Limit:      request.Limit,
 		NextCursor: nextCursor,
@@ -109,7 +111,7 @@ func (h *BlogHandler) APIShowPost(w http.ResponseWriter, r *http.Request) error 
 		return fmt.Errorf("load blog post: %w", err)
 	}
 
-	api.WriteJSON(w, http.StatusOK, post)
+	api.WriteJSON(r.Context(), w, http.StatusOK, post)
 
 	return nil
 }
@@ -155,7 +157,7 @@ func (h *BlogHandler) APIListByTag(w http.ResponseWriter, r *http.Request) error
 	}
 
 	page, nextCursor := sliceBlogPosts(posts, request.Limit, request.Cursor)
-	api.WriteJSON(w, http.StatusOK, blogPostsResponse{
+	api.WriteJSON(r.Context(), w, http.StatusOK, blogPostsResponse{
 		Items:      page,
 		Limit:      request.Limit,
 		NextCursor: nextCursor,

@@ -1,11 +1,13 @@
 package handler
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"strings"
 
 	"github.com/YashedP/go-boilerplate/internal/api"
+	"github.com/YashedP/go-boilerplate/internal/service/email"
 )
 
 type newsletterHandler struct {
@@ -13,8 +15,10 @@ type newsletterHandler struct {
 }
 
 type newsletterService interface {
-	SubscribeNewsletter(email string) error
+	SubscribeNewsletter(ctx context.Context, email string) error
 }
+
+var _ newsletterService = email.EmailService(nil)
 
 func NewNewsletterHandler(emailService newsletterService) *newsletterHandler {
 	return &newsletterHandler{
@@ -32,10 +36,11 @@ type apiNewsletterSubscribeRequest struct {
 //	@Description	Accepts a newsletter signup request. Valid requests always return accepted to avoid email enumeration.
 //	@Tags			newsletter
 //	@Produce		json
-//	@Param			request	body		apiNewsletterSubscribeRequest	true	"Newsletter subscription request"
-//	@Success		202		{object}	api.StatusResponse
-//	@Failure		400		{object}	api.Problem
-//	@Failure		422		{object}	api.Problem
+//	@Param			request	body	apiNewsletterSubscribeRequest	true	"Newsletter subscription request"
+//	@Security		CSRFToken
+//	@Success		202	{object}	api.StatusResponse
+//	@Failure		400	{object}	api.Problem
+//	@Failure		422	{object}	api.Problem
 //	@Router			/api/v1/newsletter/subscribe [post]
 func (h *newsletterHandler) APISubscribe(w http.ResponseWriter, r *http.Request) error {
 	var body apiNewsletterSubscribeRequest
@@ -48,18 +53,18 @@ func (h *newsletterHandler) APISubscribe(w http.ResponseWriter, r *http.Request)
 		return err //nolint:wrapcheck
 	}
 
-	if err := h.emailService.SubscribeNewsletter(body.Email); err != nil {
-		slog.Warn("api newsletter subscription error", "error", err, "email", body.Email)
-		writeNewsletterAccepted(w)
+	if err := h.emailService.SubscribeNewsletter(r.Context(), body.Email); err != nil {
+		slog.WarnContext(r.Context(), "api newsletter subscription error", "error", err, "email", body.Email)
+		writeNewsletterAccepted(r.Context(), w)
 
 		return nil
 	}
 
-	writeNewsletterAccepted(w)
+	writeNewsletterAccepted(r.Context(), w)
 
 	return nil
 }
 
-func writeNewsletterAccepted(w http.ResponseWriter) {
-	api.WriteJSON(w, http.StatusAccepted, api.StatusResponse{Status: "accepted"})
+func writeNewsletterAccepted(ctx context.Context, w http.ResponseWriter) {
+	api.WriteJSON(ctx, w, http.StatusAccepted, api.StatusResponse{Status: "accepted"})
 }

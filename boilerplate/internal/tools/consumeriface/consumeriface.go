@@ -135,7 +135,7 @@ func collectUsedInterfaceMethods(pass *analysis.Pass) map[*types.Func]bool {
 				return true
 			}
 
-			usedMethods[method] = true
+			usedMethods[method.Origin()] = true
 
 			return true
 		})

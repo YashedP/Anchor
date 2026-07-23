@@ -1,0 +1,30 @@
+meta {
+  name: Start Recent Email Challenge
+  type: http
+  seq: 10
+}
+
+post {
+  url: {{base_url}}/api/v1/auth/recent/email-challenges
+  body: none
+  auth: none
+}
+
+headers {
+  X-CSRF-Token: {{csrf_token}}
+}
+
+assert {
+  res.status: eq 202
+  res.body.status: eq accepted
+  res.body.challenge_id: isString
+  res.body.expires_at: isString
+}
+
+docs {
+  # Start Recent Email Challenge
+
+  Sends a code bound to the current user, browser, and session. Copy the
+  response ID into `recent_email_challenge_id` and the development code into
+  the secret `recent_auth_email_code` value.
+}

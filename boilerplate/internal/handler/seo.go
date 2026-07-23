@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+
+	"github.com/YashedP/go-boilerplate/internal/service"
 )
 
 type SEOHandler struct {
@@ -13,6 +15,8 @@ type SEOHandler struct {
 type seoSitemapService interface {
 	GenerateSitemap() ([]byte, error)
 }
+
+var _ seoSitemapService = (*service.SitemapService)(nil)
 
 // NewSEOHandler creates a new SEO handler
 func NewSEOHandler(sitemapService seoSitemapService) *SEOHandler {
@@ -25,7 +29,7 @@ func NewSEOHandler(sitemapService seoSitemapService) *SEOHandler {
 //
 //	@Summary		Get robots.txt
 //	@Description	Returns robots.txt content from static files or a default fallback.
-//	@Tags			content,internal
+//	@Tags			seo
 //	@Produce		plain
 //	@Success		200	{string}	string	"robots.txt"
 //	@Router			/robots.txt [get]
@@ -49,7 +53,7 @@ Sitemap: /sitemap.xml`)
 //
 //	@Summary		Get sitemap.xml
 //	@Description	Returns a dynamically generated sitemap.
-//	@Tags			content,internal
+//	@Tags			seo
 //	@Produce		xml
 //	@Success		200	{string}	string	"sitemap.xml"
 //	@Failure		500	{string}	string	"Failed to generate sitemap"

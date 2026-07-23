@@ -6,9 +6,11 @@ order: 10
 
 # Features
 
-These guides describe backend-owned features exposed through JSON APIs and supporting routes.
+These guides summarize product capabilities owned by the backend. They are
+written for quick understanding, not as implementation reference material.
 
-- Authentication
+- Authentication and sessions
+- API credentials
 - Subscriptions
 - Storage
 - Email

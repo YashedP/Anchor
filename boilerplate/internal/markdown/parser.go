@@ -3,13 +3,11 @@ package markdown
 import (
 	"bytes"
 	"fmt"
-	"io"
 
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
 	"github.com/yuin/goldmark/parser"
-	"github.com/yuin/goldmark/renderer"
 	goldmarkhtml "github.com/yuin/goldmark/renderer/html"
 	"github.com/yuin/goldmark/text"
 	"go.abhg.dev/goldmark/frontmatter"
@@ -75,54 +73,6 @@ func (p *Parser) ParseWithFrontmatter(source []byte) (content []byte, meta map[s
 	}
 
 	return buf.Bytes(), meta, nil
-}
-
-func (p *Parser) ConvertReader(r io.Reader, w io.Writer) error {
-	data, err := readAll(r)
-	if err != nil {
-		return fmt.Errorf("read markdown input: %w", err)
-	}
-
-	if err := p.md.Convert(data, w); err != nil {
-		return fmt.Errorf("convert markdown reader: %w", err)
-	}
-
-	return nil
-}
-
-func readAll(r io.Reader) ([]byte, error) {
-	buf := new(bytes.Buffer)
-
-	_, err := buf.ReadFrom(r)
-	if err != nil {
-		return nil, fmt.Errorf("read bytes: %w", err)
-	}
-
-	return buf.Bytes(), nil
-}
-
-func (p *Parser) ExtractFrontmatter(source []byte) map[string]any {
-	context := parser.NewContext()
-	p.md.Parser().Parse(text.NewReader(source), parser.WithContext(context))
-
-	data := frontmatter.Get(context)
-	if data == nil {
-		return make(map[string]any)
-	}
-
-	var meta map[string]any
-
-	err := data.Decode(&meta)
-	if err != nil {
-		return make(map[string]any)
-	}
-
-	return meta
-}
-
-//nolint:ireturn // Goldmark exposes renderers through the renderer.Renderer interface.
-func (p *Parser) Renderer() renderer.Renderer {
-	return p.md.Renderer()
 }
 
 func (p *Parser) ExtractHeadings(source []byte) []model.DocHeading {

@@ -1,41 +1,69 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jmoiron/sqlx"
 
+	"github.com/YashedP/go-boilerplate/internal/clientip"
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/db"
+	"github.com/YashedP/go-boilerplate/internal/httpcookie"
+	"github.com/YashedP/go-boilerplate/internal/middleware"
+	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/ratelimit"
 	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/service"
+	"github.com/YashedP/go-boilerplate/internal/service/email"
 	"github.com/YashedP/go-boilerplate/internal/service/payment"
 	"github.com/YashedP/go-boilerplate/internal/storage"
 )
 
+var ErrBillingStatePresent = errors.New("billing cannot be disabled while provider state exists")
+
 type App struct {
 	Cfg                 *config.Config
 	DB                  *sqlx.DB
+	ClientIPResolver    *clientip.Resolver
+	AuthCookies         *httpcookie.AuthCookies
 	AuthService         *service.AuthService
 	UserService         *service.UserService
 	ProfileService      *service.ProfileService
-	EmailService        *service.EmailService
+	EmailService        email.EmailService
 	FileService         *service.FileService
 	SubscriptionService *service.SubscriptionService
-	PaymentService      payment.Provider
+	PaymentService      *payment.Registry
 	GoalService         *service.GoalService
+	APIKeyService       *service.APIKeyService
+	APIKeyRateLimiters  middleware.APIKeyRateLimiters
 	BlogService         *service.BlogService
 	DocsService         *service.DocsService
 	LegalService        *service.LegalService
 	SitemapService      *service.SitemapService
 }
 
-func New(cfg *config.Config) (*App, error) {
+func New(ctx context.Context, cfg *config.Config) (*App, error) {
+	clientIPResolver, err := clientip.NewResolver(clientip.Options{
+		TrustedProxyCIDRs: cfg.TrustedProxyCIDRs,
+		HeaderStrategy:    cfg.ClientIPStrategy,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("initialize client IP resolver: %w", err)
+	}
+
 	// Initialize database
-	database, err := db.Init(cfg.DBDriver, cfg.DBConnection)
+	database, err := db.Init(ctx, cfg.DBDriver, cfg.DBConnection)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize database: %w", err)
 	}
+
+	defer func() {
+		if err != nil {
+			_ = database.Close()
+		}
+	}()
 
 	// Run database migrations
 	err = db.RunMigrations(database.DB, cfg.DBDriver)
@@ -45,53 +73,90 @@ func New(cfg *config.Config) (*App, error) {
 
 	// Repositories
 	userRepository := repository.NewUserRepository(database)
+	authRepository := repository.NewAuthRepository(database)
+	authIdentityRepository := repository.NewAuthIdentityRepository(database)
 	profileRepository := repository.NewProfileRepository(database)
-	tokenRepository := repository.NewTokenRepository(database)
 	sessionRepository := repository.NewSessionRepository(database)
-	loginAttemptRepository := repository.NewLoginAttemptRepository(database)
+	emailAuthChallengeRepository := repository.NewEmailAuthChallengeRepository(database)
 	fileRepository := repository.NewFileRepository(database)
+	objectCleanupRepository := repository.NewObjectCleanupRepository(database)
 	subscriptionRepository := repository.NewSubscriptionRepository(database)
+	checkoutReservationRepository := repository.NewCheckoutReservationRepository(database)
 	goalRepository := repository.NewGoalRepository(database)
 	goalEntryRepository := repository.NewGoalEntryRepository(database)
+	apiKeyRepository := repository.NewAPIKeyRepository(database)
 
 	// Storage
-	fileStorage, err := storage.New(cfg)
+	fileStorage, err := storage.NewS3Storage(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize storage: %w", err)
 	}
 
 	// Services
-	emailService := service.NewEmailService(
-		cfg.ResendAPIKey,
-		cfg.EmailFrom,
-		cfg.ResendAudienceID,
-		cfg.AppURL,
-		cfg.AppName,
-		cfg.IsDevelopment(),
-	)
-	fileService := service.NewFileService(fileRepository, fileStorage)
-	subscriptionService := service.NewSubscriptionService(subscriptionRepository)
+	var emailService email.EmailService
+	if cfg.IsProduction() {
+		emailService = email.NewEmailService(
+			cfg.ResendAPIKey,
+			cfg.EmailFrom,
+			cfg.ResendAudienceID,
+			cfg.AppName,
+		)
+	} else {
+		emailService = email.NewDevEmailService(
+			cfg.EmailFrom,
+			cfg.ResendAudienceID,
+			cfg.AppName,
+		)
+	}
 
-	// Initialize payment provider based on config
-	paymentProvider, err := payment.NewProvider(cfg, subscriptionService)
+	fileService := service.NewFileService(fileRepository, fileStorage)
+	objectCleanupService := service.NewObjectCleanupService(objectCleanupRepository, fileStorage)
+	subscriptionService := service.NewSubscriptionService(subscriptionRepository, checkoutReservationRepository)
+
+	err = validateBillingState(ctx, cfg.BillingEnabled, subscriptionService)
 	if err != nil {
-		return nil, fmt.Errorf("failed to initialize payment provider: %w", err)
+		return nil, err
+	}
+
+	// Payment Provider
+	var (
+		paymentProvider        payment.Provider
+		defaultPaymentProvider string
+	)
+	if cfg.BillingEnabled {
+		paymentProvider = payment.NewStripeProvider(cfg, subscriptionService, subscriptionService)
+		defaultPaymentProvider = string(model.ProviderStripe)
+	} else {
+		paymentProvider = payment.NewDisabledProvider()
+		defaultPaymentProvider = paymentProvider.Name()
+	}
+
+	paymentRegistry, err := payment.NewRegistry(defaultPaymentProvider, paymentProvider)
+	if err != nil {
+		return nil, fmt.Errorf("failed to initialize payment providers: %w", err)
 	}
 
 	goalService := service.NewGoalService(goalRepository, goalEntryRepository, subscriptionService)
+	apiKeyService := service.NewAPIKeyService(apiKeyRepository, cfg.APIKeyHashPepper, cfg.APIKeyPrefix, cfg.APIKeyUsageMetadataUpdateInterval)
+	apiKeyRateLimiters := middleware.APIKeyRateLimiters{
+		PerKey:    ratelimit.NewMemoryLimiter(cfg.APIKeyPerKeyRateLimitRequests, cfg.APIKeyRateLimitWindow),
+		PerUser:   ratelimit.NewMemoryLimiter(cfg.APIKeyPerUserRateLimitRequests, cfg.APIKeyRateLimitWindow),
+		FailedIP:  ratelimit.NewMemoryLimiter(cfg.APIKeyFailedIPRateLimitRequests, cfg.APIKeyFailedRateLimitWindow),
+		FailedKey: ratelimit.NewMemoryLimiter(cfg.APIKeyFailedKeyRateLimitRequests, cfg.APIKeyFailedRateLimitWindow),
+	}
+	authCookies := httpcookie.NewAuthCookies(cfg)
 	authService := service.NewAuthService(
+		authRepository,
 		userRepository,
+		authIdentityRepository,
 		profileRepository,
-		tokenRepository,
 		sessionRepository,
-		loginAttemptRepository,
-		subscriptionService,
+		emailAuthChallengeRepository,
 		emailService,
-		cfg.IsProduction(),
 		cfg.SessionExpiry,
 		cfg.EmailTokenExpiry,
 	)
-	userService := service.NewUserService(userRepository, profileRepository, fileService, emailService, subscriptionService)
+	userService := service.NewUserService(authRepository, userRepository, profileRepository, objectCleanupService, emailService, subscriptionService)
 	profileService := service.NewProfileService(profileRepository)
 	blogService := service.NewBlogService(cfg.ContentPath)
 	docsService := service.NewDocsService(cfg.ContentPath)
@@ -101,19 +166,47 @@ func New(cfg *config.Config) (*App, error) {
 	return &App{
 		Cfg:                 cfg,
 		DB:                  database,
+		ClientIPResolver:    clientIPResolver,
+		AuthCookies:         authCookies,
 		AuthService:         authService,
 		UserService:         userService,
 		ProfileService:      profileService,
 		EmailService:        emailService,
 		FileService:         fileService,
 		SubscriptionService: subscriptionService,
-		PaymentService:      paymentProvider,
+		PaymentService:      paymentRegistry,
 		GoalService:         goalService,
+		APIKeyService:       apiKeyService,
+		APIKeyRateLimiters:  apiKeyRateLimiters,
 		BlogService:         blogService,
 		DocsService:         docsService,
 		LegalService:        legalService,
 		SitemapService:      sitemapService,
 	}, nil
+}
+
+type billingStateReader interface {
+	HasBillingState(ctx context.Context) (bool, error)
+}
+
+func validateBillingState(ctx context.Context, billingEnabled bool, subscriptions billingStateReader) error {
+	if billingEnabled {
+		return nil
+	}
+
+	hasBillingState, err := subscriptions.HasBillingState(ctx)
+	if err != nil {
+		return fmt.Errorf("validate disabled billing state: %w", err)
+	}
+
+	if hasBillingState {
+		return fmt.Errorf(
+			"%w: clear provider-backed subscriptions and pending or completed checkout reservations before setting BILLING_ENABLED=false",
+			ErrBillingStatePresent,
+		)
+	}
+
+	return nil
 }
 
 func (a *App) Close() error {

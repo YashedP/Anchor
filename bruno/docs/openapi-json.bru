@@ -1,11 +1,11 @@
 meta {
-  name: Public OpenAPI JSON
+  name: API OpenAPI JSON
   type: http
   seq: 2
 }
 
 get {
-  url: {{base_url}}/docs/doc.json
+  url: {{base_url}}/docs/api/doc.json
   body: none
   auth: none
 }
@@ -16,7 +16,7 @@ assert {
 }
 
 docs {
-  # Public OpenAPI JSON
+  # API OpenAPI JSON
 
-  Returns the public OpenAPI 3.1 JSON document used by Swagger UI.
+  Returns the public API-key OpenAPI 3.1 JSON document used by Swagger UI.
 }

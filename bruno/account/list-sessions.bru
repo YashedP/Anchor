@@ -1,0 +1,23 @@
+meta {
+  name: List Sessions
+  type: http
+  seq: 9
+}
+
+get {
+  url: {{base_url}}/api/v1/account/sessions
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+  res.body.items: isArray
+}
+
+docs {
+  # List Sessions
+
+  Lists active, expired, and revoked browser sessions for the authenticated
+  account. Copy a returned `id` into `account_session_id` to revoke a session.
+}

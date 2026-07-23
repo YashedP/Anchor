@@ -7,6 +7,7 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/app"
 	"github.com/YashedP/go-boilerplate/internal/handler"
 	"github.com/YashedP/go-boilerplate/internal/middleware"
+	"github.com/YashedP/go-boilerplate/internal/model"
 )
 
 func SetupRoutes(app *app.App) http.Handler {
@@ -16,101 +17,134 @@ func SetupRoutes(app *app.App) http.Handler {
 	docs := handler.NewDocsHandler(app.DocsService)
 	legal := handler.NewLegalHandler(app.LegalService)
 	newsletter := handler.NewNewsletterHandler(app.EmailService)
-	auth := handler.NewAuthHandler(app.AuthService, app.UserService, app.ProfileService, app.SubscriptionService, app.FileService, app.Cfg)
-	account := handler.NewAccountHandler(app.AuthService, app.UserService, app.FileService)
+	authRateLimiter := middleware.NewAuthRateLimiter(app.ClientIPResolver, app.AuthCookies)
+	auth := handler.NewAuthHandler(app.AuthService, app.UserService, app.ProfileService, app.SubscriptionService, app.Cfg, app.ClientIPResolver, app.AuthCookies)
+	account := handler.NewAccountHandler(app.AuthService, app.UserService, app.FileService, app.AuthCookies)
 	profile := handler.NewProfileHandler(app.ProfileService)
 	goal := handler.NewGoalHandler(app.GoalService)
-	billing := handler.NewBillingHandler(app.SubscriptionService, app.UserService, app.ProfileService, app.PaymentService)
-	apiSession := handler.NewSessionHandler(app.UserService, app.ProfileService, app.SubscriptionService, app.FileService)
+	apiKey := handler.NewAPIKeyHandler(app.APIKeyService)
+	me := handler.NewMeHandler(app.UserService, app.ProfileService, app.SubscriptionService)
+	billing := handler.NewBillingHandler(app.SubscriptionService, app.UserService, app.PaymentService, app.Cfg.BillingEnabled)
+	apiSession := handler.NewSessionHandler(app.UserService, app.ProfileService, app.SubscriptionService, app.AuthService)
 
-	mux := http.NewServeMux()
+	router := NewRouter()
+	requireRecentAuth := func(next api.HandlerFunc) api.HandlerFunc {
+		return middleware.RequireAPIRecentAuth(app.AuthService, next)
+	}
 
 	// ============================================================================
 	// PUBLIC ROUTES
 	// ============================================================================
 
-	// Auth - Authentication flow (rate limited)
-	rateLimiter := middleware.RateLimitAuth()
-
 	// SEO
-	mux.HandleFunc("GET /robots.txt", seo.Robots)
-	mux.HandleFunc("GET /sitemap.xml", seo.Sitemap)
+	router.HandleFunc("GET /robots.txt", seo.Robots)
+	router.HandleFunc("GET /sitemap.xml", seo.Sitemap)
+
+	// Operations
+	router.HandleFunc("GET /health", handler.Health)
 
 	// Swagger
-	registerSwaggerRoutes(mux, app.Cfg.IsProduction())
+	registerSwaggerRoutes(router, app.Cfg.IsProduction())
 
 	// API
-	mux.HandleFunc("GET /api/v1/session", api.Handle(apiSession.Session))
-	mux.HandleFunc("POST /api/v1/auth/magic-link", rateLimiter(api.Handle(auth.APISendMagicLink)))
-	mux.HandleFunc("GET /api/v1/auth/login-attempts/{id}", api.Handle(auth.APILoginAttempt))
-	mux.HandleFunc("POST /api/v1/auth/login-attempts/{id}/complete", api.Handle(auth.APICompleteLoginAttempt))
-	mux.HandleFunc("POST /api/v1/auth/password", rateLimiter(api.Handle(auth.APIPasswordAuth)))
-	mux.HandleFunc("POST /api/v1/auth/logout", api.Handle(middleware.RequireAPIAuth(auth.APILogout)))
-	mux.HandleFunc("POST /api/v1/auth/onboarding", api.Handle(middleware.RequireAPIAuth(auth.APICompleteOnboarding)))
-	mux.HandleFunc("POST /api/v1/auth/forgot-password", rateLimiter(api.Handle(auth.APIForgotPassword)))
-	mux.HandleFunc("PATCH /api/v1/profile/name", api.Handle(middleware.RequireAPIAuth(profile.APIUpdateName)))
-	mux.HandleFunc("PATCH /api/v1/account/email", api.Handle(middleware.RequireAPIAuth(account.APIChangeEmail)))
-	mux.HandleFunc("POST /api/v1/account/password", api.Handle(middleware.RequireAPIAuth(account.APIChangePassword)))
-	mux.HandleFunc("POST /api/v1/account/password/set", api.Handle(middleware.RequireAPIAuth(account.APISetPassword)))
-	mux.HandleFunc("DELETE /api/v1/account/password", api.Handle(middleware.RequireAPIAuth(account.APIRemovePassword)))
-	mux.HandleFunc("POST /api/v1/account/avatar", api.Handle(middleware.RequireAPIAuth(account.APIUploadAvatar)))
-	mux.HandleFunc("DELETE /api/v1/account/avatar", api.Handle(middleware.RequireAPIAuth(account.APIDeleteAvatar)))
-	mux.HandleFunc("DELETE /api/v1/account", api.Handle(middleware.RequireAPIAuth(account.APIDeleteAccount)))
-	mux.HandleFunc("GET /api/v1/billing/subscription", api.Handle(middleware.RequireAPIOnboarding(billing.APISubscription)))
-	mux.HandleFunc("POST /api/v1/billing/checkout", api.Handle(middleware.RequireAPIOnboarding(billing.APICreateCheckout)))
-	mux.HandleFunc("GET /api/v1/billing/portal", api.Handle(middleware.RequireAPIOnboarding(billing.APICustomerPortal)))
-	mux.HandleFunc("GET /api/v1/goals", api.Handle(middleware.RequireAPIOnboarding(goal.APIGoals)))
-	mux.HandleFunc("POST /api/v1/goals", api.Handle(middleware.RequireAPIOnboarding(goal.APICreate)))
-	mux.HandleFunc("GET /api/v1/goals/{id}", api.Handle(middleware.RequireAPIOnboarding(goal.APIGoal)))
-	mux.HandleFunc("PUT /api/v1/goals/{id}", api.Handle(middleware.RequireAPIOnboarding(goal.APIUpdate)))
-	mux.HandleFunc("DELETE /api/v1/goals/{id}", api.Handle(middleware.RequireAPIOnboarding(goal.APIDelete)))
-	mux.HandleFunc("POST /api/v1/goals/{id}/entries/{step}/complete", api.Handle(middleware.RequireAPIOnboarding(goal.APICompleteEntry)))
-	mux.HandleFunc("PATCH /api/v1/goals/{id}/entries/{step}", api.Handle(middleware.RequireAPIOnboarding(goal.APIUpdateEntry)))
-	mux.HandleFunc("DELETE /api/v1/goals/{id}/entries/{step}", api.Handle(middleware.RequireAPIOnboarding(goal.APIUncompleteEntry)))
-	mux.HandleFunc("GET /api/v1/content/blog/posts", api.Handle(blog.APIListPosts))
-	mux.HandleFunc("GET /api/v1/content/blog/posts/{slug}", api.Handle(blog.APIShowPost))
-	mux.HandleFunc("GET /api/v1/content/blog/tags/{tag}/posts", api.Handle(blog.APIListByTag))
-	mux.HandleFunc("GET /api/v1/content/docs", api.Handle(docs.APIDocs))
-	mux.HandleFunc("GET /api/v1/content/docs/{path...}", api.Handle(docs.APIDocsPage))
-	mux.HandleFunc("GET /api/v1/content/legal/{page}", api.Handle(legal.APIShowPage))
-	mux.HandleFunc("POST /api/v1/newsletter/subscribe", api.Handle(newsletter.APISubscribe))
+	router.HandleAPI("GET /api/v1/session", apiSession.Session)
+	router.HandleAPI("POST /api/v1/auth/email-challenges", auth.APIStartEmailChallenge, authRateLimiter.LimitEmailChallengeSend)
+	router.HandleAPI("POST /api/v1/auth/email-challenges/{id}/verify", auth.APIVerifyEmailChallenge, authRateLimiter.LimitEmailCodeVerification)
+	router.HandleAPI("POST /api/v1/auth/password", auth.APIPasswordAuth, authRateLimiter.LimitPasswordLogin)
+	router.HandleAPI("POST /api/v1/auth/recent/password", auth.APIConfirmRecentAuthPassword, authRateLimiter.LimitRecentAuthPassword, middleware.RequireAPISessionAuth)
+	router.HandleAPI("POST /api/v1/auth/recent/email-challenges", auth.APIStartRecentEmailChallenge, authRateLimiter.LimitRecentEmailChallengeSend, middleware.RequireAPISessionAuth)
+	router.HandleAPI("POST /api/v1/auth/recent/email-challenges/{id}/verify", auth.APIVerifyRecentEmailChallenge, authRateLimiter.LimitEmailCodeVerification, middleware.RequireAPISessionAuth)
+	router.HandleAPI("POST /api/v1/auth/recent/oauth/{provider}", auth.APIStartRecentAuthOAuth, authRateLimiter.LimitRecentAuthOAuthStart, middleware.RequireAPISessionAuth)
+	router.HandleAPI("POST /api/v1/auth/logout", auth.APILogout, middleware.RequireAPIAuth)
+	router.HandleAPI("POST /api/v1/auth/onboarding", auth.APICompleteOnboarding, middleware.RequireAPIAuth)
+	router.HandleAPI("POST /api/v1/auth/password-reset/email-challenges", auth.APIStartPasswordResetChallenge, authRateLimiter.LimitForgotPasswordSend)
+	router.HandleAPI("POST /api/v1/auth/password-reset/email-challenges/{id}/verify", auth.APIVerifyPasswordResetChallenge, authRateLimiter.LimitEmailCodeVerification)
+	router.HandleAPI("POST /api/v1/auth/reset-password", auth.APIResetPassword, authRateLimiter.LimitResetPassword)
+	router.HandleAPI("GET /api/v1/account/sessions", account.APIAccountSessions, middleware.RequireAPISessionAuth)
+	router.HandleAPI("DELETE /api/v1/account/sessions/{id}", account.APIDeleteAccountSession, requireRecentAuth)
+	router.HandleAPI("PATCH /api/v1/profile/name", profile.APIUpdateName, middleware.RequireAPIAuth)
+	router.HandleAPI("POST /api/v1/account/email-challenges", account.APIStartEmailChangeChallenge, authRateLimiter.LimitEmailChangeSend, requireRecentAuth)
+	router.HandleAPI("POST /api/v1/account/email-challenges/{id}/verify", account.APIVerifyEmailChangeChallenge, authRateLimiter.LimitEmailCodeVerification, middleware.RequireAPISessionAuth)
+	router.HandleAPI("POST /api/v1/account/password", account.APIChangePassword, middleware.RequireAPIAuth)
+	router.HandleAPI("POST /api/v1/account/password/set", account.APISetPassword, requireRecentAuth)
+	router.HandleAPI("DELETE /api/v1/account/password", account.APIRemovePassword, requireRecentAuth)
+	router.HandleAPI("GET /api/v1/account/sign-in-methods", auth.APISignInMethods, middleware.RequireAPIAuth)
+	router.HandleAPI("POST /api/v1/account/oauth/{provider}/connect", auth.APIStartOAuthConnect, requireRecentAuth)
+	router.HandleAPI("DELETE /api/v1/account/oauth/{provider}", auth.APIDisconnectOAuth, requireRecentAuth)
+	router.HandleAPI("GET /api/v1/account/avatar", account.APIAvatar, middleware.RequireAPIAuth)
+	router.HandleAPI("POST /api/v1/account/avatar", account.APIUploadAvatar, middleware.RequireAPIAuth)
+	router.HandleAPI("DELETE /api/v1/account/avatar", account.APIDeleteAvatar, middleware.RequireAPIAuth)
+	router.HandleAPI("DELETE /api/v1/account", account.APIDeleteAccount, requireRecentAuth)
+	router.HandleAPI("GET /api/v1/account/api-keys", apiKey.APIKeys, requireRecentAuth)
+	router.HandleAPI("POST /api/v1/account/api-keys", apiKey.APICreate, requireRecentAuth)
+	router.HandleAPI("PATCH /api/v1/account/api-keys/{id}", apiKey.APIUpdate, requireRecentAuth)
+	router.HandleAPI("DELETE /api/v1/account/api-keys/{id}", apiKey.APIRevoke, requireRecentAuth)
+	router.HandleAPIKey("GET /api/v1/me", model.APIActionAccountRead, me.APIGet, middleware.RequireAPIAuth)
+	router.HandleAPIKey("GET /api/v1/billing/subscription", model.APIActionBillingSubscriptionRead, billing.APISubscription, middleware.RequireAPIAuth)
+	router.HandleAPI("POST /api/v1/billing/checkout", billing.APICreateCheckout, middleware.RequireAPIAuth)
+	router.HandleAPI("POST /api/v1/billing/portal", billing.APICustomerPortal, middleware.RequireAPISessionAuth)
+	router.HandleAPIKey("GET /api/v1/goals", model.APIActionGoalsRead, goal.APIGoals, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /api/v1/goals", model.APIActionGoalsWrite, goal.APICreate, middleware.RequireAPIAuth)
+	router.HandleAPIKey("GET /api/v1/goals/{id}", model.APIActionGoalsRead, goal.APIGoal, middleware.RequireAPIAuth)
+	router.HandleAPIKey("PATCH /api/v1/goals/{id}", model.APIActionGoalsWrite, goal.APIUpdate, middleware.RequireAPIAuth)
+	router.HandleAPIKey("DELETE /api/v1/goals/{id}", model.APIActionGoalsWrite, goal.APIDelete, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /api/v1/goals/{id}/entries/{step}/complete", model.APIActionGoalsWrite, goal.APICompleteEntry, middleware.RequireAPIAuth)
+	router.HandleAPIKey("PATCH /api/v1/goals/{id}/entries/{step}", model.APIActionGoalsWrite, goal.APIUpdateEntry, middleware.RequireAPIAuth)
+	router.HandleAPIKey("DELETE /api/v1/goals/{id}/entries/{step}", model.APIActionGoalsWrite, goal.APIUncompleteEntry, middleware.RequireAPIAuth)
+	router.HandleAPI("GET /api/v1/content/blog/posts", blog.APIListPosts)
+	router.HandleAPI("GET /api/v1/content/blog/posts/{slug}", blog.APIShowPost)
+	router.HandleAPI("GET /api/v1/content/blog/tags/{tag}/posts", blog.APIListByTag)
+	router.HandleAPI("GET /api/v1/content/docs", docs.APIDocs)
+	router.HandleAPI("GET /api/v1/content/docs/{path...}", docs.APIDocsPage)
+	router.HandleAPI("GET /api/v1/content/legal/{page}", legal.APIShowPage)
+	router.HandleAPI("POST /api/v1/newsletter/subscribe", newsletter.APISubscribe)
 
 	// OAuth
-	mux.HandleFunc("GET /auth/google", rateLimiter(middleware.RequireGuest(auth.GoogleAuth)))
-	mux.HandleFunc("GET /auth/google/callback", rateLimiter(auth.GoogleCallback))
-	mux.HandleFunc("GET /auth/github", rateLimiter(middleware.RequireGuest(auth.GitHubAuth)))
-	mux.HandleFunc("GET /auth/github/callback", rateLimiter(auth.GitHubCallback))
-
-	// Token Verifications
-	mux.HandleFunc("GET /auth/magic-link/{token}", auth.VerifyMagicLink)
-	mux.HandleFunc("GET /auth/forgot-password/{token}", auth.VerifyForgotPassword)
-	mux.HandleFunc("GET /auth/verify-email-change/{token}", auth.VerifyEmailChange)
+	router.HandleFunc("GET /auth/google", authRateLimiter.OAuthStartMiddleware(middleware.RequireGuest(auth.GoogleAuth)))
+	router.HandleFunc("GET /auth/google/callback", authRateLimiter.OAuthCallbackMiddleware(auth.GoogleCallback))
+	router.HandleFunc("GET /auth/github", authRateLimiter.OAuthStartMiddleware(middleware.RequireGuest(auth.GitHubAuth)))
+	router.HandleFunc("GET /auth/github/callback", authRateLimiter.OAuthCallbackMiddleware(auth.GitHubCallback))
 
 	// ============================================================================
 	// WEBHOOKS
 	// ============================================================================
 
 	// Stripe payment webhook
-	mux.HandleFunc("POST /webhooks/payment", billing.Webhook)
+	router.HandleFunc("POST /webhooks/payment/{provider}", billing.Webhook)
 
 	// ============================================================================
 	// FALLBACK
 	// ============================================================================
 
 	// 404
-	mux.HandleFunc("/{path...}", http.NotFound)
+	router.HandleFallback("/{path...}", http.NotFound)
 
 	// Global middleware - executed in order (top to bottom)
-	handler := middleware.Chain(
-		mux,
-		middleware.Config(app.Cfg), // Config must be first (needed by SecurityHeaders for S3 endpoint)
+	applicationHandler := middleware.Chain(
+		router.Handler(),
+		middleware.CORS(app.Cfg),
+		middleware.RequestContext,
+		middleware.Config(app.Cfg), // Config must precede middleware that reads app configuration.
 		middleware.NonceMiddleware,
 		middleware.SecurityHeaders, // Security headers for all responses (XSS, clickjacking, etc.)
-		middleware.RequestLogging,
-		middleware.CSRFProtection, // CSRF protection for all state-changing requests
-		middleware.AuthMiddleware(app.AuthService, app.ProfileService),
+		middleware.RequestLogging(app.ClientIPResolver),
+		middleware.APIKeyAuthMiddleware(app.APIKeyService, app.Cfg.APIKeyPrefix, app.ClientIPResolver, app.APIKeyRateLimiters, router),
+		middleware.CSRFProtection(app.ClientIPResolver, app.AuthCookies), // CSRF protection for all state-changing requests
+		middleware.AuthMiddleware(app.AuthService, app.AuthCookies),
 		middleware.WithURLPath,
 	)
 
-	return handler
+	return withHealthCheckFastPath(applicationHandler)
+}
+
+func withHealthCheckFastPath(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/health" {
+			handler.Health(w, r)
+
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
 }

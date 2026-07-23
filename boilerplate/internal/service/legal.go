@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/text/cases"
@@ -21,6 +22,7 @@ const legalContentDirMode = 0o755
 
 type LegalService struct {
 	contentDir string
+	mu         sync.RWMutex
 	pages      map[string]*model.LegalPage
 }
 
@@ -32,6 +34,8 @@ func NewLegalService(contentDir string) *LegalService {
 }
 
 func (s *LegalService) LoadPages() error {
+	pages := make(map[string]*model.LegalPage)
+
 	files, err := os.ReadDir(s.contentDir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -40,6 +44,8 @@ func (s *LegalService) LoadPages() error {
 			if err != nil {
 				return fmt.Errorf("failed to create legal directory: %w", err)
 			}
+
+			s.replacePages(pages)
 
 			return nil
 		}
@@ -59,8 +65,10 @@ func (s *LegalService) LoadPages() error {
 			return fmt.Errorf("failed to load page %s: %w", slug, err)
 		}
 
-		s.pages[slug] = page
+		pages[slug] = page
 	}
+
+	s.replacePages(pages)
 
 	return nil
 }
@@ -72,12 +80,21 @@ func (s *LegalService) Page(slug string) (*model.LegalPage, error) {
 		return nil, err
 	}
 
+	s.mu.RLock()
 	page, ok := s.pages[slug]
+	s.mu.RUnlock()
+
 	if !ok {
 		return nil, fmt.Errorf("%w: %s", ErrLegalPageNotFound, slug)
 	}
 
 	return page, nil
+}
+
+func (s *LegalService) replacePages(pages map[string]*model.LegalPage) {
+	s.mu.Lock()
+	s.pages = pages
+	s.mu.Unlock()
 }
 
 func (s *LegalService) loadPage(slug string) (*model.LegalPage, error) {

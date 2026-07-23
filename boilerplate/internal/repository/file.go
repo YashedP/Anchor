@@ -13,17 +13,16 @@ import (
 
 var ErrFileNotFound = errors.New("file not found")
 
-const fileColumns = "id, user_id, owner_type, owner_id, type, filename, original_name, mime_type, size, storage_path, public, created_at"
+const fileColumns = "id, user_id, owner_type, owner_id, type, filename, original_name, mime_type, size, storage_path, created_at"
 
 // FileRepository defines persistence operations for files.
 // consumeriface:ignore
 type FileRepository interface {
-	Create(ctx context.Context, file *model.File) error
-	ByID(ctx context.Context, id string) (*model.File, error)
-	FileByType(ctx context.Context, ownerType, ownerID, fileType string) (*model.File, error)
-	Files(ctx context.Context, ownerType, ownerID string) ([]*model.File, error)
+	ByID(ctx context.Context, userID, id string) (*model.File, error)
+	FileByType(ctx context.Context, userID, ownerType, ownerID string, fileType model.FileType) (*model.File, error)
 	AllUserFiles(ctx context.Context, userID string) ([]*model.File, error)
-	Delete(ctx context.Context, id string) error
+	Delete(ctx context.Context, userID, id string) error
+	ReplaceAvatar(ctx context.Context, file *model.File) (*model.File, error)
 }
 
 type fileRepository struct {
@@ -36,74 +35,34 @@ func NewFileRepository(db *sqlx.DB) *fileRepository {
 	return &fileRepository{db: db}
 }
 
-func (r *fileRepository) Create(ctx context.Context, file *model.File) error {
-	query := `INSERT INTO files (id, user_id, owner_type, owner_id, type, filename, original_name, mime_type, size, storage_path, public, created_at)
-	          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`
-
-	_, err := r.db.ExecContext(ctx, query,
-		file.ID,
-		file.UserID,
-		file.OwnerType,
-		file.OwnerID,
-		file.Type,
-		file.Filename,
-		file.OriginalName,
-		file.MimeType,
-		file.Size,
-		file.StoragePath,
-		file.Public,
-		file.CreatedAt,
-	)
-	if err != nil {
-		return fmt.Errorf("create file record: %w", err)
-	}
-
-	return nil
-}
-
-func (r *fileRepository) ByID(ctx context.Context, id string) (*model.File, error) {
+func (r *fileRepository) ByID(ctx context.Context, userID, id string) (*model.File, error) {
 	file := &model.File{}
-	query := `SELECT ` + fileColumns + ` FROM files WHERE id = $1`
+	query := `SELECT ` + fileColumns + ` FROM files WHERE id = $1 AND user_id = $2`
 
-	err := r.db.GetContext(ctx, file, query, id)
-	if errors.Is(err, sql.ErrNoRows) {
+	err := r.db.GetContext(ctx, file, query, id, userID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrFileNotFound
-	}
-
-	if err != nil {
+	case err != nil:
 		return nil, fmt.Errorf("get file by id: %w", err)
 	}
 
 	return file, nil
 }
 
-func (r *fileRepository) FileByType(ctx context.Context, ownerType, ownerID, fileType string) (*model.File, error) {
+func (r *fileRepository) FileByType(ctx context.Context, userID, ownerType, ownerID string, fileType model.FileType) (*model.File, error) {
 	file := &model.File{}
-	query := `SELECT ` + fileColumns + ` FROM files WHERE owner_type = $1 AND owner_id = $2 AND type = $3 ORDER BY created_at DESC LIMIT 1`
+	query := `SELECT ` + fileColumns + ` FROM files WHERE user_id = $1 AND owner_type = $2 AND owner_id = $3 AND type = $4 ORDER BY created_at DESC LIMIT 1`
 
-	err := r.db.GetContext(ctx, file, query, ownerType, ownerID, fileType)
-	if errors.Is(err, sql.ErrNoRows) {
+	err := r.db.GetContext(ctx, file, query, userID, ownerType, ownerID, fileType)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrFileNotFound
-	}
-
-	if err != nil {
+	case err != nil:
 		return nil, fmt.Errorf("get file by type: %w", err)
 	}
 
 	return file, nil
-}
-
-func (r *fileRepository) Files(ctx context.Context, ownerType, ownerID string) ([]*model.File, error) {
-	var files []*model.File
-
-	query := `SELECT ` + fileColumns + ` FROM files WHERE owner_type = $1 AND owner_id = $2`
-
-	err := r.db.SelectContext(ctx, &files, query, ownerType, ownerID)
-	if err != nil {
-		return nil, fmt.Errorf("list files by owner: %w", err)
-	}
-
-	return files, nil
 }
 
 func (r *fileRepository) AllUserFiles(ctx context.Context, userID string) ([]*model.File, error) {
@@ -119,13 +78,74 @@ func (r *fileRepository) AllUserFiles(ctx context.Context, userID string) ([]*mo
 	return files, nil
 }
 
-func (r *fileRepository) Delete(ctx context.Context, id string) error {
-	query := `DELETE FROM files WHERE id = $1`
+func (r *fileRepository) Delete(ctx context.Context, userID, id string) error {
+	query := `DELETE FROM files WHERE id = $1 AND user_id = $2`
 
-	_, err := r.db.ExecContext(ctx, query, id)
+	result, err := r.db.ExecContext(ctx, query, id, userID)
 	if err != nil {
 		return fmt.Errorf("delete file record: %w", err)
 	}
 
-	return nil
+	return requireAffectedRows(result, ErrFileNotFound)
+}
+
+func (r *fileRepository) ReplaceAvatar(ctx context.Context, file *model.File) (*model.File, error) {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin avatar replacement transaction: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	if err := lockUser(ctx, tx, file.UserID, ErrUserNotFound); err != nil {
+		return nil, fmt.Errorf("lock avatar owner: %w", err)
+	}
+
+	previous := &model.File{}
+
+	err = tx.GetContext(ctx, previous, `
+		SELECT `+fileColumns+`
+		FROM files
+		WHERE user_id = $1 AND owner_type = $2 AND owner_id = $3 AND type = $4
+	`, file.UserID, file.OwnerType, file.OwnerID, model.FileTypeAvatar)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		previous = nil
+	case err != nil:
+		return nil, fmt.Errorf("load previous avatar record: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM files
+		WHERE user_id = $1 AND owner_type = $2 AND owner_id = $3 AND type = $4
+	`, file.UserID, file.OwnerType, file.OwnerID, model.FileTypeAvatar); err != nil {
+		return nil, fmt.Errorf("delete previous avatar record: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO files (
+			id, user_id, owner_type, owner_id, type, filename, original_name,
+			mime_type, size, storage_path, created_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+	`,
+		file.ID,
+		file.UserID,
+		file.OwnerType,
+		file.OwnerID,
+		file.Type,
+		file.Filename,
+		file.OriginalName,
+		file.MimeType,
+		file.Size,
+		file.StoragePath,
+		file.CreatedAt,
+	); err != nil {
+		return nil, fmt.Errorf("insert replacement avatar: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit avatar replacement transaction: %w", err)
+	}
+
+	return previous, nil
 }

@@ -6,56 +6,53 @@ order: 3
 
 # Configuration
 
-Configuration is loaded into `internal/config.Config`. Start from `.env.example`.
+Configuration controls how the backend identifies itself, talks to the frontend,
+stores data, sends email, bills customers, and protects browser sessions.
 
-## Required Basics
+## Core Ideas
 
-```env
-APP_ENV=development
-APP_URL=http://localhost:8090
-PORT=8090
-DB_DRIVER=sqlite
-DB_CONNECTION=./data/lawof100.db?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)
-```
+- The backend has its own public URL for API calls, webhooks, verification
+  links, and OAuth callbacks.
+- The frontend has its own public URL for user-facing app pages and redirect
+  destinations.
+- Production should fail fast when required secrets or provider settings are
+  missing.
+- Development should be easy to run locally while still using the same security
+  model as production.
 
-`APP_URL` must be the public backend URL used in emails and OAuth callback URLs.
+## Browser Auth Across Domains
 
-## Frontend Redirects
+When the frontend and backend are on different sibling subdomains, the backend
+allows only explicitly trusted frontend origins to make cookie-backed browser
+requests. Cookies can be scoped to the shared parent domain when both subdomains
+belong to the same product.
 
-```env
-FRONTEND_APP_PATH=/app/dashboard
-FRONTEND_ONBOARDING_PATH=/auth/onboarding
-FRONTEND_SETTINGS_PATH=/app/settings
-FRONTEND_BILLING_PATH=/app/billing
-FRONTEND_AUTH_PATH=/auth
-FRONTEND_AUTH_ERROR_PATH=/auth/error
-FRONTEND_HOME_PATH=/
-```
+For local development, keep cookie sharing simple and avoid setting a shared
+domain. For production, use a shared cookie domain only when the frontend and API
+are part of the same trusted site.
 
-The backend redirects to these frontend-owned paths after OAuth, magic link, password reset, and email-change flows.
+## Secrets
 
-## Sessions And Tokens
+Session, OAuth, API-key, email, storage, billing, and webhook secrets should be
+separate. Reusing one secret across unrelated features makes rotation harder and
+widens the blast radius of a leak.
 
-```env
-SESSION_EXPIRY=168h
-EMAIL_TOKEN_EXPIRY=10m
-```
+## Providers
 
-Browser auth uses opaque `session_id` cookies backed by database session rows. There is no browser token secret.
+Stripe, Resend, and S3-compatible storage are configured externally. The backend
+should know only the provider credentials and product-level identifiers it needs
+to operate; product copy, screens, and customer-facing decisions stay outside
+the backend.
 
-## Stripe
+## Billing Mode
 
-```env
-STRIPE_SECRET_KEY=
-STRIPE_WEBHOOK_SECRET=
-STRIPE_PRICE_ID_PRO_MONTHLY=
-STRIPE_PRICE_ID_PRO_YEARLY=
-STRIPE_PRICE_ID_ENTERPRISE_MONTHLY=
-STRIPE_PRICE_ID_ENTERPRISE_YEARLY=
-```
+Production requires an explicit `BILLING_ENABLED`; development defaults to
+`false`. Disabled billing keeps free entitlements but disables Stripe routes and
+requirements. Frontends should use `public_config.billing_enabled`, not the
+subscription provider.
 
-Stripe is the only billing provider in this backend.
+## Operational Defaults
 
-## Email, Storage, And Observability
-
-Set Resend variables for transactional email, S3-compatible storage variables for avatar uploads, and optional Sentry/analytics variables as needed.
+Local SQLite is convenient for development. PostgreSQL is the production-ready
+database path for multi-server deployments. Object storage is required so file
+behavior is consistent across environments.

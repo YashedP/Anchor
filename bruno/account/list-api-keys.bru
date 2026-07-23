@@ -1,0 +1,30 @@
+meta {
+  name: List API Keys
+  type: http
+  seq: 20
+}
+
+get {
+  url: {{base_url}}/api/v1/account/api-keys?limit=25&cursor=0&status=active
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+  res.body.items: isArray
+  res.body.limit: eq 25
+}
+
+docs {
+  # List API Keys
+
+  Lists API-key metadata for the signed-in account. Requires a recent browser
+  session.
+
+  Query examples:
+
+  - `status=active` for usable keys
+  - `status=revoked` for revoked-key history
+  - `status=all` for all key statuses
+}

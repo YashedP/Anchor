@@ -1,28 +1,36 @@
 ---
 title: "Storage"
-description: "S3-compatible file storage"
+description: "S3-compatible object storage"
 order: 13
 ---
 
 # Storage
 
-Boilerplate supports S3-compatible storage for avatar uploads and future file features.
+The backend uses S3-compatible object storage for user files such as avatars.
+The object store can remain private because the application controls file access
+and streams user-owned files through authenticated backend behavior.
 
-## Config
+## Product Behavior
 
-```env
-S3_REGION=auto
-S3_BUCKET=my-app-dev
-S3_ACCESS_KEY=
-S3_SECRET_KEY=
-S3_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com
-```
+Avatar uploads are validated, normalized, and associated with the current
+profile. Replacing or deleting an avatar updates both product state and object
+storage best-effort. Avatar responses may be cached privately for one hour and
+use storage validators to revalidate stale responses.
 
-Use Cloudflare R2, AWS S3, DigitalOcean Spaces, Backblaze B2, or another compatible service.
+## Deployment Model
 
-## Avatar API
+Any S3-compatible provider can be used, including AWS S3, Cloudflare R2,
+DigitalOcean Spaces, Backblaze B2, MinIO, or SeaweedFS. Products that need large
+direct browser transfers can add presigned URLs later with provider-specific
+hardening.
 
-- `POST /api/v1/account/avatar` uploads multipart field `avatar`.
-- `DELETE /api/v1/account/avatar` removes the current avatar.
+Provision the configured bucket before starting the backend. The application
+operates on objects but does not create or manage buckets.
 
-Returned user resources include the canonical avatar URL when present.
+## Maintenance
+
+Because object storage and the database are separate systems, production should
+eventually include reconciliation that reports or removes objects no longer
+referenced by product records. Avatar mutations use a deterministic object key
+and last-write-wins behavior, so clients should avoid concurrent avatar uploads
+or deletion for the same account.

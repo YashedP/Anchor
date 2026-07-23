@@ -18,13 +18,22 @@ headers {
 body:json {
   {
     "plan_id": "pro",
-    "interval": "monthly"
+    "interval": "monthly",
+    "provider": "{{payment_provider}}"
   }
+}
+
+assert {
+  res.status: eq 200
+  res.body.url: isString
 }
 
 docs {
   # Create Checkout
 
-  Creates a Stripe checkout session and returns its URL. In local development
-  with blank Stripe credentials, expect `503 billing_provider_disabled`.
+  Durably reserves one checkout session for the selected plan and returns its
+  URL. Identical retries reuse the reserved URL. A different selection while
+  checkout remains pending returns `409 checkout_pending`.
+  Use a configured provider for the happy-path assertion; disabled billing
+  returns `503 billing_unavailable`.
 }

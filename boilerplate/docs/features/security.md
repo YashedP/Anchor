@@ -6,30 +6,39 @@ order: 16
 
 # Security
 
-## Sessions
+Security is built around server-side sessions, explicit browser protections,
+limited machine credentials, and narrow provider trust.
 
-Browser sessions use the `session_id` HttpOnly cookie. Session rows store token hashes and expiry times. Logout and account deletion revoke the active session.
+## Browser Safety
 
-## CSRF
+Sessions use HttpOnly cookies so frontend JavaScript does not handle raw session
+tokens. State-changing browser requests require CSRF protection. Cross-origin
+browser access is limited to trusted frontend origins and cookie scopes are kept
+as narrow as the deployment allows.
 
-Safe methods receive a CSRF cookie and context token. State-changing API requests must send the same token in `X-CSRF-Token`.
+## Account Safety
 
-Clients get the token from:
+Sensitive account changes require recent auth. Password recovery revokes old
+sessions after the password is replaced. OAuth linking never happens silently
+just because an email address matches.
 
-```text
-GET /api/v1/session
-```
+## Provider Safety
 
-Webhooks under `/webhooks/*` are excluded from CSRF validation.
+Webhook-style traffic is treated as server-to-server traffic and must prove
+provider authenticity before it changes product state. OAuth state is protected
+so a browser cannot read or tamper with the backend-owned flow context.
 
-## API Errors
+## Abuse Controls
 
-API failures return Problem Details JSON with a stable `code` field. Auth failures return `401`; onboarding failures return `403`.
+Auth attempts, API-key use, and failed credential checks have rate limits.
+Client IP handling is deployment-aware so forwarded headers are trusted only
+when traffic comes through an expected proxy. Rate-limit state is intentionally
+kept in process memory for the boilerplate's single-instance default. Deployments
+that run multiple application instances must enforce limits through a shared
+limiter or an upstream reverse proxy, load balancer, CDN, or WAF.
 
-## Headers
+## Error Behavior
 
-The security middleware sets frame, MIME-sniffing, referrer, permissions, and CSP headers. Configure storage and analytics hosts through environment variables.
-
-## Rate Limits
-
-Auth initiation routes are rate-limited, including password login, magic link, forgot password, and OAuth entry/callback routes.
+Client errors use stable, safe error codes. Internal details, secrets, raw
+tokens, credentials, and provider payloads should not be exposed to users or
+logs.

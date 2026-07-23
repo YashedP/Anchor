@@ -1,0 +1,3408 @@
+components:
+  schemas:
+    api.Problem:
+      properties:
+        code:
+          type: string
+        detail:
+          type: string
+        fields:
+          additionalProperties:
+            type: string
+          type: object
+        status:
+          type: integer
+        title:
+          type: string
+        type:
+          type: string
+      type: object
+    api.StatusResponse:
+      properties:
+        status:
+          type: string
+      type: object
+    handler.URLResponse:
+      properties:
+        url:
+          type: string
+      type: object
+    handler.WebhookResponse:
+      properties:
+        received:
+          type: boolean
+      type: object
+    handler.apiAccountSessionListResponse:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/handler.apiAccountSessionResponse'
+          type: array
+          uniqueItems: false
+      type: object
+    handler.apiAccountSessionResponse:
+      properties:
+        created_at:
+          type: string
+        current:
+          type: boolean
+        expires_at:
+          type: string
+        id:
+          type: string
+        ip_address:
+          type: string
+        last_seen_at:
+          type: string
+        status:
+          enum:
+          - active
+          type: string
+        user_agent:
+          type: string
+      type: object
+    handler.apiChangeEmailRequest:
+      properties:
+        email:
+          maxLength: 255
+          type: string
+      required:
+      - email
+      type: object
+    handler.apiChangePasswordRequest:
+      properties:
+        confirm_password:
+          type: string
+        current_password:
+          type: string
+        new_password:
+          minLength: 12
+          type: string
+      required:
+      - confirm_password
+      - current_password
+      - new_password
+      type: object
+    handler.apiCreateCheckoutRequest:
+      properties:
+        interval:
+          default: monthly
+          enum:
+          - monthly
+          - yearly
+          type: string
+        plan_id:
+          enum:
+          - pro
+          - enterprise
+          type: string
+        provider:
+          type: string
+      required:
+      - plan_id
+      type: object
+    handler.apiDeleteAccountRequest:
+      properties:
+        delete_confirmation:
+          type: string
+      required:
+      - delete_confirmation
+      type: object
+    handler.apiEmailCodeVerifyRequest:
+      properties:
+        code:
+          type: string
+      required:
+      - code
+      type: object
+    handler.apiEmailRequest:
+      properties:
+        email:
+          maxLength: 254
+          type: string
+      required:
+      - email
+      type: object
+    handler.apiGoalEntryRequest:
+      properties:
+        completed_at:
+          type: string
+        note:
+          type: string
+      required:
+      - note
+      type: object
+    handler.apiGoalRequest:
+      properties:
+        description:
+          type: string
+        title:
+          type: string
+      required:
+      - title
+      type: object
+    handler.apiKeyCreateRequest:
+      properties:
+        actions:
+          items:
+            enum:
+            - account:read
+            - billing_subscription:read
+            - goals:read
+            - goals:write
+            type: string
+          minItems: 1
+          type: array
+          uniqueItems: false
+        expires_at:
+          type: string
+        ip_allowlist:
+          items:
+            type: string
+          type: array
+          uniqueItems: false
+        name:
+          type: string
+        not_before:
+          type: string
+      required:
+      - actions
+      - name
+      type: object
+    handler.apiKeyPatchRequest:
+      properties:
+        expires_at:
+          type: string
+        ip_allowlist:
+          items:
+            type: string
+          type: array
+          uniqueItems: false
+        name:
+          type: string
+        not_before:
+          type: string
+      type: object
+    handler.apiNameRequest:
+      properties:
+        name:
+          maxLength: 100
+          type: string
+      required:
+      - name
+      type: object
+    handler.apiNewsletterSubscribeRequest:
+      properties:
+        email:
+          maxLength: 254
+          type: string
+      required:
+      - email
+      type: object
+    handler.apiOnboardingRequest:
+      properties:
+        name:
+          maxLength: 100
+          type: string
+      required:
+      - name
+      type: object
+    handler.apiPasswordLoginRequest:
+      properties:
+        email:
+          maxLength: 254
+          type: string
+        password:
+          type: string
+      required:
+      - email
+      - password
+      type: object
+    handler.apiRecentAuthPasswordRequest:
+      properties:
+        password:
+          type: string
+      required:
+      - password
+      type: object
+    handler.apiResetPasswordRequest:
+      properties:
+        confirm_password:
+          type: string
+        new_password:
+          minLength: 12
+          type: string
+      required:
+      - confirm_password
+      - new_password
+      type: object
+    handler.apiSetPasswordRequest:
+      properties:
+        confirm_password:
+          type: string
+        new_password:
+          minLength: 12
+          type: string
+      required:
+      - confirm_password
+      - new_password
+      type: object
+    handler.blogPostsResponse:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/model.BlogPost'
+          type: array
+          uniqueItems: false
+        limit:
+          type: integer
+        next_cursor:
+          type: string
+      type: object
+    handler.docsResponse:
+      properties:
+        next_page:
+          $ref: '#/components/schemas/model.DocPage'
+        page:
+          $ref: '#/components/schemas/model.DocPage'
+        prev_page:
+          $ref: '#/components/schemas/model.DocPage'
+        tree:
+          $ref: '#/components/schemas/model.DocPage'
+      type: object
+    handler.goalDetailResponse:
+      properties:
+        entries:
+          items:
+            $ref: '#/components/schemas/model.GoalEntry'
+          type: array
+          uniqueItems: false
+        goal:
+          $ref: '#/components/schemas/model.Goal'
+      type: object
+    handler.goalsListResponse:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/model.Goal'
+          type: array
+          uniqueItems: false
+        limit:
+          type: integer
+        next_cursor:
+          type: string
+      type: object
+    handler.oauthConnectStartResponse:
+      properties:
+        authorization_url:
+          type: string
+      type: object
+    model.APIAction:
+      enum:
+      - account:read
+      - billing_subscription:read
+      - goals:read
+      - goals:write
+      type: string
+      x-enum-varnames:
+      - APIActionAccountRead
+      - APIActionBillingSubscriptionRead
+      - APIActionGoalsRead
+      - APIActionGoalsWrite
+    model.APIKey:
+      properties:
+        actions:
+          items:
+            $ref: '#/components/schemas/model.APIAction'
+          type: array
+          uniqueItems: false
+        created_at:
+          type: string
+        expires_at:
+          type: string
+        id:
+          type: string
+        ip_allowlist:
+          items:
+            type: string
+          type: array
+          uniqueItems: false
+        key_id:
+          type: string
+        key_prefix:
+          type: string
+        last_used_at:
+          type: string
+        last_used_ip:
+          type: string
+        last_used_user_agent:
+          type: string
+        name:
+          type: string
+        not_before:
+          type: string
+        revoked_at:
+          type: string
+        revoked_reason:
+          type: string
+        status:
+          $ref: '#/components/schemas/model.APIKeyStatus'
+        updated_at:
+          type: string
+      type: object
+    model.APIKeyCreateResponse:
+      properties:
+        api_key:
+          $ref: '#/components/schemas/model.APIKey'
+        secret:
+          type: string
+      type: object
+    model.APIKeyListResponse:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/model.APIKey'
+          type: array
+          uniqueItems: false
+        limit:
+          type: integer
+        next_cursor:
+          type: string
+      type: object
+    model.APIKeyStatus:
+      enum:
+      - active
+      - revoked
+      - expired
+      - suspended
+      type: string
+      x-enum-varnames:
+      - APIKeyStatusActive
+      - APIKeyStatusRevoked
+      - APIKeyStatusExpired
+      - APIKeyStatusSuspended
+    model.AuthIdentity:
+      properties:
+        connected_at:
+          type: string
+        id:
+          type: string
+        last_used_at:
+          type: string
+        provider:
+          $ref: '#/components/schemas/model.OAuthProvider'
+        provider_email:
+          type: string
+      type: object
+    model.BillingSubscriptionResponse:
+      properties:
+        entitlements:
+          $ref: '#/components/schemas/model.SessionEntitlements'
+        subscription:
+          $ref: '#/components/schemas/model.Subscription'
+      type: object
+    model.BlogPost:
+      properties:
+        author:
+          type: string
+        content:
+          type: string
+        date:
+          type: string
+        description:
+          type: string
+        hero_image:
+          type: string
+        html_content:
+          type: string
+        read_time:
+          type: integer
+        slug:
+          type: string
+        tags:
+          items:
+            type: string
+          type: array
+          uniqueItems: false
+        title:
+          type: string
+      type: object
+    model.DocHeading:
+      properties:
+        id:
+          type: string
+        level:
+          type: integer
+        text:
+          type: string
+      type: object
+    model.DocPage:
+      properties:
+        children:
+          items:
+            $ref: '#/components/schemas/model.DocPage'
+          type: array
+          uniqueItems: false
+        content:
+          type: string
+        description:
+          type: string
+        headings:
+          items:
+            $ref: '#/components/schemas/model.DocHeading'
+          type: array
+          uniqueItems: false
+        html_content:
+          type: string
+        order:
+          type: integer
+        path:
+          type: string
+        slug:
+          type: string
+        title:
+          type: string
+      type: object
+    model.EmailChallengeResponse:
+      properties:
+        challenge_id:
+          type: string
+        expires_at:
+          type: string
+        status:
+          type: string
+      type: object
+    model.EmailCodeSignInMethod:
+      properties:
+        email:
+          type: string
+      type: object
+    model.Goal:
+      properties:
+        created_at:
+          type: string
+        current_step:
+          type: integer
+        description:
+          type: string
+        id:
+          type: string
+        status:
+          $ref: '#/components/schemas/model.GoalStatus'
+        title:
+          type: string
+        updated_at:
+          type: string
+        user_id:
+          type: string
+      type: object
+    model.GoalEntry:
+      properties:
+        completed:
+          type: boolean
+        completed_at:
+          type: string
+        created_at:
+          type: string
+        goal_id:
+          type: string
+        id:
+          type: string
+        note:
+          type: string
+        step:
+          type: integer
+      type: object
+    model.GoalStatus:
+      enum:
+      - active
+      - completed
+      type: string
+      x-enum-varnames:
+      - GoalStatusActive
+      - GoalStatusCompleted
+    model.LegalPage:
+      properties:
+        html_content:
+          type: string
+        last_updated:
+          type: string
+        slug:
+          type: string
+        title:
+          type: string
+      type: object
+    model.MeResponse:
+      properties:
+        entitlements:
+          $ref: '#/components/schemas/model.SessionEntitlements'
+        profile:
+          $ref: '#/components/schemas/model.Profile'
+        subscription:
+          $ref: '#/components/schemas/model.Subscription'
+        user:
+          $ref: '#/components/schemas/model.UserResponse'
+      type: object
+    model.OAuthProvider:
+      enum:
+      - google
+      - github
+      type: string
+      x-enum-varnames:
+      - OAuthProviderGoogle
+      - OAuthProviderGitHub
+    model.PasswordSignInMethod:
+      properties:
+        enabled:
+          type: boolean
+      type: object
+    model.Profile:
+      properties:
+        created_at:
+          type: string
+        id:
+          type: string
+        name:
+          type: string
+        updated_at:
+          type: string
+        user_id:
+          type: string
+      type: object
+    model.RecentAuthState:
+      properties:
+        expires_at:
+          type: string
+        verified:
+          type: boolean
+      type: object
+    model.SessionEntitlements:
+      properties:
+        can_export:
+          type: boolean
+        goal_limit:
+          type: integer
+        priority_support:
+          type: boolean
+      type: object
+    model.SessionPublicConfig:
+      properties:
+        app_env:
+          type: string
+        app_name:
+          type: string
+        app_url:
+          type: string
+        billing_enabled:
+          type: boolean
+        github_oauth_enabled:
+          type: boolean
+        google_oauth_enabled:
+          type: boolean
+        support_email:
+          type: string
+      type: object
+    model.SessionResponse:
+      properties:
+        authenticated:
+          type: boolean
+        csrf_token:
+          type: string
+        entitlements:
+          $ref: '#/components/schemas/model.SessionEntitlements'
+        profile:
+          $ref: '#/components/schemas/model.Profile'
+        public_config:
+          $ref: '#/components/schemas/model.SessionPublicConfig'
+        recent_auth:
+          $ref: '#/components/schemas/model.RecentAuthState'
+        requires_onboarding:
+          type: boolean
+        subscription:
+          $ref: '#/components/schemas/model.Subscription'
+        user:
+          $ref: '#/components/schemas/model.UserResponse'
+      type: object
+    model.SignInMethods:
+      properties:
+        email_code:
+          $ref: '#/components/schemas/model.EmailCodeSignInMethod'
+        oauth_identities:
+          items:
+            $ref: '#/components/schemas/model.AuthIdentity'
+          type: array
+          uniqueItems: false
+        password:
+          $ref: '#/components/schemas/model.PasswordSignInMethod'
+      type: object
+    model.Subscription:
+      properties:
+        amount:
+          type: integer
+        cancel_at_period_end:
+          type: boolean
+        created_at:
+          type: string
+        currency:
+          type: string
+        current_period_end:
+          type: string
+        id:
+          type: string
+        interval:
+          $ref: '#/components/schemas/model.SubscriptionInterval'
+        plan_id:
+          $ref: '#/components/schemas/model.SubscriptionPlanID'
+        provider:
+          $ref: '#/components/schemas/model.SubscriptionProvider'
+        provider_customer_id:
+          type: string
+        provider_subscription_id:
+          type: string
+        status:
+          $ref: '#/components/schemas/model.SubscriptionStatus'
+        updated_at:
+          type: string
+        user_id:
+          type: string
+      type: object
+    model.SubscriptionInterval:
+      enum:
+      - monthly
+      - yearly
+      type: string
+      x-enum-varnames:
+      - SubscriptionIntervalMonthly
+      - SubscriptionIntervalYearly
+    model.SubscriptionPlanID:
+      enum:
+      - free
+      - pro
+      - enterprise
+      type: string
+      x-enum-varnames:
+      - SubscriptionPlanFree
+      - SubscriptionPlanPro
+      - SubscriptionPlanEnterprise
+    model.SubscriptionProvider:
+      enum:
+      - none
+      - stripe
+      type: string
+      x-enum-varnames:
+      - ProviderNone
+      - ProviderStripe
+    model.SubscriptionStatus:
+      enum:
+      - active
+      - trialing
+      - past_due
+      - incomplete
+      - incomplete_expired
+      - paused
+      - unpaid
+      - canceled
+      type: string
+      x-enum-varnames:
+      - SubscriptionStatusActive
+      - SubscriptionStatusTrialing
+      - SubscriptionStatusPastDue
+      - SubscriptionStatusIncomplete
+      - SubscriptionStatusIncompleteExpired
+      - SubscriptionStatusPaused
+      - SubscriptionStatusUnpaid
+      - SubscriptionStatusCanceled
+    model.UserResponse:
+      properties:
+        created_at:
+          type: string
+        email:
+          type: string
+        has_password:
+          type: boolean
+        id:
+          type: string
+        onboarded_at:
+          type: string
+        pending_email:
+          type: string
+      type: object
+  securitySchemes:
+    BearerAPIKey:
+      bearerFormat: opaque
+      description: Account-owned server-to-server API key.
+      scheme: bearer
+      type: http
+    CSRFToken:
+      description: CSRF token returned by GET /api/v1/session.
+      in: header
+      name: X-CSRF-Token
+      type: apiKey
+    SessionCookie:
+      description: Opaque browser session cookie.
+      in: cookie
+      name: session_id
+      type: apiKey
+externalDocs:
+  description: ""
+  url: ""
+info:
+  description: Backend-only Go API service for authentication, billing, content, and
+    product data.
+  title: Boilerplate API
+  version: 1.0.0
+openapi: 3.1.0
+paths:
+  /api/v1/account:
+    delete:
+      description: Deletes the authenticated user's account after confirmation.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/handler.apiDeleteAccountRequest'
+              description: Account deletion request
+              summary: request
+        description: Account deletion request
+        required: true
+      responses:
+        "204":
+          description: No Content
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Conflict
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      summary: Delete account
+      tags:
+      - account
+  /api/v1/account/api-keys:
+    get:
+      description: Lists metadata for API keys owned by the authenticated user. Raw
+        secrets and hashes are never returned.
+      parameters:
+      - description: Page size
+        in: query
+        name: limit
+        schema:
+          default: 25
+          maximum: 100
+          minimum: 1
+          type: integer
+      - description: Offset cursor
+        in: query
+        name: cursor
+        schema:
+          default: 0
+          minimum: 0
+          type: integer
+      - description: Status filter
+        in: query
+        name: status
+        schema:
+          default: active
+          enum:
+          - active
+          - revoked
+          - all
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.APIKeyListResponse'
+          description: OK
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - SessionCookie: []
+      summary: List API keys
+      tags:
+      - api-keys
+    post:
+      description: Creates an account-owned API key. The raw secret is returned only
+        in this response.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/handler.apiKeyCreateRequest'
+              description: API key request
+              summary: request
+        description: API key request
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.APIKeyCreateResponse'
+          description: Created
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      summary: Create API key
+      tags:
+      - api-keys
+  /api/v1/account/api-keys/{id}:
+    delete:
+      description: Soft-revokes an API key owned by the authenticated user.
+      parameters:
+      - description: API key ID
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Not Found
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      summary: Revoke API key
+      tags:
+      - api-keys
+    patch:
+      description: Updates API-key metadata with an RFC 7396 merge patch. Raw secrets
+        and hashes are never returned.
+      parameters:
+      - description: API key ID
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/handler.apiKeyPatchRequest'
+        description: API key merge patch
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.APIKey'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Not Found
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      summary: Update API key
+      tags:
+      - api-keys
+  /api/v1/account/avatar:
+    delete:
+      description: Deletes the authenticated user's profile avatar if present.
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      summary: Delete avatar
+      tags:
+      - account
+    get:
+      description: Streams the avatar with one-hour private caching and conditional
+        request support.
+      responses:
+        "200":
+          content:
+            application/octet-stream:
+              schema:
+                type: file
+          description: OK
+        "304":
+          description: Not Modified
+        "401":
+          content:
+            application/octet-stream:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "404":
+          content:
+            application/octet-stream:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Not Found
+        "500":
+          content:
+            application/octet-stream:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - SessionCookie: []
+      summary: Get avatar
+      tags:
+      - account
+    post:
+      description: Uploads a profile avatar using multipart form field avatar.
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              properties:
+                avatar:
+                  format: binary
+                  type: string
+              required:
+              - avatar
+              type: object
+        description: Avatar image
+        required: true
+      responses:
+        "204":
+          description: No Content
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      summary: Upload avatar
+      tags:
+      - account
+  /api/v1/account/email-challenges:
+    post:
+      description: Stores a pending email address and sends a browser- and session-bound
+        verification code.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/handler.apiChangeEmailRequest'
+              description: Email change request
+              summary: request
+        description: Email change request
+        required: true
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.EmailChallengeResponse'
+          description: Accepted
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      summary: Start email change challenge
+      tags:
+      - account
+  /api/v1/account/email-challenges/{id}/verify:
+    post:
+      parameters:
+      - description: Email challenge ID
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/handler.apiEmailCodeVerifyRequest'
+              description: Email change code
+              summary: request
+        description: Email change code
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.UserResponse'
+          description: OK
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Too Many Requests
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      summary: Verify email change challenge
+      tags:
+      - account
+  /api/v1/account/oauth/{provider}:
+    delete:
+      description: Removes the selected OAuth sign-in method from the authenticated
+        account.
+      parameters:
+      - description: OAuth provider
+        in: path
+        name: provider
+        required: true
+        schema:
+          enum:
+          - google
+          - github
+          type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      summary: Disconnect OAuth identity
+      tags:
+      - account
+  /api/v1/account/oauth/{provider}/connect:
+    post:
+      description: Creates a provider authorization URL for connecting an OAuth identity
+        to the current account.
+      parameters:
+      - description: OAuth provider
+        in: path
+        name: provider
+        required: true
+        schema:
+          enum:
+          - google
+          - github
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/handler.oauthConnectStartResponse'
+          description: OK
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      summary: Start OAuth connect
+      tags:
+      - account
+  /api/v1/account/password:
+    delete:
+      description: Removes password authentication from the authenticated user's account.
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      summary: Remove password
+      tags:
+      - account
+    post:
+      description: Changes password for an authenticated password account.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/handler.apiChangePasswordRequest'
+              description: Password change request
+              summary: request
+        description: Password change request
+        required: true
+      responses:
+        "204":
+          description: No Content
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      summary: Change password
+      tags:
+      - account
+  /api/v1/account/password/set:
+    post:
+      description: Adds password authentication to the authenticated user's account.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/handler.apiSetPasswordRequest'
+              description: Password set request
+              summary: request
+        description: Password set request
+        required: true
+      responses:
+        "204":
+          description: No Content
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      summary: Set password
+      tags:
+      - account
+  /api/v1/account/sessions:
+    get:
+      description: Lists active browser sessions owned by the authenticated user.
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/handler.apiAccountSessionListResponse'
+          description: OK
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - SessionCookie: []
+      summary: List account sessions
+      tags:
+      - account
+  /api/v1/account/sessions/{id}:
+    delete:
+      description: Deletes one active browser session owned by the authenticated user.
+      parameters:
+      - description: Session ID
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Not Found
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      summary: Delete account session
+      tags:
+      - account
+  /api/v1/account/sign-in-methods:
+    get:
+      description: Returns password, email-code, and connected OAuth sign-in methods
+        for the authenticated account.
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.SignInMethods'
+          description: OK
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - SessionCookie: []
+      summary: Get sign-in methods
+      tags:
+      - account
+  /api/v1/auth/email-challenges:
+    post:
+      description: Sends a code to an email address without revealing whether an account
+        exists.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/handler.apiEmailRequest'
+              description: Email challenge request
+              summary: request
+        description: Email challenge request
+        required: true
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.EmailChallengeResponse'
+          description: Accepted
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Too Many Requests
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+      summary: Start email sign-in challenge
+      tags:
+      - auth
+  /api/v1/auth/email-challenges/{id}/verify:
+    post:
+      description: Consumes the code and browser proof, provisions an unknown account
+        if necessary, and creates a session.
+      parameters:
+      - description: Email challenge ID
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/handler.apiEmailCodeVerifyRequest'
+              description: Sign-in email code
+              summary: request
+        description: Sign-in email code
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.SessionResponse'
+          description: OK
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Too Many Requests
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+      summary: Verify email sign-in challenge
+      tags:
+      - auth
+  /api/v1/auth/logout:
+    post:
+      description: Deletes the active server-side session and clears the session cookie.
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      summary: Logout
+      tags:
+      - auth
+  /api/v1/auth/onboarding:
+    post:
+      description: Sets the current user's display name and onboarding state.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/handler.apiOnboardingRequest'
+              description: Onboarding request
+              summary: request
+        description: Onboarding request
+        required: true
+      responses:
+        "204":
+          description: No Content
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      summary: Complete onboarding
+      tags:
+      - auth
+  /api/v1/auth/password:
+    post:
+      description: Authenticates a verified user with password credentials and sets
+        a server-side session cookie.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/handler.apiPasswordLoginRequest'
+              description: Password login request
+              summary: request
+        description: Password login request
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.SessionResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Too Many Requests
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+      summary: Password login
+      tags:
+      - auth
+  /api/v1/auth/password-reset/email-challenges:
+    post:
+      description: Sends a browser-bound password reset code without revealing whether
+        the account exists.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/handler.apiEmailRequest'
+              description: Password reset challenge request
+              summary: request
+        description: Password reset challenge request
+        required: true
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.EmailChallengeResponse'
+          description: Accepted
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Bad Request
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Too Many Requests
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+      summary: Start password reset email challenge
+      tags:
+      - auth
+  /api/v1/auth/password-reset/email-challenges/{id}/verify:
+    post:
+      parameters:
+      - description: Email challenge ID
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/handler.apiEmailCodeVerifyRequest'
+              description: Password reset email code
+              summary: request
+        description: Password reset email code
+        required: true
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Too Many Requests
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+      summary: Verify password reset email challenge
+      tags:
+      - auth
+  /api/v1/auth/recent/email-challenges:
+    post:
+      description: Sends a code to the current account email and binds it to this
+        browser and session.
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.EmailChallengeResponse'
+          description: Accepted
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Too Many Requests
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      summary: Start recent-auth email challenge
+      tags:
+      - auth
+  /api/v1/auth/recent/email-challenges/{id}/verify:
+    post:
+      parameters:
+      - description: Email challenge ID
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/handler.apiEmailCodeVerifyRequest'
+              description: Recent-auth email code
+              summary: request
+        description: Recent-auth email code
+        required: true
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Too Many Requests
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      summary: Verify recent-auth email challenge
+      tags:
+      - auth
+  /api/v1/auth/recent/oauth/{provider}:
+    post:
+      description: Creates a provider authorization URL for refreshing the current
+        browser session's recent-auth window.
+      parameters:
+      - description: OAuth provider
+        in: path
+        name: provider
+        required: true
+        schema:
+          enum:
+          - google
+          - github
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/handler.oauthConnectStartResponse'
+          description: OK
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Too Many Requests
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      summary: Start OAuth recent auth
+      tags:
+      - auth
+  /api/v1/auth/recent/password:
+    post:
+      description: Refreshes the current browser session's recent-auth window after
+        verifying the current account password.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/handler.apiRecentAuthPasswordRequest'
+              description: Recent auth password request
+              summary: request
+        description: Recent auth password request
+        required: true
+      responses:
+        "204":
+          description: No Content
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Too Many Requests
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      summary: Confirm recent auth with password
+      tags:
+      - auth
+  /api/v1/auth/reset-password:
+    post:
+      description: Replaces the password using the HttpOnly reset-grant cookie and
+        creates a new server-side session.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/handler.apiResetPasswordRequest'
+              description: Password reset request
+              summary: request
+        description: Password reset request
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.SessionResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Too Many Requests
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+      summary: Reset password
+      tags:
+      - auth
+  /api/v1/billing/checkout:
+    post:
+      description: Durably reserves a checkout session with the selected payment provider
+        and returns its URL. Identical pending requests reuse the URL.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/handler.apiCreateCheckoutRequest'
+              description: Checkout request
+              summary: request
+        description: Checkout request
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/handler.URLResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Conflict
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Service Unavailable
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      summary: Create checkout session
+      tags:
+      - billing
+  /api/v1/billing/portal:
+    post:
+      description: Creates a customer portal session using the provider associated
+        with the current subscription.
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/handler.URLResponse'
+          description: OK
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Service Unavailable
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      summary: Create customer portal session
+      tags:
+      - billing
+  /api/v1/billing/subscription:
+    get:
+      description: Returns the authenticated user's current subscription and entitlements.
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.BillingSubscriptionResponse'
+          description: OK
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - SessionCookie: []
+      - BearerAPIKey: []
+      summary: Get billing subscription
+      tags:
+      - billing
+  /api/v1/content/blog/posts:
+    get:
+      description: Returns parsed blog posts from backend-owned markdown content.
+      parameters:
+      - description: Page size
+        in: query
+        name: limit
+        schema:
+          default: 25
+          maximum: 100
+          minimum: 1
+          type: integer
+      - description: Offset cursor
+        in: query
+        name: cursor
+        schema:
+          default: 0
+          minimum: 0
+          type: integer
+      - description: Sort order
+        in: query
+        name: sort
+        schema:
+          default: recent
+          enum:
+          - recent
+          - title
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/handler.blogPostsResponse'
+          description: OK
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      summary: List blog posts
+      tags:
+      - content
+  /api/v1/content/blog/posts/{slug}:
+    get:
+      description: Returns one parsed blog post by slug.
+      parameters:
+      - description: Blog post slug
+        in: path
+        name: slug
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.BlogPost'
+          description: OK
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Not Found
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+      summary: Get blog post
+      tags:
+      - content
+  /api/v1/content/blog/tags/{tag}/posts:
+    get:
+      description: Returns parsed blog posts matching a tag.
+      parameters:
+      - description: Blog tag
+        in: path
+        name: tag
+        required: true
+        schema:
+          type: string
+      - description: Page size
+        in: query
+        name: limit
+        schema:
+          default: 25
+          maximum: 100
+          minimum: 1
+          type: integer
+      - description: Offset cursor
+        in: query
+        name: cursor
+        schema:
+          default: 0
+          minimum: 0
+          type: integer
+      - description: Sort order
+        in: query
+        name: sort
+        schema:
+          default: recent
+          enum:
+          - recent
+          - title
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/handler.blogPostsResponse'
+          description: OK
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      summary: List blog posts by tag
+      tags:
+      - content
+  /api/v1/content/docs:
+    get:
+      description: Returns the docs navigation tree, default docs page, and adjacent
+        pages.
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/handler.docsResponse'
+          description: OK
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Not Found
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      summary: Get default docs page
+      tags:
+      - content
+  /api/v1/content/docs/{path}:
+    get:
+      description: Returns a docs page, navigation tree, and adjacent pages.
+      parameters:
+      - description: Docs page path
+        in: path
+        name: path
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/handler.docsResponse'
+          description: OK
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Not Found
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      summary: Get docs page
+      tags:
+      - content
+  /api/v1/content/legal/{page}:
+    get:
+      description: Returns one parsed legal markdown page.
+      parameters:
+      - description: Legal page slug
+        in: path
+        name: page
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.LegalPage'
+          description: OK
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Not Found
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      summary: Get legal page
+      tags:
+      - content
+  /api/v1/goals:
+    get:
+      description: Returns the authenticated user's goals sorted by recent, progress,
+        or title.
+      parameters:
+      - description: Page size
+        in: query
+        name: limit
+        schema:
+          default: 25
+          maximum: 100
+          minimum: 1
+          type: integer
+      - description: Offset cursor
+        in: query
+        name: cursor
+        schema:
+          default: 0
+          minimum: 0
+          type: integer
+      - description: Sort order
+        in: query
+        name: sort
+        schema:
+          default: recent
+          enum:
+          - recent
+          - progress
+          - title
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/handler.goalsListResponse'
+          description: OK
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - SessionCookie: []
+      - BearerAPIKey: []
+      summary: List goals
+      tags:
+      - goals
+    post:
+      description: Creates a goal for the authenticated user.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/handler.apiGoalRequest'
+              description: Goal request
+              summary: request
+        description: Goal request
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.Goal'
+          description: Created
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Conflict
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      - BearerAPIKey: []
+      summary: Create goal
+      tags:
+      - goals
+  /api/v1/goals/{id}:
+    delete:
+      description: Deletes a goal owned by the authenticated user.
+      parameters:
+      - description: Goal ID
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Not Found
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      - BearerAPIKey: []
+      summary: Delete goal
+      tags:
+      - goals
+    get:
+      description: Returns a goal and its 100 entries.
+      parameters:
+      - description: Goal ID
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/handler.goalDetailResponse'
+          description: OK
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Not Found
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - SessionCookie: []
+      - BearerAPIKey: []
+      summary: Get goal
+      tags:
+      - goals
+    patch:
+      description: Updates a goal title and description with an RFC 7396 merge patch
+        while preserving current status.
+      parameters:
+      - description: Goal ID
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/handler.apiGoalRequest'
+        description: Goal merge patch
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/handler.goalDetailResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Not Found
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      - BearerAPIKey: []
+      summary: Update goal
+      tags:
+      - goals
+  /api/v1/goals/{id}/entries/{step}:
+    delete:
+      description: Uncompletes the current completed entry.
+      parameters:
+      - description: Goal ID
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      - description: Entry step
+        in: path
+        name: step
+        required: true
+        schema:
+          type: integer
+      responses:
+        "204":
+          description: No Content
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Not Found
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      - BearerAPIKey: []
+      summary: Uncomplete goal entry
+      tags:
+      - goals
+    patch:
+      description: 'Updates note and completed_at for a completed goal entry with
+        an RFC 7396 merge patch. Requires Content-Type: application/merge-patch+json.'
+      parameters:
+      - description: Goal ID
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      - description: Entry step
+        in: path
+        name: step
+        required: true
+        schema:
+          type: integer
+      requestBody:
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/handler.apiGoalEntryRequest'
+        description: Entry merge patch
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/handler.goalDetailResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Not Found
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      - BearerAPIKey: []
+      summary: Update goal entry
+      tags:
+      - goals
+  /api/v1/goals/{id}/entries/{step}/complete:
+    post:
+      description: Completes a goal entry by step and returns the updated goal with
+        entries.
+      parameters:
+      - description: Goal ID
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      - description: Entry step
+        in: path
+        name: step
+        required: true
+        schema:
+          type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/handler.goalDetailResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Not Found
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      - BearerAPIKey: []
+      summary: Complete goal entry
+      tags:
+      - goals
+  /api/v1/me:
+    get:
+      description: Returns stable user, profile, subscription, and entitlement data
+        for browser sessions or API keys with account:read access.
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.MeResponse'
+          description: OK
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - SessionCookie: []
+      - BearerAPIKey: []
+      summary: Get current account
+      tags:
+      - account
+  /api/v1/newsletter/subscribe:
+    post:
+      description: Accepts a newsletter signup request. Valid requests always return
+        accepted to avoid email enumeration.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/handler.apiNewsletterSubscribeRequest'
+              description: Newsletter subscription request
+              summary: request
+        description: Newsletter subscription request
+        required: true
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.StatusResponse'
+          description: Accepted
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Bad Request
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+      security:
+      - CSRFToken: []
+      summary: Subscribe to newsletter
+      tags:
+      - newsletter
+  /api/v1/profile/name:
+    patch:
+      description: 'Updates the authenticated user''s display name with an RFC 7396
+        merge patch. Requires Content-Type: application/merge-patch+json.'
+      requestBody:
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/handler.apiNameRequest'
+        description: Profile name merge patch
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.Profile'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      summary: Update profile name
+      tags:
+      - profile
+  /api/v1/session:
+    get:
+      description: Returns authenticated user, profile, subscription, entitlement,
+        public config, and CSRF boot state.
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.SessionResponse'
+          description: OK
+      summary: Get current session
+      tags:
+      - session
+  /auth/github:
+    get:
+      description: Starts a browser sign-in flow, stores an OAuth state cookie, and
+        redirects the browser to GitHub. Use POST /api/v1/account/oauth/{provider}/connect
+        to connect GitHub to an existing signed-in account.
+      responses:
+        "307":
+          description: Redirect to GitHub OAuth sign-in
+        "429":
+          content:
+            text/plain:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Too Many Requests
+      summary: Start GitHub OAuth sign-in
+      tags:
+      - auth
+  /auth/github/callback:
+    get:
+      description: Validates OAuth state, exchanges the provider code, and redirects
+        to the appropriate frontend handoff route.
+      parameters:
+      - description: OAuth state
+        in: query
+        name: state
+        required: true
+        schema:
+          type: string
+      - description: OAuth code
+        in: query
+        name: code
+        required: true
+        schema:
+          type: string
+      responses:
+        "303":
+          description: Redirect to frontend handoff error
+        "429":
+          content:
+            text/plain:
+              schema:
+                type: string
+          description: Too many requests
+      summary: Handle GitHub OAuth callback
+      tags:
+      - auth
+  /auth/google:
+    get:
+      description: Starts a browser sign-in flow, stores an OAuth state cookie, and
+        redirects the browser to Google. Use POST /api/v1/account/oauth/{provider}/connect
+        to connect Google to an existing signed-in account.
+      responses:
+        "307":
+          description: Redirect to Google OAuth sign-in
+        "429":
+          content:
+            text/plain:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Too Many Requests
+      summary: Start Google OAuth sign-in
+      tags:
+      - auth
+  /auth/google/callback:
+    get:
+      description: Validates OAuth state, exchanges the provider code, and redirects
+        to the appropriate frontend handoff route.
+      parameters:
+      - description: OAuth state
+        in: query
+        name: state
+        required: true
+        schema:
+          type: string
+      - description: OAuth code
+        in: query
+        name: code
+        required: true
+        schema:
+          type: string
+      responses:
+        "303":
+          description: Redirect to frontend handoff error
+        "429":
+          content:
+            text/plain:
+              schema:
+                type: string
+          description: Too many requests
+      summary: Handle Google OAuth callback
+      tags:
+      - auth
+  /health:
+    get:
+      description: Returns OK when the HTTP process is accepting requests.
+      responses:
+        "200":
+          content:
+            text/plain:
+              schema:
+                type: string
+          description: ok
+      summary: Service health check
+      tags:
+      - operations
+  /robots.txt:
+    get:
+      description: Returns robots.txt content from static files or a default fallback.
+      responses:
+        "200":
+          content:
+            text/plain:
+              schema:
+                type: string
+          description: robots.txt
+      summary: Get robots.txt
+      tags:
+      - seo
+  /sitemap.xml:
+    get:
+      description: Returns a dynamically generated sitemap.
+      responses:
+        "200":
+          content:
+            text/xml:
+              schema:
+                type: string
+          description: sitemap.xml
+        "500":
+          content:
+            text/xml:
+              schema:
+                type: string
+          description: Failed to generate sitemap
+      summary: Get sitemap.xml
+      tags:
+      - seo
+  /webhooks/payment/{provider}:
+    post:
+      description: Receives provider-signed webhook events, verifies the provider
+        signature, and applies subscription updates. This route does not use browser
+        session or CSRF authentication.
+      parameters:
+      - description: Payment provider name
+        in: path
+        name: provider
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/handler.WebhookResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                type: string
+          description: Failed to process webhook
+        "404":
+          content:
+            application/json:
+              schema:
+                type: string
+          description: Unknown or disabled payment provider
+        "413":
+          content:
+            application/json:
+              schema:
+                type: string
+          description: Webhook payload too large
+        "500":
+          content:
+            application/json:
+              schema:
+                type: string
+          description: Failed to process webhook
+      summary: Handle payment webhook
+      tags:
+      - webhooks
+servers:
+- description: Local development server
+  url: http://localhost:8090/
