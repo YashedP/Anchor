@@ -15,8 +15,8 @@ public contracts, and relevant cross-layer effects have all been verified.
 - Original review head: `0be6cf8dbd830c12360fa019f215d9ca75dfeb2b`
 - Original merge base: `a3e5ff03a7358dc54597b5378868c1398edf94f9`
 - Last audited branch: `fix/preserve-concurrent-goal-progress` (based on `yash_work`)
-- Last audited baseline: `yash_work` at `ed884ae3`
-- Last audited: 2026-07-16
+- Last audited baseline: `yash_work` at `cb1e73a8`
+- Last audited: 2026-07-23
 - Progress: **9 of 18 resolved**
 
 Checkbox rules:
@@ -75,14 +75,18 @@ indistinguishability, and transactional grant creation.
 ### [x] P1 — Invalidate old-address credentials when email changes
 
 **Resolved state:** Completing an email-change challenge promotes the pending
-address and atomically invalidates password-reset challenges and grants for the
-account while holding the user lock.
+address and atomically invalidates password-reset grants and every user-bound
+email challenge while holding the user lock. Challenge creation and consumption
+share the same user-first lock order, preventing a former-address proof from
+being created or consumed after promotion wins the race.
 
-**Evidence:** [`internal/repository/auth.go`](../internal/repository/auth.go).
+**Evidence:** [`internal/repository/auth.go`](../internal/repository/auth.go) and
+[`internal/repository/email_auth_challenge.go`](../internal/repository/email_auth_challenge.go).
 
-**Regression coverage:** Tests seed both an unconsumed reset challenge and an
-already-created reset grant, complete the email change, and prove neither old
-address credential can be consumed afterward.
+**Regression coverage:** Tests seed reset, sign-in, and recent-auth challenges
+plus an already-created reset grant, complete the email change, and prove none
+can be consumed afterward while established sessions remain. PostgreSQL
+coverage verifies email promotion wins safely against concurrent consumers.
 
 ### [x] P1 — Make auth rate-limit identity decoding match handler decoding
 
@@ -320,8 +324,9 @@ durations for the code templates and assert the rendered copy.
   challenges verified through explicit POST requests.
 - Removed legacy token persistence, routes, handlers, templates, and Bruno
   fixtures from the fresh-install baseline.
-- Made email promotion invalidate former-address recovery challenges and grants
-  atomically, with lock ordering shared by recovery completion.
+- Made email promotion invalidate former-address reset grants and every
+  user-bound email challenge atomically, with user-first lock ordering shared by
+  challenge creation and completion.
 - Derived all credential-email expiry copy from the configured challenge
   lifetime and added focused regression coverage.
 
