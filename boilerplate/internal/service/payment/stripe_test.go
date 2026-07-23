@@ -386,6 +386,7 @@ func TestStripeCreateCheckoutURLUsesConfiguredPricesAndMetadata(t *testing.T) {
 			assertFormValue(t, requestForm, "line_items[0][price]", tt.wantPrice)
 			assertFormValue(t, requestForm, "line_items[0][quantity]", "1")
 			assertFormValue(t, requestForm, "customer_email", "ada@example.com")
+			assertFormValue(t, requestForm, "allow_promotion_codes", "true")
 			assertFormValue(t, requestForm, "metadata[reservation_id]", "reservation-1")
 			assertFormValue(t, requestForm, "metadata[user_id]", stripeTestUserID)
 			assertFormValue(t, requestForm, "metadata[subscription_id]", stripeTestSubscriptionID)
@@ -394,6 +395,8 @@ func TestStripeCreateCheckoutURLUsesConfiguredPricesAndMetadata(t *testing.T) {
 			assertFormValue(t, requestForm, "subscription_data[metadata][reservation_id]", "reservation-1")
 			assertFormValue(t, requestForm, "subscription_data[metadata][subscription_id]", stripeTestSubscriptionID)
 			assertFormValue(t, requestForm, "subscription_data[metadata][plan_id]", string(tt.planID))
+			assertFormMissing(t, requestForm, "managed_payments[enabled]")
+			assertFormMissing(t, requestForm, "automatic_tax[enabled]")
 			if idempotencyKey != "checkout_session:reservation-1" {
 				t.Fatalf("Idempotency-Key = %q, want checkout reservation key", idempotencyKey)
 			}
@@ -1514,6 +1517,14 @@ func assertFormValue(t *testing.T, form url.Values, key, want string) {
 
 	if got := form.Get(key); got != want {
 		t.Fatalf("form %s = %q, want %q; form=%s", key, got, want, form.Encode())
+	}
+}
+
+func assertFormMissing(t *testing.T, form url.Values, key string) {
+	t.Helper()
+
+	if form.Has(key) {
+		t.Fatalf("form unexpectedly contains %s; form=%s", key, form.Encode())
 	}
 }
 

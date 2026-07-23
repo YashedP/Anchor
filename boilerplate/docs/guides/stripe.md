@@ -28,6 +28,20 @@ Configure upgrades to apply and bill immediately. Configure downgrades and
 cancellations for period end so customers keep paid access through the period
 they already purchased.
 
+## Merchant of Record and Taxes
+
+This boilerplate uses standard Stripe Checkout and Billing, not
+[Stripe Managed Payments](https://docs.stripe.com/payments/managed-payments).
+The deploying business is the merchant of record and remains responsible for
+its payment disputes, refunds, customer support, and applicable tax
+obligations.
+
+Checkout does not enable automatic tax calculation or collection by default,
+and it does not restrict customers to the United States. Determine applicable
+nexus, registration, collection, filing, and remittance requirements with a
+qualified tax adviser. After registering where required, a deployment can
+integrate [Stripe Tax](https://docs.stripe.com/tax/set-up) separately.
+
 ## Portal Configuration ID
 
 Create a dedicated Customer Portal configuration and provide its `bpc_` ID to
