@@ -18,5 +18,4 @@ written for quick understanding, not as implementation reference material.
 - Security
 - SEO
 - Logging
-- Analytics
 - Legal pages

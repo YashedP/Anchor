@@ -80,7 +80,7 @@ You are working inside **boilerplate**, a backend-only Go API boilerplate. This 
 - **goose** migrations embedded and run on startup.
 - **Server-side opaque sessions** stored in the database and sent as `session_id` HttpOnly cookies.
 - **Problem Details JSON** for API errors.
-- **Stripe** for billing, **Resend** for email, S3-compatible storage, optional Sentry and analytics.
+- **Stripe** for billing, **Resend** for email, S3-compatible storage, and optional Sentry error tracking.
 - **OpenAPI 3.1** generated with `swaggo/swag`; public API-key docs are served at `/docs/api/*`, and non-production browser/session development docs are served at `/docs/session/*`.
 
 ## House Rules
@@ -143,4 +143,4 @@ Run `make test`, `make build`, `make docs`, and `make lint` before handing off c
 
 ## Existing Backend Surface
 
-The repo currently includes auth, account/profile APIs, subscription billing, goals APIs, content APIs for blog/docs/legal markdown, newsletter signup, SEO endpoints, file uploads, Swagger docs, structured logging, and optional analytics/error tracking.
+The repo currently includes auth, account/profile APIs, subscription billing, goals APIs, content APIs for blog/docs/legal markdown, newsletter signup, SEO endpoints, file uploads, Swagger docs, structured logging, and optional Sentry error tracking.
