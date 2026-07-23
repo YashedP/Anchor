@@ -207,8 +207,8 @@ existing ordering and terminal deletion remains rank `400`.
 
 - [`internal/repository/subscription.go`](../internal/repository/subscription.go)
 - [`internal/service/payment/stripe.go`](../internal/service/payment/stripe.go)
-- [`internal/db/migrations/sqlite/003_add_provider_event_tiebreaker.sql`](../internal/db/migrations/sqlite/003_add_provider_event_tiebreaker.sql)
-- [`internal/db/migrations/postgres/003_add_provider_event_tiebreaker.sql`](../internal/db/migrations/postgres/003_add_provider_event_tiebreaker.sql)
+- [`internal/db/migrations/sqlite/001_initial_schema.sql`](../internal/db/migrations/sqlite/001_initial_schema.sql)
+- [`internal/db/migrations/postgres/001_initial_schema.sql`](../internal/db/migrations/postgres/001_initial_schema.sql)
 - [`internal/repository/subscription_test.go`](../internal/repository/subscription_test.go)
 
 **Regression coverage:** Equal-time/equal-rank permutations converge on the

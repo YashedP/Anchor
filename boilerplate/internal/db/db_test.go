@@ -209,8 +209,8 @@ func TestMigrateDownSQLiteLatestMigrationAndBackUp(t *testing.T) {
 	if err := MigrateDown(database, "sqlite"); err != nil {
 		t.Fatalf("MigrateDown() error = %v", err)
 	}
-	assertSQLiteColumnMissing(t, database, "subscriptions", "latest_provider_event_id")
-	assertSQLiteColumnExists(t, database, "subscriptions", "provider")
+	assertSQLiteColumnMissing(t, database, "subscriptions", "provider")
+	assertSQLiteColumnExists(t, database, "subscriptions", "latest_provider_event_id")
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
 
 	if err := RunMigrations(database, "sqlite"); err != nil {
@@ -295,7 +295,7 @@ func TestMigrateDownSQLiteInitialSchemaWithChallengeAndSession(t *testing.T) {
 		t.Fatalf("seed challenge and session: %v", err)
 	}
 
-	for version := 3; version >= 1; version-- {
+	for version := 2; version >= 1; version-- {
 		if err := MigrateDown(database, "sqlite"); err != nil {
 			t.Fatalf("MigrateDown() version %d error = %v", version, err)
 		}
