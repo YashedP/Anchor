@@ -918,6 +918,10 @@ func invalidatePasswordRecovery(ctx context.Context, tx *sqlx.Tx, userID string)
 		return fmt.Errorf("invalidate password reset challenges: %w", err)
 	}
 
+	return invalidatePasswordResetGrants(ctx, tx, userID)
+}
+
+func invalidatePasswordResetGrants(ctx context.Context, tx *sqlx.Tx, userID string) error {
 	if _, err := tx.ExecContext(ctx, `
 		DELETE FROM auth_grants
 		WHERE user_id = $1 AND type = $2
@@ -929,10 +933,6 @@ func invalidatePasswordRecovery(ctx context.Context, tx *sqlx.Tx, userID string)
 }
 
 func invalidateEmailDeliveredCredentials(ctx context.Context, tx *sqlx.Tx, userID string) error {
-	if err := invalidatePasswordRecovery(ctx, tx, userID); err != nil {
-		return err
-	}
-
 	if _, err := tx.ExecContext(ctx, `
 		DELETE FROM email_auth_challenges
 		WHERE user_id = $1
@@ -940,7 +940,7 @@ func invalidateEmailDeliveredCredentials(ctx context.Context, tx *sqlx.Tx, userI
 		return fmt.Errorf("invalidate email auth challenges: %w", err)
 	}
 
-	return nil
+	return invalidatePasswordResetGrants(ctx, tx, userID)
 }
 
 func lockOptionalEmailAuthChallengeOwner(
