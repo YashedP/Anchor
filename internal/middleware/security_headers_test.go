@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/middleware"
 )
@@ -22,10 +21,6 @@ func TestSecurityHeadersSetsCoreHeadersAndNormalCSP(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	ctx := ctxkeys.Set(context.Background(), ctxkeys.Nonce, "nonce-for-test")
-	ctx = ctxkeys.Set(ctx, ctxkeys.Config, (&config.Config{
-		UmamiHost:     "analytics.example.com",
-		PlausibleHost: "plausible.example.com",
-	}).Sanitized())
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/session", nil)
 	response := httptest.NewRecorder()
 
@@ -48,12 +43,22 @@ func TestSecurityHeadersSetsCoreHeadersAndNormalCSP(t *testing.T) {
 	for _, want := range []string{
 		"default-src 'self'",
 		"script-src 'self' 'nonce-nonce-for-test'",
-		"https://analytics.example.com",
-		"https://plausible.example.com",
+		"connect-src 'self'",
 		"form-action 'self' https://checkout.stripe.com",
 	} {
 		if !strings.Contains(csp, want) {
 			t.Fatalf("Content-Security-Policy missing %q in %q", want, csp)
+		}
+	}
+
+	for _, unwanted := range []string{
+		"umami",
+		"plausible",
+		"googletagmanager",
+		"google-analytics",
+	} {
+		if strings.Contains(csp, unwanted) {
+			t.Fatalf("Content-Security-Policy contains obsolete analytics source %q in %q", unwanted, csp)
 		}
 	}
 }
@@ -65,7 +70,6 @@ func TestSecurityHeadersUsesSwaggerDocsCSP(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	ctx := ctxkeys.Set(context.Background(), ctxkeys.Nonce, "nonce-for-test")
-	ctx = ctxkeys.Set(ctx, ctxkeys.Config, (&config.Config{}).Sanitized())
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/docs/api/index.html", nil)
 	response := httptest.NewRecorder()
 

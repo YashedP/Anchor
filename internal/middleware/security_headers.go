@@ -28,7 +28,6 @@ func SecurityHeaders(next http.Handler) http.Handler {
 			nonce = ""
 		}
 
-		cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
 		// X-Frame-Options: Prevents clickjacking attacks
 		//
 		// Clickjacking is when an attacker embeds your site in an invisible iframe
@@ -127,14 +126,12 @@ func SecurityHeaders(next http.Handler) http.Handler {
 		//     Fallback policy for any resource type not explicitly defined.
 		//     'self' = allow loading only from same origin (your domain)
 		//
-		//   script-src 'self' 'nonce-...' cdn.jsdelivr.net cdnjs.cloudflare.com www.googletagmanager.com plausible.io
+		//   script-src 'self' 'nonce-...' cdn.jsdelivr.net cdnjs.cloudflare.com
 		//     Controls which JavaScript can execute.
 		//     'self' = allow scripts from your domain (/assets/app.js)
 		//     'nonce-...' = allow inline <script nonce="..."> with matching nonce
 		//     cdn.jsdelivr.net = optional trusted frontend script CDN
 		//     cdnjs.cloudflare.com = highlight.js for code syntax highlighting
-		//     www.googletagmanager.com = Google Analytics 4 (optional, enable via GOOGLE_ANALYTICS_ID)
-		//     plausible.io = Plausible Analytics (optional, enable via PLAUSIBLE_DOMAIN)
 		//     We use nonces for any explicitly allowed inline scripts.
 		//     NEVER use 'unsafe-inline' - it defeats the entire purpose of CSP!
 		//
@@ -156,10 +153,9 @@ func SecurityHeaders(next http.Handler) http.Handler {
 		//     'self' = fonts from your domain
 		//     data: = data URL fonts (some icon fonts use this)
 		//
-		//   connect-src 'self' *.google-analytics.com analytics.google.com plausible.io
+		//   connect-src 'self'
 		//     Controls which domains can be contacted via AJAX/fetch/WebSocket.
 		//     'self' = only your domain (prevents data exfiltration to attacker's server)
-		//     analytics domains = allow Google Analytics (wildcard for regional subdomains) + Plausible to send events
 		//
 		//   frame-ancestors 'none'
 		//     Controls which sites can embed your page in iframe (CSP equivalent of X-Frame-Options).
@@ -172,9 +168,6 @@ func SecurityHeaders(next http.Handler) http.Handler {
 		//   form-action 'self'
 		//     Controls which URLs forms can submit to.
 		//     Prevents attacker from changing form action to send data to their server.
-		//
-		// Analytics domains are hardcoded (Google Analytics + Plausible)
-		// No performance impact if not used - browsers only connect when scripts are loaded
 		//
 		// Testing CSP:
 		//   1. Enable CSP
@@ -192,30 +185,14 @@ func SecurityHeaders(next http.Handler) http.Handler {
 
 		imgSrc := "img-src 'self' data: https:"
 
-		// Umami host (default cloud.umami.is, configurable for self-hosted)
-		// Cloud requires multiple gateway domains, self-hosted only needs the single host
-		umamiHost := "cloud.umami.is"
-		umamiCsp := "https://cloud.umami.is https://analytics.umami.is https://gateway.umami.is https://eu.umami.is https://api-gateway-eu.umami.dev https://api-gateway.umami.dev"
-
-		if cfg != nil && cfg.UmamiHost != "" && cfg.UmamiHost != "cloud.umami.is" {
-			umamiHost = cfg.UmamiHost
-			umamiCsp = "https://" + cfg.UmamiHost
-		}
-
-		// Plausible host (default plausible.io, configurable for self-hosted)
-		plausibleHost := "plausible.io"
-		if cfg != nil && cfg.PlausibleHost != "" {
-			plausibleHost = cfg.PlausibleHost
-		}
-
 		// Build CSP policy with real nonce value
 		cspPolicy := strings.Join([]string{
 			"default-src 'self'",
-			"script-src 'self' 'nonce-" + nonce + "' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://" + umamiHost + " https://" + plausibleHost + " https://www.googletagmanager.com",
+			"script-src 'self' 'nonce-" + nonce + "' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com",
 			"style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com",
 			imgSrc, // Dynamic img-src with S3 endpoint
 			"font-src 'self' data:",
-			"connect-src 'self' " + umamiCsp + " https://" + plausibleHost + " https://*.google-analytics.com https://analytics.google.com",
+			"connect-src 'self'",
 			"frame-ancestors 'none'",
 			"base-uri 'self'",
 			"form-action 'self' https://checkout.stripe.com",

@@ -100,5 +100,5 @@ This branch turns the original project into a production-oriented SaaS API boile
 - Tests Stripe, S3-compatible storage, and email behavior with fakes or local servers instead of live credentials.
 - Validates production configuration for OAuth, cookies, CORS, API-key hashing, Stripe, email, storage, and secrets.
 - Keeps storage private behind backend routes and supports conditional avatar responses for efficient caching.
-- Provides structured logging with optional Sentry and analytics integrations while sanitizing exposed configuration and logs.
+- Provides structured logging with optional Sentry error tracking while sanitizing exposed configuration and logs.
 - Documents durable testing and architecture rules in `AGENTS.md` so future changes preserve these invariants.

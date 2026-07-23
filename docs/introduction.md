@@ -18,8 +18,7 @@ external.
 - Billing subscriptions backed by Stripe.
 - Profile, goals, content, newsletter, storage, and legal content support.
 - Security boundaries for CSRF, CORS, rate limits, cookies, and webhooks.
-- Structured logs, optional analytics configuration, and optional error
-  tracking.
+- Structured logs and optional Sentry error tracking.
 
 ## Product Shape
 

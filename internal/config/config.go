@@ -47,9 +47,6 @@ const (
 const (
 	defaultFrontendAppPath     = "/app/dashboard"
 	defaultFrontendBillingPath = "/app/billing"
-	defaultFrontendAuthPath    = "/auth"
-	defaultFrontendResetPath   = "/auth/reset-password"
-	defaultFrontendHomePath    = "/"
 	appEnvDevelopment          = "development"
 	appEnvProduction           = "production"
 	httpScheme                 = "http"
@@ -63,16 +60,12 @@ type Config struct {
 	AppURL       string
 	FrontendURL  string
 	Port         string
-	AppTagline   string
 	SupportEmail string
 	ContentPath  string
 
 	// Frontend redirects
 	FrontendAppPath     string
 	FrontendBillingPath string
-	FrontendAuthPath    string
-	FrontendResetPath   string
-	FrontendHomePath    string
 
 	// Database (optional driver switch via ENV, default: sqlite)
 	DBDriver     string
@@ -120,13 +113,6 @@ type Config struct {
 	StripeHistoricalPriceIDsEnterpriseYearly  []string
 	StripePortalConfigurationID               string
 
-	// Analytics (all optional, can be used simultaneously)
-	UmamiWebsiteID    string
-	UmamiHost         string // Default: cloud.umami.is, can be self-hosted
-	PlausibleDomain   string
-	PlausibleHost     string // Default: plausible.io, can be self-hosted
-	GoogleAnalyticsID string
-
 	// Observability (optional)
 	SentryDSN string
 
@@ -167,15 +153,11 @@ func Load() (*Config, error) {
 		AppURL:       appURL,
 		FrontendURL:  frontendURL,
 		Port:         envString("PORT", "8090"),
-		AppTagline:   envString("APP_TAGLINE", "Build better products faster"),
 		SupportEmail: envString("SUPPORT_EMAIL", "hello@example.com"),
 		ContentPath:  envString("CONTENT_PATH", "content"),
 
 		FrontendAppPath:     envPath("FRONTEND_APP_PATH", defaultFrontendAppPath),
 		FrontendBillingPath: envPath("FRONTEND_BILLING_PATH", defaultFrontendBillingPath),
-		FrontendAuthPath:    envPath("FRONTEND_AUTH_PATH", defaultFrontendAuthPath),
-		FrontendResetPath:   envPath("FRONTEND_RESET_PASSWORD_PATH", defaultFrontendResetPath),
-		FrontendHomePath:    envPath("FRONTEND_HOME_PATH", defaultFrontendHomePath),
 
 		// Database
 		DBDriver:     envString("DB_DRIVER", "sqlite"),
@@ -222,13 +204,6 @@ func Load() (*Config, error) {
 		StripeHistoricalPriceIDsEnterpriseMonthly: envStringList("STRIPE_HISTORICAL_PRICE_IDS_ENTERPRISE_MONTHLY"),
 		StripeHistoricalPriceIDsEnterpriseYearly:  envStringList("STRIPE_HISTORICAL_PRICE_IDS_ENTERPRISE_YEARLY"),
 		StripePortalConfigurationID:               envStringRequiredIf(&missing, billingEnabled, "STRIPE_PORTAL_CONFIGURATION_ID"),
-
-		// Analytics
-		UmamiWebsiteID:    envString("UMAMI_WEBSITE_ID", ""),
-		UmamiHost:         envString("UMAMI_HOST", "cloud.umami.is"),
-		PlausibleDomain:   envString("PLAUSIBLE_DOMAIN", ""),
-		PlausibleHost:     envString("PLAUSIBLE_HOST", "plausible.io"),
-		GoogleAnalyticsID: envString("GOOGLE_ANALYTICS_ID", ""),
 
 		// Observability
 		SentryDSN: envString("SENTRY_DSN", ""),
@@ -625,15 +600,11 @@ func (c *Config) Sanitized() *Config {
 		AppURL:       c.AppURL,
 		FrontendURL:  c.FrontendURL,
 		Port:         c.Port,
-		AppTagline:   c.AppTagline,
 		SupportEmail: c.SupportEmail,
 		ContentPath:  c.ContentPath,
 
 		FrontendAppPath:     c.FrontendAppPath,
 		FrontendBillingPath: c.FrontendBillingPath,
-		FrontendAuthPath:    c.FrontendAuthPath,
-		FrontendResetPath:   c.FrontendResetPath,
-		FrontendHomePath:    c.FrontendHomePath,
 		CORSAllowedOrigins:  append([]string(nil), c.CORSAllowedOrigins...),
 
 		EmailFrom: c.EmailFrom,
@@ -642,11 +613,5 @@ func (c *Config) Sanitized() *Config {
 
 		GoogleClientID: c.GoogleClientID,
 		GitHubClientID: c.GitHubClientID,
-
-		UmamiWebsiteID:    c.UmamiWebsiteID,
-		UmamiHost:         c.UmamiHost,
-		PlausibleDomain:   c.PlausibleDomain,
-		PlausibleHost:     c.PlausibleHost,
-		GoogleAnalyticsID: c.GoogleAnalyticsID,
 	}
 }
