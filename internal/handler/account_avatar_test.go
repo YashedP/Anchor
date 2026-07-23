@@ -139,7 +139,7 @@ func serveAvatar(t *testing.T, fileService *avatarFileService, headers map[strin
 	ctx := ctxkeys.Set(context.Background(), ctxkeys.AuthKind, model.AuthKindSession)
 	ctx = ctxkeys.Set(ctx, ctxkeys.SessionID, "avatar-session-1")
 	ctx = ctxkeys.Set(ctx, ctxkeys.UserID, avatarTestUserID)
-	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/account/avatar", nil)
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/account/avatar", nil)
 	for name, value := range headers {
 		request.Header.Set(name, value)
 	}

@@ -51,7 +51,7 @@ func TestHealthCheckFastPathForwardsOtherRequests(t *testing.T) {
 	}{
 		{name: "wrong method", method: http.MethodPost, path: "/health"},
 		{name: "trailing slash", method: http.MethodGet, path: "/health/"},
-		{name: "ordinary route", method: http.MethodGet, path: "/api/v1/session"},
+		{name: "ordinary route", method: http.MethodGet, path: "/v1/session"},
 	}
 
 	for _, test := range tests {

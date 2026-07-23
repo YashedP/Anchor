@@ -26,7 +26,7 @@ func TestSecurityHeadersSetsCoreHeadersAndNormalCSP(t *testing.T) {
 		UmamiHost:     "analytics.example.com",
 		PlausibleHost: "plausible.example.com",
 	}).Sanitized())
-	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/session", nil)
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/session", nil)
 	response := httptest.NewRecorder()
 
 	handler.ServeHTTP(response, request)

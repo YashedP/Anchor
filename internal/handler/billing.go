@@ -67,7 +67,7 @@ type WebhookResponse struct {
 //	@Failure		401	{object}	api.Problem
 //	@Failure		403	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/billing/subscription [get]
+//	@Router			/v1/billing/subscription [get]
 func (h *BillingHandler) APISubscription(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 
@@ -100,7 +100,7 @@ func (h *BillingHandler) APISubscription(w http.ResponseWriter, r *http.Request)
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
 //	@Failure		503	{object}	api.Problem
-//	@Router			/api/v1/billing/checkout [post]
+//	@Router			/v1/billing/checkout [post]
 func (h *BillingHandler) APICreateCheckout(w http.ResponseWriter, r *http.Request) error {
 	if !h.billingEnabled {
 		return billingUnavailableError()
@@ -196,7 +196,7 @@ func (h *BillingHandler) APICreateCheckout(w http.ResponseWriter, r *http.Reques
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
 //	@Failure		503	{object}	api.Problem
-//	@Router			/api/v1/billing/portal [post]
+//	@Router			/v1/billing/portal [post]
 func (h *BillingHandler) APICustomerPortal(w http.ResponseWriter, r *http.Request) error {
 	if !h.billingEnabled {
 		return billingUnavailableError()

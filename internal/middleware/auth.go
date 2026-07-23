@@ -152,7 +152,7 @@ func RequireAPIRecentAuth(authService recentAuthService, next api.HandlerFunc) a
 }
 
 func IsAPIRequest(r *http.Request) bool {
-	return strings.HasPrefix(r.URL.Path, "/api/")
+	return strings.HasPrefix(r.URL.Path, "/v1/")
 }
 
 // RequireAPISessionAuth ensures the caller is authenticated through a browser session, not an API key.

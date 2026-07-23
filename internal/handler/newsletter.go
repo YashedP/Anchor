@@ -41,7 +41,7 @@ type apiNewsletterSubscribeRequest struct {
 //	@Success		202	{object}	api.StatusResponse
 //	@Failure		400	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
-//	@Router			/api/v1/newsletter/subscribe [post]
+//	@Router			/v1/newsletter/subscribe [post]
 func (h *newsletterHandler) APISubscribe(w http.ResponseWriter, r *http.Request) error {
 	var body apiNewsletterSubscribeRequest
 	if err := api.DecodeJSON(r, &body); err != nil {

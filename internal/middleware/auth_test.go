@@ -45,7 +45,7 @@ func TestAuthMiddlewareDoesNotOverwriteAPIKeyContext(t *testing.T) {
 
 	ctx := ctxkeys.Set(context.Background(), ctxkeys.AuthKind, model.AuthKindAPIKey)
 	ctx = ctxkeys.Set(ctx, ctxkeys.UserID, "api-user")
-	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/goals", nil)
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/goals", nil)
 	request.AddCookie(&http.Cookie{Name: authCookies.SessionCookieName(), Value: "session-token"})
 
 	response := httptest.NewRecorder()
@@ -87,7 +87,7 @@ func TestAuthMiddlewarePopulatesValidSessionContext(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/session", nil)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/session", nil)
 	request.AddCookie(&http.Cookie{Name: authCookies.SessionCookieName(), Value: "session-token"})
 
 	response := httptest.NewRecorder()
@@ -123,7 +123,7 @@ func TestAuthMiddlewarePassesThroughMissingSessionUnauthenticated(t *testing.T) 
 	}))
 
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/session", nil))
+	handler.ServeHTTP(response, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/session", nil))
 
 	if response.Code != http.StatusNoContent {
 		t.Fatalf("status = %d, want %d", response.Code, http.StatusNoContent)
@@ -131,6 +131,33 @@ func TestAuthMiddlewarePassesThroughMissingSessionUnauthenticated(t *testing.T) 
 
 	if authService.calls != 0 {
 		t.Fatalf("VerifySession calls = %d, want 0", authService.calls)
+	}
+}
+
+func TestIsAPIRequestRecognizesOnlyVersionedAPIPaths(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		path string
+		want bool
+	}{
+		{name: "versioned API path", path: "/v1/session", want: true},
+		{name: "nested versioned API path", path: "/v1/goals/goal-1", want: true},
+		{name: "version prefix lookalike", path: "/v10/session"},
+		{name: "removed API prefix", path: "/api/v1/session"},
+		{name: "browser route", path: "/auth/google"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, test.path, nil)
+			if got := middleware.IsAPIRequest(request); got != test.want {
+				t.Fatalf("IsAPIRequest(%q) = %t, want %t", test.path, got, test.want)
+			}
+		})
 	}
 }
 
@@ -163,7 +190,7 @@ func TestAuthMiddlewareClearsInvalidSessionAndPassesThroughUnauthenticated(t *te
 				w.WriteHeader(http.StatusNoContent)
 			}))
 
-			request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/session", nil)
+			request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/session", nil)
 			request.AddCookie(&http.Cookie{Name: authCookies.SessionCookieName(), Value: "session-token"})
 
 			response := httptest.NewRecorder()
@@ -208,7 +235,7 @@ func TestRequireAPISessionAuth(t *testing.T) {
 
 				return nil
 			}))
-			request := httptest.NewRequestWithContext(test.ctx(), http.MethodPost, "/api/v1/account/password", nil)
+			request := httptest.NewRequestWithContext(test.ctx(), http.MethodPost, "/v1/account/password", nil)
 			response := httptest.NewRecorder()
 
 			handler.ServeHTTP(response, request)
@@ -278,7 +305,7 @@ func TestAPIAuthGuardsSetPrivateResponseCachePolicy(t *testing.T) {
 
 				return nil
 			}))
-			request := httptest.NewRequestWithContext(test.ctx(), http.MethodGet, "/api/v1/private", nil)
+			request := httptest.NewRequestWithContext(test.ctx(), http.MethodGet, "/v1/private", nil)
 			response := httptest.NewRecorder()
 			response.Header().Add("Vary", "Origin")
 
@@ -351,7 +378,7 @@ func TestRequireAPIRecentAuth(t *testing.T) {
 
 				return nil
 			}))
-			request := httptest.NewRequestWithContext(test.ctx(), http.MethodPost, "/api/v1/account/password/set", nil)
+			request := httptest.NewRequestWithContext(test.ctx(), http.MethodPost, "/v1/account/password/set", nil)
 			response := httptest.NewRecorder()
 
 			handler.ServeHTTP(response, request)

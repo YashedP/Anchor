@@ -41,7 +41,7 @@ func NewSessionHandler(userService userReader, profileService profileReader, sub
 //	@Tags			session
 //	@Produce		json
 //	@Success		200	{object}	model.SessionResponse
-//	@Router			/api/v1/session [get]
+//	@Router			/v1/session [get]
 func (h *SessionHandler) Session(w http.ResponseWriter, r *http.Request) error {
 	cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)

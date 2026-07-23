@@ -47,7 +47,7 @@ func NewLegalHandler(legalService legalService) *LegalHandler {
 //	@Failure		404		{object}	api.Problem
 //	@Failure		422		{object}	api.Problem
 //	@Failure		500		{object}	api.Problem
-//	@Router			/api/v1/content/legal/{page} [get]
+//	@Router			/v1/content/legal/{page} [get]
 func (h *LegalHandler) APIShowPage(w http.ResponseWriter, r *http.Request) error {
 	slug := r.PathValue("page")
 

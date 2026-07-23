@@ -23,7 +23,7 @@ func TestCORSAllowedOriginSetsHeadersAndCallsDownstream(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/session", nil)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/session", nil)
 	request.Header.Set("Origin", "https://app.example.com")
 
 	response := httptest.NewRecorder()
@@ -63,7 +63,7 @@ func TestCORSDisallowedOriginRejectsBeforeDownstream(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/session", nil)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/session", nil)
 	request.Header.Set("Origin", "https://evil.example.com")
 
 	response := httptest.NewRecorder()
@@ -91,7 +91,7 @@ func TestCORSAllowedPreflightReturnsHeaders(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodOptions, "/api/v1/account/password", nil)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodOptions, "/v1/account/password", nil)
 	request.Header.Set("Origin", "https://app.example.com")
 
 	response := httptest.NewRecorder()
@@ -128,7 +128,7 @@ func TestCORSNoOriginPassesThroughWithoutCORSHeaders(t *testing.T) {
 	}))
 
 	response := httptest.NewRecorder()
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/session", nil)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/session", nil)
 
 	handler.ServeHTTP(response, request)
 

@@ -280,7 +280,7 @@ func (v oauthCallbackStateValidation) Validate() error {
 // GoogleAuth starts Google OAuth sign-in.
 //
 //	@Summary		Start Google OAuth sign-in
-//	@Description	Starts a browser sign-in flow, stores an OAuth state cookie, and redirects the browser to Google. Use POST /api/v1/account/oauth/{provider}/connect to connect Google to an existing signed-in account.
+//	@Description	Starts a browser sign-in flow, stores an OAuth state cookie, and redirects the browser to Google. Use POST /v1/account/oauth/{provider}/connect to connect Google to an existing signed-in account.
 //	@Tags			auth
 //	@Produce		plain
 //	@Success		307	"Redirect to Google OAuth sign-in"
@@ -319,7 +319,7 @@ func (h *authHandler) GoogleCallback(w http.ResponseWriter, r *http.Request) {
 // GitHubAuth starts GitHub OAuth sign-in.
 //
 //	@Summary		Start GitHub OAuth sign-in
-//	@Description	Starts a browser sign-in flow, stores an OAuth state cookie, and redirects the browser to GitHub. Use POST /api/v1/account/oauth/{provider}/connect to connect GitHub to an existing signed-in account.
+//	@Description	Starts a browser sign-in flow, stores an OAuth state cookie, and redirects the browser to GitHub. Use POST /v1/account/oauth/{provider}/connect to connect GitHub to an existing signed-in account.
 //	@Tags			auth
 //	@Produce		plain
 //	@Success		307	"Redirect to GitHub OAuth sign-in"
@@ -906,7 +906,7 @@ func validateProviderEmail(email string) error {
 //	@Success		200	{object}	model.SignInMethods
 //	@Failure		401	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/account/sign-in-methods [get]
+//	@Router			/v1/account/sign-in-methods [get]
 func (h *authHandler) APISignInMethods(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 
@@ -935,7 +935,7 @@ func (h *authHandler) APISignInMethods(w http.ResponseWriter, r *http.Request) e
 //	@Failure		429	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/auth/recent/password [post]
+//	@Router			/v1/auth/recent/password [post]
 func (h *authHandler) APIConfirmRecentAuthPassword(w http.ResponseWriter, r *http.Request) error {
 	var body apiRecentAuthPasswordRequest
 	if err := api.DecodeJSON(r, &body); err != nil {
@@ -970,7 +970,7 @@ func (h *authHandler) APIConfirmRecentAuthPassword(w http.ResponseWriter, r *htt
 //	@Failure		403	{object}	api.Problem
 //	@Failure		429	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/auth/recent/email-challenges [post]
+//	@Router			/v1/auth/recent/email-challenges [post]
 func (h *authHandler) APIStartRecentEmailChallenge(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
@@ -1003,7 +1003,7 @@ func (h *authHandler) APIStartRecentEmailChallenge(w http.ResponseWriter, r *htt
 //	@Failure	403	{object}	api.Problem
 //	@Failure	422	{object}	api.Problem
 //	@Failure	429	{object}	api.Problem
-//	@Router		/api/v1/auth/recent/email-challenges/{id}/verify [post]
+//	@Router		/v1/auth/recent/email-challenges/{id}/verify [post]
 func (h *authHandler) APIVerifyRecentEmailChallenge(w http.ResponseWriter, r *http.Request) error {
 	path := apiEmailChallengePathRequest{ID: r.PathValue("id")}
 	if err := api.Validate(path); err != nil {
@@ -1062,7 +1062,7 @@ func (h *authHandler) APIVerifyRecentEmailChallenge(w http.ResponseWriter, r *ht
 //	@Failure		429	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/auth/recent/oauth/{provider} [post]
+//	@Router			/v1/auth/recent/oauth/{provider} [post]
 func (h *authHandler) APIStartRecentAuthOAuth(w http.ResponseWriter, r *http.Request) error {
 	path := oauthProviderPathRequest{Provider: r.PathValue("provider")}
 	if err := api.Validate(path); err != nil {
@@ -1101,7 +1101,7 @@ func (h *authHandler) APIStartRecentAuthOAuth(w http.ResponseWriter, r *http.Req
 //	@Failure		403	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/account/oauth/{provider}/connect [post]
+//	@Router			/v1/account/oauth/{provider}/connect [post]
 func (h *authHandler) APIStartOAuthConnect(w http.ResponseWriter, r *http.Request) error {
 	path := oauthProviderPathRequest{Provider: r.PathValue("provider")}
 	if err := api.Validate(path); err != nil {
@@ -1134,7 +1134,7 @@ func (h *authHandler) APIStartOAuthConnect(w http.ResponseWriter, r *http.Reques
 //	@Failure		403	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/account/oauth/{provider} [delete]
+//	@Router			/v1/account/oauth/{provider} [delete]
 func (h *authHandler) APIDisconnectOAuth(w http.ResponseWriter, r *http.Request) error {
 	path := oauthProviderPathRequest{Provider: r.PathValue("provider")}
 	if err := api.Validate(path); err != nil {
@@ -1166,7 +1166,7 @@ func (h *authHandler) APIDisconnectOAuth(w http.ResponseWriter, r *http.Request)
 //	@Failure		429	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/auth/email-challenges [post]
+//	@Router			/v1/auth/email-challenges [post]
 func (h *authHandler) APIStartEmailChallenge(w http.ResponseWriter, r *http.Request) error {
 	var body apiEmailRequest
 	if err := api.DecodeJSON(r, &body); err != nil {
@@ -1211,7 +1211,7 @@ func (h *authHandler) APIStartEmailChallenge(w http.ResponseWriter, r *http.Requ
 //	@Failure		429	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/auth/email-challenges/{id}/verify [post]
+//	@Router			/v1/auth/email-challenges/{id}/verify [post]
 func (h *authHandler) APIVerifyEmailChallenge(w http.ResponseWriter, r *http.Request) error {
 	path := apiEmailChallengePathRequest{ID: r.PathValue("id")}
 	if err := api.Validate(path); err != nil {
@@ -1268,7 +1268,7 @@ func (h *authHandler) APIVerifyEmailChallenge(w http.ResponseWriter, r *http.Req
 //	@Failure		429	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/auth/password [post]
+//	@Router			/v1/auth/password [post]
 func (h *authHandler) APIPasswordAuth(w http.ResponseWriter, r *http.Request) error {
 	var body apiPasswordLoginRequest
 	if err := api.DecodeJSON(r, &body); err != nil {
@@ -1359,7 +1359,7 @@ func mapAuthMethodMutationError(err error) error {
 //	@Success		204
 //	@Failure		401	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/auth/logout [post]
+//	@Router			/v1/auth/logout [post]
 func (h *authHandler) APILogout(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
@@ -1388,7 +1388,7 @@ func (h *authHandler) APILogout(w http.ResponseWriter, r *http.Request) error {
 //	@Failure		401	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/auth/onboarding [post]
+//	@Router			/v1/auth/onboarding [post]
 func (h *authHandler) APICompleteOnboarding(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 
@@ -1426,7 +1426,7 @@ func (h *authHandler) APICompleteOnboarding(w http.ResponseWriter, r *http.Reque
 //	@Failure		429	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/auth/password-reset/email-challenges [post]
+//	@Router			/v1/auth/password-reset/email-challenges [post]
 func (h *authHandler) APIStartPasswordResetChallenge(w http.ResponseWriter, r *http.Request) error {
 	var body apiEmailRequest
 	if err := api.DecodeJSON(r, &body); err != nil {
@@ -1473,7 +1473,7 @@ func (h *authHandler) APIStartPasswordResetChallenge(w http.ResponseWriter, r *h
 //	@Failure	422	{object}	api.Problem
 //	@Failure	429	{object}	api.Problem
 //	@Failure	500	{object}	api.Problem
-//	@Router		/api/v1/auth/password-reset/email-challenges/{id}/verify [post]
+//	@Router		/v1/auth/password-reset/email-challenges/{id}/verify [post]
 func (h *authHandler) APIVerifyPasswordResetChallenge(w http.ResponseWriter, r *http.Request) error {
 	path := apiEmailChallengePathRequest{ID: r.PathValue("id")}
 	if err := api.Validate(path); err != nil {
@@ -1555,7 +1555,7 @@ func paceForgotPasswordResponse(ctx context.Context, startedAt time.Time) {
 //	@Failure		429	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/auth/reset-password [post]
+//	@Router			/v1/auth/reset-password [post]
 func (h *authHandler) APIResetPassword(w http.ResponseWriter, r *http.Request) error {
 	grantSecret, ok := h.authCookies.PasswordResetSecret(r)
 	if !ok {

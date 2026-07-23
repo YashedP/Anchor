@@ -22,7 +22,7 @@ func BenchmarkAuthRateLimitEmailExtraction(b *testing.B) {
 	request := httptest.NewRequestWithContext(
 		context.Background(),
 		http.MethodPost,
-		"/api/v1/auth/password",
+		"/v1/auth/password",
 		strings.NewReader(`{"password":"correct-password","metadata":{"nested":[{"ignored":true}]},"email":" User@Example.COM "}`),
 	)
 	request.Header.Set("Content-Type", api.JSONContentType)

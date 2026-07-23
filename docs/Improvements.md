@@ -22,7 +22,7 @@ This branch turns the original project into a production-oriented SaaS API boile
 ## Sessions And Recent Auth
 
 - Keeps browser sessions opaque, server-side, and hashed at rest.
-- Exposes recent-auth freshness through `GET /api/v1/session` so frontends can gate sensitive controls before submission.
+- Exposes recent-auth freshness through `GET /v1/session` so frontends can gate sensitive controls before submission.
 - Supports recent-auth confirmation with password, a session-bound email code, or an already-connected OAuth identity.
 - Tracks recent-auth freshness independently from session creation, allowing identity confirmation without rotating the session.
 - Requires recent auth for sensitive operations including account deletion, email changes, password and OAuth method changes, API-key management, and session deletion.

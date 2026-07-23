@@ -1089,7 +1089,7 @@
                 "type": "http"
             },
             "CSRFToken": {
-                "description": "CSRF token returned by GET /api/v1/session.",
+                "description": "CSRF token returned by GET /v1/session.",
                 "in": "header",
                 "name": "X-CSRF-Token",
                 "type": "apiKey"
@@ -1113,7 +1113,216 @@
     },
     "openapi": "3.1.0",
     "paths": {
-        "/api/v1/account": {
+        "/auth/github": {
+            "get": {
+                "description": "Starts a browser sign-in flow, stores an OAuth state cookie, and redirects the browser to GitHub. Use POST /v1/account/oauth/{provider}/connect to connect GitHub to an existing signed-in account.",
+                "responses": {
+                    "307": {
+                        "description": "Redirect to GitHub OAuth sign-in"
+                    },
+                    "429": {
+                        "content": {
+                            "text/plain": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Too Many Requests"
+                    }
+                },
+                "summary": "Start GitHub OAuth sign-in",
+                "tags": [
+                    "auth"
+                ]
+            }
+        },
+        "/auth/github/callback": {
+            "get": {
+                "description": "Validates OAuth state, exchanges the provider code, and redirects to the appropriate frontend handoff route.",
+                "parameters": [
+                    {
+                        "description": "OAuth state",
+                        "in": "query",
+                        "name": "state",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "OAuth code",
+                        "in": "query",
+                        "name": "code",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "303": {
+                        "description": "Redirect to frontend handoff error"
+                    },
+                    "429": {
+                        "content": {
+                            "text/plain": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        },
+                        "description": "Too many requests"
+                    }
+                },
+                "summary": "Handle GitHub OAuth callback",
+                "tags": [
+                    "auth"
+                ]
+            }
+        },
+        "/auth/google": {
+            "get": {
+                "description": "Starts a browser sign-in flow, stores an OAuth state cookie, and redirects the browser to Google. Use POST /v1/account/oauth/{provider}/connect to connect Google to an existing signed-in account.",
+                "responses": {
+                    "307": {
+                        "description": "Redirect to Google OAuth sign-in"
+                    },
+                    "429": {
+                        "content": {
+                            "text/plain": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Too Many Requests"
+                    }
+                },
+                "summary": "Start Google OAuth sign-in",
+                "tags": [
+                    "auth"
+                ]
+            }
+        },
+        "/auth/google/callback": {
+            "get": {
+                "description": "Validates OAuth state, exchanges the provider code, and redirects to the appropriate frontend handoff route.",
+                "parameters": [
+                    {
+                        "description": "OAuth state",
+                        "in": "query",
+                        "name": "state",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "OAuth code",
+                        "in": "query",
+                        "name": "code",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "303": {
+                        "description": "Redirect to frontend handoff error"
+                    },
+                    "429": {
+                        "content": {
+                            "text/plain": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        },
+                        "description": "Too many requests"
+                    }
+                },
+                "summary": "Handle Google OAuth callback",
+                "tags": [
+                    "auth"
+                ]
+            }
+        },
+        "/health": {
+            "get": {
+                "description": "Returns OK when the HTTP process is accepting requests.",
+                "responses": {
+                    "200": {
+                        "content": {
+                            "text/plain": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        },
+                        "description": "ok"
+                    }
+                },
+                "summary": "Service health check",
+                "tags": [
+                    "operations"
+                ]
+            }
+        },
+        "/robots.txt": {
+            "get": {
+                "description": "Returns robots.txt content from static files or a default fallback.",
+                "responses": {
+                    "200": {
+                        "content": {
+                            "text/plain": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        },
+                        "description": "robots.txt"
+                    }
+                },
+                "summary": "Get robots.txt",
+                "tags": [
+                    "seo"
+                ]
+            }
+        },
+        "/sitemap.xml": {
+            "get": {
+                "description": "Returns a dynamically generated sitemap.",
+                "responses": {
+                    "200": {
+                        "content": {
+                            "text/xml": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        },
+                        "description": "sitemap.xml"
+                    },
+                    "500": {
+                        "content": {
+                            "text/xml": {
+                                "schema": {
+                                    "type": "string"
+                                }
+                            }
+                        },
+                        "description": "Failed to generate sitemap"
+                    }
+                },
+                "summary": "Get sitemap.xml",
+                "tags": [
+                    "seo"
+                ]
+            }
+        },
+        "/v1/account": {
             "delete": {
                 "description": "Deletes the authenticated user's account after confirmation.",
                 "requestBody": {
@@ -1206,7 +1415,7 @@
                 ]
             }
         },
-        "/api/v1/account/api-keys": {
+        "/v1/account/api-keys": {
             "get": {
                 "description": "Lists metadata for API keys owned by the authenticated user. Raw secrets and hashes are never returned.",
                 "parameters": [
@@ -1387,7 +1596,7 @@
                 ]
             }
         },
-        "/api/v1/account/api-keys/{id}": {
+        "/v1/account/api-keys/{id}": {
             "delete": {
                 "description": "Soft-revokes an API key owned by the authenticated user.",
                 "parameters": [
@@ -1575,7 +1784,7 @@
                 ]
             }
         },
-        "/api/v1/account/avatar": {
+        "/v1/account/avatar": {
             "delete": {
                 "description": "Deletes the authenticated user's profile avatar if present.",
                 "responses": {
@@ -1750,7 +1959,7 @@
                 ]
             }
         },
-        "/api/v1/account/email-challenges": {
+        "/v1/account/email-challenges": {
             "post": {
                 "description": "Stores a pending email address and sends a browser- and session-bound verification code.",
                 "requestBody": {
@@ -1840,7 +2049,7 @@
                 ]
             }
         },
-        "/api/v1/account/email-challenges/{id}/verify": {
+        "/v1/account/email-challenges/{id}/verify": {
             "post": {
                 "parameters": [
                     {
@@ -1930,7 +2139,7 @@
                 ]
             }
         },
-        "/api/v1/account/oauth/{provider}": {
+        "/v1/account/oauth/{provider}": {
             "delete": {
                 "description": "Removes the selected OAuth sign-in method from the authenticated account.",
                 "parameters": [
@@ -2005,7 +2214,7 @@
                 ]
             }
         },
-        "/api/v1/account/oauth/{provider}/connect": {
+        "/v1/account/oauth/{provider}/connect": {
             "post": {
                 "description": "Creates a provider authorization URL for connecting an OAuth identity to the current account.",
                 "parameters": [
@@ -2087,7 +2296,7 @@
                 ]
             }
         },
-        "/api/v1/account/password": {
+        "/v1/account/password": {
             "delete": {
                 "description": "Removes password authentication from the authenticated user's account.",
                 "responses": {
@@ -2218,7 +2427,7 @@
                 ]
             }
         },
-        "/api/v1/account/password/set": {
+        "/v1/account/password/set": {
             "post": {
                 "description": "Adds password authentication to the authenticated user's account.",
                 "requestBody": {
@@ -2301,7 +2510,7 @@
                 ]
             }
         },
-        "/api/v1/account/sessions": {
+        "/v1/account/sessions": {
             "get": {
                 "description": "Lists active browser sessions owned by the authenticated user.",
                 "responses": {
@@ -2347,7 +2556,7 @@
                 ]
             }
         },
-        "/api/v1/account/sessions/{id}": {
+        "/v1/account/sessions/{id}": {
             "delete": {
                 "description": "Deletes one active browser session owned by the authenticated user.",
                 "parameters": [
@@ -2428,7 +2637,7 @@
                 ]
             }
         },
-        "/api/v1/account/sign-in-methods": {
+        "/v1/account/sign-in-methods": {
             "get": {
                 "description": "Returns password, email-code, and connected OAuth sign-in methods for the authenticated account.",
                 "responses": {
@@ -2474,7 +2683,7 @@
                 ]
             }
         },
-        "/api/v1/auth/email-challenges": {
+        "/v1/auth/email-challenges": {
             "post": {
                 "description": "Sends a code to an email address without revealing whether an account exists.",
                 "requestBody": {
@@ -2563,7 +2772,7 @@
                 ]
             }
         },
-        "/api/v1/auth/email-challenges/{id}/verify": {
+        "/v1/auth/email-challenges/{id}/verify": {
             "post": {
                 "description": "Consumes the code and browser proof, provisions an unknown account if necessary, and creates a session.",
                 "parameters": [
@@ -2663,7 +2872,7 @@
                 ]
             }
         },
-        "/api/v1/auth/logout": {
+        "/v1/auth/logout": {
             "post": {
                 "description": "Deletes the active server-side session and clears the session cookie.",
                 "responses": {
@@ -2703,7 +2912,7 @@
                 ]
             }
         },
-        "/api/v1/auth/onboarding": {
+        "/v1/auth/onboarding": {
             "post": {
                 "description": "Sets the current user's display name and onboarding state.",
                 "requestBody": {
@@ -2776,7 +2985,7 @@
                 ]
             }
         },
-        "/api/v1/auth/password": {
+        "/v1/auth/password": {
             "post": {
                 "description": "Authenticates a verified user with password credentials and sets a server-side session cookie.",
                 "requestBody": {
@@ -2865,7 +3074,7 @@
                 ]
             }
         },
-        "/api/v1/auth/password-reset/email-challenges": {
+        "/v1/auth/password-reset/email-challenges": {
             "post": {
                 "description": "Sends a browser-bound password reset code without revealing whether the account exists.",
                 "requestBody": {
@@ -2944,7 +3153,7 @@
                 ]
             }
         },
-        "/api/v1/auth/password-reset/email-challenges/{id}/verify": {
+        "/v1/auth/password-reset/email-challenges/{id}/verify": {
             "post": {
                 "parameters": [
                     {
@@ -3026,7 +3235,7 @@
                 ]
             }
         },
-        "/api/v1/auth/recent/email-challenges": {
+        "/v1/auth/recent/email-challenges": {
             "post": {
                 "description": "Sends a code to the current account email and binds it to this browser and session.",
                 "responses": {
@@ -3093,7 +3302,7 @@
                 ]
             }
         },
-        "/api/v1/auth/recent/email-challenges/{id}/verify": {
+        "/v1/auth/recent/email-challenges/{id}/verify": {
             "post": {
                 "parameters": [
                     {
@@ -3176,7 +3385,7 @@
                 ]
             }
         },
-        "/api/v1/auth/recent/oauth/{provider}": {
+        "/v1/auth/recent/oauth/{provider}": {
             "post": {
                 "description": "Creates a provider authorization URL for refreshing the current browser session's recent-auth window.",
                 "parameters": [
@@ -3268,7 +3477,7 @@
                 ]
             }
         },
-        "/api/v1/auth/recent/password": {
+        "/v1/auth/recent/password": {
             "post": {
                 "description": "Refreshes the current browser session's recent-auth window after verifying the current account password.",
                 "requestBody": {
@@ -3361,7 +3570,7 @@
                 ]
             }
         },
-        "/api/v1/auth/reset-password": {
+        "/v1/auth/reset-password": {
             "post": {
                 "description": "Replaces the password using the HttpOnly reset-grant cookie and creates a new server-side session.",
                 "requestBody": {
@@ -3450,7 +3659,7 @@
                 ]
             }
         },
-        "/api/v1/billing/checkout": {
+        "/v1/billing/checkout": {
             "post": {
                 "description": "Durably reserves a checkout session with the selected payment provider and returns its URL. Identical pending requests reuse the URL.",
                 "requestBody": {
@@ -3560,7 +3769,7 @@
                 ]
             }
         },
-        "/api/v1/billing/portal": {
+        "/v1/billing/portal": {
             "post": {
                 "description": "Creates a customer portal session using the provider associated with the current subscription.",
                 "responses": {
@@ -3637,7 +3846,7 @@
                 ]
             }
         },
-        "/api/v1/billing/subscription": {
+        "/v1/billing/subscription": {
             "get": {
                 "description": "Returns the authenticated user's current subscription and entitlements.",
                 "responses": {
@@ -3696,7 +3905,7 @@
                 ]
             }
         },
-        "/api/v1/content/blog/posts": {
+        "/v1/content/blog/posts": {
             "get": {
                 "description": "Returns parsed blog posts from backend-owned markdown content.",
                 "parameters": [
@@ -3773,7 +3982,7 @@
                 ]
             }
         },
-        "/api/v1/content/blog/posts/{slug}": {
+        "/v1/content/blog/posts/{slug}": {
             "get": {
                 "description": "Returns one parsed blog post by slug.",
                 "parameters": [
@@ -3825,7 +4034,7 @@
                 ]
             }
         },
-        "/api/v1/content/blog/tags/{tag}/posts": {
+        "/v1/content/blog/tags/{tag}/posts": {
             "get": {
                 "description": "Returns parsed blog posts matching a tag.",
                 "parameters": [
@@ -3911,7 +4120,7 @@
                 ]
             }
         },
-        "/api/v1/content/docs": {
+        "/v1/content/docs": {
             "get": {
                 "description": "Returns the docs navigation tree, default docs page, and adjacent pages.",
                 "responses": {
@@ -3952,7 +4161,7 @@
                 ]
             }
         },
-        "/api/v1/content/docs/{path}": {
+        "/v1/content/docs/{path}": {
             "get": {
                 "description": "Returns a docs page, navigation tree, and adjacent pages.",
                 "parameters": [
@@ -4014,7 +4223,7 @@
                 ]
             }
         },
-        "/api/v1/content/legal/{page}": {
+        "/v1/content/legal/{page}": {
             "get": {
                 "description": "Returns one parsed legal markdown page.",
                 "parameters": [
@@ -4076,7 +4285,7 @@
                 ]
             }
         },
-        "/api/v1/goals": {
+        "/v1/goals": {
             "get": {
                 "description": "Returns the authenticated user's goals sorted by recent, progress, or title.",
                 "parameters": [
@@ -4283,7 +4492,7 @@
                 ]
             }
         },
-        "/api/v1/goals/{id}": {
+        "/v1/goals/{id}": {
             "delete": {
                 "description": "Deletes a goal owned by the authenticated user.",
                 "parameters": [
@@ -4565,7 +4774,7 @@
                 ]
             }
         },
-        "/api/v1/goals/{id}/entries/{step}": {
+        "/v1/goals/{id}/entries/{step}": {
             "delete": {
                 "description": "Uncompletes the current completed entry.",
                 "parameters": [
@@ -4787,7 +4996,7 @@
                 ]
             }
         },
-        "/api/v1/goals/{id}/entries/{step}/complete": {
+        "/v1/goals/{id}/entries/{step}/complete": {
             "post": {
                 "description": "Completes a goal entry by step and returns the updated goal with entries.",
                 "parameters": [
@@ -4897,7 +5106,7 @@
                 ]
             }
         },
-        "/api/v1/me": {
+        "/v1/me": {
             "get": {
                 "description": "Returns stable user, profile, subscription, and entitlement data for browser sessions or API keys with account:read access.",
                 "responses": {
@@ -4956,7 +5165,7 @@
                 ]
             }
         },
-        "/api/v1/newsletter/subscribe": {
+        "/v1/newsletter/subscribe": {
             "post": {
                 "description": "Accepts a newsletter signup request. Valid requests always return accepted to avoid email enumeration.",
                 "requestBody": {
@@ -5015,7 +5224,7 @@
                 ]
             }
         },
-        "/api/v1/profile/name": {
+        "/v1/profile/name": {
             "patch": {
                 "description": "Updates the authenticated user's display name with an RFC 7396 merge patch. Requires Content-Type: application/merge-patch+json.",
                 "requestBody": {
@@ -5093,7 +5302,7 @@
                 ]
             }
         },
-        "/api/v1/session": {
+        "/v1/session": {
             "get": {
                 "description": "Returns authenticated user, profile, subscription, entitlement, public config, and CSRF boot state.",
                 "responses": {
@@ -5111,215 +5320,6 @@
                 "summary": "Get current session",
                 "tags": [
                     "session"
-                ]
-            }
-        },
-        "/auth/github": {
-            "get": {
-                "description": "Starts a browser sign-in flow, stores an OAuth state cookie, and redirects the browser to GitHub. Use POST /api/v1/account/oauth/{provider}/connect to connect GitHub to an existing signed-in account.",
-                "responses": {
-                    "307": {
-                        "description": "Redirect to GitHub OAuth sign-in"
-                    },
-                    "429": {
-                        "content": {
-                            "text/plain": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Too Many Requests"
-                    }
-                },
-                "summary": "Start GitHub OAuth sign-in",
-                "tags": [
-                    "auth"
-                ]
-            }
-        },
-        "/auth/github/callback": {
-            "get": {
-                "description": "Validates OAuth state, exchanges the provider code, and redirects to the appropriate frontend handoff route.",
-                "parameters": [
-                    {
-                        "description": "OAuth state",
-                        "in": "query",
-                        "name": "state",
-                        "required": true,
-                        "schema": {
-                            "type": "string"
-                        }
-                    },
-                    {
-                        "description": "OAuth code",
-                        "in": "query",
-                        "name": "code",
-                        "required": true,
-                        "schema": {
-                            "type": "string"
-                        }
-                    }
-                ],
-                "responses": {
-                    "303": {
-                        "description": "Redirect to frontend handoff error"
-                    },
-                    "429": {
-                        "content": {
-                            "text/plain": {
-                                "schema": {
-                                    "type": "string"
-                                }
-                            }
-                        },
-                        "description": "Too many requests"
-                    }
-                },
-                "summary": "Handle GitHub OAuth callback",
-                "tags": [
-                    "auth"
-                ]
-            }
-        },
-        "/auth/google": {
-            "get": {
-                "description": "Starts a browser sign-in flow, stores an OAuth state cookie, and redirects the browser to Google. Use POST /api/v1/account/oauth/{provider}/connect to connect Google to an existing signed-in account.",
-                "responses": {
-                    "307": {
-                        "description": "Redirect to Google OAuth sign-in"
-                    },
-                    "429": {
-                        "content": {
-                            "text/plain": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Too Many Requests"
-                    }
-                },
-                "summary": "Start Google OAuth sign-in",
-                "tags": [
-                    "auth"
-                ]
-            }
-        },
-        "/auth/google/callback": {
-            "get": {
-                "description": "Validates OAuth state, exchanges the provider code, and redirects to the appropriate frontend handoff route.",
-                "parameters": [
-                    {
-                        "description": "OAuth state",
-                        "in": "query",
-                        "name": "state",
-                        "required": true,
-                        "schema": {
-                            "type": "string"
-                        }
-                    },
-                    {
-                        "description": "OAuth code",
-                        "in": "query",
-                        "name": "code",
-                        "required": true,
-                        "schema": {
-                            "type": "string"
-                        }
-                    }
-                ],
-                "responses": {
-                    "303": {
-                        "description": "Redirect to frontend handoff error"
-                    },
-                    "429": {
-                        "content": {
-                            "text/plain": {
-                                "schema": {
-                                    "type": "string"
-                                }
-                            }
-                        },
-                        "description": "Too many requests"
-                    }
-                },
-                "summary": "Handle Google OAuth callback",
-                "tags": [
-                    "auth"
-                ]
-            }
-        },
-        "/health": {
-            "get": {
-                "description": "Returns OK when the HTTP process is accepting requests.",
-                "responses": {
-                    "200": {
-                        "content": {
-                            "text/plain": {
-                                "schema": {
-                                    "type": "string"
-                                }
-                            }
-                        },
-                        "description": "ok"
-                    }
-                },
-                "summary": "Service health check",
-                "tags": [
-                    "operations"
-                ]
-            }
-        },
-        "/robots.txt": {
-            "get": {
-                "description": "Returns robots.txt content from static files or a default fallback.",
-                "responses": {
-                    "200": {
-                        "content": {
-                            "text/plain": {
-                                "schema": {
-                                    "type": "string"
-                                }
-                            }
-                        },
-                        "description": "robots.txt"
-                    }
-                },
-                "summary": "Get robots.txt",
-                "tags": [
-                    "seo"
-                ]
-            }
-        },
-        "/sitemap.xml": {
-            "get": {
-                "description": "Returns a dynamically generated sitemap.",
-                "responses": {
-                    "200": {
-                        "content": {
-                            "text/xml": {
-                                "schema": {
-                                    "type": "string"
-                                }
-                            }
-                        },
-                        "description": "sitemap.xml"
-                    },
-                    "500": {
-                        "content": {
-                            "text/xml": {
-                                "schema": {
-                                    "type": "string"
-                                }
-                            }
-                        },
-                        "description": "Failed to generate sitemap"
-                    }
-                },
-                "summary": "Get sitemap.xml",
-                "tags": [
-                    "seo"
                 ]
             }
         },

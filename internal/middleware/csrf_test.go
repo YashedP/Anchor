@@ -54,7 +54,7 @@ func TestCSRFProtectionSafeMethodsGenerateOrReuseToken(t *testing.T) {
 				w.WriteHeader(http.StatusNoContent)
 			}))
 
-			request := httptest.NewRequestWithContext(context.Background(), test.method, "/api/v1/session", nil)
+			request := httptest.NewRequestWithContext(context.Background(), test.method, "/v1/session", nil)
 			if test.existingToken != "" {
 				request.AddCookie(&http.Cookie{Name: authCookies.CSRFCookieName(), Value: test.existingToken})
 			}
@@ -109,7 +109,7 @@ func TestCSRFProtectionBrowserMutationsRequireMatchingHeader(t *testing.T) {
 				w.WriteHeader(http.StatusNoContent)
 			}))
 
-			request := httptest.NewRequestWithContext(context.Background(), http.MethodPatch, "/api/v1/profile/name", strings.NewReader(`{}`))
+			request := httptest.NewRequestWithContext(context.Background(), http.MethodPatch, "/v1/profile/name", strings.NewReader(`{}`))
 			if test.cookieToken != "" {
 				request.AddCookie(&http.Cookie{Name: authCookies.CSRFCookieName(), Value: test.cookieToken})
 			}
@@ -146,7 +146,7 @@ func TestCSRFProtectionBypassesWebhooksAndVerifiedAPIKeyAuth(t *testing.T) {
 		ctx  func() context.Context
 	}{
 		{name: "webhook path", path: "/webhooks/payment/stripe", ctx: context.Background},
-		{name: "verified api key auth", path: "/api/v1/goals", ctx: verifiedAPIKeyContext},
+		{name: "verified api key auth", path: "/v1/goals", ctx: verifiedAPIKeyContext},
 	}
 
 	for _, test := range tests {

@@ -889,7 +889,7 @@ func normalizeSecurity(spec map[string]any) error {
 			"type":        "apiKey",
 			"in":          "header",
 			"name":        "X-CSRF-Token",
-			"description": "CSRF token returned by GET /api/v1/session.",
+			"description": "CSRF token returned by GET /v1/session.",
 		},
 		bearerAPIKeyScheme: map[string]any{
 			"type":         "http",

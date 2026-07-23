@@ -227,7 +227,7 @@ func TestAuthRateLimiterPasswordLoginWrapperRecordsFailuresAndResetsIdentity(t *
 	t.Parallel()
 
 	limiter := middleware.NewAuthRateLimiter(requestIPResolver{})
-	request := authRateLimitJSONRequest("203.0.113.10", "/api/v1/auth/password", `{"email":" user@example.com ","password":"correct-password"}`)
+	request := authRateLimitJSONRequest("203.0.113.10", "/v1/auth/password", `{"email":" user@example.com ","password":"correct-password"}`)
 
 	for range 4 {
 		response := httptest.NewRecorder()
@@ -278,7 +278,7 @@ func TestAuthRateLimiterRequestWrappersDoNotCallHandlerWhenLimited(t *testing.T)
 	t.Parallel()
 
 	limiter := middleware.NewAuthRateLimiter(requestIPResolver{})
-	request := authRateLimitJSONRequest("203.0.113.10", "/api/v1/auth/email-challenges", `{"email":" user@example.com "}`)
+	request := authRateLimitJSONRequest("203.0.113.10", "/v1/auth/email-challenges", `{"email":" user@example.com "}`)
 	calls := 0
 	handler := api.Handle(limiter.LimitEmailChallengeSend(func(w http.ResponseWriter, _ *http.Request) error {
 		calls++
@@ -313,7 +313,7 @@ func TestAuthRateLimiterEmailChangeSendHasIndependentPurposeBudget(t *testing.T)
 	t.Parallel()
 
 	limiter := middleware.NewAuthRateLimiter(requestIPResolver{})
-	request := authRateLimitJSONRequest("203.0.113.10", "/api/v1/account/email-challenges", `{"email":"new@example.com"}`)
+	request := authRateLimitJSONRequest("203.0.113.10", "/v1/account/email-challenges", `{"email":"new@example.com"}`)
 	handler := api.Handle(limiter.LimitEmailChangeSend(func(w http.ResponseWriter, _ *http.Request) error {
 		w.WriteHeader(http.StatusAccepted)
 
@@ -336,7 +336,7 @@ func TestAuthRateLimiterEmailChangeSendHasIndependentPurposeBudget(t *testing.T)
 		t.Fatalf("blocked status = %d, want %d", blocked.Code, http.StatusTooManyRequests)
 	}
 
-	passwordResetRequest := authRateLimitJSONRequest("203.0.113.10", "/api/v1/auth/password-reset/email-challenges", `{"email":"new@example.com"}`)
+	passwordResetRequest := authRateLimitJSONRequest("203.0.113.10", "/v1/auth/password-reset/email-challenges", `{"email":"new@example.com"}`)
 	passwordResetResponse := httptest.NewRecorder()
 	api.Handle(limiter.LimitForgotPasswordSend(func(w http.ResponseWriter, _ *http.Request) error {
 		w.WriteHeader(http.StatusAccepted)
@@ -389,7 +389,7 @@ func TestAuthRateLimiterEmailExtractionUsesTopLevelEmail(t *testing.T) {
 			}))
 
 			for i := range 5 {
-				request := authRateLimitJSONRequest("203.0.113."+strconv.Itoa(10+i), "/api/v1/auth/password", test.body)
+				request := authRateLimitJSONRequest("203.0.113."+strconv.Itoa(10+i), "/v1/auth/password", test.body)
 				response := httptest.NewRecorder()
 				handler(response, request)
 
@@ -398,7 +398,7 @@ func TestAuthRateLimiterEmailExtractionUsesTopLevelEmail(t *testing.T) {
 				}
 			}
 
-			blockedRequest := authRateLimitJSONRequest("203.0.113.99", "/api/v1/auth/password", test.body)
+			blockedRequest := authRateLimitJSONRequest("203.0.113.99", "/v1/auth/password", test.body)
 			blocked := httptest.NewRecorder()
 			handler(blocked, blockedRequest)
 
@@ -430,7 +430,7 @@ func TestAuthRateLimiterMixedCaseDuplicateCannotBypassIdentityBucket(t *testing.
 
 	for i := range 6 {
 		body := `{"email":"decoy` + strconv.Itoa(i) + `@example.com","Email":"victim@example.com","password":"wrong-password"}`
-		request := authRateLimitJSONRequest("203.0.113."+strconv.Itoa(10+i), "/api/v1/auth/password", body)
+		request := authRateLimitJSONRequest("203.0.113."+strconv.Itoa(10+i), "/v1/auth/password", body)
 		response := httptest.NewRecorder()
 		handler(response, request)
 
@@ -477,7 +477,7 @@ func TestAuthRateLimiterEmailExtractionRejectsUnusableIdentity(t *testing.T) {
 			t.Parallel()
 
 			limiter := middleware.NewAuthRateLimiter(requestIPResolver{})
-			request := authRateLimitJSONRequest("203.0.113.10", "/api/v1/auth/email-challenges", test.body)
+			request := authRateLimitJSONRequest("203.0.113.10", "/v1/auth/email-challenges", test.body)
 			request.Header.Set("Content-Type", test.contentType)
 
 			calls := 0
@@ -540,7 +540,7 @@ func (requestIPResolver) Resolve(r *http.Request) string {
 }
 
 func authRateLimitRequest(ip string) *http.Request {
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/auth/password", nil)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/v1/auth/password", nil)
 	request.Header.Set("X-Test-Ip", ip)
 
 	return request
@@ -587,11 +587,11 @@ func TestAuthRateLimiterCountsOnlyAuthFailures(t *testing.T) {
 	t.Parallel()
 
 	tests := []authRateLimitScenario{
-		{name: "success", status: http.StatusAccepted, path: "/api/v1/auth/email-challenges"},
-		{name: "validation", status: http.StatusUnprocessableEntity, path: "/api/v1/auth/password"},
+		{name: "success", status: http.StatusAccepted, path: "/v1/auth/email-challenges"},
+		{name: "validation", status: http.StatusUnprocessableEntity, path: "/v1/auth/password"},
 		{name: "oauth success redirect", status: http.StatusSeeOther, location: "https://app.example.test/auth/complete?auth=oauth", path: "/auth/google/callback"},
-		{name: "unauthorized failure", status: http.StatusUnauthorized, path: "/api/v1/auth/password", limited: true},
-		{name: "forbidden failure", status: http.StatusForbidden, path: "/api/v1/auth/password", limited: true},
+		{name: "unauthorized failure", status: http.StatusUnauthorized, path: "/v1/auth/password", limited: true},
+		{name: "forbidden failure", status: http.StatusForbidden, path: "/v1/auth/password", limited: true},
 		{name: "oauth error redirect", status: http.StatusSeeOther, location: "https://app.example.test/auth/complete?auth_error=email_not_verified", path: "/auth/google/callback", limited: true},
 		{name: "recent auth oauth error redirect", status: http.StatusSeeOther, location: "https://app.example.test/auth/recent/complete?recent_auth_error=oauth_failed", path: "/auth/google/callback", limited: true},
 	}
@@ -666,14 +666,14 @@ func TestRecentAuthRateLimitersDenySixthRequest(t *testing.T) {
 	}{
 		{
 			name: "password",
-			path: "/api/v1/auth/recent/password",
+			path: "/v1/auth/recent/password",
 			limiter: func(resolver fakeClientIPResolver) func(http.HandlerFunc) http.HandlerFunc {
 				return middleware.RateLimitRecentAuthPassword(resolver)
 			},
 		},
 		{
 			name: "email challenge",
-			path: "/api/v1/auth/recent/email-challenges",
+			path: "/v1/auth/recent/email-challenges",
 			limiter: func(resolver fakeClientIPResolver) func(http.HandlerFunc) http.HandlerFunc {
 				return middleware.RateLimitRecentEmailAuth(resolver)
 			},
@@ -741,7 +741,7 @@ func TestRecentAuthRateLimitersUseIndependentBuckets(t *testing.T) {
 
 	for range 5 {
 		response := httptest.NewRecorder()
-		passwordHandler(response, httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/auth/recent/password", nil))
+		passwordHandler(response, httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/v1/auth/recent/password", nil))
 
 		if response.Code != http.StatusNoContent {
 			t.Fatalf("password status = %d, want %d", response.Code, http.StatusNoContent)
@@ -749,14 +749,14 @@ func TestRecentAuthRateLimitersUseIndependentBuckets(t *testing.T) {
 	}
 
 	magicResponse := httptest.NewRecorder()
-	emailChallengeHandler(magicResponse, httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/auth/recent/email-challenges", nil))
+	emailChallengeHandler(magicResponse, httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/v1/auth/recent/email-challenges", nil))
 
 	if magicResponse.Code != http.StatusNoContent {
 		t.Fatalf("email challenge status = %d, want %d", magicResponse.Code, http.StatusNoContent)
 	}
 
 	passwordResponse := httptest.NewRecorder()
-	passwordHandler(passwordResponse, httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/auth/recent/password", nil))
+	passwordHandler(passwordResponse, httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/v1/auth/recent/password", nil))
 
 	if passwordResponse.Code != http.StatusTooManyRequests {
 		t.Fatalf("sixth password status = %d, want %d", passwordResponse.Code, http.StatusTooManyRequests)

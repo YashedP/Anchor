@@ -72,7 +72,7 @@ type apiKeyPathRequest struct {
 //	@Failure		401	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/account/api-keys [get]
+//	@Router			/v1/account/api-keys [get]
 func (h *APIKeyHandler) APIKeys(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 
@@ -122,7 +122,7 @@ func (h *APIKeyHandler) APIKeys(w http.ResponseWriter, r *http.Request) error {
 //	@Failure		403	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/account/api-keys [post]
+//	@Router			/v1/account/api-keys [post]
 func (h *APIKeyHandler) APICreate(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 
@@ -174,7 +174,7 @@ func (h *APIKeyHandler) APICreate(w http.ResponseWriter, r *http.Request) error 
 //	@Failure		404	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/account/api-keys/{id} [patch]
+//	@Router			/v1/account/api-keys/{id} [patch]
 func (h *APIKeyHandler) APIUpdate(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 
@@ -240,7 +240,7 @@ func (h *APIKeyHandler) APIUpdate(w http.ResponseWriter, r *http.Request) error 
 //	@Failure		404	{object}	api.Problem
 //	@Failure		422	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
-//	@Router			/api/v1/account/api-keys/{id} [delete]
+//	@Router			/v1/account/api-keys/{id} [delete]
 func (h *APIKeyHandler) APIRevoke(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 

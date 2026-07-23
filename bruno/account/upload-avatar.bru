@@ -5,7 +5,7 @@ meta {
 }
 
 post {
-  url: {{base_url}}/api/v1/account/avatar
+  url: {{base_url}}/v1/account/avatar
   body: multipartForm
   auth: none
 }
@@ -30,6 +30,6 @@ docs {
   Replaces the current profile avatar using multipart field `avatar`.
 
   Set `avatar_path` to an image path before running this request. A successful
-  upload returns no body; refetch `GET /api/v1/account/avatar` when the client
+  upload returns no body; refetch `GET /v1/account/avatar` when the client
   needs the new image bytes.
 }
