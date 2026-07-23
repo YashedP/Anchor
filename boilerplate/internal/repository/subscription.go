@@ -314,6 +314,40 @@ func (r *subscriptionRepository) ApplyProviderEvent(
 		return false, nil
 	}
 
+	if update.ClearProviderData {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE checkout_reservations
+			SET status = $1, updated_at = $2
+			WHERE subscription_id = $3
+			  AND provider = $4
+			  AND status = $5
+		`, model.CheckoutReservationReconciled, timestamp.Now(), subscriptionID,
+			event.Provider, model.CheckoutReservationCompleted); err != nil {
+			return false, fmt.Errorf("reconcile deleted checkout reservation: %w", err)
+		}
+	} else if update.ProviderSubscriptionID != nil {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE checkout_reservations
+			SET status = $1, provider_subscription_id = $2, updated_at = $3
+			WHERE subscription_id = $4
+			  AND provider = $5
+			  AND status = $6
+			  AND (provider_subscription_id IS NULL OR provider_subscription_id = $2)
+			  AND EXISTS (
+			    SELECT 1
+			    FROM subscriptions
+			    WHERE id = $4
+			      AND plan_id = checkout_reservations.plan_id
+			      AND interval = checkout_reservations.interval
+			      AND provider = $5
+			      AND provider_subscription_id = $2
+			  )
+		`, model.CheckoutReservationReconciled, *update.ProviderSubscriptionID, timestamp.Now(),
+			subscriptionID, event.Provider, model.CheckoutReservationCompleted); err != nil {
+			return false, fmt.Errorf("reconcile completed checkout reservation: %w", err)
+		}
+	}
+
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("commit provider event transaction: %w", err)
 	}

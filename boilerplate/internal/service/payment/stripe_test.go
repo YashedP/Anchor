@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/service"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
@@ -54,11 +56,20 @@ type stripeSubscriptionFake struct {
 	reconcileErr          error
 	applyApplied          bool
 	applyErr              error
+	reservation           *model.CheckoutReservation
+	reservationErr        error
+	finalizeErr           error
+	completeErr           error
+	expireErr             error
 
 	subscriptionCalls int
 	recordCalls       int
 	reconcileCalls    int
 	applyCalls        int
+	reserveCalls      int
+	finalizeCalls     int
+	completeCalls     int
+	expireCalls       int
 
 	lastRecordEvent           model.ProviderEvent
 	lastRecordSubscriptionID  string
@@ -200,6 +211,122 @@ func (s *stripeSubscriptionFake) ApplyProviderEvent(
 	return s.applyApplied, s.applyErr
 }
 
+func (s *stripeSubscriptionFake) ReserveCheckout(
+	ctx context.Context,
+	userID string,
+	request service.CheckoutReservationRequest,
+) (*model.CheckoutReservation, error) {
+	s.reserveCalls++
+	if s.reservationErr != nil {
+		return nil, s.reservationErr
+	}
+
+	subscription, err := s.Subscription(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if subscription.HasExistingBillingRelationship() {
+		return nil, service.ErrActiveSubscription
+	}
+	if s.reservation != nil {
+		switch s.reservation.Status {
+		case model.CheckoutReservationPending:
+			// Reuse the current pending reservation below.
+		case model.CheckoutReservationExpired, model.CheckoutReservationReconciled:
+			s.reservation = nil
+		case model.CheckoutReservationCompleted:
+			return nil, service.ErrCheckoutPending
+		}
+	}
+	if s.reservation != nil {
+		if !s.reservation.Matches(request.Provider, request.PlanID, request.Interval) {
+			return nil, service.ErrCheckoutPending
+		}
+
+		return s.reservation, nil
+	}
+
+	s.reservation = &model.CheckoutReservation{
+		ID:              fmt.Sprintf("reservation-%d", s.reserveCalls),
+		SubscriptionID:  subscription.ID,
+		Provider:        request.Provider,
+		PlanID:          request.PlanID,
+		Interval:        request.Interval,
+		ProviderPriceID: request.ProviderPriceID,
+		CustomerEmail:   request.CustomerEmail,
+		SuccessURL:      request.SuccessURL,
+		CancelURL:       request.CancelURL,
+		Status:          model.CheckoutReservationPending,
+		ExpiresAt:       request.ExpiresAt,
+		CreatedAt:       timestamp.Now(),
+		UpdatedAt:       timestamp.Now(),
+	}
+
+	return s.reservation, nil
+}
+
+func (s *stripeSubscriptionFake) FinalizeCheckout(
+	_ context.Context,
+	reservationID, providerSessionID, checkoutURL string,
+) (*model.CheckoutReservation, error) {
+	s.finalizeCalls++
+	if s.finalizeErr != nil {
+		return nil, s.finalizeErr
+	}
+	if s.reservation == nil || s.reservation.ID != reservationID {
+		return nil, errStripeRepositoryFailure
+	}
+
+	s.reservation.ProviderSessionID = &providerSessionID
+	s.reservation.CheckoutURL = &checkoutURL
+
+	return s.reservation, nil
+}
+
+func (s *stripeSubscriptionFake) ConfirmCheckoutExpired(_ context.Context, reservationID, providerSessionID string) (bool, error) {
+	if s.reservation == nil || s.reservation.ID != reservationID ||
+		s.reservation.ProviderSessionID == nil || *s.reservation.ProviderSessionID != providerSessionID {
+		return false, errStripeRepositoryFailure
+	}
+
+	s.reservation.Status = model.CheckoutReservationExpired
+
+	return true, nil
+}
+
+func (s *stripeSubscriptionFake) CompleteCheckout(
+	_ context.Context,
+	event model.ProviderEvent,
+	completion service.CheckoutCompletion,
+) (bool, error) {
+	s.completeCalls++
+	if s.completeErr != nil {
+		return false, s.completeErr
+	}
+
+	s.reconcileCalls++
+	s.lastReconcileEvent = event
+	s.lastReconcileSubID = completion.SubscriptionID
+	s.lastReconcileRank = completion.Rank
+	s.lastReconcileCustomerID = completion.ProviderCustomerID
+	s.lastReconcileProviderSub = completion.ProviderSubscriptionID
+
+	return s.reconcileApplied, s.reconcileErr
+}
+
+func (s *stripeSubscriptionFake) ExpireCheckout(
+	_ context.Context,
+	_ model.ProviderEvent,
+	_ service.CheckoutExpiration,
+) (bool, error) {
+	s.expireCalls++
+	if s.expireErr != nil {
+		return false, s.expireErr
+	}
+
+	return true, nil
+}
+
 func TestStripeCreateCheckoutURLUsesConfiguredPricesAndMetadata(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -216,6 +343,7 @@ func TestStripeCreateCheckoutURLUsesConfiguredPricesAndMetadata(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var requestForm url.Values
+			var idempotencyKey string
 			withStripeAPIBackend(t, func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/v1/checkout/sessions" {
 					t.Fatalf("stripe path = %q, want /v1/checkout/sessions", r.URL.Path)
@@ -230,6 +358,7 @@ func TestStripeCreateCheckoutURLUsesConfiguredPricesAndMetadata(t *testing.T) {
 				if err != nil {
 					t.Fatalf("parse stripe form: %v", err)
 				}
+				idempotencyKey = r.Header.Get("Idempotency-Key")
 
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = w.Write([]byte(`{"id":"cs_test","object":"checkout.session","url":"https://checkout.stripe.test/session"}`))
@@ -257,12 +386,25 @@ func TestStripeCreateCheckoutURLUsesConfiguredPricesAndMetadata(t *testing.T) {
 			assertFormValue(t, requestForm, "line_items[0][price]", tt.wantPrice)
 			assertFormValue(t, requestForm, "line_items[0][quantity]", "1")
 			assertFormValue(t, requestForm, "customer_email", "ada@example.com")
+			assertFormValue(t, requestForm, "metadata[reservation_id]", "reservation-1")
 			assertFormValue(t, requestForm, "metadata[user_id]", stripeTestUserID)
 			assertFormValue(t, requestForm, "metadata[subscription_id]", stripeTestSubscriptionID)
 			assertFormValue(t, requestForm, "metadata[plan_id]", string(tt.planID))
 			assertFormValue(t, requestForm, "subscription_data[metadata][user_id]", stripeTestUserID)
+			assertFormValue(t, requestForm, "subscription_data[metadata][reservation_id]", "reservation-1")
 			assertFormValue(t, requestForm, "subscription_data[metadata][subscription_id]", stripeTestSubscriptionID)
 			assertFormValue(t, requestForm, "subscription_data[metadata][plan_id]", string(tt.planID))
+			if idempotencyKey != "checkout_session:reservation-1" {
+				t.Fatalf("Idempotency-Key = %q, want checkout reservation key", idempotencyKey)
+			}
+			expiresAt, err := time.ParseDuration(requestForm.Get("expires_at") + "s")
+			if err != nil {
+				t.Fatalf("parse expires_at: %v", err)
+			}
+			expiresTime := time.Unix(int64(expiresAt.Seconds()), 0)
+			if remaining := time.Until(expiresTime); remaining < 29*time.Minute || remaining > 31*time.Minute {
+				t.Fatalf("expires_at remaining = %v, want approximately 30 minutes", remaining)
+			}
 		})
 	}
 }
@@ -334,6 +476,150 @@ func TestStripeCreateCheckoutURLWrapsBackendErrors(t *testing.T) {
 	_, err := provider.CreateCheckoutURL(context.Background(), stripeTestUserID, model.SubscriptionPlanPro, model.SubscriptionIntervalMonthly, "", "")
 	if err == nil || errors.Is(err, ErrStripePriceNotConfigured) {
 		t.Fatalf("CreateCheckoutURL() error = %v, want wrapped Stripe backend error", err)
+	}
+}
+
+func TestStripeCreateCheckoutURLReusesFinalizedReservationWithoutAnotherProviderCall(t *testing.T) {
+	var calls int
+	withStripeAPIBackend(t, func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"cs_reused","object":"checkout.session","url":"https://checkout.stripe.test/reused"}`))
+	})
+
+	subscriptions := newStripeCheckoutSubscriptionFake()
+	provider := newStripeProviderForTest(subscriptions)
+	for range 2 {
+		checkoutURL, err := provider.CreateCheckoutURL(
+			context.Background(),
+			stripeTestUserID,
+			model.SubscriptionPlanPro,
+			model.SubscriptionIntervalMonthly,
+			"ada@example.com",
+			"Ada Lovelace",
+		)
+		if err != nil {
+			t.Fatalf("CreateCheckoutURL() error = %v", err)
+		}
+		if checkoutURL != "https://checkout.stripe.test/reused" {
+			t.Fatalf("CreateCheckoutURL() = %q", checkoutURL)
+		}
+	}
+
+	if calls != 1 || subscriptions.reserveCalls != 2 || subscriptions.finalizeCalls != 1 {
+		t.Fatalf("calls = stripe:%d reserve:%d finalize:%d, want 1/2/1", calls, subscriptions.reserveCalls, subscriptions.finalizeCalls)
+	}
+}
+
+func TestStripeCreateCheckoutURLRetriesAmbiguousFinalizationWithIdenticalRequest(t *testing.T) {
+	var (
+		requestBodies      []string
+		idempotencyHeaders []string
+	)
+	withStripeAPIBackend(t, func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatalf("read checkout request: %v", err)
+		}
+		requestBodies = append(requestBodies, string(body))
+		idempotencyHeaders = append(idempotencyHeaders, r.Header.Get("Idempotency-Key"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"cs_ambiguous","object":"checkout.session","url":"https://checkout.stripe.test/ambiguous"}`))
+	})
+
+	subscriptions := newStripeCheckoutSubscriptionFake()
+	subscriptions.finalizeErr = errStripeRepositoryFailure
+	provider := newStripeProviderForTest(subscriptions)
+	_, err := provider.CreateCheckoutURL(
+		context.Background(),
+		stripeTestUserID,
+		model.SubscriptionPlanPro,
+		model.SubscriptionIntervalMonthly,
+		"ada@example.com",
+		"Ada Lovelace",
+	)
+	if !errors.Is(err, errStripeRepositoryFailure) {
+		t.Fatalf("CreateCheckoutURL() first error = %v, want finalization failure", err)
+	}
+
+	subscriptions.finalizeErr = nil
+	provider.cfg.StripePriceIDProMonthly = "price_changed_after_reservation"
+	provider.cfg.FrontendURL = "https://changed.example.com"
+	checkoutURL, err := provider.CreateCheckoutURL(
+		context.Background(),
+		stripeTestUserID,
+		model.SubscriptionPlanPro,
+		model.SubscriptionIntervalMonthly,
+		"changed@example.com",
+		"Ada Lovelace",
+	)
+	if err != nil {
+		t.Fatalf("CreateCheckoutURL() retry error = %v", err)
+	}
+	if checkoutURL != "https://checkout.stripe.test/ambiguous" {
+		t.Fatalf("CreateCheckoutURL() retry URL = %q", checkoutURL)
+	}
+
+	if len(requestBodies) != 2 || requestBodies[0] != requestBodies[1] {
+		t.Fatalf("Stripe retry bodies differ: %#v", requestBodies)
+	}
+	if idempotencyHeaders[0] != "checkout_session:reservation-1" ||
+		idempotencyHeaders[1] != idempotencyHeaders[0] {
+		t.Fatalf("Stripe retry idempotency headers = %#v", idempotencyHeaders)
+	}
+}
+
+func TestStripeCreateCheckoutURLReplacesOnlyProviderConfirmedExpiredSession(t *testing.T) {
+	var (
+		getCalls  int
+		postCalls int
+	)
+	withStripeAPIBackend(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/checkout/sessions/cs_old":
+			getCalls++
+			_, _ = w.Write([]byte(`{"id":"cs_old","object":"checkout.session","status":"expired","url":"https://checkout.stripe.test/old"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/checkout/sessions":
+			postCalls++
+			_, _ = w.Write([]byte(`{"id":"cs_new","object":"checkout.session","status":"open","url":"https://checkout.stripe.test/new"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	subscriptions := newStripeCheckoutSubscriptionFake()
+	oldSessionID := "cs_old"
+	oldURL := "https://checkout.stripe.test/old"
+	subscriptions.reservation = &model.CheckoutReservation{
+		ID:                "reservation-old",
+		SubscriptionID:    stripeTestSubscriptionID,
+		Provider:          model.ProviderStripe,
+		PlanID:            model.SubscriptionPlanPro,
+		Interval:          model.SubscriptionIntervalMonthly,
+		Status:            model.CheckoutReservationPending,
+		ProviderSessionID: &oldSessionID,
+		CheckoutURL:       &oldURL,
+		ExpiresAt:         timestamp.From(time.Now().Add(-time.Minute)),
+	}
+
+	provider := newStripeProviderForTest(subscriptions)
+	checkoutURL, err := provider.CreateCheckoutURL(
+		context.Background(),
+		stripeTestUserID,
+		model.SubscriptionPlanPro,
+		model.SubscriptionIntervalMonthly,
+		"ada@example.com",
+		"Ada Lovelace",
+	)
+	if err != nil {
+		t.Fatalf("CreateCheckoutURL() error = %v", err)
+	}
+	if checkoutURL != "https://checkout.stripe.test/new" || getCalls != 1 || postCalls != 1 {
+		t.Fatalf("recovery = url:%q get:%d post:%d", checkoutURL, getCalls, postCalls)
+	}
+	if subscriptions.reservation.ID != "reservation-2" {
+		t.Fatalf("replacement reservation ID = %q, want reservation-2", subscriptions.reservation.ID)
 	}
 }
 
@@ -416,8 +702,10 @@ func TestStripeHandleCheckoutSessionCompleted(t *testing.T) {
 			"customer":     stripeTestCustomerID,
 			"subscription": stripeTestProviderSubID,
 			"metadata": map[string]string{
+				"reservation_id":  "reservation-1",
 				"user_id":         stripeTestUserID,
 				"subscription_id": stripeTestSubscriptionID,
+				"plan_id":         string(model.SubscriptionPlanPro),
 			},
 		})
 
@@ -445,24 +733,68 @@ func TestStripeHandleCheckoutSessionCompleted(t *testing.T) {
 	})
 
 	t.Run("rejects mismatched metadata", func(t *testing.T) {
-		service := newStripeSubscriptionFake()
-		service.byID = map[string]*model.Subscription{}
-		provider := newStripeProviderForTest(service)
+		subscriptionService := newStripeSubscriptionFake()
+		subscriptionService.completeErr = service.ErrInvalidCheckoutReservation
+		provider := newStripeProviderForTest(subscriptionService)
 		payload, headers := signedStripeEvent(t, "evt_checkout_mismatch", "checkout.session.completed", map[string]any{
 			"id":           "cs_test",
 			"customer":     stripeTestCustomerID,
 			"subscription": stripeTestProviderSubID,
 			"metadata": map[string]string{
+				"reservation_id":  "reservation-other",
 				"user_id":         stripeTestUserID,
 				"subscription_id": stripeTestSubscriptionID,
+				"plan_id":         string(model.SubscriptionPlanPro),
 			},
 		})
 
 		if err := provider.HandleWebhook(context.Background(), payload, headers); !errors.Is(err, ErrInvalidWebhook) {
 			t.Fatalf("HandleWebhook() error = %v, want ErrInvalidWebhook", err)
 		}
-		if service.reconcileCalls != 0 {
-			t.Fatalf("reconcile calls = %d, want 0", service.reconcileCalls)
+		if subscriptionService.reconcileCalls != 0 {
+			t.Fatalf("reconcile calls = %d, want 0", subscriptionService.reconcileCalls)
+		}
+	})
+}
+
+func TestStripeHandleCheckoutSessionExpired(t *testing.T) {
+	t.Run("expires matching durable reservation", func(t *testing.T) {
+		subscriptions := newStripeSubscriptionFake()
+		provider := newStripeProviderForTest(subscriptions)
+		payload, headers := signedStripeEvent(t, "evt_checkout_expired", "checkout.session.expired", map[string]any{
+			"id": "cs_expired",
+			"metadata": map[string]string{
+				"reservation_id":  "reservation-1",
+				"user_id":         stripeTestUserID,
+				"subscription_id": stripeTestSubscriptionID,
+				"plan_id":         string(model.SubscriptionPlanPro),
+			},
+		})
+
+		if err := provider.HandleWebhook(context.Background(), payload, headers); err != nil {
+			t.Fatalf("HandleWebhook() error = %v", err)
+		}
+		if subscriptions.expireCalls != 1 {
+			t.Fatalf("ExpireCheckout() calls = %d, want 1", subscriptions.expireCalls)
+		}
+	})
+
+	t.Run("rejects mismatched reservation metadata", func(t *testing.T) {
+		subscriptions := newStripeSubscriptionFake()
+		subscriptions.expireErr = service.ErrInvalidCheckoutReservation
+		provider := newStripeProviderForTest(subscriptions)
+		payload, headers := signedStripeEvent(t, "evt_checkout_expired_mismatch", "checkout.session.expired", map[string]any{
+			"id": "cs_other",
+			"metadata": map[string]string{
+				"reservation_id":  "reservation-other",
+				"user_id":         stripeTestUserID,
+				"subscription_id": stripeTestSubscriptionID,
+				"plan_id":         string(model.SubscriptionPlanEnterprise),
+			},
+		})
+
+		if err := provider.HandleWebhook(context.Background(), payload, headers); !errors.Is(err, ErrInvalidWebhook) {
+			t.Fatalf("HandleWebhook() error = %v, want ErrInvalidWebhook", err)
 		}
 	})
 }
@@ -905,6 +1237,7 @@ func newStripeProviderForTest(service *stripeSubscriptionFake) *StripeProvider {
 			StripePortalConfigurationID:    "bpc_test",
 		},
 		subscriptionService: service,
+		checkoutService:     service,
 	}
 }
 

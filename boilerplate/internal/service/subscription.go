@@ -13,13 +13,52 @@ import (
 )
 
 type SubscriptionService struct {
-	repo repository.SubscriptionRepository
+	repo                repository.SubscriptionRepository
+	checkoutReservation repository.CheckoutReservationRepository
 }
+
+var (
+	ErrCheckoutPending            = errors.New("checkout pending")
+	ErrInvalidCheckoutReservation = errors.New("invalid checkout reservation")
+)
 
 var _ subscriptionReader = (*SubscriptionService)(nil)
 
-func NewSubscriptionService(repo repository.SubscriptionRepository) *SubscriptionService {
-	return &SubscriptionService{repo: repo}
+type CheckoutCompletion struct {
+	ReservationID          string
+	UserID                 string
+	SubscriptionID         string
+	PlanID                 model.SubscriptionPlanID
+	Rank                   int
+	ProviderSessionID      string
+	ProviderCustomerID     string
+	ProviderSubscriptionID string
+}
+
+type CheckoutExpiration struct {
+	ReservationID     string
+	UserID            string
+	SubscriptionID    string
+	PlanID            model.SubscriptionPlanID
+	ProviderSessionID string
+}
+
+type CheckoutReservationRequest struct {
+	Provider        model.SubscriptionProvider
+	PlanID          model.SubscriptionPlanID
+	Interval        model.SubscriptionInterval
+	ProviderPriceID string
+	CustomerEmail   string
+	SuccessURL      string
+	CancelURL       string
+	ExpiresAt       timestamp.Time
+}
+
+func NewSubscriptionService(
+	repo repository.SubscriptionRepository,
+	checkoutReservation repository.CheckoutReservationRepository,
+) *SubscriptionService {
+	return &SubscriptionService{repo: repo, checkoutReservation: checkoutReservation}
 }
 
 func (s *SubscriptionService) IsNotFound(err error) bool {
@@ -107,6 +146,130 @@ func (s *SubscriptionService) ApplyProviderEvent(
 	applied, err := s.repo.ApplyProviderEvent(ctx, event, subscriptionID, rank, update)
 	if err != nil {
 		return false, fmt.Errorf("apply provider event: %w", err)
+	}
+
+	return applied, nil
+}
+
+func (s *SubscriptionService) ReserveCheckout(
+	ctx context.Context,
+	userID string,
+	request CheckoutReservationRequest,
+) (*model.CheckoutReservation, error) {
+	now := timestamp.Now()
+	candidate := &model.CheckoutReservation{
+		ID:              uuid.New().String(),
+		Provider:        request.Provider,
+		PlanID:          request.PlanID,
+		Interval:        request.Interval,
+		ProviderPriceID: request.ProviderPriceID,
+		CustomerEmail:   request.CustomerEmail,
+		SuccessURL:      request.SuccessURL,
+		CancelURL:       request.CancelURL,
+		Status:          model.CheckoutReservationPending,
+		ExpiresAt:       request.ExpiresAt,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+
+	reservation, err := s.checkoutReservation.Acquire(ctx, userID, candidate)
+	switch {
+	case errors.Is(err, repository.ErrSubscriptionBillingActive):
+		return nil, ErrActiveSubscription
+	case errors.Is(err, repository.ErrCheckoutPending):
+		return nil, ErrCheckoutPending
+	case err != nil:
+		return nil, fmt.Errorf("reserve checkout: %w", err)
+	default:
+		return reservation, nil
+	}
+}
+
+func (s *SubscriptionService) FinalizeCheckout(
+	ctx context.Context,
+	reservationID, providerSessionID, checkoutURL string,
+) (*model.CheckoutReservation, error) {
+	reservation, err := s.checkoutReservation.Finalize(
+		ctx,
+		reservationID,
+		providerSessionID,
+		checkoutURL,
+		timestamp.Now(),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("finalize checkout: %w", err)
+	}
+
+	return reservation, nil
+}
+
+func (s *SubscriptionService) ConfirmCheckoutExpired(
+	ctx context.Context,
+	reservationID, providerSessionID string,
+) (bool, error) {
+	expired, err := s.checkoutReservation.ConfirmExpired(
+		ctx,
+		reservationID,
+		providerSessionID,
+		timestamp.Now(),
+	)
+	if err != nil {
+		return false, fmt.Errorf("confirm checkout expired: %w", err)
+	}
+
+	return expired, nil
+}
+
+func (s *SubscriptionService) CompleteCheckout(
+	ctx context.Context,
+	event model.ProviderEvent,
+	completion CheckoutCompletion,
+) (bool, error) {
+	applied, err := s.checkoutReservation.Complete(ctx, event, repository.CheckoutCompletion{
+		ReservationID:          completion.ReservationID,
+		UserID:                 completion.UserID,
+		SubscriptionID:         completion.SubscriptionID,
+		PlanID:                 completion.PlanID,
+		Rank:                   completion.Rank,
+		ProviderSessionID:      completion.ProviderSessionID,
+		ProviderCustomerID:     completion.ProviderCustomerID,
+		ProviderSubscriptionID: completion.ProviderSubscriptionID,
+	})
+	if err != nil {
+		if errors.Is(err, repository.ErrCheckoutReservationInvalid) ||
+			errors.Is(err, repository.ErrCheckoutReservationMissing) {
+			return false, ErrInvalidCheckoutReservation
+		}
+
+		return false, fmt.Errorf("complete checkout: %w", err)
+	}
+
+	return applied, nil
+}
+
+func (s *SubscriptionService) ExpireCheckout(
+	ctx context.Context,
+	event model.ProviderEvent,
+	expiration CheckoutExpiration,
+) (bool, error) {
+	applied, err := s.checkoutReservation.Expire(
+		ctx,
+		event,
+		repository.CheckoutExpiration{
+			ReservationID:     expiration.ReservationID,
+			UserID:            expiration.UserID,
+			SubscriptionID:    expiration.SubscriptionID,
+			PlanID:            expiration.PlanID,
+			ProviderSessionID: expiration.ProviderSessionID,
+		},
+	)
+	if err != nil {
+		if errors.Is(err, repository.ErrCheckoutReservationInvalid) ||
+			errors.Is(err, repository.ErrCheckoutReservationMissing) {
+			return false, ErrInvalidCheckoutReservation
+		}
+
+		return false, fmt.Errorf("expire checkout: %w", err)
 	}
 
 	return applied, nil

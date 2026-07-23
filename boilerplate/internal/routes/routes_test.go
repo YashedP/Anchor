@@ -975,7 +975,10 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 	emailService := email.NewDevEmailService(cfg.EmailFrom, "", cfg.AppName)
 	fileService := service.NewFileService(fileRepo, routeNoopStorage{})
 	objectCleanupService := service.NewObjectCleanupService(objectCleanupRepo, routeNoopStorage{})
-	subscriptionService := service.NewSubscriptionService(subscriptionRepo)
+	subscriptionService := service.NewSubscriptionService(
+		subscriptionRepo,
+		repository.NewCheckoutReservationRepository(database),
+	)
 	authService := service.NewAuthService(
 		authRepo,
 		userRepo,

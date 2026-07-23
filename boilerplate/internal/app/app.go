@@ -78,6 +78,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	fileRepository := repository.NewFileRepository(database)
 	objectCleanupRepository := repository.NewObjectCleanupRepository(database)
 	subscriptionRepository := repository.NewSubscriptionRepository(database)
+	checkoutReservationRepository := repository.NewCheckoutReservationRepository(database)
 	goalRepository := repository.NewGoalRepository(database)
 	goalEntryRepository := repository.NewGoalEntryRepository(database)
 	apiKeyRepository := repository.NewAPIKeyRepository(database)
@@ -107,7 +108,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 
 	fileService := service.NewFileService(fileRepository, fileStorage)
 	objectCleanupService := service.NewObjectCleanupService(objectCleanupRepository, fileStorage)
-	subscriptionService := service.NewSubscriptionService(subscriptionRepository)
+	subscriptionService := service.NewSubscriptionService(subscriptionRepository, checkoutReservationRepository)
 
 	// Payment Provider
 	var (
@@ -115,7 +116,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		defaultPaymentProvider string
 	)
 	if cfg.IsProduction() {
-		paymentProvider = payment.NewStripeProvider(cfg, subscriptionService)
+		paymentProvider = payment.NewStripeProvider(cfg, subscriptionService, subscriptionService)
 		defaultPaymentProvider = string(model.ProviderStripe)
 	} else {
 		paymentProvider = payment.NewDisabledProvider()

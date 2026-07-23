@@ -23,6 +23,7 @@ import (
 type StripeProvider struct {
 	cfg                 *config.Config
 	subscriptionService subscriptionService
+	checkoutService     checkoutService
 }
 
 var _ Provider = (*StripeProvider)(nil)
@@ -34,11 +35,21 @@ type subscriptionService interface {
 	ByProviderCustomerID(ctx context.Context, provider model.SubscriptionProvider, providerCustomerID string) (*model.Subscription, error)
 	IsNotFound(err error) bool
 	RecordProviderEvent(ctx context.Context, event model.ProviderEvent, subscriptionID string) (bool, error)
-	ReconcileProviderIdentifiers(ctx context.Context, event model.ProviderEvent, subscriptionID string, rank int, providerCustomerID, providerSubscriptionID string) (bool, error)
 	ApplyProviderEvent(ctx context.Context, event model.ProviderEvent, subscriptionID string, rank int, update model.ProviderSubscriptionUpdate) (bool, error)
 }
 
-var _ subscriptionService = (*service.SubscriptionService)(nil)
+type checkoutService interface {
+	ReserveCheckout(ctx context.Context, userID string, request service.CheckoutReservationRequest) (*model.CheckoutReservation, error)
+	FinalizeCheckout(ctx context.Context, reservationID, providerSessionID, checkoutURL string) (*model.CheckoutReservation, error)
+	ConfirmCheckoutExpired(ctx context.Context, reservationID, providerSessionID string) (bool, error)
+	CompleteCheckout(ctx context.Context, event model.ProviderEvent, completion service.CheckoutCompletion) (bool, error)
+	ExpireCheckout(ctx context.Context, event model.ProviderEvent, expiration service.CheckoutExpiration) (bool, error)
+}
+
+var (
+	_ subscriptionService = (*service.SubscriptionService)(nil)
+	_ checkoutService     = (*service.SubscriptionService)(nil)
+)
 
 var (
 	ErrStripePriceNotConfigured       = errors.New("stripe price not configured")
@@ -47,6 +58,7 @@ var (
 
 	errUnsupportedStripeSubscriptionStatus = errors.New("unsupported stripe subscription status")
 	errUnsupportedStripePriceInterval      = errors.New("unsupported stripe price interval")
+	errUnsupportedStripeCheckoutStatus     = errors.New("unsupported stripe checkout status")
 )
 
 const (
@@ -69,9 +81,15 @@ const (
 
 	stripePriceIntervalMonth = "month"
 	stripePriceIntervalYear  = "year"
+
+	stripeCheckoutLifetime = 30 * time.Minute
 )
 
-func NewStripeProvider(cfg *config.Config, subscriptionService subscriptionService) *StripeProvider {
+func NewStripeProvider(
+	cfg *config.Config,
+	subscriptionService subscriptionService,
+	checkoutService checkoutService,
+) *StripeProvider {
 	// Set Stripe API key
 	stripe.Key = cfg.StripeSecretKey
 
@@ -80,6 +98,7 @@ func NewStripeProvider(cfg *config.Config, subscriptionService subscriptionServi
 	return &StripeProvider{
 		cfg:                 cfg,
 		subscriptionService: subscriptionService,
+		checkoutService:     checkoutService,
 	}
 }
 
@@ -92,15 +111,6 @@ func (s *StripeProvider) WebhookEnabled() bool {
 }
 
 func (s *StripeProvider) CreateCheckoutURL(ctx context.Context, userID string, planID model.SubscriptionPlanID, interval model.SubscriptionInterval, customerEmail, customerName string) (string, error) {
-	sub, err := s.subscriptionService.Subscription(ctx, userID)
-	if err != nil {
-		return "", fmt.Errorf("failed to get subscription: %w", err)
-	}
-
-	if sub.HasExistingBillingRelationship() {
-		return "", ErrActiveSubscription
-	}
-
 	priceID := s.getStripePriceID(planID, interval)
 	if priceID == "" {
 		return "", fmt.Errorf("%w: %s (%s)", ErrStripePriceNotConfigured, planID, interval)
@@ -109,27 +119,67 @@ func (s *StripeProvider) CreateCheckoutURL(ctx context.Context, userID string, p
 	successURL := s.cfg.FrontendURLFor(s.cfg.FrontendBillingPath) + "?session_id={CHECKOUT_SESSION_ID}"
 	cancelURL := s.cfg.FrontendURLFor(s.cfg.FrontendBillingPath)
 
+	reservation, err := s.checkoutService.ReserveCheckout(ctx, userID, service.CheckoutReservationRequest{
+		Provider:        model.ProviderStripe,
+		PlanID:          planID,
+		Interval:        interval,
+		ProviderPriceID: priceID,
+		CustomerEmail:   customerEmail,
+		SuccessURL:      successURL,
+		CancelURL:       cancelURL,
+		ExpiresAt:       timestamp.Now().Add(stripeCheckoutLifetime),
+	})
+	switch {
+	case errors.Is(err, service.ErrActiveSubscription):
+		return "", ErrActiveSubscription
+	case errors.Is(err, service.ErrCheckoutPending):
+		return "", ErrCheckoutPending
+	case err != nil:
+		return "", fmt.Errorf("reserve checkout: %w", err)
+	}
+
+	if reservation.CheckoutURL != nil && reservation.ProviderSessionID != nil {
+		if reservation.ExpiresAt.After(time.Now()) {
+			return *reservation.CheckoutURL, nil
+		}
+
+		return s.recoverExpiredCheckout(ctx, userID, planID, interval, customerEmail, customerName, reservation)
+	}
+
+	return s.createReservedCheckout(ctx, userID, customerName, reservation)
+}
+
+//nolint:funcorder // Checkout lifecycle helpers stay adjacent to CreateCheckoutURL.
+func (s *StripeProvider) createReservedCheckout(
+	ctx context.Context,
+	userID, _ string,
+	reservation *model.CheckoutReservation,
+) (string, error) {
 	params := &stripe.CheckoutSessionParams{
+		Params:     stripe.Params{Context: ctx},
 		Mode:       stripe.String(string(stripe.CheckoutSessionModeSubscription)),
-		SuccessURL: stripe.String(successURL),
-		CancelURL:  stripe.String(cancelURL),
+		SuccessURL: stripe.String(reservation.SuccessURL),
+		CancelURL:  stripe.String(reservation.CancelURL),
+		ExpiresAt:  stripe.Int64(reservation.ExpiresAt.Unix()),
 		LineItems: []*stripe.CheckoutSessionLineItemParams{
 			{
-				Price:    stripe.String(priceID),
+				Price:    stripe.String(reservation.ProviderPriceID),
 				Quantity: stripe.Int64(1),
 			},
 		},
-		CustomerEmail: stripe.String(customerEmail),
+		CustomerEmail: stripe.String(reservation.CustomerEmail),
 		Metadata: map[string]string{
+			"reservation_id":  reservation.ID,
 			"user_id":         userID,
-			"subscription_id": sub.ID,
-			"plan_id":         string(planID),
+			"subscription_id": reservation.SubscriptionID,
+			"plan_id":         string(reservation.PlanID),
 		},
 		SubscriptionData: &stripe.CheckoutSessionSubscriptionDataParams{
 			Metadata: map[string]string{
+				"reservation_id":  reservation.ID,
 				"user_id":         userID,
-				"subscription_id": sub.ID,
-				"plan_id":         string(planID),
+				"subscription_id": reservation.SubscriptionID,
+				"plan_id":         string(reservation.PlanID),
 			},
 		},
 		AllowPromotionCodes: stripe.Bool(true),
@@ -137,15 +187,80 @@ func (s *StripeProvider) CreateCheckoutURL(ctx context.Context, userID string, p
 			Enabled: stripe.Bool(true),
 		},
 	}
+	params.SetIdempotencyKey("checkout_session:" + reservation.ID)
 
 	sess, err := checkoutsession.New(params)
 	if err != nil {
 		return "", fmt.Errorf("failed to create checkout session: %w", err)
 	}
 
-	slog.InfoContext(ctx, "stripe checkout created", "user_id", userID, "plan_id", planID, "stripe_session_id", sess.ID)
+	finalized, err := s.checkoutService.FinalizeCheckout(ctx, reservation.ID, sess.ID, sess.URL)
+	if err != nil {
+		return "", fmt.Errorf("persist checkout session: %w", err)
+	}
 
-	return sess.URL, nil
+	slog.InfoContext(ctx, "stripe checkout created",
+		"user_id", userID,
+		"plan_id", reservation.PlanID,
+		"reservation_id", reservation.ID,
+		"stripe_session_id", sess.ID,
+	)
+
+	return *finalized.CheckoutURL, nil
+}
+
+//nolint:funcorder // Checkout lifecycle helpers stay adjacent to CreateCheckoutURL.
+func (s *StripeProvider) recoverExpiredCheckout(
+	ctx context.Context,
+	userID string,
+	planID model.SubscriptionPlanID,
+	interval model.SubscriptionInterval,
+	customerEmail, customerName string,
+	reservation *model.CheckoutReservation,
+) (string, error) {
+	params := &stripe.CheckoutSessionParams{Params: stripe.Params{Context: ctx}}
+
+	sess, err := checkoutsession.Get(*reservation.ProviderSessionID, params)
+	if err != nil {
+		return "", fmt.Errorf("retrieve expired checkout session: %w", err)
+	}
+
+	switch sess.Status {
+	case stripe.CheckoutSessionStatusOpen:
+		return *reservation.CheckoutURL, nil
+	case stripe.CheckoutSessionStatusComplete:
+		return "", ErrCheckoutPending
+	case stripe.CheckoutSessionStatusExpired:
+		if _, err := s.checkoutService.ConfirmCheckoutExpired(
+			ctx,
+			reservation.ID,
+			*reservation.ProviderSessionID,
+		); err != nil {
+			return "", fmt.Errorf("confirm expired checkout: %w", err)
+		}
+
+		priceID := s.getStripePriceID(planID, interval)
+		successURL := s.cfg.FrontendURLFor(s.cfg.FrontendBillingPath) + "?session_id={CHECKOUT_SESSION_ID}"
+		cancelURL := s.cfg.FrontendURLFor(s.cfg.FrontendBillingPath)
+
+		replacement, err := s.checkoutService.ReserveCheckout(ctx, userID, service.CheckoutReservationRequest{
+			Provider:        model.ProviderStripe,
+			PlanID:          planID,
+			Interval:        interval,
+			ProviderPriceID: priceID,
+			CustomerEmail:   customerEmail,
+			SuccessURL:      successURL,
+			CancelURL:       cancelURL,
+			ExpiresAt:       timestamp.Now().Add(stripeCheckoutLifetime),
+		})
+		if err != nil {
+			return "", fmt.Errorf("replace expired checkout: %w", err)
+		}
+
+		return s.createReservedCheckout(ctx, userID, customerName, replacement)
+	default:
+		return "", fmt.Errorf("%w: %s", errUnsupportedStripeCheckoutStatus, sess.Status)
+	}
 }
 
 func (s *StripeProvider) CustomerPortalURL(ctx context.Context, userID string) (string, error) {
@@ -205,6 +320,8 @@ func (s *StripeProvider) HandleWebhook(ctx context.Context, payload []byte, head
 	switch event.Type {
 	case "checkout.session.completed":
 		handleErr = s.handleCheckoutSessionCompleted(ctx, event)
+	case "checkout.session.expired":
+		handleErr = s.handleCheckoutSessionExpired(ctx, event)
 	case "customer.subscription.created":
 		handleErr = s.handleSubscriptionCreated(ctx, event)
 	case "customer.subscription.updated":
@@ -242,29 +359,34 @@ func (s *StripeProvider) handleCheckoutSessionCompleted(ctx context.Context, eve
 	}
 
 	userID := checkoutSession.Metadata["user_id"]
-
+	reservationID := checkoutSession.Metadata["reservation_id"]
 	subscriptionID := checkoutSession.Metadata["subscription_id"]
-	if userID == "" || subscriptionID == "" {
+
+	planID := model.SubscriptionPlanID(checkoutSession.Metadata["plan_id"])
+	if reservationID == "" || userID == "" || subscriptionID == "" || planID == "" ||
+		checkoutSession.ID == "" {
 		return fmt.Errorf("%w: checkout metadata is incomplete", ErrInvalidWebhook)
 	}
 
-	if _, err := s.subscriptionService.ByID(ctx, userID, subscriptionID); err != nil {
-		if s.subscriptionService.IsNotFound(err) {
-			return fmt.Errorf("%w: checkout subscription metadata does not match", ErrInvalidWebhook)
-		}
-
-		return fmt.Errorf("load checkout subscription: %w", err)
-	}
-
-	applied, err := s.subscriptionService.ReconcileProviderIdentifiers(
+	applied, err := s.checkoutService.CompleteCheckout(
 		ctx,
 		stripeProviderEvent(event),
-		subscriptionID,
-		stripeEventRankCheckoutCompleted,
-		checkoutSession.CustomerID,
-		checkoutSession.SubscriptionID,
+		service.CheckoutCompletion{
+			ReservationID:          reservationID,
+			UserID:                 userID,
+			SubscriptionID:         subscriptionID,
+			PlanID:                 planID,
+			Rank:                   stripeEventRankCheckoutCompleted,
+			ProviderSessionID:      checkoutSession.ID,
+			ProviderCustomerID:     checkoutSession.CustomerID,
+			ProviderSubscriptionID: checkoutSession.SubscriptionID,
+		},
 	)
 	if err != nil {
+		if errors.Is(err, service.ErrInvalidCheckoutReservation) {
+			return fmt.Errorf("%w: checkout reservation metadata does not match", ErrInvalidWebhook)
+		}
+
 		return fmt.Errorf("persist checkout identifiers: %w", err)
 	}
 
@@ -273,6 +395,49 @@ func (s *StripeProvider) handleCheckoutSessionCompleted(ctx context.Context, eve
 		"subscription_id", subscriptionID,
 		"stripe_customer_id", checkoutSession.CustomerID,
 		"stripe_subscription_id", checkoutSession.SubscriptionID,
+		"applied", applied,
+		"outcome", appliedWebhookOutcome(applied),
+	)
+
+	return nil
+}
+
+func (s *StripeProvider) handleCheckoutSessionExpired(ctx context.Context, event stripe.Event) error {
+	var checkoutSession struct {
+		ID       string            `json:"id"`
+		Metadata map[string]string `json:"metadata"`
+	}
+
+	if err := json.Unmarshal(event.Data.Raw, &checkoutSession); err != nil {
+		return fmt.Errorf("%w: parse expired checkout session: %w", ErrInvalidWebhook, err)
+	}
+
+	expiration := service.CheckoutExpiration{
+		ReservationID:     checkoutSession.Metadata["reservation_id"],
+		UserID:            checkoutSession.Metadata["user_id"],
+		SubscriptionID:    checkoutSession.Metadata["subscription_id"],
+		PlanID:            model.SubscriptionPlanID(checkoutSession.Metadata["plan_id"]),
+		ProviderSessionID: checkoutSession.ID,
+	}
+	if expiration.ReservationID == "" || expiration.UserID == "" ||
+		expiration.SubscriptionID == "" || expiration.PlanID == "" ||
+		expiration.ProviderSessionID == "" {
+		return fmt.Errorf("%w: expired checkout metadata is incomplete", ErrInvalidWebhook)
+	}
+
+	applied, err := s.checkoutService.ExpireCheckout(ctx, stripeProviderEvent(event), expiration)
+	if err != nil {
+		if errors.Is(err, service.ErrInvalidCheckoutReservation) {
+			return fmt.Errorf("%w: expired checkout reservation metadata does not match", ErrInvalidWebhook)
+		}
+
+		return fmt.Errorf("expire checkout reservation: %w", err)
+	}
+
+	stripeWebhookLogger(event).InfoContext(ctx, "stripe checkout expired",
+		"user_id", expiration.UserID,
+		"subscription_id", expiration.SubscriptionID,
+		"reservation_id", expiration.ReservationID,
 		"applied", applied,
 		"outcome", appliedWebhookOutcome(applied),
 	)

@@ -87,7 +87,7 @@ func (h *BillingHandler) APISubscription(w http.ResponseWriter, r *http.Request)
 // APICreateCheckout creates a payment-provider checkout session.
 //
 //	@Summary		Create checkout session
-//	@Description	Creates a checkout session with the selected payment provider and returns its URL.
+//	@Description	Durably reserves a checkout session with the selected payment provider and returns its URL. Identical pending requests reuse the URL; a different pending selection returns checkout_pending.
 //	@Tags			billing
 //	@Produce		json
 //	@Param			request	body	apiCreateCheckoutRequest	true	"Checkout request"
@@ -165,6 +165,13 @@ func (h *BillingHandler) APICreateCheckout(w http.ResponseWriter, r *http.Reques
 				"active_subscription",
 				"Active subscription",
 				"Manage your existing subscription from the billing portal.",
+			)
+		case errors.Is(err, payment.ErrCheckoutPending):
+			return api.Error( //nolint:wrapcheck
+				http.StatusConflict,
+				"checkout_pending",
+				"Checkout pending",
+				"Complete or expire the existing Checkout session before choosing another plan.",
 			)
 		}
 

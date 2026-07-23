@@ -22,6 +22,7 @@ var (
 	ErrPasswordAlreadySet     = errors.New("password already set")
 	ErrPasswordNotSet         = errors.New("password not set")
 	ErrAccountDeletionBlocked = errors.New("account deletion blocked")
+	ErrAccountCheckoutPending = errors.New("account checkout pending")
 )
 
 const userSelectColumns = "id, email, password_hash, pending_email, onboarded_at, created_at"
@@ -192,6 +193,20 @@ func (r *userRepository) DeleteAccountIfAllowed(ctx context.Context, userID stri
 		return nil, ErrSubscriptionNotFound
 	case err != nil:
 		return nil, fmt.Errorf("load account deletion subscription: %w", err)
+	}
+
+	var blockingCheckoutCount int
+	if err := tx.GetContext(ctx, &blockingCheckoutCount, `
+		SELECT COUNT(*)
+		FROM checkout_reservations
+		WHERE subscription_id = $1
+		  AND status IN ($2, $3)
+	`, subscription.ID, model.CheckoutReservationPending, model.CheckoutReservationCompleted); err != nil {
+		return nil, fmt.Errorf("check account deletion checkout reservation: %w", err)
+	}
+
+	if blockingCheckoutCount > 0 {
+		return nil, ErrAccountCheckoutPending
 	}
 
 	if subscription.BlocksAccountDeletionAt(now.Time) {
