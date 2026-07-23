@@ -765,6 +765,10 @@ func (h *AccountHandler) APIDeleteAccount(w http.ResponseWriter, r *http.Request
 			return api.Error(http.StatusConflict, "active_subscription", "Active subscription", "Cancel your paid subscription before deleting your account.") //nolint:wrapcheck
 		}
 
+		if errors.Is(err, service.ErrCheckoutPending) {
+			return api.Error(http.StatusConflict, "checkout_pending", "Checkout pending", "Expire or complete the pending Checkout session before deleting your account.") //nolint:wrapcheck
+		}
+
 		return fmt.Errorf("delete account: %w", err)
 	}
 

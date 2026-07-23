@@ -112,6 +112,100 @@ func TestGoalRepositoryRejectsStaleSubscriptionConstraintPostgres(t *testing.T) 
 	runGoalRepositoryRejectsStaleSubscriptionConstraint(t, newPostgresRepositoryTestDB(t))
 }
 
+func TestGoalRepositoryMetadataUpdatePreservesProgress(t *testing.T) {
+	runGoalRepositoryMetadataUpdatePreservesProgress(t, newRepositoryTestDB(t))
+}
+
+func TestGoalRepositoryMetadataUpdatePreservesProgressPostgres(t *testing.T) {
+	runGoalRepositoryMetadataUpdatePreservesProgress(t, newPostgresRepositoryTestDB(t))
+}
+
+func runGoalRepositoryMetadataUpdatePreservesProgress(t *testing.T, database *sqlx.DB) {
+	t.Helper()
+
+	seedUser(t, database, "metadata-user")
+	subscription := seedSubscription(t, database, "metadata-subscription", "metadata-user")
+	repo := repository.NewGoalRepository(database)
+	now := timestamp.From(repositoryTestNow())
+
+	for _, test := range []struct {
+		name       string
+		goalID     string
+		totalSteps int
+		wantStatus model.GoalStatus
+	}{
+		{name: "active goal", goalID: "metadata-active", totalSteps: 3, wantStatus: model.GoalStatusActive},
+		{name: "completed goal", goalID: "metadata-completed", totalSteps: 1, wantStatus: model.GoalStatusCompleted},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			goal := &model.Goal{
+				ID:          test.goalID,
+				UserID:      "metadata-user",
+				Title:       "Original",
+				Description: "Original description",
+				Status:      model.GoalStatusActive,
+				CreatedAt:   now,
+				UpdatedAt:   now,
+			}
+			if err := repo.CreateWithEntriesWithinLimit(
+				context.Background(),
+				goal,
+				test.totalSteps,
+				goalCreationConstraint(subscription, -1),
+			); err != nil {
+				t.Fatalf("CreateWithEntriesWithinLimit() error = %v", err)
+			}
+
+			stale, err := repo.ByID(context.Background(), goal.UserID, goal.ID)
+			if err != nil {
+				t.Fatalf("ByID() stale snapshot error = %v", err)
+			}
+			if _, err := repo.CompleteEntry(
+				context.Background(),
+				goal.UserID,
+				goal.ID,
+				1,
+				test.totalSteps,
+			); err != nil {
+				t.Fatalf("CompleteEntry() error = %v", err)
+			}
+
+			updated, err := repo.UpdateMetadata(
+				context.Background(),
+				stale.UserID,
+				stale.ID,
+				"Updated metadata",
+				"Updated description",
+			)
+			if err != nil {
+				t.Fatalf("UpdateMetadata() error = %v", err)
+			}
+			if updated.Title != "Updated metadata" ||
+				updated.Description != "Updated description" ||
+				updated.CurrentStep != 1 ||
+				updated.Status != test.wantStatus {
+				t.Fatalf("UpdateMetadata() = %#v, want metadata changed with durable progress", updated)
+			}
+
+			durable, err := repo.ByID(context.Background(), goal.UserID, goal.ID)
+			if err != nil {
+				t.Fatalf("ByID() durable goal error = %v", err)
+			}
+			if durable.CurrentStep != 1 || durable.Status != test.wantStatus {
+				t.Fatalf("durable goal = %#v, want completed entry progress preserved", durable)
+			}
+			if got := mustCount(
+				t,
+				database,
+				`SELECT COUNT(*) FROM goal_entries WHERE goal_id = $1 AND step = 1 AND completed = true`,
+				goal.ID,
+			); got != 1 {
+				t.Fatalf("completed entry count = %d, want 1", got)
+			}
+		})
+	}
+}
+
 func runGoalRepositoryRejectsStaleSubscriptionConstraint(t *testing.T, database *sqlx.DB) {
 	t.Helper()
 
@@ -225,19 +319,37 @@ func TestGoalRepositoryOwnershipSortingAndDeletion(t *testing.T) {
 		t.Fatalf("Goals(user-2) ids = %#v", got)
 	}
 
-	created.Title = "Updated Goal"
-	updated, err := repo.Update(context.Background(), created)
+	updated, err := repo.UpdateMetadata(
+		context.Background(),
+		created.UserID,
+		created.ID,
+		"Updated Goal",
+		created.Description,
+	)
 	if err != nil {
-		t.Fatalf("Update() error = %v", err)
+		t.Fatalf("UpdateMetadata() error = %v", err)
 	}
 	if updated.Title != "Updated Goal" {
-		t.Fatalf("Update() title = %q, want Updated Goal", updated.Title)
+		t.Fatalf("UpdateMetadata() title = %q, want Updated Goal", updated.Title)
 	}
 
-	wrongUserUpdate := *created
-	wrongUserUpdate.UserID = "user-2"
-	if _, err := repo.Update(context.Background(), &wrongUserUpdate); !errors.Is(err, repository.ErrGoalNotFound) {
-		t.Fatalf("Update() wrong user error = %v, want ErrGoalNotFound", err)
+	if _, err := repo.UpdateMetadata(
+		context.Background(),
+		"user-2",
+		created.ID,
+		"Wrong Owner",
+		created.Description,
+	); !errors.Is(err, repository.ErrGoalNotFound) {
+		t.Fatalf("UpdateMetadata() wrong user error = %v, want ErrGoalNotFound", err)
+	}
+	if _, err := repo.UpdateMetadata(
+		context.Background(),
+		"user-1",
+		"missing-goal",
+		"Missing",
+		created.Description,
+	); !errors.Is(err, repository.ErrGoalNotFound) {
+		t.Fatalf("UpdateMetadata() missing goal error = %v, want ErrGoalNotFound", err)
 	}
 	if err := repo.Delete(context.Background(), "user-2", created.ID); !errors.Is(err, repository.ErrGoalNotFound) {
 		t.Fatalf("Delete() wrong user error = %v, want ErrGoalNotFound", err)

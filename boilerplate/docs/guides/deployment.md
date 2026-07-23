@@ -36,6 +36,11 @@ Use externally managed PostgreSQL and S3-compatible storage. Configure an
 hourly cleanup job, database and bucket backups, and the deployment-specific
 trusted proxy network.
 
+The cleanup command processes both expired database state and durable
+object-deletion jobs left by account removal. It requires the same object
+storage configuration as the API; failed deletions remain queued with capped
+backoff and make the cleanup run report failure for operational alerting.
+
 The process-only health check bypasses application middleware and external
 dependencies. After deployment, verify authentication callbacks, webhooks,
 storage operations, cleanup logs, and client IP resolution.

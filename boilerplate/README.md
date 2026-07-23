@@ -42,9 +42,10 @@ exposes only its internal port, and includes a process health check and database
 cleanup command. PostgreSQL, object storage, routing, certificates, and backups
 remain external deployment concerns.
 
-## Scheduled Database Cleanup
+## Scheduled Cleanup
 
-Expired authentication resources are removed by a standalone maintenance command rather than during HTTP requests:
+Expired authentication resources and queued object-storage deletions are
+processed by a standalone maintenance command rather than during HTTP requests:
 
 ```bash
 make db-cleanup
@@ -63,4 +64,6 @@ go build -o dbcleanup ./cmd/dbcleanup
 0 * * * * cd /path/to/app && ./dbcleanup -batch-size=500 -max-batches=10
 ```
 
-The command uses the normal database environment configuration, expects migrations to already be applied, and does not start the API server or external providers.
+The command uses the normal database and object-storage configuration, expects
+migrations to already be applied, and does not start the API server. Object
+deletions that still fail remain durable and are retried with capped backoff.

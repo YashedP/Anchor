@@ -53,14 +53,14 @@ func (r *Registry) CreateCheckoutURL(
 	providerName, userID string,
 	planID model.SubscriptionPlanID,
 	interval model.SubscriptionInterval,
-	customerEmail, customerName string,
+	customerEmail string,
 ) (string, error) {
 	provider, err := r.provider(providerName)
 	if err != nil {
 		return "", err
 	}
 
-	url, err := provider.CreateCheckoutURL(ctx, userID, planID, interval, customerEmail, customerName)
+	url, err := provider.CreateCheckoutURL(ctx, userID, planID, interval, customerEmail)
 	if err != nil {
 		return "", fmt.Errorf("create %s checkout: %w", provider.Name(), err)
 	}

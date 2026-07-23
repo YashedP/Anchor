@@ -4,8 +4,11 @@ package repository_test
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jmoiron/sqlx"
 
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/repository"
@@ -134,7 +137,7 @@ func TestSubscriptionRepositoryProviderEventRecordingAndReconciliation(t *testin
 
 	customerID := "cus_reconciled"
 	providerSubID := "sub_reconciled"
-	reconciled, err := repo.ReconcileProviderIdentifiers(context.Background(), model.ProviderEvent{Provider: model.ProviderStripe, ID: "evt_reconcile", Type: "checkout.session.completed", CreatedAt: timestamp.From(now.Add(time.Minute))}, sub.ID, customerID, providerSubID)
+	reconciled, err := repo.ReconcileProviderIdentifiers(context.Background(), model.ProviderEvent{Provider: model.ProviderStripe, ID: "evt_reconcile", Type: "checkout.session.completed", CreatedAt: timestamp.From(now.Add(time.Minute))}, sub.ID, 50, customerID, providerSubID)
 	if err != nil {
 		t.Fatalf("ReconcileProviderIdentifiers() error = %v", err)
 	}
@@ -147,11 +150,13 @@ func TestSubscriptionRepositoryProviderEventRecordingAndReconciliation(t *testin
 		t.Fatalf("ByID() after reconcile error = %v", err)
 	}
 	if loaded.Provider != model.ProviderStripe || loaded.ProviderCustomerID == nil || *loaded.ProviderCustomerID != customerID ||
-		loaded.ProviderSubscriptionID == nil || *loaded.ProviderSubscriptionID != providerSubID {
+		loaded.ProviderSubscriptionID == nil || *loaded.ProviderSubscriptionID != providerSubID ||
+		loaded.LatestProviderEventAt == nil || !loaded.LatestProviderEventAt.Equal(now.Add(time.Minute)) ||
+		loaded.LatestProviderEventRank != 50 || loaded.LatestProviderEventID != "evt_reconcile" {
 		t.Fatalf("reconciled subscription = %#v", loaded)
 	}
 
-	reconciled, err = repo.ReconcileProviderIdentifiers(context.Background(), model.ProviderEvent{Provider: model.ProviderStripe, ID: "evt_reconcile", Type: "checkout.session.completed", CreatedAt: timestamp.From(now.Add(time.Minute))}, sub.ID, "cus_replay", "sub_replay")
+	reconciled, err = repo.ReconcileProviderIdentifiers(context.Background(), model.ProviderEvent{Provider: model.ProviderStripe, ID: "evt_reconcile", Type: "checkout.session.completed", CreatedAt: timestamp.From(now.Add(time.Minute))}, sub.ID, 50, "cus_replay", "sub_replay")
 	if err != nil {
 		t.Fatalf("ReconcileProviderIdentifiers() replay error = %v", err)
 	}
@@ -160,7 +165,7 @@ func TestSubscriptionRepositoryProviderEventRecordingAndReconciliation(t *testin
 	}
 
 	mustExec(t, database, `UPDATE subscriptions SET latest_provider_event_at = $1, latest_provider_event_rank = $2 WHERE id = $3`, timestamp.From(now.Add(10*time.Minute)), 5, sub.ID)
-	reconciled, err = repo.ReconcileProviderIdentifiers(context.Background(), model.ProviderEvent{Provider: model.ProviderStripe, ID: "evt_reconcile_stale", Type: "checkout.session.completed", CreatedAt: timestamp.From(now.Add(5 * time.Minute))}, sub.ID, "cus_stale", "sub_stale")
+	reconciled, err = repo.ReconcileProviderIdentifiers(context.Background(), model.ProviderEvent{Provider: model.ProviderStripe, ID: "evt_reconcile_stale", Type: "checkout.session.completed", CreatedAt: timestamp.From(now.Add(5 * time.Minute))}, sub.ID, 50, "cus_stale", "sub_stale")
 	if err != nil {
 		t.Fatalf("ReconcileProviderIdentifiers() stale error = %v", err)
 	}
@@ -244,7 +249,7 @@ func TestSubscriptionRepositoryApplyProviderEventIdempotencyOrderingAndClear(t *
 	}
 	if loaded.PlanID != model.SubscriptionPlanPro || loaded.ProviderCustomerID == nil || *loaded.ProviderCustomerID != customerID ||
 		!loaded.CancelAtPeriodEnd || loaded.LatestProviderEventAt == nil || !loaded.LatestProviderEventAt.Equal(now) ||
-		loaded.LatestProviderEventRank != 1 {
+		loaded.LatestProviderEventRank != 1 || loaded.LatestProviderEventID != "evt_apply_initial" {
 		t.Fatalf("initial applied subscription = %#v", loaded)
 	}
 
@@ -340,7 +345,256 @@ func TestSubscriptionRepositoryApplyProviderEventIdempotencyOrderingAndClear(t *
 	if loaded.Provider != model.ProviderNone || loaded.PlanID != model.SubscriptionPlanFree ||
 		loaded.Status != model.SubscriptionStatusActive || loaded.ProviderCustomerID != nil ||
 		loaded.ProviderSubscriptionID != nil || loaded.CurrentPeriodEnd != nil ||
-		loaded.CancelAtPeriodEnd || loaded.Amount != nil || loaded.Currency != "" || loaded.Interval != nil {
+		loaded.CancelAtPeriodEnd || loaded.Amount != nil || loaded.Currency != "" || loaded.Interval != nil ||
+		loaded.LatestProviderEventID != "evt_apply_clear" {
 		t.Fatalf("cleared subscription = %#v", loaded)
+	}
+}
+
+func TestSubscriptionRepositoryDeterministicProviderEventOrdering(t *testing.T) {
+	verifyDeterministicProviderEventOrdering(t, newRepositoryTestDB(t))
+}
+
+func TestSubscriptionRepositoryDeterministicProviderEventOrderingPostgres(t *testing.T) {
+	database := newPostgresRepositoryTestDB(t)
+	primePostgresConnectionPool(t, database, 3)
+	verifyDeterministicProviderEventOrdering(t, database)
+}
+
+func verifyDeterministicProviderEventOrdering(t *testing.T, database *sqlx.DB) {
+	t.Helper()
+
+	verifyEqualTimeEventPermutations(t, database)
+	verifyCheckoutDeletionOrdering(t, database)
+	verifyConcurrentEqualTimeEvents(t, database)
+}
+
+func verifyEqualTimeEventPermutations(t *testing.T, database *sqlx.DB) {
+	t.Helper()
+
+	repo := repository.NewSubscriptionRepository(database)
+	eventTime := timestamp.From(repositoryTestNow().Add(time.Minute))
+	lowerStatus := model.SubscriptionStatusPastDue
+	higherStatus := model.SubscriptionStatusCanceled
+
+	for _, scenario := range []struct {
+		name     string
+		suffix   string
+		expected string
+		events   []struct {
+			id          string
+			status      model.SubscriptionStatus
+			wantApplied bool
+		}
+	}{
+		{
+			name:     "lower then higher",
+			suffix:   "forward",
+			expected: "evt_equal_z_forward",
+			events: []struct {
+				id          string
+				status      model.SubscriptionStatus
+				wantApplied bool
+			}{
+				{id: "evt_equal_a_forward", status: lowerStatus, wantApplied: true},
+				{id: "evt_equal_z_forward", status: higherStatus, wantApplied: true},
+			},
+		},
+		{
+			name:     "higher then lower",
+			suffix:   "reverse",
+			expected: "evt_equal_z_reverse",
+			events: []struct {
+				id          string
+				status      model.SubscriptionStatus
+				wantApplied bool
+			}{
+				{id: "evt_equal_z_reverse", status: higherStatus, wantApplied: true},
+				{id: "evt_equal_a_reverse", status: lowerStatus, wantApplied: false},
+			},
+		},
+	} {
+		userID := "user-" + scenario.suffix
+		subscriptionID := "subscription-" + scenario.suffix
+		seedUser(t, database, userID)
+		seedSubscription(t, database, subscriptionID, userID)
+
+		for _, event := range scenario.events {
+			applied, err := repo.ApplyProviderEvent(
+				context.Background(),
+				model.ProviderEvent{Provider: model.ProviderStripe, ID: event.id, Type: "customer.subscription.updated", CreatedAt: eventTime},
+				subscriptionID,
+				300,
+				model.ProviderSubscriptionUpdate{Status: &event.status},
+			)
+			if err != nil {
+				t.Fatalf("%s ApplyProviderEvent(%s) error = %v", scenario.name, event.id, err)
+			}
+			if applied != event.wantApplied {
+				t.Fatalf("%s ApplyProviderEvent(%s) = %v, want %v", scenario.name, event.id, applied, event.wantApplied)
+			}
+		}
+
+		loaded, err := repo.ByID(context.Background(), userID, subscriptionID)
+		if err != nil {
+			t.Fatalf("%s ByID() error = %v", scenario.name, err)
+		}
+		if loaded.Status != higherStatus || loaded.LatestProviderEventRank != 300 ||
+			loaded.LatestProviderEventAt == nil || !loaded.LatestProviderEventAt.Equal(eventTime.Time) ||
+			loaded.LatestProviderEventID != scenario.expected {
+			t.Fatalf("%s subscription = %#v, want deterministic higher event ID", scenario.name, loaded)
+		}
+	}
+}
+
+func verifyCheckoutDeletionOrdering(t *testing.T, database *sqlx.DB) {
+	t.Helper()
+
+	verifyCheckoutThenDeletion(t, database)
+	verifyDeletionThenCheckout(t, database)
+}
+
+func verifyCheckoutThenDeletion(t *testing.T, database *sqlx.DB) {
+	t.Helper()
+
+	repo := repository.NewSubscriptionRepository(database)
+	eventTime := timestamp.From(repositoryTestNow().Add(time.Minute))
+	userID := "user-checkout-first"
+	subscriptionID := "subscription-checkout-first"
+	seedUser(t, database, userID)
+	seedSubscription(t, database, subscriptionID, userID)
+
+	applied, err := repo.ReconcileProviderIdentifiers(
+		context.Background(),
+		model.ProviderEvent{Provider: model.ProviderStripe, ID: "evt_checkout_checkout-first", Type: "checkout.session.completed", CreatedAt: eventTime},
+		subscriptionID,
+		50,
+		"cus_checkout-first",
+		"sub_checkout-first",
+	)
+	if err != nil || !applied {
+		t.Fatalf("checkout-first ReconcileProviderIdentifiers() = %v/%v, want true/nil", applied, err)
+	}
+
+	applied, err = repo.ApplyProviderEvent(
+		context.Background(),
+		model.ProviderEvent{Provider: model.ProviderStripe, ID: "evt_deleted_checkout-first", Type: "customer.subscription.deleted", CreatedAt: eventTime},
+		subscriptionID,
+		400,
+		model.ProviderSubscriptionUpdate{ClearProviderData: true},
+	)
+	if err != nil || !applied {
+		t.Fatalf("checkout-first ApplyProviderEvent() = %v/%v, want true/nil", applied, err)
+	}
+
+	assertTerminalDeletion(t, repo, userID, subscriptionID, "evt_deleted_checkout-first")
+}
+
+func verifyDeletionThenCheckout(t *testing.T, database *sqlx.DB) {
+	t.Helper()
+
+	repo := repository.NewSubscriptionRepository(database)
+	eventTime := timestamp.From(repositoryTestNow().Add(time.Minute))
+	userID := "user-deletion-first"
+	subscriptionID := "subscription-deletion-first"
+	seedUser(t, database, userID)
+	seedSubscription(t, database, subscriptionID, userID)
+
+	applied, err := repo.ApplyProviderEvent(
+		context.Background(),
+		model.ProviderEvent{Provider: model.ProviderStripe, ID: "evt_deleted_deletion-first", Type: "customer.subscription.deleted", CreatedAt: eventTime},
+		subscriptionID,
+		400,
+		model.ProviderSubscriptionUpdate{ClearProviderData: true},
+	)
+	if err != nil || !applied {
+		t.Fatalf("deletion-first ApplyProviderEvent() = %v/%v, want true/nil", applied, err)
+	}
+
+	applied, err = repo.ReconcileProviderIdentifiers(
+		context.Background(),
+		model.ProviderEvent{Provider: model.ProviderStripe, ID: "evt_checkout_deletion-first", Type: "checkout.session.completed", CreatedAt: eventTime},
+		subscriptionID,
+		50,
+		"cus_deletion-first",
+		"sub_deletion-first",
+	)
+	if err != nil {
+		t.Fatalf("deletion-first ReconcileProviderIdentifiers() error = %v", err)
+	}
+	if applied {
+		t.Fatal("deletion-first checkout applied after equal-time deletion")
+	}
+
+	assertTerminalDeletion(t, repo, userID, subscriptionID, "evt_deleted_deletion-first")
+}
+
+func assertTerminalDeletion(
+	t *testing.T,
+	repo repository.SubscriptionRepository,
+	userID, subscriptionID, eventID string,
+) {
+	t.Helper()
+
+	loaded, err := repo.ByID(context.Background(), userID, subscriptionID)
+	if err != nil {
+		t.Fatalf("ByID() error = %v", err)
+	}
+	if loaded.Provider != model.ProviderNone || loaded.ProviderCustomerID != nil ||
+		loaded.ProviderSubscriptionID != nil || loaded.LatestProviderEventRank != 400 ||
+		loaded.LatestProviderEventID != eventID {
+		t.Fatalf("subscription = %#v, want terminal deletion", loaded)
+	}
+}
+
+func verifyConcurrentEqualTimeEvents(t *testing.T, database *sqlx.DB) {
+	t.Helper()
+
+	repo := repository.NewSubscriptionRepository(database)
+	eventTime := timestamp.From(repositoryTestNow().Add(time.Minute))
+	lowerStatus := model.SubscriptionStatusPastDue
+	higherStatus := model.SubscriptionStatusCanceled
+	userID := "user-concurrent-equal-events"
+	subscriptionID := "subscription-concurrent-equal-events"
+	seedUser(t, database, userID)
+	seedSubscription(t, database, subscriptionID, userID)
+
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	var wait sync.WaitGroup
+	for _, event := range []struct {
+		id     string
+		status model.SubscriptionStatus
+	}{
+		{id: "evt_concurrent_a", status: lowerStatus},
+		{id: "evt_concurrent_z", status: higherStatus},
+	} {
+		wait.Go(func() {
+			<-start
+			_, err := repo.ApplyProviderEvent(
+				context.Background(),
+				model.ProviderEvent{Provider: model.ProviderStripe, ID: event.id, Type: "customer.subscription.updated", CreatedAt: eventTime},
+				subscriptionID,
+				300,
+				model.ProviderSubscriptionUpdate{Status: &event.status},
+			)
+			results <- err
+		})
+	}
+	close(start)
+	wait.Wait()
+	close(results)
+	for err := range results {
+		if err != nil {
+			t.Fatalf("concurrent ApplyProviderEvent() error = %v", err)
+		}
+	}
+
+	loaded, err := repo.ByID(context.Background(), userID, subscriptionID)
+	if err != nil {
+		t.Fatalf("concurrent ByID() error = %v", err)
+	}
+	if loaded.Status != higherStatus || loaded.LatestProviderEventID != "evt_concurrent_z" {
+		t.Fatalf("concurrent subscription = %#v, want deterministic higher event ID", loaded)
 	}
 }

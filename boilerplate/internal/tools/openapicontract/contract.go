@@ -39,6 +39,10 @@ var (
 	routePattern       = regexp.MustCompile(`\.(?:Handle|HandleFunc|HandleAPI|HandleAPIKey)\("([A-Z]+) ([^"]+)"`)
 	apiKeyRoutePattern = regexp.MustCompile(`\.HandleAPIKey\("([A-Z]+) ([^"]+)"`)
 	brunoURLVar        = regexp.MustCompile(`\{\{([^}]+)\}\}`)
+	brunoAssertStatus  = regexp.MustCompile(`^res\.status:\s*eq\s*([0-9]{3})$`)
+	brunoTestStatus    = regexp.MustCompile(`expect\s*\(\s*res\.status\s*\)\s*\.to\.equal\s*\(\s*([0-9]{3})\s*\)\s*;?`)
+	brunoAssertBody    = regexp.MustCompile(`^res\.body(?:\b|\.|\[)`)
+	brunoTestBody      = regexp.MustCompile(`expect\s*\(\s*res\.body(?:\b|\.|\[)`)
 	routerLine         = regexp.MustCompile(`@Router\s+(\S+)\s+\[([A-Za-z]+)\]`)
 	enumLine           = regexp.MustCompile(`Enums\(([^)]*)\)`)
 )
@@ -90,11 +94,31 @@ type responseContract struct {
 	Status    string
 }
 
-var brunoOnlyOperations = map[operationKey]struct{}{
-	{"GET", "/docs/api/"}:             {},
-	{"GET", "/docs/api/doc.json"}:     {},
-	{"GET", "/docs/session/"}:         {},
-	{"GET", "/docs/session/doc.json"}: {},
+type brunoRequestContract struct {
+	Operation         operationKey
+	File              string
+	Status            string
+	HasBodyAssertions bool
+}
+
+type brunoCollection struct {
+	Operations map[operationKey]struct{}
+	Requests   []brunoRequestContract
+}
+
+var brunoOnlyOperations = map[operationKey]string{
+	{"GET", "/docs/api/"}:             "200",
+	{"GET", "/docs/api/doc.json"}:     "200",
+	{"GET", "/docs/session/"}:         "200",
+	{"GET", "/docs/session/doc.json"}: "200",
+}
+
+var brunoAssertionOptionalOperations = map[operationKey]struct{}{
+	{"GET", "/auth/google"}:                  {},
+	{"GET", "/auth/google/callback"}:         {},
+	{"GET", "/auth/github"}:                  {},
+	{"GET", "/auth/github/callback"}:         {},
+	{"POST", "/webhooks/payment/{provider}"}: {},
 }
 
 // Normalize rewrites only the known Swag OpenAPI 3 generation gaps.
@@ -236,7 +260,7 @@ func Verify(sessionJSON, sessionYAML, apiJSON, apiYAML, handlerDir, routesPath, 
 		return err
 	}
 
-	brunoOperations, err := parseBruno(brunoDir)
+	bruno, err := parseBruno(brunoDir)
 	if err != nil {
 		return err
 	}
@@ -244,7 +268,10 @@ func Verify(sessionJSON, sessionYAML, apiJSON, apiYAML, handlerDir, routesPath, 
 	for operation := range brunoOnlyOperations {
 		expectedBruno[operation] = struct{}{}
 	}
-	if err := compareOperationSets("expected Bruno", expectedBruno, "Bruno", brunoOperations); err != nil {
+	if err := compareOperationSets("expected Bruno", expectedBruno, "Bruno", bruno.Operations); err != nil {
+		return err
+	}
+	if err := verifyBrunoResponseAssertions(sessionSpec, bruno.Requests); err != nil {
 		return err
 	}
 	if err := verifyBrunoEnvironments(filepath.Join(brunoDir, "environments")); err != nil {
@@ -1457,8 +1484,8 @@ func parseRoutes(path string) (map[operationKey]struct{}, error) {
 	return routes, nil
 }
 
-func parseBruno(root string) (map[operationKey]struct{}, error) {
-	operations := make(map[operationKey]struct{})
+func parseBruno(root string) (*brunoCollection, error) {
+	collection := &brunoCollection{Operations: make(map[operationKey]struct{})}
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -1475,17 +1502,35 @@ func parseBruno(root string) (map[operationKey]struct{}, error) {
 			return nil
 		}
 		key := operationKey{Method: method, Path: canonicalPath(requestPath)}
-		if _, duplicate := operations[key]; duplicate {
-			return nil
+		status, hasBodyAssertions, err := parseBrunoResponseAssertions(data)
+		if err != nil {
+			return fmt.Errorf("parse Bruno response assertions %s: %w", path, err)
 		}
-		operations[key] = struct{}{}
+
+		relativePath, err := filepath.Rel(root, path)
+		if err != nil {
+			return fmt.Errorf("resolve Bruno request path %s: %w", path, err)
+		}
+
+		collection.Operations[key] = struct{}{}
+		collection.Requests = append(collection.Requests, brunoRequestContract{
+			Operation:         key,
+			File:              filepath.ToSlash(relativePath),
+			Status:            status,
+			HasBodyAssertions: hasBodyAssertions,
+		})
+
 		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("parse Bruno collection: %w", err)
 	}
 
-	return operations, nil
+	slices.SortFunc(collection.Requests, func(left, right brunoRequestContract) int {
+		return strings.Compare(left.File, right.File)
+	})
+
+	return collection, nil
 }
 
 func parseBrunoRequest(data []byte) (string, string, bool) {
@@ -1535,6 +1580,102 @@ func parseBrunoRequest(data []byte) (string, string, bool) {
 	})
 
 	return method, rawURL, true
+}
+
+func parseBrunoResponseAssertions(data []byte) (string, bool, error) {
+	var statuses []string
+	hasBodyAssertions := false
+	scanner := bufio.NewScanner(bytes.NewReader(data))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if match := brunoAssertStatus.FindStringSubmatch(line); match != nil {
+			statuses = append(statuses, match[1])
+		} else if match := brunoTestStatus.FindStringSubmatch(line); match != nil {
+			statuses = append(statuses, match[1])
+		}
+		if brunoAssertBody.MatchString(line) || brunoTestBody.MatchString(line) {
+			hasBodyAssertions = true
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return "", false, fmt.Errorf("scan Bruno response assertions: %w", err)
+	}
+	if len(statuses) > 1 {
+		return "", false, fmt.Errorf("found %d response status assertions, want exactly one", len(statuses))
+	}
+	if len(statuses) == 0 {
+		return "", hasBodyAssertions, nil
+	}
+
+	return statuses[0], hasBodyAssertions, nil
+}
+
+func verifyBrunoResponseAssertions(spec map[string]any, requests []brunoRequestContract) error {
+	for _, request := range requests {
+		if request.Status == "" {
+			if _, optional := brunoAssertionOptionalOperations[request.Operation]; optional {
+				continue
+			}
+
+			return fmt.Errorf(
+				"bruno request %s for %s %s must assert exactly one response status",
+				request.File,
+				request.Operation.Method,
+				request.Operation.Path,
+			)
+		}
+
+		if expectedStatus, brunoOnly := brunoOnlyOperations[request.Operation]; brunoOnly {
+			if request.Status != expectedStatus {
+				return fmt.Errorf(
+					"bruno request %s asserts response %s for %s %s, want %s",
+					request.File,
+					request.Status,
+					request.Operation.Method,
+					request.Operation.Path,
+					expectedStatus,
+				)
+			}
+
+			continue
+		}
+
+		operation, err := getOperation(spec, request.Operation)
+		if err != nil {
+			return err
+		}
+		responses, ok := object(operation["responses"])
+		if !ok {
+			return fmt.Errorf("%s %s OpenAPI responses are missing", request.Operation.Method, request.Operation.Path)
+		}
+		response, ok := object(responses[request.Status])
+		if !ok {
+			return fmt.Errorf(
+				"bruno request %s asserts undocumented response %s for %s %s",
+				request.File,
+				request.Status,
+				request.Operation.Method,
+				request.Operation.Path,
+			)
+		}
+		if request.HasBodyAssertions && !responseHasContent(response) {
+			return fmt.Errorf(
+				"bruno request %s asserts a response body for bodyless response %s on %s %s",
+				request.File,
+				request.Status,
+				request.Operation.Method,
+				request.Operation.Path,
+			)
+		}
+	}
+
+	return nil
+}
+
+func responseHasContent(response map[string]any) bool {
+	content, ok := object(response["content"])
+
+	return ok && len(content) > 0
 }
 
 func verifyBrunoEnvironments(root string) error {

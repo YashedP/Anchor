@@ -12,13 +12,14 @@ var (
 	ErrCustomerPortalUnavailable = errors.New("customer portal unavailable")
 	ErrInvalidWebhook            = errors.New("invalid payment webhook")
 	ErrActiveSubscription        = errors.New("active subscription")
+	ErrCheckoutPending           = errors.New("checkout pending")
 )
 
 // Provider defines the interface that all payment providers must implement.
 // consumeriface:ignore
 type Provider interface {
 	// CreateCheckoutURL creates a checkout session and returns the URL
-	CreateCheckoutURL(ctx context.Context, userID string, planID model.SubscriptionPlanID, interval model.SubscriptionInterval, customerEmail, customerName string) (string, error)
+	CreateCheckoutURL(ctx context.Context, userID string, planID model.SubscriptionPlanID, interval model.SubscriptionInterval, customerEmail string) (string, error)
 
 	// CustomerPortalURL creates a customer portal session and returns the URL
 	CustomerPortalURL(ctx context.Context, userID string) (string, error)
@@ -28,7 +29,4 @@ type Provider interface {
 
 	// Name returns the provider name.
 	Name() string
-
-	// WebhookEnabled reports whether the provider verifies signed webhook requests.
-	WebhookEnabled() bool
 }

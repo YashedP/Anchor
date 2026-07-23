@@ -126,7 +126,7 @@ run: setup ## Run the Compose service in the foreground
 run-native: ## Start the API server directly with Go
 	$(GO) run ./cmd/server/main.go
 
-db-cleanup: ## Delete expired database resources in bounded batches
+db-cleanup: ## Delete expired database resources and queued objects in bounded batches
 	$(GO) run ./cmd/dbcleanup -batch-size=$(BATCH_SIZE) -max-batches=$(MAX_BATCHES)
 
 test: ## Run all Go tests
