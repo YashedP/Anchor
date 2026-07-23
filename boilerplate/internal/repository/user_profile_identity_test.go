@@ -4,6 +4,7 @@ package repository_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -50,6 +51,54 @@ func TestAccountDeletionSerializesWithProviderTransitionPostgres(t *testing.T) {
 	deleteWon := deleteErr == nil && errors.Is(applyErr, repository.ErrSubscriptionNotFound)
 	if !applyWon && !deleteWon {
 		t.Fatalf("ApplyProviderEvent/DeleteAccountIfAllowed errors = %v/%v", applyErr, deleteErr)
+	}
+}
+
+func TestAccountDeletionSerializesWithCheckoutReconciliationPostgres(t *testing.T) {
+	database := newPostgresRepositoryTestDB(t)
+	seedUserWithEmail(t, database, "checkout-race-user", "checkout-race@example.com")
+	seedSubscription(t, database, "checkout-race-subscription", "checkout-race-user")
+
+	primePostgresConnectionPool(t, database, 2)
+
+	userRepo := repository.NewUserRepository(database)
+	subscriptionRepo := repository.NewSubscriptionRepository(database)
+	eventTime := timestamp.From(repositoryTestNow().Add(time.Minute))
+	start := make(chan struct{})
+	reconcileResult := make(chan error, 1)
+	deleteResult := make(chan error, 1)
+	var wait sync.WaitGroup
+	wait.Go(func() {
+		<-start
+		_, err := subscriptionRepo.ReconcileProviderIdentifiers(
+			context.Background(),
+			model.ProviderEvent{
+				Provider:  model.ProviderStripe,
+				ID:        "checkout-race-event",
+				Type:      "checkout.session.completed",
+				CreatedAt: eventTime,
+			},
+			"checkout-race-subscription",
+			50,
+			"cus_checkout_race",
+			"sub_checkout_race",
+		)
+		reconcileResult <- err
+	})
+	wait.Go(func() {
+		<-start
+		_, err := userRepo.DeleteAccountIfAllowed(context.Background(), "checkout-race-user", eventTime)
+		deleteResult <- err
+	})
+	close(start)
+	wait.Wait()
+	reconcileErr := <-reconcileResult
+	deleteErr := <-deleteResult
+
+	reconcileWon := reconcileErr == nil && errors.Is(deleteErr, repository.ErrAccountDeletionBlocked)
+	deleteWon := deleteErr == nil && errors.Is(reconcileErr, repository.ErrSubscriptionNotFound)
+	if !reconcileWon && !deleteWon {
+		t.Fatalf("ReconcileProviderIdentifiers/DeleteAccountIfAllowed errors = %v/%v", reconcileErr, deleteErr)
 	}
 }
 
@@ -228,6 +277,78 @@ func TestUserRepositoryDeleteAccountIfAllowed(t *testing.T) {
 	}
 	if got := mustCount(t, database, `SELECT COUNT(*) FROM object_cleanup_jobs WHERE storage_path = $1`, file.StoragePath); got != 1 {
 		t.Fatalf("allowed user object cleanup count = %d, want 1 durable job", got)
+	}
+}
+
+func TestUserRepositoryDeleteAccountRelationshipMatrix(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	repo := repository.NewUserRepository(database)
+	now := repositoryTestNow()
+	nowTimestamp := timestamp.From(now)
+	future := timestamp.From(now.Add(time.Hour))
+	past := timestamp.From(now.Add(-time.Hour))
+	customerID := "cus_deletion_guard"
+	providerSubscriptionID := "sub_deletion_guard"
+
+	tests := []struct {
+		name                   string
+		status                 model.SubscriptionStatus
+		provider               model.SubscriptionProvider
+		plan                   model.SubscriptionPlanID
+		customerID             *string
+		providerSubscriptionID *string
+		periodEnd              *timestamp.Time
+		blocked                bool
+	}{
+		{name: "free without provider relationship", status: model.SubscriptionStatusActive, provider: model.ProviderNone, plan: model.SubscriptionPlanFree},
+		{name: "identifier-only active", status: model.SubscriptionStatusActive, plan: model.SubscriptionPlanFree, customerID: &customerID, providerSubscriptionID: &providerSubscriptionID, blocked: true},
+		{name: "trialing", status: model.SubscriptionStatusTrialing, provider: model.ProviderStripe, plan: model.SubscriptionPlanFree, blocked: true},
+		{name: "past due", status: model.SubscriptionStatusPastDue, provider: model.ProviderStripe, plan: model.SubscriptionPlanFree, periodEnd: &past, blocked: true},
+		{name: "incomplete", status: model.SubscriptionStatusIncomplete, provider: model.ProviderStripe, plan: model.SubscriptionPlanFree, blocked: true},
+		{name: "paused", status: model.SubscriptionStatusPaused, provider: model.ProviderStripe, plan: model.SubscriptionPlanFree, blocked: true},
+		{name: "unpaid", status: model.SubscriptionStatusUnpaid, provider: model.ProviderStripe, plan: model.SubscriptionPlanFree, blocked: true},
+		{name: "incomplete expired", status: model.SubscriptionStatusIncompleteExpired, provider: model.ProviderStripe, plan: model.SubscriptionPlanPro, providerSubscriptionID: &providerSubscriptionID},
+		{name: "cancelled future period", status: model.SubscriptionStatusCanceled, provider: model.ProviderStripe, plan: model.SubscriptionPlanPro, periodEnd: &future, blocked: true},
+		{name: "cancelled past period", status: model.SubscriptionStatusCanceled, provider: model.ProviderStripe, plan: model.SubscriptionPlanPro, periodEnd: &past},
+	}
+
+	for index, test := range tests {
+		userID := fmt.Sprintf("deletion-matrix-user-%d", index)
+		subscriptionID := fmt.Sprintf("deletion-matrix-subscription-%d", index)
+		seedUserWithEmail(t, database, userID, userID+"@example.com")
+		seedSubscription(t, database, subscriptionID, userID)
+		mustExec(
+			t,
+			database,
+			`UPDATE subscriptions
+			SET status = $1, provider = $2, plan_id = $3,
+			    provider_customer_id = $4, provider_subscription_id = $5,
+			    current_period_end = $6
+			WHERE id = $7`,
+			test.status,
+			test.provider,
+			test.plan,
+			test.customerID,
+			test.providerSubscriptionID,
+			test.periodEnd,
+			subscriptionID,
+		)
+
+		_, err := repo.DeleteAccountIfAllowed(context.Background(), userID, nowTimestamp)
+		if test.blocked && !errors.Is(err, repository.ErrAccountDeletionBlocked) {
+			t.Fatalf("%s DeleteAccountIfAllowed() error = %v, want ErrAccountDeletionBlocked", test.name, err)
+		}
+		if !test.blocked && err != nil {
+			t.Fatalf("%s DeleteAccountIfAllowed() error = %v, want nil", test.name, err)
+		}
+
+		wantUsers := 0
+		if test.blocked {
+			wantUsers = 1
+		}
+		if got := mustCount(t, database, `SELECT COUNT(*) FROM users WHERE id = $1`, userID); got != wantUsers {
+			t.Fatalf("%s user count = %d, want %d", test.name, got, wantUsers)
+		}
 	}
 }
 

@@ -34,7 +34,7 @@ type subscriptionService interface {
 	ByProviderCustomerID(ctx context.Context, provider model.SubscriptionProvider, providerCustomerID string) (*model.Subscription, error)
 	IsNotFound(err error) bool
 	RecordProviderEvent(ctx context.Context, event model.ProviderEvent, subscriptionID string) (bool, error)
-	ReconcileProviderIdentifiers(ctx context.Context, event model.ProviderEvent, subscriptionID, providerCustomerID, providerSubscriptionID string) (bool, error)
+	ReconcileProviderIdentifiers(ctx context.Context, event model.ProviderEvent, subscriptionID string, rank int, providerCustomerID, providerSubscriptionID string) (bool, error)
 	ApplyProviderEvent(ctx context.Context, event model.ProviderEvent, subscriptionID string, rank int, update model.ProviderSubscriptionUpdate) (bool, error)
 }
 
@@ -50,6 +50,7 @@ var (
 )
 
 const (
+	stripeEventRankCheckoutCompleted   = 50
 	stripeEventRankInvoiceSucceeded    = 100
 	stripeEventRankSubscriptionCreated = 200
 	stripeEventRankSubscriptionUpdated = 300
@@ -259,6 +260,7 @@ func (s *StripeProvider) handleCheckoutSessionCompleted(ctx context.Context, eve
 		ctx,
 		stripeProviderEvent(event),
 		subscriptionID,
+		stripeEventRankCheckoutCompleted,
 		checkoutSession.CustomerID,
 		checkoutSession.SubscriptionID,
 	)

@@ -936,8 +936,10 @@ func (r *fakeAuthIdentityRepo) add(identity *model.AuthIdentity) error {
 }
 
 type fakeEmailAuthChallengeRepo struct {
-	challenges map[string]*model.EmailAuthChallenge
-	createErr  error
+	challenges       map[string]*model.EmailAuthChallenge
+	createErr        error
+	createErrors     []error
+	currentUserEmail string
 }
 
 func newFakeEmailAuthChallengeRepo() *fakeEmailAuthChallengeRepo {
@@ -945,8 +947,18 @@ func newFakeEmailAuthChallengeRepo() *fakeEmailAuthChallengeRepo {
 }
 
 func (r *fakeEmailAuthChallengeRepo) Create(_ context.Context, challenge *model.EmailAuthChallenge) error {
+	if len(r.createErrors) > 0 {
+		err := r.createErrors[0]
+		r.createErrors = r.createErrors[1:]
+		if err != nil {
+			return err
+		}
+	}
 	if r.createErr != nil {
 		return r.createErr
+	}
+	if challenge.Purpose == model.EmailAuthChallengePurposeRecentAuth && r.currentUserEmail != "" {
+		challenge.Email = r.currentUserEmail
 	}
 	if challenge.ID == "" {
 		challenge.ID = fmt.Sprintf("00000000-0000-4000-8000-%012d", len(r.challenges)+1)
@@ -1095,6 +1107,7 @@ type fakeSubscriptionRepo struct {
 	lastProviderCustomerID  string
 	lastEvent               model.ProviderEvent
 	lastEventSubscriptionID string
+	lastReconcileRank       int
 	lastApplyRank           int
 	lastApplyUpdate         model.ProviderSubscriptionUpdate
 }
@@ -1168,10 +1181,13 @@ func (r *fakeSubscriptionRepo) RecordProviderEvent(_ context.Context, event mode
 func (r *fakeSubscriptionRepo) ReconcileProviderIdentifiers(
 	_ context.Context,
 	event model.ProviderEvent,
-	subscriptionID, providerCustomerID, providerSubscriptionID string,
+	subscriptionID string,
+	rank int,
+	providerCustomerID, providerSubscriptionID string,
 ) (bool, error) {
 	r.lastEvent = event
 	r.lastEventSubscriptionID = subscriptionID
+	r.lastReconcileRank = rank
 	r.lastProviderCustomerID = providerCustomerID
 	r.lastProviderSubID = providerSubscriptionID
 
@@ -1188,33 +1204,36 @@ func (r *fakeSubscriptionRepo) ApplyProviderEvent(_ context.Context, event model
 }
 
 type fakeGoalRepo struct {
-	goals                 map[string]*model.Goal
-	count                 int
-	err                   error
-	createErr             error
-	updateErr             error
-	deleteErr             error
-	completeErr           error
-	uncompleteErr         error
-	lastUserID            string
-	lastGoalID            string
-	lastSort              string
-	lastLimit             int
-	lastOffset            int
-	lastCreated           *model.Goal
-	lastEntryCount        int
-	lastCreateLimit       int
-	createConstraints     []repository.GoalCreationConstraint
-	lastUpdated           *model.Goal
-	lastDeletedUserID     string
-	lastDeletedGoalID     string
-	lastCompletedUserID   string
-	lastCompletedGoalID   string
-	lastCompletedStep     int
-	lastCompletedTotal    int
-	lastUncompletedUserID string
-	lastUncompletedGoalID string
-	lastUncompletedStep   int
+	goals                  map[string]*model.Goal
+	count                  int
+	err                    error
+	createErr              error
+	updateErr              error
+	deleteErr              error
+	completeErr            error
+	uncompleteErr          error
+	lastUserID             string
+	lastGoalID             string
+	lastSort               string
+	lastLimit              int
+	lastOffset             int
+	lastCreated            *model.Goal
+	lastEntryCount         int
+	lastCreateLimit        int
+	createConstraints      []repository.GoalCreationConstraint
+	lastUpdatedUserID      string
+	lastUpdatedGoalID      string
+	lastUpdatedTitle       string
+	lastUpdatedDescription string
+	lastDeletedUserID      string
+	lastDeletedGoalID      string
+	lastCompletedUserID    string
+	lastCompletedGoalID    string
+	lastCompletedStep      int
+	lastCompletedTotal     int
+	lastUncompletedUserID  string
+	lastUncompletedGoalID  string
+	lastUncompletedStep    int
 }
 
 func newFakeGoalRepo() *fakeGoalRepo {
@@ -1279,13 +1298,25 @@ func (r *fakeGoalRepo) Goals(_ context.Context, userID, sortBy string, limit, of
 	return goals, nil
 }
 
-func (r *fakeGoalRepo) Update(_ context.Context, goal *model.Goal) (*model.Goal, error) {
-	r.lastUpdated = cloneGoal(goal)
+func (r *fakeGoalRepo) UpdateMetadata(
+	_ context.Context,
+	userID, goalID, title, description string,
+) (*model.Goal, error) {
+	r.lastUpdatedUserID = userID
+	r.lastUpdatedGoalID = goalID
+	r.lastUpdatedTitle = title
+	r.lastUpdatedDescription = description
 	if r.updateErr != nil {
 		return nil, r.updateErr
 	}
 
-	r.goals[goal.ID] = cloneGoal(goal)
+	goal, ok := r.goals[goalID]
+	if !ok || goal.UserID != userID {
+		return nil, repository.ErrGoalNotFound
+	}
+
+	goal.Title = title
+	goal.Description = description
 
 	return cloneGoal(goal), nil
 }

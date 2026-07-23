@@ -268,14 +268,23 @@ func TestGoalServiceScopeAndTransitions(t *testing.T) {
 		t.Fatalf("Goals() query = %q/%d/%d, want passthrough", repo.lastSort, repo.lastLimit, repo.lastOffset)
 	}
 
-	incoming := &model.Goal{ID: serviceTestGoalID, UserID: "attacker", Title: "Updated"}
-	updated, err := svc.Update(context.Background(), serviceTestUserID, incoming)
+	updated, err := svc.UpdateMetadata(
+		context.Background(),
+		serviceTestUserID,
+		serviceTestGoalID,
+		"Updated",
+		"Updated description",
+	)
 	if err != nil {
-		t.Fatalf("Update() error = %v", err)
+		t.Fatalf("UpdateMetadata() error = %v", err)
 	}
 
-	if updated.UserID != serviceTestUserID || repo.lastUpdated.UserID != serviceTestUserID {
-		t.Fatalf("Update() user ID = %q repo=%q, want authenticated user", updated.UserID, repo.lastUpdated.UserID)
+	if updated.UserID != serviceTestUserID ||
+		repo.lastUpdatedUserID != serviceTestUserID ||
+		repo.lastUpdatedGoalID != serviceTestGoalID ||
+		repo.lastUpdatedTitle != "Updated" ||
+		repo.lastUpdatedDescription != "Updated description" {
+		t.Fatalf("UpdateMetadata() result/repository input = %#v/%#v", updated, repo)
 	}
 
 	repo.completeErr = repository.ErrGoalTransitionConflict
@@ -365,9 +374,9 @@ func TestSubscriptionServiceBusinessRules(t *testing.T) {
 		t.Fatalf("RecordProviderEvent() = %v/%v, want true/nil", recorded, err)
 	}
 
-	reconciled, err := svc.ReconcileProviderIdentifiers(context.Background(), event, "sub-1", customerID, providerSubID)
-	if err != nil || !reconciled {
-		t.Fatalf("ReconcileProviderIdentifiers() = %v/%v, want true/nil", reconciled, err)
+	reconciled, err := svc.ReconcileProviderIdentifiers(context.Background(), event, "sub-1", 50, customerID, providerSubID)
+	if err != nil || !reconciled || repo.lastReconcileRank != 50 {
+		t.Fatalf("ReconcileProviderIdentifiers() = %v/%v rank=%d, want true/nil rank 50", reconciled, err, repo.lastReconcileRank)
 	}
 
 	applied, err := svc.ApplyProviderEvent(context.Background(), event, "sub-1", 10, model.ProviderSubscriptionUpdate{PlanID: &sub.PlanID})
