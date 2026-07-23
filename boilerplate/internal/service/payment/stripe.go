@@ -62,6 +62,7 @@ var (
 )
 
 const (
+	stripeEventRankCheckoutCompleted   = 50
 	stripeEventRankInvoiceSucceeded    = 100
 	stripeEventRankSubscriptionCreated = 200
 	stripeEventRankSubscriptionUpdated = 300
@@ -375,6 +376,7 @@ func (s *StripeProvider) handleCheckoutSessionCompleted(ctx context.Context, eve
 			UserID:                 userID,
 			SubscriptionID:         subscriptionID,
 			PlanID:                 planID,
+			Rank:                   stripeEventRankCheckoutCompleted,
 			ProviderSessionID:      checkoutSession.ID,
 			ProviderCustomerID:     checkoutSession.CustomerID,
 			ProviderSubscriptionID: checkoutSession.SubscriptionID,

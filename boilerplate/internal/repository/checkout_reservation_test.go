@@ -86,6 +86,7 @@ func TestCheckoutReservationRepositoryLifecycleAndAccountDeletion(t *testing.T) 
 			UserID:             "checkout-user",
 			SubscriptionID:     subscription.ID,
 			PlanID:             model.SubscriptionPlanPro,
+			Rank:               50,
 			ProviderSessionID:  "cs_checkout_first",
 			ProviderCustomerID: "cus_checkout",
 		},
@@ -147,12 +148,104 @@ func TestCheckoutReservationRepositoryLifecycleAndAccountDeletion(t *testing.T) 
 			UserID:             "different-user",
 			SubscriptionID:     subscription.ID,
 			PlanID:             model.SubscriptionPlanEnterprise,
+			Rank:               50,
 			ProviderSessionID:  "different-session",
 			ProviderCustomerID: "different-customer",
 		},
 	)
 	if err != nil || completed {
 		t.Fatalf("Complete() replay = %t, %v; want false, nil", completed, err)
+	}
+}
+
+func TestCheckoutCompletionCannotOverwriteHigherRankEqualTimeDeletion(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	seedUser(t, database, "ordered-checkout-user")
+	subscription := seedSubscription(t, database, "ordered-checkout-subscription", "ordered-checkout-user")
+	reservations := repository.NewCheckoutReservationRepository(database)
+	subscriptions := repository.NewSubscriptionRepository(database)
+	now := timestamp.From(repositoryTestNow())
+
+	reservation := newCheckoutReservation(
+		"ordered-checkout-reservation",
+		model.SubscriptionPlanPro,
+		model.SubscriptionIntervalMonthly,
+		now,
+	)
+	if _, err := reservations.Acquire(context.Background(), "ordered-checkout-user", reservation); err != nil {
+		t.Fatalf("Acquire() error = %v", err)
+	}
+	if _, err := reservations.Finalize(
+		context.Background(),
+		reservation.ID,
+		"cs_ordered",
+		"https://checkout.stripe.test/ordered",
+		now,
+	); err != nil {
+		t.Fatalf("Finalize() error = %v", err)
+	}
+
+	applied, err := subscriptions.ApplyProviderEvent(
+		context.Background(),
+		model.ProviderEvent{
+			Provider:  model.ProviderStripe,
+			ID:        "evt_subscription_deleted",
+			Type:      "customer.subscription.deleted",
+			CreatedAt: now,
+		},
+		subscription.ID,
+		400,
+		model.ProviderSubscriptionUpdate{ClearProviderData: true},
+	)
+	if err != nil || !applied {
+		t.Fatalf("ApplyProviderEvent() deletion = %t, %v; want true, nil", applied, err)
+	}
+
+	applied, err = reservations.Complete(
+		context.Background(),
+		model.ProviderEvent{
+			Provider:  model.ProviderStripe,
+			ID:        "evt_checkout_completed",
+			Type:      "checkout.session.completed",
+			CreatedAt: now,
+		},
+		repository.CheckoutCompletion{
+			ReservationID:          reservation.ID,
+			UserID:                 "ordered-checkout-user",
+			SubscriptionID:         subscription.ID,
+			PlanID:                 model.SubscriptionPlanPro,
+			Rank:                   50,
+			ProviderSessionID:      "cs_ordered",
+			ProviderCustomerID:     "cus_ordered",
+			ProviderSubscriptionID: "sub_ordered",
+		},
+	)
+	if err != nil || applied {
+		t.Fatalf("Complete() stale checkout = %t, %v; want false, nil", applied, err)
+	}
+
+	durableSubscription, err := subscriptions.ByUserID(context.Background(), "ordered-checkout-user")
+	if err != nil {
+		t.Fatalf("ByUserID() error = %v", err)
+	}
+	if durableSubscription.Provider != model.ProviderNone ||
+		durableSubscription.ProviderCustomerID != nil ||
+		durableSubscription.ProviderSubscriptionID != nil ||
+		durableSubscription.LatestProviderEventID != "evt_subscription_deleted" {
+		t.Fatalf("stale checkout overwrote terminal subscription: %#v", durableSubscription)
+	}
+
+	var status model.CheckoutReservationStatus
+	if err := database.GetContext(
+		context.Background(),
+		&status,
+		`SELECT status FROM checkout_reservations WHERE id = $1`,
+		reservation.ID,
+	); err != nil {
+		t.Fatalf("load ordered reservation status: %v", err)
+	}
+	if status != model.CheckoutReservationReconciled {
+		t.Fatalf("ordered reservation status = %q, want reconciled", status)
 	}
 }
 

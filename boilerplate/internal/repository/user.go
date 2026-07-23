@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 
 	"github.com/YashedP/go-boilerplate/internal/model"
@@ -29,7 +30,7 @@ const userSelectColumns = "id, email, password_hash, pending_email, onboarded_at
 type AccountDeletionData struct {
 	Email       string
 	DisplayName string
-	Files       []*model.File
+	CleanupJobs []*model.ObjectCleanupJob
 }
 
 // UserRepository defines persistence operations for users.
@@ -194,10 +195,6 @@ func (r *userRepository) DeleteAccountIfAllowed(ctx context.Context, userID stri
 		return nil, fmt.Errorf("load account deletion subscription: %w", err)
 	}
 
-	if subscription.BlocksAccountDeletionAt(now.Time) {
-		return nil, ErrAccountDeletionBlocked
-	}
-
 	var blockingCheckoutCount int
 	if err := tx.GetContext(ctx, &blockingCheckoutCount, `
 		SELECT COUNT(*)
@@ -210,6 +207,10 @@ func (r *userRepository) DeleteAccountIfAllowed(ctx context.Context, userID stri
 
 	if blockingCheckoutCount > 0 {
 		return nil, ErrAccountCheckoutPending
+	}
+
+	if subscription.BlocksAccountDeletionAt(now.Time) {
+		return nil, ErrAccountDeletionBlocked
 	}
 
 	displayName := "User"
@@ -233,6 +234,11 @@ func (r *userRepository) DeleteAccountIfAllowed(ctx context.Context, userID stri
 		return nil, fmt.Errorf("load account deletion files: %w", err)
 	}
 
+	cleanupJobs, err := enqueueObjectCleanupJobs(ctx, tx, files, now)
+	if err != nil {
+		return nil, err
+	}
+
 	result, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = $1`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("delete account user: %w", err)
@@ -249,8 +255,112 @@ func (r *userRepository) DeleteAccountIfAllowed(ctx context.Context, userID stri
 	return &AccountDeletionData{
 		Email:       user.Email,
 		DisplayName: displayName,
-		Files:       files,
+		CleanupJobs: cleanupJobs,
 	}, nil
+}
+
+func enqueueObjectCleanupJobs(
+	ctx context.Context,
+	tx *sqlx.Tx,
+	files []*model.File,
+	now timestamp.Time,
+) ([]*model.ObjectCleanupJob, error) {
+	const batchSize = 100
+
+	paths := make([]string, 0, len(files))
+	seenPaths := make(map[string]struct{}, len(files))
+
+	for _, file := range files {
+		if _, exists := seenPaths[file.StoragePath]; exists {
+			continue
+		}
+
+		seenPaths[file.StoragePath] = struct{}{}
+		paths = append(paths, file.StoragePath)
+	}
+
+	jobs := make([]*model.ObjectCleanupJob, 0, len(paths))
+
+	for start := 0; start < len(paths); start += batchSize {
+		end := min(start+batchSize, len(paths))
+		batchPaths := paths[start:end]
+
+		if err := insertObjectCleanupJobs(ctx, tx, batchPaths, now); err != nil {
+			return nil, err
+		}
+
+		batchJobs, err := selectObjectCleanupJobs(ctx, tx, batchPaths)
+		if err != nil {
+			return nil, err
+		}
+
+		jobsByPath := make(map[string]*model.ObjectCleanupJob, len(batchJobs))
+		for _, job := range batchJobs {
+			jobsByPath[job.StoragePath] = job
+		}
+
+		for _, storagePath := range batchPaths {
+			job, exists := jobsByPath[storagePath]
+			if !exists {
+				return nil, fmt.Errorf("load account object cleanup job for storage path %q: %w", storagePath, sql.ErrNoRows)
+			}
+
+			jobs = append(jobs, job)
+		}
+	}
+
+	return jobs, nil
+}
+
+func insertObjectCleanupJobs(
+	ctx context.Context,
+	tx *sqlx.Tx,
+	storagePaths []string,
+	now timestamp.Time,
+) error {
+	const parametersPerJob = 4
+
+	valueClauses := make([]string, 0, len(storagePaths))
+	args := make([]any, 0, len(storagePaths)*parametersPerJob)
+
+	for _, storagePath := range storagePaths {
+		valueClauses = append(valueClauses, "(?, ?, 0, ?, NULL, ?)")
+		args = append(args, uuid.NewString(), storagePath, now, now)
+	}
+
+	query := tx.Rebind(`
+		INSERT INTO object_cleanup_jobs (
+			id, storage_path, attempt_count, next_attempt_at, last_attempt_at, created_at
+		) VALUES ` + strings.Join(valueClauses, ", ") + `
+		ON CONFLICT(storage_path) DO NOTHING
+	`)
+	if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+		return fmt.Errorf("enqueue account object cleanup: %w", err)
+	}
+
+	return nil
+}
+
+func selectObjectCleanupJobs(
+	ctx context.Context,
+	tx *sqlx.Tx,
+	storagePaths []string,
+) ([]*model.ObjectCleanupJob, error) {
+	query, args, err := sqlx.In(`
+		SELECT `+objectCleanupJobColumns+`
+		FROM object_cleanup_jobs
+		WHERE storage_path IN (?)
+	`, storagePaths)
+	if err != nil {
+		return nil, fmt.Errorf("build account object cleanup query: %w", err)
+	}
+
+	jobs := []*model.ObjectCleanupJob{}
+	if err := tx.SelectContext(ctx, &jobs, tx.Rebind(query), args...); err != nil {
+		return nil, fmt.Errorf("load account object cleanup jobs: %w", err)
+	}
+
+	return jobs, nil
 }
 
 func isDuplicateEmailError(err error) bool {

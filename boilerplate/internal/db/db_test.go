@@ -171,6 +171,7 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 		"goal_entries",
 		"files",
 		"api_keys",
+		"object_cleanup_jobs",
 	} {
 		assertSQLiteObjectExists(t, database, "table", table)
 	}
@@ -183,11 +184,13 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 		"idx_checkout_reservations_provider_session",
 		"idx_api_keys_user_status",
 		"idx_email_auth_challenges_expires_at",
+		"idx_object_cleanup_jobs_ready",
 	} {
 		assertSQLiteObjectExists(t, database, "index", index)
 	}
 
 	assertSQLiteColumnExists(t, database, "subscriptions", "provider")
+	assertSQLiteColumnExists(t, database, "subscriptions", "latest_provider_event_id")
 	assertSQLiteColumnExists(t, database, "users", "email")
 	assertSQLiteColumnExists(t, database, "api_keys", "user_id")
 	assertSQLiteColumnExists(t, database, "api_keys", "key_hash")
@@ -207,18 +210,23 @@ func TestMigrateDownSQLiteLatestMigrationAndBackUp(t *testing.T) {
 		t.Fatalf("RunMigrations() error = %v", err)
 	}
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
+	assertSQLiteObjectExists(t, database, "table", "object_cleanup_jobs")
 
 	if err := MigrateDown(database, "sqlite"); err != nil {
 		t.Fatalf("MigrateDown() error = %v", err)
 	}
 	assertSQLiteColumnMissing(t, database, "subscriptions", "provider")
+	assertSQLiteObjectExists(t, database, "table", "object_cleanup_jobs")
+	assertSQLiteColumnExists(t, database, "subscriptions", "latest_provider_event_id")
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
 
 	if err := RunMigrations(database, "sqlite"); err != nil {
 		t.Fatalf("RunMigrations() after down error = %v", err)
 	}
 	assertSQLiteColumnExists(t, database, "subscriptions", "provider")
+	assertSQLiteColumnExists(t, database, "subscriptions", "latest_provider_event_id")
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
+	assertSQLiteObjectExists(t, database, "table", "object_cleanup_jobs")
 }
 
 func TestInitialSchemaEnforcesCanonicalEmailAndAuthArtifactConstraints(t *testing.T) {
@@ -341,14 +349,18 @@ func TestRunMigrationsPostgresCompatibility(t *testing.T) {
 	assertPostgresTableExists(t, database, schema, "users")
 	assertPostgresTableExists(t, database, schema, "api_keys")
 	assertPostgresTableExists(t, database, schema, "checkout_reservations")
+	assertPostgresTableExists(t, database, schema, "object_cleanup_jobs")
 	assertPostgresColumnExists(t, database, schema, "users", "email")
+	assertPostgresColumnExists(t, database, schema, "subscriptions", "latest_provider_event_id")
 	assertPostgresIndexExists(t, database, schema, "idx_api_keys_user_status")
 	assertPostgresIndexExists(t, database, schema, "idx_email_auth_challenges_expires_at")
 	assertPostgresIndexExists(t, database, schema, "idx_checkout_reservations_provider_session")
+	assertPostgresIndexExists(t, database, schema, "idx_object_cleanup_jobs_ready")
 	assertPostgresTimestampColumn(t, database, schema, "users", "created_at")
 	assertPostgresTimestampColumn(t, database, schema, "sessions", "expires_at")
 	assertPostgresTimestampColumn(t, database, schema, "api_keys", "created_at")
 	assertPostgresTimestampColumn(t, database, schema, "checkout_reservations", "expires_at")
+	assertPostgresTimestampColumn(t, database, schema, "object_cleanup_jobs", "next_attempt_at")
 }
 
 func openSQLiteMigrationDB(t *testing.T) *sql.DB {

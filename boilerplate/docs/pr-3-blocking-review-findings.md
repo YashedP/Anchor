@@ -15,9 +15,9 @@ public contracts, and relevant cross-layer effects have all been verified.
 - Original review head: `0be6cf8dbd830c12360fa019f215d9ca75dfeb2b`
 - Original merge base: `a3e5ff03a7358dc54597b5378868c1398edf94f9`
 - Last audited branch: `fix/durable-checkout-reservations` (based on `yash_work`)
-- Last audited baseline: `yash_work` at `ed884ae3`
-- Last audited: 2026-07-16
-- Progress: **9 of 18 resolved**
+- Last audited baseline: `yash_work` at `44e01ba3`
+- Last audited: 2026-07-23
+- Progress: **13 of 18 resolved**
 
 Checkbox rules:
 
@@ -75,14 +75,18 @@ indistinguishability, and transactional grant creation.
 ### [x] P1 — Invalidate old-address credentials when email changes
 
 **Resolved state:** Completing an email-change challenge promotes the pending
-address and atomically invalidates password-reset challenges and grants for the
-account while holding the user lock.
+address and atomically invalidates password-reset grants and every user-bound
+email challenge while holding the user lock. Challenge creation and consumption
+share the same user-first lock order, preventing a former-address proof from
+being created or consumed after promotion wins the race.
 
-**Evidence:** [`internal/repository/auth.go`](../internal/repository/auth.go).
+**Evidence:** [`internal/repository/auth.go`](../internal/repository/auth.go) and
+[`internal/repository/email_auth_challenge.go`](../internal/repository/email_auth_challenge.go).
 
-**Regression coverage:** Tests seed both an unconsumed reset challenge and an
-already-created reset grant, complete the email change, and prove neither old
-address credential can be consumed afterward.
+**Regression coverage:** Tests seed reset, sign-in, and recent-auth challenges
+plus an already-created reset grant, complete the email change, and prove none
+can be consumed afterward while established sessions remain. PostgreSQL
+coverage verifies email promotion wins safely against concurrent consumers.
 
 ### [x] P1 — Make auth rate-limit identity decoding match handler decoding
 
@@ -142,57 +146,98 @@ captured-log test proves the name is absent.
 
 ## Product State And Persistence
 
-### [ ] P1 — Preserve concurrent goal progress during metadata PATCH
+### [x] P1 — Preserve concurrent goal progress during metadata PATCH
 
-**Current failure:** Goal PATCH exposes title and description, but repository
-`Update` also writes a previously read `status` and `current_step`. A concurrent
-entry completion can therefore be overwritten by stale metadata state.
+**Original failure:** Goal PATCH exposed title and description, but repository
+`Update` also wrote a previously read `status` and `current_step`. A concurrent
+entry completion could therefore be overwritten by stale metadata state.
+
+**Resolved state:** Metadata PATCH now passes only owner scope, goal ID, title,
+and description through the service boundary. The repository updates only
+title, description, and `updated_at`, then returns the complete durable goal
+with current progress.
 
 **Evidence:** [`internal/handler/goal.go`](../internal/handler/goal.go) and
 [`internal/repository/goal.go`](../internal/repository/goal.go).
 
-**Done when:** Metadata updates write only title, description, and the update
-timestamp while returning durable state. A race regression proves a stale PATCH
-cannot undo `CompleteEntry`.
+**Regression coverage:** Migration-backed SQLite and PostgreSQL tests apply
+metadata from a stale snapshot after `CompleteEntry` and prove active and
+completed progress remains durable. Service and HTTP contract tests cover
+owner scoping, explicit metadata inputs, managed-field rejection, and returned
+progress.
 
-### [ ] P1 — Block account deletion for every live Stripe relationship
+### [x] P1 — Block account deletion for every live Stripe relationship
 
-**Current failure:** The deletion guard permits locally free subscriptions even
-when provider identifiers exist and incompletely handles recoverable statuses
-such as `trialing`, `past_due`, `incomplete`, `paused`, and `unpaid`.
+**Original failure:** The deletion guard permitted locally free subscriptions
+even when provider identifiers existed and incompletely handled recoverable
+statuses such as `trialing`, `past_due`, `incomplete`, `paused`, and `unpaid`.
 
-**Evidence:** [`internal/model/subscription.go`](../internal/model/subscription.go)
-and [`internal/repository/user.go`](../internal/repository/user.go).
+**Resolved state:** Account deletion now fails closed for every locally known
+nonterminal or unknown Stripe state once a billing relationship exists. A paid
+plan, Stripe provider assignment, customer ID, or subscription ID establishes
+that relationship even when the local plan is still free. `incomplete_expired`
+is terminal; `canceled` remains blocked only while its current period is in the
+future. Scheduled period-end cancellations remain active and blocked until
+Stripe ends the subscription.
 
-**Done when:** Any nonterminal provider relationship blocks deletion until it is
-durably canceled or otherwise reconciled. Tests cover every public status,
-identifier-only checkout reconciliation, nil/past periods, and future periods.
+**Evidence:** [`internal/model/subscription.go`](../internal/model/subscription.go),
+[`internal/repository/user.go`](../internal/repository/user.go), and
+[`internal/repository/subscription.go`](../internal/repository/subscription.go).
 
-### [ ] P1 — Order equal-time Stripe events deterministically
+**Regression coverage:** Model tests cover all public statuses, unknown status,
+provider/customer/subscription identifier-only relationships, and
+nil/past/exact/future periods. Migration-backed SQLite tests verify blocked
+accounts remain durable and terminal accounts are deleted. PostgreSQL race
+coverage proves Checkout identifier reconciliation and account deletion
+serialize so only one operation can win.
 
-**Current failure:** Distinct Stripe events with the same second-precision
-timestamp and rank are not ordered. The first delivered update wins permanently,
-even when a different valid event follows in the same second.
+### [x] P1 — Order equal-time Stripe events deterministically
 
-**Evidence:** [`internal/repository/subscription.go`](../internal/repository/subscription.go)
-and [`internal/service/payment/stripe.go`](../internal/service/payment/stripe.go).
+**Original failure:** Distinct Stripe events with the same second-precision
+timestamp and semantic rank were not ordered. The first delivered update won
+permanently, even when a different valid event followed in the same second.
 
-**Done when:** A durable deterministic tie-breaker orders distinct events.
-Regression tests cover equal-time/equal-rank updates and equal-time checkout
-reconciliation versus subscription deletion.
+**Resolved state:** Subscription state now stores and compares the complete
+provider-event tuple `(created_at, semantic_rank, event_id)`. A later timestamp,
+higher semantic rank, or lexicographically greater event ID wins in that order.
+Checkout reconciliation has rank `50`, while lifecycle ranks retain their
+existing ordering and terminal deletion remains rank `400`.
 
-### [ ] P1 — Persist failed object cleanup after account deletion
+**Evidence:**
 
-**Current failure:** Account deletion commits database removal before
-best-effort object deletion. Storage failures leave private objects untracked,
+- [`internal/repository/subscription.go`](../internal/repository/subscription.go)
+- [`internal/service/payment/stripe.go`](../internal/service/payment/stripe.go)
+- [`internal/db/migrations/sqlite/001_initial_schema.sql`](../internal/db/migrations/sqlite/001_initial_schema.sql)
+- [`internal/db/migrations/postgres/001_initial_schema.sql`](../internal/db/migrations/postgres/001_initial_schema.sql)
+- [`internal/repository/subscription_test.go`](../internal/repository/subscription_test.go)
+
+**Regression coverage:** Equal-time/equal-rank permutations converge on the
+same event, lower IDs are stale after a higher ID, replays remain idempotent,
+concurrent delivery converges, and checkout reconciliation cannot revive an
+equal-time terminal deletion. The same suite passes on SQLite and PostgreSQL,
+including the PostgreSQL race detector.
+
+### [x] P1 — Persist failed object cleanup after account deletion
+
+**Original failure:** Account deletion committed database removal before
+best-effort object deletion. Storage failures left private objects untracked,
 with no outbox, retry record, reconciler, or lifecycle guarantee.
 
-**Evidence:** [`internal/service/user.go`](../internal/service/user.go) and
-[`internal/service/file.go`](../internal/service/file.go).
+**Resolved state:** Account deletion now inserts one durable cleanup job per
+storage path in the same transaction that removes the user. The request attempts
+those jobs immediately, while failed or cancelled work remains independent of
+the deleted user and is retried by the bounded database-cleanup command with
+deterministic capped backoff.
 
-**Done when:** Failed cleanup remains durable and retryable after the user row is
-gone. Tests cover storage failure, partial deletion, request cancellation, and
-eventual successful reconciliation.
+**Evidence:** [`internal/repository/user.go`](../internal/repository/user.go),
+[`internal/repository/object_cleanup.go`](../internal/repository/object_cleanup.go),
+[`internal/service/object_cleanup.go`](../internal/service/object_cleanup.go),
+and [`cmd/dbcleanup/main.go`](../cmd/dbcleanup/main.go).
+
+**Regression coverage:** Transaction rollback and blocked-deletion behavior,
+deduplicated paths, unrelated-user isolation, partial storage failure, request
+cancellation, durable retry scheduling, bounded batches, eventual successful
+reconciliation, SQLite, and PostgreSQL.
 
 ## Billing And External Providers
 
@@ -331,8 +376,9 @@ durations for the code templates and assert the rendered copy.
   challenges verified through explicit POST requests.
 - Removed legacy token persistence, routes, handlers, templates, and Bruno
   fixtures from the fresh-install baseline.
-- Made email promotion invalidate former-address recovery challenges and grants
-  atomically, with lock ordering shared by recovery completion.
+- Made email promotion invalidate former-address reset grants and every
+  user-bound email challenge atomically, with user-first lock ordering shared by
+  challenge creation and completion.
 - Derived all credential-email expiry copy from the configured challenge
   lifetime and added focused regression coverage.
 
@@ -365,3 +411,42 @@ durations for the code templates and assert the rendered copy.
 - Added completion and expiration webhook validation, replay safety,
   subscription-event reconciliation, SQLite/PostgreSQL migration coverage, and
   PostgreSQL acquisition/deletion race tests.
+
+### 2026-07-16 — Account object cleanup made durable
+
+- Added dialect-equivalent cleanup-job tables to the initial schemas without a
+  user foreign key so
+  queued work survives account deletion.
+- Enqueued storage paths atomically with user deletion, attempted them
+  immediately, and retained failures for bounded retries with capped backoff.
+- Added rollback, isolation, partial-failure, cancellation, eventual-success,
+  SQLite, PostgreSQL, and PostgreSQL race coverage.
+- Verified the Compose image, health check, and bounded cleanup command against
+  a clean generated development configuration.
+
+### 2026-07-16 — Equal-time Stripe events ordered deterministically
+
+- Added a durable Stripe event-ID watermark to SQLite and PostgreSQL
+  subscriptions.
+- Ordered provider mutations by timestamp, semantic rank, then event ID while
+  preserving terminal deletion precedence.
+- Added permutation, stale/replay, checkout/deletion, concurrent-delivery, and
+  cross-database regression coverage.
+
+### 2026-07-16 — Live Stripe relationships block account deletion
+
+- Made every nonterminal or unknown locally known Stripe relationship block
+  account deletion, including free-plan rows with reconciled identifiers.
+- Preserved period-end cancellation semantics and allowed only terminal
+  `incomplete_expired` or elapsed `canceled` relationships.
+- Added full status/period model coverage, migration-backed SQLite durability
+  checks, and PostgreSQL reconciliation-versus-deletion race coverage.
+
+### 2026-07-16 — Goal metadata updates isolated from progress
+
+- Replaced the broad goal update boundary with explicit owner, ID, title, and
+  description inputs.
+- Updated only metadata columns while returning durable status and progress.
+- Added stale-snapshot regressions for active and completed goals in SQLite and
+  PostgreSQL, plus service and HTTP contract coverage.
+- Reconciled the summary total with all twelve findings marked resolved.

@@ -27,6 +27,7 @@ type CheckoutCompletion struct {
 	UserID                 string
 	SubscriptionID         string
 	PlanID                 model.SubscriptionPlanID
+	Rank                   int
 	ProviderSessionID      string
 	ProviderCustomerID     string
 	ProviderSubscriptionID string
@@ -323,31 +324,39 @@ func (r *checkoutReservationRepository) Complete(
 
 	result, err := tx.ExecContext(ctx, `
 		UPDATE subscriptions
-		SET provider = CASE
-		        WHEN latest_provider_event_at IS NULL OR latest_provider_event_at <= $1 THEN $2
-		        ELSE provider
-		    END,
-		    provider_customer_id = CASE
-		        WHEN latest_provider_event_at IS NULL OR latest_provider_event_at <= $1 THEN $3
-		        ELSE provider_customer_id
-		    END,
-		    provider_subscription_id = CASE
-		        WHEN latest_provider_event_at IS NULL OR latest_provider_event_at <= $1 THEN $4
-		        ELSE provider_subscription_id
-		    END,
-		    updated_at = CASE
-		        WHEN latest_provider_event_at IS NULL OR latest_provider_event_at <= $1 THEN $5
-		        ELSE updated_at
-		    END
-		WHERE id = $6
-	`, event.CreatedAt, event.Provider, nullableString(completion.ProviderCustomerID),
-		nullableString(completion.ProviderSubscriptionID), timestamp.Now(), completion.SubscriptionID)
+		SET provider = $1,
+		    provider_customer_id = $2,
+		    provider_subscription_id = $3,
+		    latest_provider_event_at = $4,
+		    latest_provider_event_rank = $5,
+		    latest_provider_event_id = $6,
+		    updated_at = $7
+		WHERE id = $8
+		  AND (
+		    latest_provider_event_at IS NULL
+		    OR latest_provider_event_at < $4
+		    OR (
+		      latest_provider_event_at = $4
+		      AND (
+		        latest_provider_event_rank < $5
+		        OR (latest_provider_event_rank = $5 AND latest_provider_event_id < $6)
+		      )
+		    )
+		  )
+	`, event.Provider, nullableString(completion.ProviderCustomerID),
+		nullableString(completion.ProviderSubscriptionID), event.CreatedAt,
+		completion.Rank, event.ID, timestamp.Now(), completion.SubscriptionID)
 	if err != nil {
 		return false, fmt.Errorf("reconcile checkout identifiers: %w", err)
 	}
 
-	if err := requireAffectedRows(result, ErrSubscriptionNotFound); err != nil {
-		return false, err
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("check reconciled checkout identifier rows: %w", err)
+	}
+
+	if rows == 0 {
+		status = model.CheckoutReservationReconciled
 	}
 
 	if _, err := tx.ExecContext(ctx, `
@@ -366,7 +375,7 @@ func (r *checkoutReservationRepository) Complete(
 		return false, fmt.Errorf("commit checkout completion: %w", err)
 	}
 
-	return true, nil
+	return rows == 1, nil
 }
 
 func (r *checkoutReservationRepository) Expire(

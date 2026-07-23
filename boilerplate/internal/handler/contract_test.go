@@ -926,6 +926,21 @@ func TestGoalHandlerContracts(t *testing.T) {
 		}
 	})
 
+	t.Run("update rejects current step before mutation", func(t *testing.T) {
+		t.Parallel()
+
+		goalService := newContractGoalService()
+		goalHandler := handler.NewGoalHandler(goalService)
+		request := newAPIRequest(contractCtx(), http.MethodPatch, "/api/v1/goals/"+contractGoalID, `{"current_step":2}`, api.MergePatchContentType)
+		request.SetPathValue("id", contractGoalID)
+		response := serveAPI(request, goalHandler.APIUpdate)
+
+		assertProblemResponse(t, response, http.StatusBadRequest, "bad_request")
+		if goalService.updateCalls != 0 {
+			t.Fatalf("UpdateMetadata calls = %d, want 0 for rejected patch", goalService.updateCalls)
+		}
+	})
+
 	t.Run("update preserves ownership and mutable fields", func(t *testing.T) {
 		t.Parallel()
 
@@ -939,9 +954,17 @@ func TestGoalHandlerContracts(t *testing.T) {
 		if goalService.byIDUserID != contractUserID || goalService.updateUserID != contractUserID {
 			t.Fatalf("update ownership = byID %q update %q", goalService.byIDUserID, goalService.updateUserID)
 		}
-		if goalService.updatedGoal.Title != "Updated" || goalService.updatedGoal.UserID != contractUserID || goalService.updatedGoal.Status != model.GoalStatusActive {
-			t.Fatalf("updated goal = %#v", goalService.updatedGoal)
+		if goalService.updateGoalID != contractGoalID ||
+			goalService.updateTitle != "Updated" ||
+			goalService.updateDescription != "Description" {
+			t.Fatalf(
+				"update metadata input = goal %q title %q description %q",
+				goalService.updateGoalID,
+				goalService.updateTitle,
+				goalService.updateDescription,
+			)
 		}
+		assertJSONPath(t, response, "goal.current_step", float64(2))
 	})
 
 	t.Run("entry path validation rejects invalid step", func(t *testing.T) {
@@ -1828,9 +1851,11 @@ type contractGoalService struct {
 	byIDUserID string
 	byIDGoalID string
 
-	updateCalls  int
-	updateUserID string
-	updatedGoal  *model.Goal
+	updateCalls       int
+	updateUserID      string
+	updateGoalID      string
+	updateTitle       string
+	updateDescription string
 
 	completeEntryCalls  int
 	completeEntryUserID string
@@ -1886,11 +1911,19 @@ func (s *contractGoalService) Create(_ context.Context, userID, title, descripti
 	return goal, nil
 }
 
-func (s *contractGoalService) Update(_ context.Context, userID string, goal *model.Goal) (*model.Goal, error) {
+func (s *contractGoalService) UpdateMetadata(
+	_ context.Context,
+	userID, goalID, title, description string,
+) (*model.Goal, error) {
 	s.updateCalls++
 	s.updateUserID = userID
-	copied := *goal
-	s.updatedGoal = &copied
+	s.updateGoalID = goalID
+	s.updateTitle = title
+	s.updateDescription = description
+
+	goal := contractGoal(title)
+	goal.Description = description
+	goal.CurrentStep = 2
 
 	return goal, nil
 }

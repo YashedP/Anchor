@@ -29,6 +29,7 @@ type CheckoutCompletion struct {
 	UserID                 string
 	SubscriptionID         string
 	PlanID                 model.SubscriptionPlanID
+	Rank                   int
 	ProviderSessionID      string
 	ProviderCustomerID     string
 	ProviderSubscriptionID string
@@ -103,12 +104,15 @@ func (s *SubscriptionService) ByProviderCustomerID(ctx context.Context, provider
 func (s *SubscriptionService) ReconcileProviderIdentifiers(
 	ctx context.Context,
 	event model.ProviderEvent,
-	subscriptionID, providerCustomerID, providerSubscriptionID string,
+	subscriptionID string,
+	rank int,
+	providerCustomerID, providerSubscriptionID string,
 ) (bool, error) {
 	applied, err := s.repo.ReconcileProviderIdentifiers(
 		ctx,
 		event,
 		subscriptionID,
+		rank,
 		providerCustomerID,
 		providerSubscriptionID,
 	)
@@ -226,6 +230,7 @@ func (s *SubscriptionService) CompleteCheckout(
 		UserID:                 completion.UserID,
 		SubscriptionID:         completion.SubscriptionID,
 		PlanID:                 completion.PlanID,
+		Rank:                   completion.Rank,
 		ProviderSessionID:      completion.ProviderSessionID,
 		ProviderCustomerID:     completion.ProviderCustomerID,
 		ProviderSubscriptionID: completion.ProviderSubscriptionID,

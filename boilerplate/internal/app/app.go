@@ -76,6 +76,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	sessionRepository := repository.NewSessionRepository(database)
 	emailAuthChallengeRepository := repository.NewEmailAuthChallengeRepository(database)
 	fileRepository := repository.NewFileRepository(database)
+	objectCleanupRepository := repository.NewObjectCleanupRepository(database)
 	subscriptionRepository := repository.NewSubscriptionRepository(database)
 	checkoutReservationRepository := repository.NewCheckoutReservationRepository(database)
 	goalRepository := repository.NewGoalRepository(database)
@@ -106,6 +107,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	}
 
 	fileService := service.NewFileService(fileRepository, fileStorage)
+	objectCleanupService := service.NewObjectCleanupService(objectCleanupRepository, fileStorage)
 	subscriptionService := service.NewSubscriptionService(subscriptionRepository, checkoutReservationRepository)
 
 	// Payment Provider
@@ -146,7 +148,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		cfg.SessionExpiry,
 		cfg.EmailTokenExpiry,
 	)
-	userService := service.NewUserService(authRepository, userRepository, profileRepository, fileService, emailService, subscriptionService)
+	userService := service.NewUserService(authRepository, userRepository, profileRepository, objectCleanupService, emailService, subscriptionService)
 	profileService := service.NewProfileService(profileRepository)
 	blogService := service.NewBlogService(cfg.ContentPath)
 	docsService := service.NewDocsService(cfg.ContentPath)
