@@ -702,7 +702,6 @@
                 "enum": [
                     "one_time",
                     "daily",
-                    "selected_weekdays",
                     "weekly",
                     "monthly",
                     "interval"
@@ -711,7 +710,6 @@
                 "x-enum-varnames": [
                     "ScheduleOneTime",
                     "ScheduleDaily",
-                    "ScheduleSelectedWeekday",
                     "ScheduleWeekly",
                     "ScheduleMonthly",
                     "ScheduleInterval"

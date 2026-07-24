@@ -53,7 +53,7 @@ func ValidateSchedule(spec model.ScheduleSpec) error {
 		if err := validateTimes(spec.Times); err != nil {
 			return err
 		}
-	case model.ScheduleSelectedWeekday, model.ScheduleWeekly:
+	case model.ScheduleWeekly:
 		if err := validateTimes(spec.Times); err != nil {
 			return err
 		}
@@ -202,7 +202,7 @@ func dateMatches(spec model.ScheduleSpec, date time.Time) bool {
 	switch spec.Kind {
 	case model.ScheduleDaily:
 		return true
-	case model.ScheduleSelectedWeekday, model.ScheduleWeekly:
+	case model.ScheduleWeekly:
 		return slices.Contains(spec.Weekdays, int(date.Weekday()))
 	case model.ScheduleMonthly:
 		lastDay := time.Date(date.Year(), date.Month()+1, 0, 0, 0, 0, 0, date.Location()).Day()

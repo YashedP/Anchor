@@ -49,9 +49,9 @@ func TestNextScheduleInstantCalendarAndDSTRules(t *testing.T) {
 			want:     "2026-11-01T05:30:00Z",
 		},
 		{
-			name: "selected weekday with multiple sorted times",
+			name: "weekly schedule with multiple sorted times",
 			spec: model.ScheduleSpec{
-				Version: 1, Kind: model.ScheduleSelectedWeekday, ActiveStart: "2026-07-01",
+				Version: 1, Kind: model.ScheduleWeekly, ActiveStart: "2026-07-01",
 				Weekdays: []int{1, 3}, Times: []string{"17:00", "08:00"},
 			},
 			timezone: "UTC",
@@ -82,7 +82,8 @@ func TestValidateScheduleRejectsUnsafeSpecifications(t *testing.T) {
 		{Version: 2, Kind: model.ScheduleDaily, ActiveStart: "2026-01-01", Times: []string{"09:00"}},
 		{Version: 1, Kind: model.ScheduleDaily, ActiveStart: "bad", Times: []string{"09:00"}},
 		{Version: 1, Kind: model.ScheduleInterval, ActiveStart: "2026-01-01", IntervalValue: 0, IntervalUnit: "minutes"},
-		{Version: 1, Kind: model.ScheduleSelectedWeekday, ActiveStart: "2026-01-01", Weekdays: []int{8}, Times: []string{"09:00"}},
+		{Version: 1, Kind: model.ScheduleWeekly, ActiveStart: "2026-01-01", Weekdays: []int{8}, Times: []string{"09:00"}},
+		{Version: 1, Kind: model.ScheduleKind("selected_weekdays"), ActiveStart: "2026-01-01", Weekdays: []int{1}, Times: []string{"09:00"}},
 		{Version: 1, Kind: model.ScheduleDaily, ActiveStart: "2026-01-01", Times: []string{"25:00"}},
 	}
 

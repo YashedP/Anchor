@@ -489,7 +489,6 @@ components:
       enum:
       - one_time
       - daily
-      - selected_weekdays
       - weekly
       - monthly
       - interval
@@ -497,7 +496,6 @@ components:
       x-enum-varnames:
       - ScheduleOneTime
       - ScheduleDaily
-      - ScheduleSelectedWeekday
       - ScheduleWeekly
       - ScheduleMonthly
       - ScheduleInterval

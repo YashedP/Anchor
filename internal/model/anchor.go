@@ -66,12 +66,11 @@ const (
 type ScheduleKind string
 
 const (
-	ScheduleOneTime         ScheduleKind = "one_time"
-	ScheduleDaily           ScheduleKind = "daily"
-	ScheduleSelectedWeekday ScheduleKind = "selected_weekdays"
-	ScheduleWeekly          ScheduleKind = "weekly"
-	ScheduleMonthly         ScheduleKind = "monthly"
-	ScheduleInterval        ScheduleKind = "interval"
+	ScheduleOneTime  ScheduleKind = "one_time"
+	ScheduleDaily    ScheduleKind = "daily"
+	ScheduleWeekly   ScheduleKind = "weekly"
+	ScheduleMonthly  ScheduleKind = "monthly"
+	ScheduleInterval ScheduleKind = "interval"
 )
 
 type ScheduleSpec struct {
