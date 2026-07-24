@@ -621,6 +621,7 @@ func (s *AnchorService) Occurrence(ctx context.Context, userID, occurrenceID str
 	occurrence.DeliveryAttempts = make([]model.DeliveryAttemptSummary, 0, len(attempts))
 	for _, attempt := range attempts {
 		occurrence.DeliveryAttempts = append(occurrence.DeliveryAttempts, model.DeliveryAttemptSummary{
+			DeliveryCycle: attempt.DeliveryCycle,
 			AttemptNumber: attempt.AttemptNumber,
 			StartedAt:     attempt.StartedAt,
 			FinishedAt:    attempt.FinishedAt,

@@ -314,11 +314,12 @@ func (r *anchorRepository) RevokeResponseTokens(ctx context.Context, userID, occ
 
 func (r *anchorRepository) DeliveryAttempts(ctx context.Context, userID, occurrenceID string) ([]*model.NotificationDeliveryAttempt, error) {
 	var attempts []*model.NotificationDeliveryAttempt
-	query := `SELECT ` + attemptColumns + ` FROM notification_delivery_attempts a
-		WHERE a.user_id=$1 AND EXISTS (
-			SELECT 1 FROM notification_deliveries d
-			WHERE d.id=a.delivery_id AND d.occurrence_id=$2 AND d.user_id=$1
-		) ORDER BY a.started_at,a.id`
+	query := `SELECT a.id,a.delivery_id,d.cycle AS delivery_cycle,a.user_id,a.attempt_number,
+		a.started_at,a.finished_at,a.outcome,a.http_status,a.provider_request_id,a.safe_error_code
+		FROM notification_delivery_attempts a
+		JOIN notification_deliveries d ON d.id=a.delivery_id AND d.user_id=a.user_id
+		WHERE a.user_id=$1 AND d.occurrence_id=$2
+		ORDER BY a.started_at,a.id`
 	if err := r.db.SelectContext(ctx, &attempts, query, userID, occurrenceID); err != nil {
 		return nil, fmt.Errorf("list delivery attempts: %w", err)
 	}

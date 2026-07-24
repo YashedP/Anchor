@@ -353,6 +353,9 @@
                     "attempt_number": {
                         "type": "integer"
                     },
+                    "delivery_cycle": {
+                        "type": "integer"
+                    },
                     "finished_at": {
                         "type": "string"
                     },

@@ -276,6 +276,33 @@ func TestAnchorWorkersCompleteLifecycleAndReceiptCancellation(t *testing.T) {
 		t.Fatal("dispatcher did not submit one sanitized all-device request")
 	}
 
+	clock.now = clock.now.Add(5 * time.Minute)
+	if err := workers.RunSweeper(context.Background()); err != nil {
+		t.Fatalf("second RunSweeper() error = %v", err)
+	}
+	if err := workers.RunDispatcher(context.Background()); err != nil {
+		t.Fatalf("second RunDispatcher() error = %v", err)
+	}
+	detailed, err := anchor.Occurrence(context.Background(), "owner-a", occurrence.ID)
+	if err != nil {
+		t.Fatalf("Occurrence(detail) error = %v", err)
+	}
+	if len(detailed.DeliveryAttempts) != 2 {
+		t.Fatalf("delivery attempt count = %d, want 2", len(detailed.DeliveryAttempts))
+	}
+	for index, attempt := range detailed.DeliveryAttempts {
+		wantCycle := index + 1
+		if attempt.DeliveryCycle != wantCycle || attempt.AttemptNumber != 1 {
+			t.Fatalf(
+				"delivery attempt %d cycle/attempt = %d/%d, want %d/1",
+				index,
+				attempt.DeliveryCycle,
+				attempt.AttemptNumber,
+				wantCycle,
+			)
+		}
+	}
+
 	rawToken := responseTokenFromURL(t, provider.lastRequest.URL)
 	if _, err := tokens.View(context.Background(), occurrence.PublicID, rawToken); err != nil {
 		t.Fatalf("View() error = %v", err)

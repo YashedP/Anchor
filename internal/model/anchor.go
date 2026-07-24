@@ -309,6 +309,7 @@ type NotificationDelivery struct {
 type NotificationDeliveryAttempt struct {
 	ID                string          `db:"id"                  json:"id"`
 	DeliveryID        string          `db:"delivery_id"         json:"delivery_id"`
+	DeliveryCycle     int             `db:"delivery_cycle"      json:"delivery_cycle"`
 	UserID            string          `db:"user_id"             json:"-"`
 	AttemptNumber     int             `db:"attempt_number"      json:"attempt_number"`
 	StartedAt         timestamp.Time  `db:"started_at"          json:"started_at"`
@@ -320,6 +321,7 @@ type NotificationDeliveryAttempt struct {
 }
 
 type DeliveryAttemptSummary struct {
+	DeliveryCycle int             `json:"delivery_cycle"`
 	AttemptNumber int             `json:"attempt_number"`
 	StartedAt     timestamp.Time  `json:"started_at"`
 	FinishedAt    *timestamp.Time `json:"finished_at,omitempty"`
