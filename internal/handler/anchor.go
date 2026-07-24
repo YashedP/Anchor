@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/YashedP/Anchor/internal/api"
 	"github.com/YashedP/Anchor/internal/ctxkeys"
@@ -14,6 +15,7 @@ import (
 	"github.com/YashedP/Anchor/internal/repository"
 	"github.com/YashedP/Anchor/internal/service"
 	"github.com/YashedP/Anchor/internal/timestamp"
+	"github.com/YashedP/Anchor/internal/validation"
 )
 
 type AnchorHandler struct {
@@ -60,6 +62,52 @@ type settingsRequest struct {
 	DefaultEscalationThreshold int             `json:"default_escalation_threshold"          validate:"min=1,max=100"`
 	DefaultMaximumPrompts      int             `json:"default_maximum_prompts"                validate:"min=1,max=100"`
 	DefaultCatchUpGraceSeconds int             `json:"default_catch_up_grace_seconds"        validate:"min=0,max=86400"`
+}
+
+func (r settingsRequest) Validate() error {
+	fields := make(map[string]string)
+
+	if _, err := time.LoadLocation(r.HomeTimezone); err != nil {
+		fields["home_timezone"] = "Choose a valid IANA timezone."
+	}
+	if _, err := time.Parse("15:04", r.QuietStart); err != nil {
+		fields["quiet_start"] = "Choose a valid time."
+	}
+	if _, err := time.Parse("15:04", r.QuietEnd); err != nil {
+		fields["quiet_end"] = "Choose a valid time."
+	}
+
+	if (r.PushoverApplicationToken == nil) != (r.PushoverUserKey == nil) {
+		fields["pushover_application_token"] = "Enter both Pushover credentials."
+		fields["pushover_user_key"] = "Enter both Pushover credentials."
+	} else if r.PushoverApplicationToken != nil {
+		if !validPushoverCredentialInput(*r.PushoverApplicationToken) {
+			fields["pushover_application_token"] = "Enter the 30-character application token."
+		}
+		if !validPushoverCredentialInput(*r.PushoverUserKey) {
+			fields["pushover_user_key"] = "Enter the 30-character user key."
+		}
+	}
+
+	if r.DefaultMaximumPrompts < r.DefaultEscalationThreshold {
+		fields["default_maximum_prompts"] = "Must be at least the escalation threshold."
+	}
+
+	return validation.Fields(fields)
+}
+
+func validPushoverCredentialInput(value string) bool {
+	if len(strings.TrimSpace(value)) != 30 {
+		return false
+	}
+
+	for _, char := range strings.TrimSpace(value) {
+		if (char < 'a' || char > 'z') && (char < 'A' || char > 'Z') && (char < '0' || char > '9') {
+			return false
+		}
+	}
+
+	return true
 }
 
 type ruleRequest struct {

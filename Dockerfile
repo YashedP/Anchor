@@ -16,8 +16,8 @@ RUN CGO_ENABLED=0 GOOS=linux go build -o /out/server ./cmd/server
 FROM alpine:3.20.2
 WORKDIR /app
 
-# Install ca-certificates and sqlite for backups/debugging
-RUN apk add --no-cache ca-certificates sqlite && \
+# Install runtime certificates, IANA timezone data, and sqlite for backups/debugging.
+RUN apk add --no-cache ca-certificates sqlite tzdata && \
     adduser -D -u 10001 app
 
 # Use the standard internal HTTP port for Compose deployments.
