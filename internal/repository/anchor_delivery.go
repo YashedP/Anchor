@@ -16,6 +16,11 @@ const deliveryColumns = `id, public_id, occurrence_id, user_id, cycle, provider,
 	provider_request_id, provider_receipt, callback_credential_hash, accepted_at,
 	expires_at, acknowledged_at, canceled_at, created_at, updated_at`
 
+const joinedDeliveryColumns = `d.id, d.public_id, d.occurrence_id, d.user_id, d.cycle, d.provider,
+	d.priority, d.sound, d.state, d.lease_owner, d.lease_expires_at, d.next_attempt_at,
+	d.provider_request_id, d.provider_receipt, d.callback_credential_hash, d.accepted_at,
+	d.expires_at, d.acknowledged_at, d.canceled_at, d.created_at, d.updated_at`
+
 const attemptColumns = `id, delivery_id, user_id, attempt_number, started_at,
 	finished_at, outcome, http_status, provider_request_id, safe_error_code`
 
@@ -240,7 +245,7 @@ func (r *anchorRepository) MarkProviderCanceled(ctx context.Context, deliveryID 
 
 func (r *anchorRepository) RuleActiveReceipts(ctx context.Context, userID, ruleID string) ([]*model.NotificationDelivery, error) {
 	var deliveries []*model.NotificationDelivery
-	err := r.db.SelectContext(ctx, &deliveries, `SELECT `+deliveryColumns+`
+	err := r.db.SelectContext(ctx, &deliveries, `SELECT `+joinedDeliveryColumns+`
 		FROM notification_deliveries d
 		INNER JOIN notification_occurrences o ON o.id=d.occurrence_id AND o.user_id=d.user_id
 		WHERE d.user_id=$1 AND o.rule_id=$2 AND d.provider_receipt IS NOT NULL

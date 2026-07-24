@@ -96,6 +96,25 @@ func TestAnchorRepositoryOwnerScopingAndHardDeleteCascade(t *testing.T) {
 	if err != nil || recovered.ID != claimed.ID {
 		t.Fatalf("expired lease recovery = %v/%v, want %s/nil", recovered, err, claimed.ID)
 	}
+	providerRequestID, providerReceipt := "provider-request", "provider-receipt"
+	expiresAt := recoveredAt.Add(time.Hour)
+	if err := repo.AcceptDelivery(
+		context.Background(),
+		recovered.ID,
+		&providerRequestID,
+		&providerReceipt,
+		recoveredAt,
+		&expiresAt,
+	); err != nil {
+		t.Fatalf("AcceptDelivery() error = %v", err)
+	}
+	activeReceipts, err := repo.RuleActiveReceipts(context.Background(), "owner-a", rule.ID)
+	if err != nil {
+		t.Fatalf("RuleActiveReceipts() error = %v", err)
+	}
+	if len(activeReceipts) != 1 || activeReceipts[0].ID != delivery.ID {
+		t.Fatalf("RuleActiveReceipts() = %#v, want delivery %s", activeReceipts, delivery.ID)
+	}
 	token := &model.OccurrenceResponseToken{
 		ID: uuid.NewString(), OccurrenceID: occurrence.ID, UserID: "owner-a",
 		TokenHash: "hashed-token", CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute),
