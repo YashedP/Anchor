@@ -25,9 +25,8 @@ type (
 )
 
 const (
-	RuleStateActive   RuleState = "active"
-	RuleStatePaused   RuleState = "paused"
-	RuleStateArchived RuleState = "archived"
+	RuleStateActive RuleState = "active"
+	RuleStatePaused RuleState = "paused"
 
 	TriggerSourceSchedule TriggerSource = "schedule"
 	TriggerSourceAPI      TriggerSource = "api"

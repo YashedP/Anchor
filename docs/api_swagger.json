@@ -153,8 +153,7 @@
                     "state": {
                         "enum": [
                             "active",
-                            "paused",
-                            "archived"
+                            "paused"
                         ],
                         "type": "string"
                     },
@@ -691,14 +690,12 @@
             "model.RuleState": {
                 "enum": [
                     "active",
-                    "paused",
-                    "archived"
+                    "paused"
                 ],
                 "type": "string",
                 "x-enum-varnames": [
                     "RuleStateActive",
-                    "RuleStatePaused",
-                    "RuleStateArchived"
+                    "RuleStatePaused"
                 ]
             },
             "model.ScheduleKind": {

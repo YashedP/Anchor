@@ -296,7 +296,6 @@ components:
           enum:
           - active
           - paused
-          - archived
           type: string
         title:
           type: string
@@ -846,12 +845,10 @@ components:
       enum:
       - active
       - paused
-      - archived
       type: string
       x-enum-varnames:
       - RuleStateActive
       - RuleStatePaused
-      - RuleStateArchived
     model.ScheduleKind:
       enum:
       - one_time

@@ -881,7 +881,7 @@ func applyRuleDefaults(rule *model.NotificationRule, settings *model.AnchorSetti
 }
 
 func containsRuleState(value model.RuleState) bool {
-	return value == model.RuleStateActive || value == model.RuleStatePaused || value == model.RuleStateArchived
+	return value == model.RuleStateActive || value == model.RuleStatePaused
 }
 
 func containsResponse(value model.ResponseRequirement) bool {

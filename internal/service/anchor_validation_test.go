@@ -3,7 +3,33 @@ package service
 import (
 	"strings"
 	"testing"
+
+	"github.com/YashedP/Anchor/internal/model"
 )
+
+func TestContainsRuleStateAllowsOnlyCurrentStates(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		state model.RuleState
+		want  bool
+	}{
+		{name: "active", state: model.RuleStateActive, want: true},
+		{name: "paused", state: model.RuleStatePaused, want: true},
+		{name: "unsupported", state: model.RuleState("retired"), want: false},
+		{name: "empty", state: model.RuleState(""), want: false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			if got := containsRuleState(test.state); got != test.want {
+				t.Fatalf("containsRuleState(%q) = %t, want %t", test.state, got, test.want)
+			}
+		})
+	}
+}
 
 func TestValidateContentUsesUTF8CharacterLimits(t *testing.T) {
 	t.Parallel()

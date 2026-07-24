@@ -112,7 +112,7 @@ func validPushoverCredentialInput(value string) bool {
 
 type ruleRequest struct {
 	Name                       string             `json:"name"                           validate:"required"`
-	State                      string             `enums:"active,paused,archived"                json:"state"                validate:"required,oneof=active paused archived"`
+	State                      string             `enums:"active,paused"                         json:"state"                validate:"required,oneof=active paused"`
 	TriggerSource              string             `enums:"schedule,api"                          json:"trigger_source"       validate:"required,oneof=schedule api"`
 	ResponseRequirement        string             `enums:"inform,acknowledge,complete"            json:"response_requirement" validate:"required,oneof=inform acknowledge complete"`
 	InitialUrgency             string             `enums:"routine,important,emergency"            json:"initial_urgency"       validate:"required,oneof=routine important emergency"`
