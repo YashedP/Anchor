@@ -4,29 +4,27 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/YashedP/go-boilerplate/internal/api"
-	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
-	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/Anchor/internal/api"
+	"github.com/YashedP/Anchor/internal/ctxkeys"
+	"github.com/YashedP/Anchor/internal/model"
 )
 
 type MeHandler struct {
-	userService         userReader
-	profileService      profileReader
-	subscriptionService subscriptionReader
+	userService    userReader
+	profileService profileReader
 }
 
-func NewMeHandler(userService userReader, profileService profileReader, subscriptionService subscriptionReader) *MeHandler {
+func NewMeHandler(userService userReader, profileService profileReader) *MeHandler {
 	return &MeHandler{
-		userService:         userService,
-		profileService:      profileService,
-		subscriptionService: subscriptionService,
+		userService:    userService,
+		profileService: profileService,
 	}
 }
 
 // APIGet returns machine-safe account information for the current authenticated user.
 //
 //	@Summary		Get current account
-//	@Description	Returns stable user, profile, subscription, and entitlement data for browser sessions or API keys with account:read access.
+//	@Description	Returns stable user and profile data for browser sessions or API keys with account:read access.
 //	@Tags			account
 //	@Produce		json
 //	@Security		SessionCookie
@@ -49,16 +47,9 @@ func (h *MeHandler) APIGet(w http.ResponseWriter, r *http.Request) error {
 		return fmt.Errorf("load me profile: %w", err)
 	}
 
-	subscription, err := h.subscriptionService.Subscription(r.Context(), userID)
-	if err != nil {
-		return fmt.Errorf("load me subscription: %w", err)
-	}
-
 	api.WriteJSON(r.Context(), w, http.StatusOK, model.MeResponse{
-		User:         model.NewUserResponse(user),
-		Profile:      profile,
-		Subscription: subscription,
-		Entitlements: newSessionEntitlements(subscription),
+		User:    model.NewUserResponse(user),
+		Profile: profile,
 	})
 
 	return nil

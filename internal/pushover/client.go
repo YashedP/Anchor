@@ -1,0 +1,206 @@
+package pushover
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+var (
+	ErrInvalidCredentials = errors.New("Pushover credentials are invalid")       //nolint:staticcheck // Pushover is a proper noun.
+	ErrInvalidContent     = errors.New("Pushover rejected notification content") //nolint:staticcheck // Pushover is a proper noun.
+	ErrTemporary          = errors.New("temporary Pushover failure")
+	ErrReceiptNotFound    = errors.New("Pushover receipt not found") //nolint:staticcheck // Pushover is a proper noun.
+)
+
+type SendRequest struct {
+	Token       string
+	User        string
+	Title       string
+	Message     string
+	URL         string
+	URLTitle    string
+	Priority    int
+	Retry       int
+	Expire      int
+	Sound       string
+	CallbackURL string
+}
+
+type SendResult struct {
+	RequestID string
+	Receipt   string
+}
+
+type ReceiptResult struct {
+	Acknowledged bool
+	Expired      bool
+	CalledBack   bool
+}
+
+type Client struct {
+	baseURL    string
+	httpClient *http.Client
+	sem        chan struct{}
+}
+
+func NewClient(baseURL string, httpClient *http.Client) *Client {
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 15 * time.Second}
+	}
+
+	return &Client{
+		baseURL:    strings.TrimRight(baseURL, "/"),
+		httpClient: httpClient,
+		sem:        make(chan struct{}, 2),
+	}
+}
+
+func (c *Client) Send(ctx context.Context, request SendRequest) (SendResult, error) {
+	values := url.Values{
+		"token":    {request.Token},
+		"user":     {request.User},
+		"title":    {request.Title},
+		"message":  {request.Message},
+		"priority": {strconv.Itoa(request.Priority)},
+	}
+	if request.URL != "" {
+		values.Set("url", request.URL)
+		values.Set("url_title", request.URLTitle)
+	}
+	if request.Sound != "" {
+		values.Set("sound", request.Sound)
+	}
+	if request.Priority == 2 {
+		values.Set("retry", strconv.Itoa(request.Retry))
+		values.Set("expire", strconv.Itoa(request.Expire))
+		values.Set("callback", request.CallbackURL)
+	}
+
+	var response struct {
+		Status  int      `json:"status"`
+		Request string   `json:"request"`
+		Receipt string   `json:"receipt"`
+		Errors  []string `json:"errors"`
+	}
+	status, err := c.doForm(ctx, http.MethodPost, "/1/messages.json", values, &response)
+	if err != nil {
+		return SendResult{}, err
+	}
+	if response.Status != 1 {
+		return SendResult{}, classify(status, response.Errors)
+	}
+
+	return SendResult{RequestID: response.Request, Receipt: response.Receipt}, nil
+}
+
+func (c *Client) Receipt(ctx context.Context, token, receipt string) (ReceiptResult, error) {
+	var response struct {
+		Status       int `json:"status"`
+		Acknowledged int `json:"acknowledged"`
+		Expired      int `json:"expired"`
+		CalledBack   int `json:"called_back"`
+	}
+	path := "/1/receipts/" + url.PathEscape(receipt) + ".json?token=" + url.QueryEscape(token)
+	status, err := c.doJSON(ctx, http.MethodGet, path, &response)
+	if err != nil {
+		return ReceiptResult{}, err
+	}
+	if response.Status != 1 {
+		if status == http.StatusNotFound {
+			return ReceiptResult{}, ErrReceiptNotFound
+		}
+
+		return ReceiptResult{}, classify(status, nil)
+	}
+
+	return ReceiptResult{
+		Acknowledged: response.Acknowledged == 1,
+		Expired:      response.Expired == 1,
+		CalledBack:   response.CalledBack == 1,
+	}, nil
+}
+
+func (c *Client) Cancel(ctx context.Context, token, receipt string) error {
+	values := url.Values{"token": {token}}
+	var response struct {
+		Status int `json:"status"`
+	}
+	status, err := c.doForm(ctx, http.MethodPost, "/1/receipts/"+url.PathEscape(receipt)+"/cancel.json", values, &response)
+	if err != nil {
+		return err
+	}
+	if response.Status != 1 && status != http.StatusNotFound {
+		return classify(status, nil)
+	}
+
+	return nil
+}
+
+func (c *Client) doForm(ctx context.Context, method, path string, values url.Values, destination any) (int, error) {
+	request, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, strings.NewReader(values.Encode()))
+	if err != nil {
+		return 0, fmt.Errorf("create Pushover request: %w", err)
+	}
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	return c.do(request, destination)
+}
+
+func (c *Client) doJSON(ctx context.Context, method, path string, destination any) (int, error) {
+	request, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, nil)
+	if err != nil {
+		return 0, fmt.Errorf("create Pushover request: %w", err)
+	}
+
+	return c.do(request, destination)
+}
+
+func (c *Client) do(request *http.Request, destination any) (int, error) {
+	select {
+	case c.sem <- struct{}{}:
+		defer func() { <-c.sem }()
+	case <-request.Context().Done():
+		return 0, fmt.Errorf("%w: %w", ErrTemporary, request.Context().Err())
+	}
+
+	response, err := c.httpClient.Do(request) //nolint:gosec // Startup validates the configured provider URL; tests use local TLS servers.
+	if err != nil {
+		return 0, fmt.Errorf("%w: request failed", ErrTemporary)
+	}
+	defer func() { _ = response.Body.Close() }()
+
+	body := io.LimitReader(response.Body, 64<<10)
+	if err := json.NewDecoder(body).Decode(destination); err != nil {
+		if response.StatusCode >= 500 {
+			return response.StatusCode, ErrTemporary
+		}
+
+		return response.StatusCode, fmt.Errorf("decode sanitized Pushover response: %w", err)
+	}
+
+	if response.StatusCode >= 500 || response.StatusCode == http.StatusTooManyRequests {
+		return response.StatusCode, ErrTemporary
+	}
+
+	return response.StatusCode, nil
+}
+
+func classify(status int, messages []string) error {
+	joined := strings.ToLower(strings.Join(messages, " "))
+	if status >= 500 || status == http.StatusTooManyRequests {
+		return ErrTemporary
+	}
+	if strings.Contains(joined, "user") || strings.Contains(joined, "token") {
+		return ErrInvalidCredentials
+	}
+
+	return ErrInvalidContent
+}

@@ -1,0 +1,14 @@
+meta {
+  name: List Occurrences
+  type: http
+  seq: 11
+}
+get {
+  url: {{base_url}}/v1/occurrences?limit=25
+  body: none
+  auth: none
+}
+assert {
+  res.status: eq 200
+  res.body.items: isArray
+}

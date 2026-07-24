@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/YashedP/go-boilerplate/internal/timestamp"
+	"github.com/YashedP/Anchor/internal/timestamp"
 )
 
 type AuthKind string
@@ -29,10 +29,8 @@ const (
 )
 
 const (
-	APIActionAccountRead             APIAction = "account:read"
-	APIActionBillingSubscriptionRead APIAction = "billing_subscription:read"
-	APIActionGoalsRead               APIAction = "goals:read"
-	APIActionGoalsWrite              APIAction = "goals:write"
+	APIActionAccountRead  APIAction = "account:read"
+	APIActionRulesTrigger APIAction = "rules:trigger"
 )
 
 const APIKeyHashVersionHMACSHA256 = 1
@@ -187,17 +185,7 @@ func (allowlist *APIKeyIPAllowlist) scanJSON(raw []byte) error {
 }
 
 func APIActionAllows(actions []APIAction, required APIAction) bool {
-	for _, action := range actions {
-		if action == required {
-			return true
-		}
-
-		if action == APIActionGoalsWrite && required == APIActionGoalsRead {
-			return true
-		}
-	}
-
-	return false
+	return slices.Contains(actions, required)
 }
 
 func NormalizeAPIKeyActions(actions []string) (APIKeyActions, error) {
@@ -229,7 +217,7 @@ func NormalizeAPIKeyActions(actions []string) (APIKeyActions, error) {
 
 func IsAPIKeyAction(value string) bool {
 	switch APIAction(value) {
-	case APIActionAccountRead, APIActionBillingSubscriptionRead, APIActionGoalsRead, APIActionGoalsWrite:
+	case APIActionAccountRead, APIActionRulesTrigger:
 		return true
 	default:
 		return false

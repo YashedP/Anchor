@@ -164,14 +164,13 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 		"sessions",
 		"auth_grants",
 		"email_auth_challenges",
-		"subscriptions",
-		"checkout_reservations",
-		"provider_events",
-		"goals",
-		"goal_entries",
-		"files",
 		"api_keys",
-		"object_cleanup_jobs",
+		"anchor_settings",
+		"notification_rules",
+		"notification_occurrences",
+		"notification_deliveries",
+		"notification_delivery_attempts",
+		"occurrence_response_tokens",
 	} {
 		assertSQLiteObjectExists(t, database, "table", table)
 	}
@@ -179,25 +178,18 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 	for _, index := range []string{
 		"idx_auth_identities_provider_subject",
 		"idx_auth_grants_user_type",
-		"idx_files_owner_type",
-		"idx_subscriptions_provider_subscription",
-		"idx_checkout_reservations_provider_session",
 		"idx_api_keys_user_status",
 		"idx_email_auth_challenges_expires_at",
-		"idx_object_cleanup_jobs_ready",
 	} {
 		assertSQLiteObjectExists(t, database, "index", index)
 	}
 
-	assertSQLiteColumnExists(t, database, "subscriptions", "provider")
-	assertSQLiteColumnExists(t, database, "subscriptions", "latest_provider_event_id")
 	assertSQLiteColumnExists(t, database, "users", "email")
 	assertSQLiteColumnExists(t, database, "api_keys", "user_id")
 	assertSQLiteColumnExists(t, database, "api_keys", "key_hash")
 	assertSQLiteTextColumn(t, database, "users", "created_at")
 	assertSQLiteTextColumn(t, database, "sessions", "expires_at")
 	assertSQLiteTextColumn(t, database, "api_keys", "created_at")
-	assertSQLiteTextColumn(t, database, "checkout_reservations", "expires_at")
 	assertSQLiteTimestampTextOrdering(t, database)
 	assertSQLiteForeignKeysRejectOrphans(t, database)
 	assertSQLiteForeignKeysCascadeOwnedRows(t, database)
@@ -210,23 +202,24 @@ func TestMigrateDownSQLiteLatestMigrationAndBackUp(t *testing.T) {
 		t.Fatalf("RunMigrations() error = %v", err)
 	}
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
-	assertSQLiteObjectExists(t, database, "table", "object_cleanup_jobs")
+	assertSQLiteObjectExists(t, database, "table", "anchor_settings")
 
 	if err := MigrateDown(database, "sqlite"); err != nil {
 		t.Fatalf("MigrateDown() error = %v", err)
 	}
-	assertSQLiteColumnMissing(t, database, "subscriptions", "provider")
-	assertSQLiteObjectExists(t, database, "table", "object_cleanup_jobs")
-	assertSQLiteColumnExists(t, database, "subscriptions", "latest_provider_event_id")
+	assertSQLiteObjectExists(t, database, "table", "anchor_settings")
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
+
+	if err := MigrateDown(database, "sqlite"); err != nil {
+		t.Fatalf("MigrateDown() Anchor schema error = %v", err)
+	}
+	assertSQLiteTableMissing(t, database, "anchor_settings")
 
 	if err := RunMigrations(database, "sqlite"); err != nil {
 		t.Fatalf("RunMigrations() after down error = %v", err)
 	}
-	assertSQLiteColumnExists(t, database, "subscriptions", "provider")
-	assertSQLiteColumnExists(t, database, "subscriptions", "latest_provider_event_id")
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
-	assertSQLiteObjectExists(t, database, "table", "object_cleanup_jobs")
+	assertSQLiteObjectExists(t, database, "table", "anchor_settings")
 }
 
 func TestInitialSchemaEnforcesCanonicalEmailAndAuthArtifactConstraints(t *testing.T) {
@@ -277,7 +270,7 @@ func TestInitialSchemaEnforcesCanonicalEmailAndAuthArtifactConstraints(t *testin
 	}
 }
 
-func TestMigrateDownSQLiteInitialSchemaWithChallengeAndSession(t *testing.T) {
+func TestMigrateDownSQLiteAnchorSchemaPreservesAuthState(t *testing.T) {
 	database := openSQLiteMigrationDB(t)
 
 	if err := RunMigrations(database, "sqlite"); err != nil {
@@ -303,21 +296,22 @@ func TestMigrateDownSQLiteInitialSchemaWithChallengeAndSession(t *testing.T) {
 		t.Fatalf("seed challenge and session: %v", err)
 	}
 
-	for version := 2; version >= 1; version-- {
+	for _, version := range []int{4, 3} {
 		if err := MigrateDown(database, "sqlite"); err != nil {
 			t.Fatalf("MigrateDown() version %d error = %v", version, err)
 		}
 	}
 
-	assertSQLiteTableMissing(t, database, "users")
-	assertSQLiteTableMissing(t, database, "sessions")
-	assertSQLiteTableMissing(t, database, "email_auth_challenges")
+	assertSQLiteObjectExists(t, database, "table", "users")
+	assertSQLiteObjectExists(t, database, "table", "sessions")
+	assertSQLiteObjectExists(t, database, "table", "email_auth_challenges")
+	assertSQLiteTableMissing(t, database, "anchor_settings")
 }
 
 func TestRunMigrationsPostgresCompatibility(t *testing.T) {
-	dsn := os.Getenv("GOBOILERPLATE_POSTGRES_TEST_DSN")
+	dsn := os.Getenv("ANCHOR_POSTGRES_TEST_DSN")
 	if dsn == "" {
-		t.Skip("GOBOILERPLATE_POSTGRES_TEST_DSN is not set")
+		t.Skip("ANCHOR_POSTGRES_TEST_DSN is not set")
 	}
 
 	database, err := sql.Open("pgx", dsn)
@@ -330,7 +324,7 @@ func TestRunMigrationsPostgresCompatibility(t *testing.T) {
 	database.SetMaxOpenConns(1)
 	database.SetMaxIdleConns(1)
 
-	schema := fmt.Sprintf("goboilerplate_test_%d", time.Now().UnixNano())
+	schema := fmt.Sprintf("anchor_test_%d", time.Now().UnixNano())
 	quotedSchema := quotePostgresIdent(schema)
 	if _, err := database.ExecContext(context.Background(), "CREATE SCHEMA "+quotedSchema); err != nil {
 		t.Fatalf("create postgres schema: %v", err)
@@ -348,19 +342,15 @@ func TestRunMigrationsPostgresCompatibility(t *testing.T) {
 
 	assertPostgresTableExists(t, database, schema, "users")
 	assertPostgresTableExists(t, database, schema, "api_keys")
-	assertPostgresTableExists(t, database, schema, "checkout_reservations")
-	assertPostgresTableExists(t, database, schema, "object_cleanup_jobs")
 	assertPostgresColumnExists(t, database, schema, "users", "email")
-	assertPostgresColumnExists(t, database, schema, "subscriptions", "latest_provider_event_id")
 	assertPostgresIndexExists(t, database, schema, "idx_api_keys_user_status")
 	assertPostgresIndexExists(t, database, schema, "idx_email_auth_challenges_expires_at")
-	assertPostgresIndexExists(t, database, schema, "idx_checkout_reservations_provider_session")
-	assertPostgresIndexExists(t, database, schema, "idx_object_cleanup_jobs_ready")
 	assertPostgresTimestampColumn(t, database, schema, "users", "created_at")
 	assertPostgresTimestampColumn(t, database, schema, "sessions", "expires_at")
 	assertPostgresTimestampColumn(t, database, schema, "api_keys", "created_at")
-	assertPostgresTimestampColumn(t, database, schema, "checkout_reservations", "expires_at")
-	assertPostgresTimestampColumn(t, database, schema, "object_cleanup_jobs", "next_attempt_at")
+	assertPostgresTableExists(t, database, schema, "anchor_settings")
+	assertPostgresTableExists(t, database, schema, "notification_rules")
+	assertPostgresTableExists(t, database, schema, "notification_occurrences")
 }
 
 func openSQLiteMigrationDB(t *testing.T) *sql.DB {
@@ -421,14 +411,6 @@ func assertSQLiteColumnExists(t *testing.T, database *sql.DB, tableName, columnN
 	t.Helper()
 
 	_ = sqliteColumnInfo(t, database, tableName, columnName)
-}
-
-func assertSQLiteColumnMissing(t *testing.T, database *sql.DB, tableName, columnName string) {
-	t.Helper()
-
-	if _, ok := sqliteColumnInfoIfExists(t, database, tableName, columnName); ok {
-		t.Fatalf("column %s.%s exists, want missing", tableName, columnName)
-	}
 }
 
 func assertSQLiteTextColumn(t *testing.T, database *sql.DB, tableName, columnName string) {
@@ -536,23 +518,13 @@ func assertSQLiteForeignKeysCascadeOwnedRows(t *testing.T, database *sql.DB) {
 		INSERT INTO users (id, email, created_at) VALUES ('cascade-user', 'cascade@example.com', '2026-07-05T15:19:23Z');
 		INSERT INTO profiles (id, user_id, name, created_at, updated_at) VALUES ('cascade-profile', 'cascade-user', 'Cascade', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z');
 		INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at, last_seen_at, recent_auth_verified_at) VALUES ('cascade-session', 'cascade-user', 'cascade-session-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z');
-		INSERT INTO subscriptions (id, user_id, plan_id, status, created_at, updated_at) VALUES ('cascade-subscription', 'cascade-user', 'free', 'active', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z');
-		INSERT INTO checkout_reservations (
-			id, subscription_id, provider, plan_id, interval,
-			provider_price_id, customer_email, success_url, cancel_url, status,
-			expires_at, created_at, updated_at
-		) VALUES (
-			'cascade-reservation', 'cascade-subscription', 'stripe', 'pro', 'monthly',
-			'price_pro', 'cascade@example.com', 'https://example.com/success', 'https://example.com/cancel', 'pending',
-			'2026-07-05T15:49:23Z', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z'
-		);
 		INSERT INTO api_keys (
 			id, key_id, user_id, name, key_prefix, key_hash,
 			hash_version, actions, status, created_at, updated_at
 		) VALUES (
 			'cascade-api-key', 'akcascade', 'cascade-user',
 			'Cascade Key', 'gbp_akcascade', 'cascade-api-key-hash',
-			1, '["goals:read"]', 'active', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z'
+			1, '["account:read"]', 'active', '2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z'
 		);
 		DELETE FROM users WHERE id = 'cascade-user';
 	`)
@@ -572,17 +544,6 @@ func assertSQLiteForeignKeysCascadeOwnedRows(t *testing.T, database *sql.DB) {
 		if count != 0 {
 			t.Fatalf("%s cascade row count = %d, want 0", table, count)
 		}
-	}
-
-	var reservationCount int
-	if err := database.QueryRowContext(
-		context.Background(),
-		`SELECT COUNT(*) FROM checkout_reservations WHERE subscription_id = 'cascade-subscription'`,
-	).Scan(&reservationCount); err != nil {
-		t.Fatalf("count cascaded checkout reservation: %v", err)
-	}
-	if reservationCount != 0 {
-		t.Fatalf("checkout reservation cascade row count = %d, want 0", reservationCount)
 	}
 }
 

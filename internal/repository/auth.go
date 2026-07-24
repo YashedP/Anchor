@@ -8,8 +8,8 @@ import (
 
 	"github.com/jmoiron/sqlx"
 
-	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/timestamp"
+	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/timestamp"
 )
 
 var (
@@ -26,11 +26,11 @@ var (
 //
 //nolint:interfacebloat // Cross-table auth transactions intentionally share this cohesive persistence boundary.
 type AuthRepository interface {
-	CompleteEmailSignIn(ctx context.Context, challengeID, browserSecretHash, codeHash string, maxAttempts int, user *model.User, profile *model.Profile, subscription *model.Subscription, session *model.Session, now timestamp.Time) (*model.User, error)
+	CompleteEmailSignIn(ctx context.Context, challengeID, browserSecretHash, codeHash string, maxAttempts int, user *model.User, profile *model.Profile, session *model.Session, now timestamp.Time) (*model.User, error)
 	CompleteRecentEmailAuth(ctx context.Context, challengeID, browserSecretHash, codeHash, userID, sessionID string, maxAttempts int, now timestamp.Time) error
 	CreatePasswordResetChallenge(ctx context.Context, email string, challenge *model.EmailAuthChallenge) error
 	CompletePasswordResetChallenge(ctx context.Context, challengeID, browserSecretHash, codeHash string, maxAttempts int, grant *model.AuthGrant, now timestamp.Time) error
-	ProvisionOAuthAccount(ctx context.Context, user *model.User, profile *model.Profile, subscription *model.Subscription, identity *model.AuthIdentity) error
+	ProvisionOAuthAccount(ctx context.Context, user *model.User, profile *model.Profile, identity *model.AuthIdentity) error
 	ConnectOAuthIdentity(ctx context.Context, identity *model.AuthIdentity) error
 	RequestEmailChange(ctx context.Context, userID, sessionID string, challenge *model.EmailAuthChallenge) (*EmailChangeRequest, error)
 	CompleteEmailChange(ctx context.Context, challengeID, browserSecretHash, codeHash, userID, sessionID string, maxAttempts int, now timestamp.Time) (*model.User, error)
@@ -45,6 +45,10 @@ type AuthRepository interface {
 type EmailChangeRequest struct {
 	OldEmail    string
 	DisplayName string
+}
+
+type sqlExecutor interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
 type emailAuthChallengeVerification uint8
@@ -397,7 +401,6 @@ func (r *authRepository) CompleteEmailSignIn(
 	maxAttempts int,
 	user *model.User,
 	profile *model.Profile,
-	subscription *model.Subscription,
 	session *model.Session,
 	now timestamp.Time,
 ) (*model.User, error) {
@@ -461,10 +464,6 @@ func (r *authRepository) CompleteEmailSignIn(
 				VALUES ($1, $2, $3, $4, $5)
 			`, profile.ID, profile.UserID, profile.Name, profile.CreatedAt, profile.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("create email-code profile: %w", err)
-		}
-
-		if err := insertSubscription(ctx, tx, subscription); err != nil {
-			return nil, fmt.Errorf("create email-code subscription: %w", err)
 		}
 
 		authenticated = *user
@@ -602,7 +601,6 @@ func (r *authRepository) ProvisionOAuthAccount(
 	ctx context.Context,
 	user *model.User,
 	profile *model.Profile,
-	subscription *model.Subscription,
 	identity *model.AuthIdentity,
 ) error {
 	tx, err := r.db.BeginTxx(ctx, nil)
@@ -628,10 +626,6 @@ func (r *authRepository) ProvisionOAuthAccount(
 		VALUES ($1, $2, $3, $4, $5)
 	`, profile.ID, profile.UserID, profile.Name, profile.CreatedAt, profile.UpdatedAt); err != nil {
 		return fmt.Errorf("create provisioned oauth profile: %w", err)
-	}
-
-	if err := insertSubscription(ctx, tx, subscription); err != nil {
-		return fmt.Errorf("create provisioned oauth subscription: %w", err)
 	}
 
 	if err := insertAuthIdentity(ctx, tx, identity); err != nil {
@@ -971,42 +965,6 @@ func lockOptionalEmailAuthChallengeOwner(
 
 	if err := lockUser(ctx, tx, userID.String, ErrEmailAuthChallengeNotFound); err != nil {
 		return fmt.Errorf("lock email auth challenge owner: %w", err)
-	}
-
-	return nil
-}
-
-type sqlExecutor interface {
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-}
-
-func insertSubscription(ctx context.Context, executor sqlExecutor, sub *model.Subscription) error {
-	query := `
-		INSERT INTO subscriptions (
-			id, user_id, plan_id, status, provider,
-			provider_customer_id, provider_subscription_id,
-			current_period_end, cancel_at_period_end, amount, currency, interval,
-			created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-	`
-
-	if _, err := executor.ExecContext(ctx, query,
-		sub.ID,
-		sub.UserID,
-		sub.PlanID,
-		sub.Status,
-		sub.Provider,
-		sub.ProviderCustomerID,
-		sub.ProviderSubscriptionID,
-		sub.CurrentPeriodEnd,
-		sub.CancelAtPeriodEnd,
-		sub.Amount,
-		sub.Currency,
-		sub.Interval,
-		sub.CreatedAt,
-		sub.UpdatedAt,
-	); err != nil {
-		return fmt.Errorf("insert subscription: %w", err)
 	}
 
 	return nil

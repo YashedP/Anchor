@@ -1,0 +1,31 @@
+meta {
+  name: Trigger API Rule
+  type: http
+  seq: 10
+}
+post {
+  url: {{base_url}}/v1/rules/{{rule_id}}/trigger
+  body: json
+  auth: none
+}
+headers {
+  Content-Type: application/json
+  X-CSRF-Token: {{csrf_token}}
+}
+body:json {
+  {
+    "idempotency_key": "bruno-stable-trigger-1",
+    "title": "Exercise needs attention",
+    "message": "No exercise was recorded by the configured cutoff.",
+    "source_url": "https://life-tracker.example/app/pursuits/123",
+    "source_label": "Open in Life Tracker",
+    "external_reference": {
+      "system": "life_tracker",
+      "resource_type": "pursuit",
+      "resource_id": "123"
+    }
+  }
+}
+assert {
+  res.status: eq 201
+}

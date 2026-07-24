@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/repository"
-	"github.com/YashedP/go-boilerplate/internal/timestamp"
+	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/repository"
+	"github.com/YashedP/Anchor/internal/timestamp"
 )
 
 func TestEmailAuthChallengeSignInProvisioningAndReplay(t *testing.T) {
@@ -24,10 +24,10 @@ func TestEmailAuthChallengeSignInProvisioningAndReplay(t *testing.T) {
 		t.Fatalf("Create() error = %v", err)
 	}
 
-	user, profile, subscription, session := newEmailAuthProvisioning("new-user", now)
+	user, profile, session := newEmailAuthProvisioning("new-user", now)
 	authenticated, err := authRepo.CompleteEmailSignIn(
 		context.Background(), challenge.ID, challenge.BrowserSecretHash, challenge.CodeHash,
-		5, user, profile, subscription, session, now,
+		5, user, profile, session, now,
 	)
 	if err != nil {
 		t.Fatalf("CompleteEmailSignIn() error = %v", err)
@@ -44,7 +44,7 @@ func TestEmailAuthChallengeSignInProvisioningAndReplay(t *testing.T) {
 
 	_, err = authRepo.CompleteEmailSignIn(
 		context.Background(), challenge.ID, challenge.BrowserSecretHash, challenge.CodeHash,
-		5, user, profile, subscription, session, now,
+		5, user, profile, session, now,
 	)
 	if !errors.Is(err, repository.ErrEmailAuthChallengeNotFound) {
 		t.Fatalf("replay error = %v, want ErrEmailAuthChallengeNotFound", err)
@@ -60,11 +60,11 @@ func TestEmailAuthChallengePostgresCompatibility(t *testing.T) {
 	if err := challengeRepo.Create(context.Background(), challenge); err != nil {
 		t.Fatalf("Create() error = %v", err)
 	}
-	user, profile, subscription, session := newEmailAuthProvisioning("postgres-user", now)
-	if _, err := authRepo.CompleteEmailSignIn(context.Background(), challenge.ID, challenge.BrowserSecretHash, "wrong-code", 5, user, profile, subscription, session, now); !errors.Is(err, repository.ErrEmailAuthCodeInvalid) {
+	user, profile, session := newEmailAuthProvisioning("postgres-user", now)
+	if _, err := authRepo.CompleteEmailSignIn(context.Background(), challenge.ID, challenge.BrowserSecretHash, "wrong-code", 5, user, profile, session, now); !errors.Is(err, repository.ErrEmailAuthCodeInvalid) {
 		t.Fatalf("wrong-code error = %v, want ErrEmailAuthCodeInvalid", err)
 	}
-	if _, err := authRepo.CompleteEmailSignIn(context.Background(), challenge.ID, challenge.BrowserSecretHash, challenge.CodeHash, 5, user, profile, subscription, session, now); err != nil {
+	if _, err := authRepo.CompleteEmailSignIn(context.Background(), challenge.ID, challenge.BrowserSecretHash, challenge.CodeHash, 5, user, profile, session, now); err != nil {
 		t.Fatalf("CompleteEmailSignIn() error = %v", err)
 	}
 	if got := mustCount(t, database, `SELECT COUNT(*) FROM sessions WHERE user_id = $1`, user.ID); got != 1 {
@@ -82,9 +82,9 @@ func TestEmailAuthChallengeWrongCodeExhaustionAndBrowserBinding(t *testing.T) {
 	if err := challengeRepo.Create(context.Background(), challenge); err != nil {
 		t.Fatalf("Create() error = %v", err)
 	}
-	user, profile, subscription, session := newEmailAuthProvisioning("attempt-user", now)
+	user, profile, session := newEmailAuthProvisioning("attempt-user", now)
 
-	if _, err := authRepo.CompleteEmailSignIn(context.Background(), challenge.ID, "wrong-browser", challenge.CodeHash, 5, user, profile, subscription, session, now); !errors.Is(err, repository.ErrEmailAuthChallengeNotFound) {
+	if _, err := authRepo.CompleteEmailSignIn(context.Background(), challenge.ID, "wrong-browser", challenge.CodeHash, 5, user, profile, session, now); !errors.Is(err, repository.ErrEmailAuthChallengeNotFound) {
 		t.Fatalf("wrong browser error = %v, want terminal challenge error", err)
 	}
 	if failed := emailChallengeFailedAttempts(t, database, challenge.ID); failed != 0 {
@@ -92,7 +92,7 @@ func TestEmailAuthChallengeWrongCodeExhaustionAndBrowserBinding(t *testing.T) {
 	}
 
 	for attempt := 1; attempt <= 5; attempt++ {
-		_, err := authRepo.CompleteEmailSignIn(context.Background(), challenge.ID, challenge.BrowserSecretHash, "wrong-code", 5, user, profile, subscription, session, now)
+		_, err := authRepo.CompleteEmailSignIn(context.Background(), challenge.ID, challenge.BrowserSecretHash, "wrong-code", 5, user, profile, session, now)
 		if attempt < 5 && !errors.Is(err, repository.ErrEmailAuthCodeInvalid) {
 			t.Fatalf("wrong code attempt %d error = %v, want retryable code error", attempt, err)
 		}
@@ -103,7 +103,7 @@ func TestEmailAuthChallengeWrongCodeExhaustionAndBrowserBinding(t *testing.T) {
 	if failed := emailChallengeFailedAttempts(t, database, challenge.ID); failed != 5 {
 		t.Fatalf("failed attempts = %d, want 5", failed)
 	}
-	if _, err := authRepo.CompleteEmailSignIn(context.Background(), challenge.ID, challenge.BrowserSecretHash, challenge.CodeHash, 5, user, profile, subscription, session, now); !errors.Is(err, repository.ErrEmailAuthChallengeNotFound) {
+	if _, err := authRepo.CompleteEmailSignIn(context.Background(), challenge.ID, challenge.BrowserSecretHash, challenge.CodeHash, 5, user, profile, session, now); !errors.Is(err, repository.ErrEmailAuthChallengeNotFound) {
 		t.Fatalf("correct code after exhaustion error = %v, want terminal challenge error", err)
 	}
 
@@ -112,7 +112,7 @@ func TestEmailAuthChallengeWrongCodeExhaustionAndBrowserBinding(t *testing.T) {
 	if err := challengeRepo.Create(context.Background(), expired); err != nil {
 		t.Fatalf("Create(expired) error = %v", err)
 	}
-	if _, err := authRepo.CompleteEmailSignIn(context.Background(), expired.ID, expired.BrowserSecretHash, expired.CodeHash, 5, user, profile, subscription, session, now); !errors.Is(err, repository.ErrEmailAuthChallengeNotFound) {
+	if _, err := authRepo.CompleteEmailSignIn(context.Background(), expired.ID, expired.BrowserSecretHash, expired.CodeHash, 5, user, profile, session, now); !errors.Is(err, repository.ErrEmailAuthChallengeNotFound) {
 		t.Fatalf("expired challenge error = %v, want terminal challenge error", err)
 	}
 }
@@ -131,8 +131,8 @@ func TestEmailAuthChallengeResolvesCurrentEmailOwnerInsteadOfStaleUser(t *testin
 	}
 	mustExec(t, database, `UPDATE users SET email = $1 WHERE id = $2`, "changed@example.com", staleUserID)
 
-	user, profile, subscription, session := newEmailAuthProvisioning("current-proof-owner", now)
-	authenticated, err := authRepo.CompleteEmailSignIn(context.Background(), challenge.ID, challenge.BrowserSecretHash, challenge.CodeHash, 5, user, profile, subscription, session, now)
+	user, profile, session := newEmailAuthProvisioning("current-proof-owner", now)
+	authenticated, err := authRepo.CompleteEmailSignIn(context.Background(), challenge.ID, challenge.BrowserSecretHash, challenge.CodeHash, 5, user, profile, session, now)
 	if err != nil {
 		t.Fatalf("CompleteEmailSignIn() error = %v", err)
 	}
@@ -182,9 +182,9 @@ func TestEmailAuthChallengeCompletionRollsBackConsumptionAndProvisioningOnSessio
 	if err := challengeRepo.Create(context.Background(), challenge); err != nil {
 		t.Fatalf("Create() error = %v", err)
 	}
-	user, profile, subscription, session := newEmailAuthProvisioning("rollback-user", now)
+	user, profile, session := newEmailAuthProvisioning("rollback-user", now)
 	session.ID = "duplicate-session"
-	if _, err := authRepo.CompleteEmailSignIn(context.Background(), challenge.ID, challenge.BrowserSecretHash, challenge.CodeHash, 5, user, profile, subscription, session, now); err == nil {
+	if _, err := authRepo.CompleteEmailSignIn(context.Background(), challenge.ID, challenge.BrowserSecretHash, challenge.CodeHash, 5, user, profile, session, now); err == nil {
 		t.Fatal("CompleteEmailSignIn() error = nil, want session insertion failure")
 	}
 	if got := mustCount(t, database, `SELECT COUNT(*) FROM email_auth_challenges WHERE id = $1`, challenge.ID); got != 1 {
@@ -220,8 +220,8 @@ func TestEmailAuthChallengesAreIndependentAndConcurrentVerificationWinsOnce(t *t
 		wait.Add(1)
 		go func(index int) {
 			defer wait.Done()
-			user, profile, subscription, session := newEmailAuthProvisioning("race-user-"+[]string{"a", "b"}[index], now)
-			_, err := authRepo.CompleteEmailSignIn(context.Background(), first.ID, first.BrowserSecretHash, first.CodeHash, 5, user, profile, subscription, session, now)
+			user, profile, session := newEmailAuthProvisioning("race-user-"+[]string{"a", "b"}[index], now)
+			_, err := authRepo.CompleteEmailSignIn(context.Background(), first.ID, first.BrowserSecretHash, first.CodeHash, 5, user, profile, session, now)
 			results <- err
 		}(index)
 	}
@@ -246,8 +246,8 @@ func TestEmailAuthChallengesAreIndependentAndConcurrentVerificationWinsOnce(t *t
 	if err := database.GetContext(context.Background(), &firstOwnerID, `SELECT id FROM users WHERE email = $1`, first.Email); err != nil {
 		t.Fatalf("load first verified owner: %v", err)
 	}
-	otherUser, otherProfile, otherSubscription, otherSession := newEmailAuthProvisioning("other-candidate", now)
-	secondAuthenticated, err := authRepo.CompleteEmailSignIn(context.Background(), second.ID, second.BrowserSecretHash, second.CodeHash, 5, otherUser, otherProfile, otherSubscription, otherSession, now)
+	otherUser, otherProfile, otherSession := newEmailAuthProvisioning("other-candidate", now)
+	secondAuthenticated, err := authRepo.CompleteEmailSignIn(context.Background(), second.ID, second.BrowserSecretHash, second.CodeHash, 5, otherUser, otherProfile, otherSession, now)
 	if err != nil {
 		t.Fatalf("verify independent challenge error = %v", err)
 	}
@@ -300,20 +300,16 @@ func newEmailAuthChallenge(id, email string, userID, sessionID *string, purpose 
 	}
 }
 
-func newEmailAuthProvisioning(id string, now timestamp.Time) (*model.User, *model.Profile, *model.Subscription, *model.Session) {
+func newEmailAuthProvisioning(id string, now timestamp.Time) (*model.User, *model.Profile, *model.Session) {
 	user := &model.User{ID: id, CreatedAt: now}
 	profile := &model.Profile{ID: "profile-" + id, UserID: id, CreatedAt: now, UpdatedAt: now}
-	subscription := &model.Subscription{
-		ID: "subscription-" + id, UserID: id, PlanID: model.SubscriptionPlanFree,
-		Status: model.SubscriptionStatusActive, Provider: model.ProviderNone, CreatedAt: now, UpdatedAt: now,
-	}
 	session := &model.Session{
 		ID: "session-" + id, TokenHash: "session-hash-" + id,
 		ExpiresAt: now.Add(time.Hour), CreatedAt: now, LastSeenAt: now,
 		RecentAuthVerifiedAt: now,
 	}
 
-	return user, profile, subscription, session
+	return user, profile, session
 }
 
 func emailChallengeFailedAttempts(t *testing.T, database repositoryGetter, challengeID string) int {

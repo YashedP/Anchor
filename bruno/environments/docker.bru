@@ -3,7 +3,6 @@ vars {
   email: developer@example.com
   new_email: developer-new@example.com
   display_name: Docker Developer
-  payment_provider: disabled
   provider: google
   api_key_id:
   account_session_id:
@@ -11,13 +10,10 @@ vars {
   recent_email_challenge_id:
   password_reset_challenge_id:
   email_change_challenge_id:
-  goal_id:
-  goal_step: 1
-  avatar_path: ./fixtures/avatar.png
-  blog_slug: choosing-your-first-100-day-challenge
-  blog_tag: motivation
-  docs_page: introduction
-  legal_page: privacy
+  rule_id:
+  occurrence_id:
+  occurrence_public_id:
+  delivery_public_id:
 }
 vars:secret [
   password,
@@ -27,5 +23,6 @@ vars:secret [
   recent_auth_email_code,
   password_reset_code,
   email_change_code,
-  api_key
+  api_key,
+  response_token
 ]

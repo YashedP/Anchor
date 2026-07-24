@@ -10,9 +10,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/repository"
-	"github.com/YashedP/go-boilerplate/internal/timestamp"
+	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/repository"
+	"github.com/YashedP/Anchor/internal/timestamp"
 )
 
 const (
@@ -215,8 +215,8 @@ func TestAuthRepositoryEmailChangeChallengeInvalidatesOldAddressRecovery(t *test
 	if err := repo.CompleteRecentEmailAuth(context.Background(), recentChallenge.ID, recentChallenge.BrowserSecretHash, recentChallenge.CodeHash, userID, sessionID, 5, now); !errors.Is(err, repository.ErrEmailAuthChallengeNotFound) {
 		t.Fatalf("stale recent-auth challenge error = %v, want ErrEmailAuthChallengeNotFound", err)
 	}
-	provisionedUser, profile, subscription, signInSession := newEmailAuthProvisioning("stale-sign-in-user", now)
-	if _, err := repo.CompleteEmailSignIn(context.Background(), signInChallenge.ID, signInChallenge.BrowserSecretHash, signInChallenge.CodeHash, 5, provisionedUser, profile, subscription, signInSession, now); !errors.Is(err, repository.ErrEmailAuthChallengeNotFound) {
+	provisionedUser, profile, signInSession := newEmailAuthProvisioning("stale-sign-in-user", now)
+	if _, err := repo.CompleteEmailSignIn(context.Background(), signInChallenge.ID, signInChallenge.BrowserSecretHash, signInChallenge.CodeHash, 5, provisionedUser, profile, signInSession, now); !errors.Is(err, repository.ErrEmailAuthChallengeNotFound) {
 		t.Fatalf("stale sign-in challenge error = %v, want ErrEmailAuthChallengeNotFound", err)
 	}
 }

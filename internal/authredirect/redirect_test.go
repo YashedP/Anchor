@@ -3,8 +3,8 @@ package authredirect_test
 import (
 	"testing"
 
-	"github.com/YashedP/go-boilerplate/internal/authredirect"
-	"github.com/YashedP/go-boilerplate/internal/config"
+	"github.com/YashedP/Anchor/internal/authredirect"
+	"github.com/YashedP/Anchor/internal/config"
 )
 
 func TestRedirectURLs(t *testing.T) {

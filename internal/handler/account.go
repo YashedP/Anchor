@@ -4,32 +4,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"mime/multipart"
 	"net/http"
-	"path/filepath"
-	"strconv"
 	"strings"
 
-	"github.com/YashedP/go-boilerplate/internal/api"
-	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
-	"github.com/YashedP/go-boilerplate/internal/httpcookie"
-	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/repository"
-	"github.com/YashedP/go-boilerplate/internal/service"
-	"github.com/YashedP/go-boilerplate/internal/storage"
-	"github.com/YashedP/go-boilerplate/internal/timestamp"
+	"github.com/YashedP/Anchor/internal/api"
+	"github.com/YashedP/Anchor/internal/ctxkeys"
+	"github.com/YashedP/Anchor/internal/httpcookie"
+	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/repository"
+	"github.com/YashedP/Anchor/internal/service"
+	"github.com/YashedP/Anchor/internal/timestamp"
 )
 
-const bytesPerMegabyte = 1 << 20
-
 const (
-	bcryptPasswordMaxBytes       = 72
-	avatarMaxMegabytes     int64 = 5
-	avatarMaxBytes               = avatarMaxMegabytes * bytesPerMegabyte
-	avatarCacheControl           = "private, max-age=3600"
-	contentSniffBytes            = 512
+	bcryptPasswordMaxBytes = 72
 )
 
 type apiChangeEmailRequest struct {
@@ -117,7 +106,6 @@ const (
 type AccountHandler struct {
 	authService accountAuthService
 	userService accountUserService
-	fileService accountFileService
 	authCookies *httpcookie.AuthCookies
 }
 
@@ -135,29 +123,19 @@ type accountUserService interface {
 	DeleteAccount(ctx context.Context, userID string) error
 }
 
-type accountFileService interface {
-	ReplaceAvatar(ctx context.Context, userID string, file multipart.File, header *multipart.FileHeader) (*model.File, error)
-	Avatar(ctx context.Context, userID, ownerType, ownerID string) (*model.File, error)
-	Open(ctx context.Context, file *model.File) (*storage.Object, error)
-	DeleteUserAvatar(ctx context.Context, userID string) error
-}
-
 var (
 	_ accountAuthService = (*service.AuthService)(nil)
 	_ accountUserService = (*service.UserService)(nil)
-	_ accountFileService = (*service.FileService)(nil)
 )
 
 func NewAccountHandler(
 	authService accountAuthService,
 	userService accountUserService,
-	fileService accountFileService,
 	authCookies *httpcookie.AuthCookies,
 ) *AccountHandler {
 	return &AccountHandler{
 		authService: authService,
 		userService: userService,
-		fileService: fileService,
 		authCookies: authCookies,
 	}
 }
@@ -486,249 +464,6 @@ func (h *AccountHandler) APIRemovePassword(w http.ResponseWriter, r *http.Reques
 	return nil
 }
 
-// APIAvatar streams the authenticated user's profile avatar.
-//
-//	@Summary		Get avatar
-//	@Description	Streams the avatar with one-hour private caching and conditional request support.
-//	@Tags			account
-//	@Produce		octet-stream
-//	@Security		SessionCookie
-//	@Success		200	{file}	file
-//	@Success		304	"Not Modified"
-//	@Failure		401	{object}	api.Problem
-//	@Failure		404	{object}	api.Problem
-//	@Failure		500	{object}	api.Problem
-//	@Router			/v1/account/avatar [get]
-func (h *AccountHandler) APIAvatar(w http.ResponseWriter, r *http.Request) error {
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
-
-	avatar, err := h.fileService.Avatar(r.Context(), userID, "user", userID)
-	if err != nil {
-		if errors.Is(err, repository.ErrFileNotFound) {
-			return api.Error(http.StatusNotFound, "avatar_not_found", "Avatar not found", "The current user does not have an avatar.") //nolint:wrapcheck
-		}
-
-		return fmt.Errorf("load account avatar: %w", err)
-	}
-
-	object, err := h.fileService.Open(r.Context(), avatar)
-	if err != nil {
-		return fmt.Errorf("open account avatar: %w", err)
-	}
-
-	defer func() { _ = object.Body.Close() }()
-
-	contentType := object.ContentType
-	if contentType == "" {
-		contentType = avatar.MimeType
-	}
-
-	if contentType == "" {
-		contentType = "application/octet-stream"
-	}
-
-	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Cache-Control", avatarCacheControl)
-	// Avatar bytes are intentionally cacheable in the private browser cache.
-	// The authentication guard's Vary: Cookie remains in place to separate users.
-	w.Header().Del("Pragma")
-
-	if object.ETag != "" {
-		w.Header().Set("ETag", object.ETag)
-	}
-
-	if !object.LastModified.IsZero() {
-		w.Header().Set("Last-Modified", object.LastModified.UTC().Format(http.TimeFormat))
-	}
-
-	if avatarNotModified(r, object) {
-		w.WriteHeader(http.StatusNotModified)
-
-		return nil
-	}
-
-	if object.ContentLength >= 0 {
-		w.Header().Set("Content-Length", strconv.FormatInt(object.ContentLength, 10))
-	}
-
-	if _, err := io.Copy(w, object.Body); err != nil {
-		return fmt.Errorf("stream account avatar: %w", err)
-	}
-
-	return nil
-}
-
-func avatarNotModified(r *http.Request, object *storage.Object) bool {
-	if ifNoneMatch := r.Header.Get("If-None-Match"); ifNoneMatch != "" {
-		return etagMatches(ifNoneMatch, object.ETag)
-	}
-
-	if object.LastModified.IsZero() {
-		return false
-	}
-
-	ifModifiedSince := r.Header.Get("If-Modified-Since")
-	if ifModifiedSince == "" {
-		return false
-	}
-
-	since, err := http.ParseTime(ifModifiedSince)
-	if err != nil {
-		return false
-	}
-
-	return !object.LastModified.UTC().After(since)
-}
-
-func etagMatches(headerValue, current string) bool {
-	if current == "" {
-		return false
-	}
-
-	current = normalizeETag(current)
-
-	for candidate := range strings.SplitSeq(headerValue, ",") {
-		candidate = strings.TrimSpace(candidate)
-		if candidate == "*" || normalizeETag(candidate) == current {
-			return true
-		}
-	}
-
-	return false
-}
-
-func normalizeETag(value string) string {
-	value = strings.TrimSpace(value)
-	if strings.HasPrefix(value, "W/") || strings.HasPrefix(value, "w/") {
-		value = strings.TrimSpace(value[2:])
-	}
-
-	return value
-}
-
-// APIUploadAvatar uploads a profile avatar.
-//
-//	@Summary		Upload avatar
-//	@Description	Uploads a profile avatar using multipart form field avatar.
-//	@Tags			account
-//	@Accept			multipart/form-data
-//	@Param			avatar	formData	file	true	"Avatar image"
-//	@Security		SessionCookie && CSRFToken
-//	@Success		204
-//	@Failure		400	{object}	api.Problem
-//	@Failure		401	{object}	api.Problem
-//	@Failure		422	{object}	api.Problem
-//	@Failure		500	{object}	api.Problem
-//	@Router			/v1/account/avatar [post]
-func (h *AccountHandler) APIUploadAvatar(w http.ResponseWriter, r *http.Request) error {
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
-
-	r.Body = http.MaxBytesReader(w, r.Body, avatarMaxBytes)
-
-	if err := r.ParseMultipartForm(avatarMaxBytes); err != nil {
-		var maxBytesErr *http.MaxBytesError
-		if errors.As(err, &maxBytesErr) {
-			return api.Validation(map[string]string{ //nolint:wrapcheck
-				"avatar": fmt.Sprintf("avatar must be %dMB or smaller", avatarMaxMegabytes),
-			})
-		}
-
-		return api.BadRequest("failed to parse multipart form") //nolint:wrapcheck
-	}
-
-	file, header, err := r.FormFile("avatar")
-	if err != nil {
-		return api.Validation(map[string]string{"avatar": "avatar file is required"}) //nolint:wrapcheck
-	}
-
-	defer func() { _ = file.Close() }()
-
-	if err := validateAvatarFile(header); err != nil {
-		return err
-	}
-
-	if _, err := h.fileService.ReplaceAvatar(r.Context(), userID, file, header); err != nil {
-		if errors.Is(err, service.ErrInvalidAvatarImage) {
-			return api.Validation(map[string]string{"avatar": "invalid image file"}) //nolint:wrapcheck
-		}
-
-		slog.ErrorContext(r.Context(), "api avatar upload failed", "error", err, "user_id", userID)
-
-		return fmt.Errorf("upload avatar: %w", err)
-	}
-
-	api.WriteNoContent(w)
-
-	return nil
-}
-
-func validateAvatarFile(header *multipart.FileHeader) error {
-	if header.Size > avatarMaxBytes {
-		return api.Validation(map[string]string{"avatar": fmt.Sprintf("file too large: maximum size is %d MB", avatarMaxMegabytes)}) //nolint:wrapcheck
-	}
-
-	file, err := header.Open()
-	if err != nil {
-		return fmt.Errorf("failed to open file: %w", err)
-	}
-
-	defer func() { _ = file.Close() }()
-
-	buffer := make([]byte, contentSniffBytes)
-
-	n, err := file.Read(buffer)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return fmt.Errorf("failed to read file: %w", err)
-	}
-
-	if seeker, ok := file.(io.Seeker); ok {
-		if _, err := seeker.Seek(0, 0); err != nil {
-			return fmt.Errorf("failed to reset file pointer: %w", err)
-		}
-	}
-
-	detectedType := http.DetectContentType(buffer[:n])
-	switch detectedType {
-	case "image/jpeg", "image/png", "image/webp":
-	default:
-		return api.Validation(map[string]string{"avatar": "invalid file type: detected " + detectedType}) //nolint:wrapcheck
-	}
-
-	ext := strings.ToLower(filepath.Ext(header.Filename))
-	switch ext {
-	case ".jpg", ".jpeg", ".png", ".webp":
-	default:
-		return api.Validation(map[string]string{"avatar": "invalid file extension: " + ext}) //nolint:wrapcheck
-	}
-
-	return nil
-}
-
-// APIDeleteAvatar deletes the current profile avatar.
-//
-//	@Summary		Delete avatar
-//	@Description	Deletes the authenticated user's profile avatar if present.
-//	@Tags			account
-//	@Produce		json
-//	@Security		SessionCookie && CSRFToken
-//	@Success		204
-//	@Failure		401	{object}	api.Problem
-//	@Failure		500	{object}	api.Problem
-//	@Router			/v1/account/avatar [delete]
-func (h *AccountHandler) APIDeleteAvatar(w http.ResponseWriter, r *http.Request) error {
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
-
-	if err := h.fileService.DeleteUserAvatar(r.Context(), userID); err != nil {
-		slog.ErrorContext(r.Context(), "api avatar delete failed", "error", err, "user_id", userID)
-
-		return fmt.Errorf("delete avatar: %w", err)
-	}
-
-	api.WriteNoContent(w)
-
-	return nil
-}
-
 // APIDeleteAccount deletes the current account.
 //
 //	@Summary		Delete account
@@ -760,14 +495,6 @@ func (h *AccountHandler) APIDeleteAccount(w http.ResponseWriter, r *http.Request
 
 	if err := h.userService.DeleteAccount(r.Context(), userID); err != nil {
 		slog.ErrorContext(r.Context(), "api account delete failed", "error", err, "user_id", userID)
-
-		if errors.Is(err, service.ErrActiveSubscription) {
-			return api.Error(http.StatusConflict, "active_subscription", "Active subscription", "Cancel your paid subscription before deleting your account.") //nolint:wrapcheck
-		}
-
-		if errors.Is(err, service.ErrCheckoutPending) {
-			return api.Error(http.StatusConflict, "checkout_pending", "Checkout pending", "Expire or complete the pending Checkout session before deleting your account.") //nolint:wrapcheck
-		}
 
 		return fmt.Errorf("delete account: %w", err)
 	}

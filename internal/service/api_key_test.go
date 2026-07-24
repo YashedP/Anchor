@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/repository"
-	"github.com/YashedP/go-boilerplate/internal/service"
-	"github.com/YashedP/go-boilerplate/internal/timestamp"
+	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/repository"
+	"github.com/YashedP/Anchor/internal/service"
+	"github.com/YashedP/Anchor/internal/timestamp"
 )
 
 const apiKeyTestPrefix = "gbp"
@@ -26,7 +26,7 @@ func TestAPIKeyServiceCreateAuthenticateAndRevoke(t *testing.T) {
 	result, err := svc.Create(context.Background(), service.APIKeyCreateInput{
 		UserID:      "user-1",
 		Name:        "Worker",
-		Actions:     []string{string(model.APIActionGoalsWrite)},
+		Actions:     []string{string(model.APIActionRulesTrigger)},
 		IPAllowlist: []string{"127.0.0.1/32"},
 	})
 	if err != nil {
@@ -127,7 +127,7 @@ func TestAPIKeyServiceRejectsMalformedAndInvalidInputs(t *testing.T) {
 	if _, err := svc.Create(context.Background(), service.APIKeyCreateInput{
 		UserID:      "user-1",
 		Name:        "Worker",
-		Actions:     []string{string(model.APIActionGoalsRead)},
+		Actions:     []string{string(model.APIActionAccountRead)},
 		IPAllowlist: []string{"127.0.0.1"},
 	}); !errors.Is(err, service.ErrAPIKeyIPAllowlistInvalid) {
 		t.Fatalf("Create() invalid cidr error = %v, want service.ErrAPIKeyIPAllowlistInvalid", err)
@@ -144,7 +144,7 @@ func TestAPIKeyServiceRejectsWrongPepper(t *testing.T) {
 	result, err := creator.Create(context.Background(), service.APIKeyCreateInput{
 		UserID:  "user-1",
 		Name:    "Worker",
-		Actions: []string{string(model.APIActionGoalsRead)},
+		Actions: []string{string(model.APIActionAccountRead)},
 	})
 	if err != nil {
 		t.Fatalf("Create() error = %v", err)
@@ -166,7 +166,7 @@ func TestAPIKeyServiceRejectsExpiredAndNotYetValidKeys(t *testing.T) {
 	expired, err := svc.Create(context.Background(), service.APIKeyCreateInput{
 		UserID:    "user-1",
 		Name:      "Expired",
-		Actions:   []string{string(model.APIActionGoalsRead)},
+		Actions:   []string{string(model.APIActionAccountRead)},
 		ExpiresAt: past,
 	})
 	if err != nil {
@@ -180,7 +180,7 @@ func TestAPIKeyServiceRejectsExpiredAndNotYetValidKeys(t *testing.T) {
 	notYet, err := svc.Create(context.Background(), service.APIKeyCreateInput{
 		UserID:    "user-1",
 		Name:      "Future",
-		Actions:   []string{string(model.APIActionGoalsRead)},
+		Actions:   []string{string(model.APIActionAccountRead)},
 		NotBefore: future,
 	})
 	if err != nil {
@@ -201,7 +201,7 @@ func TestAPIKeyServiceRejectsSuspendedAndDisallowedIPKeys(t *testing.T) {
 	suspended, err := svc.Create(context.Background(), service.APIKeyCreateInput{
 		UserID:  "user-1",
 		Name:    "Suspended",
-		Actions: []string{string(model.APIActionGoalsRead)},
+		Actions: []string{string(model.APIActionAccountRead)},
 	})
 	if err != nil {
 		t.Fatalf("Create() suspended setup error = %v", err)
@@ -216,7 +216,7 @@ func TestAPIKeyServiceRejectsSuspendedAndDisallowedIPKeys(t *testing.T) {
 	ipRestricted, err := svc.Create(context.Background(), service.APIKeyCreateInput{
 		UserID:      "user-1",
 		Name:        "IP restricted",
-		Actions:     []string{string(model.APIActionGoalsRead)},
+		Actions:     []string{string(model.APIActionAccountRead)},
 		IPAllowlist: []string{"127.0.0.1/32"},
 	})
 	if err != nil {
@@ -240,7 +240,7 @@ func TestAPIKeyServiceUpdatePreservesActions(t *testing.T) {
 	result, err := svc.Create(context.Background(), service.APIKeyCreateInput{
 		UserID:      "user-1",
 		Name:        "Worker",
-		Actions:     []string{string(model.APIActionGoalsWrite)},
+		Actions:     []string{string(model.APIActionRulesTrigger)},
 		IPAllowlist: []string{"127.0.0.1/32"},
 	})
 	if err != nil {
@@ -261,8 +261,8 @@ func TestAPIKeyServiceUpdatePreservesActions(t *testing.T) {
 		t.Fatalf("Update() error = %v", err)
 	}
 
-	if !model.APIActionAllows(updated.Actions, model.APIActionGoalsWrite) {
-		t.Fatalf("Update() actions = %#v, want preserved goals:write", updated.Actions)
+	if !model.APIActionAllows(updated.Actions, model.APIActionRulesTrigger) {
+		t.Fatalf("Update() actions = %#v, want preserved rules:trigger", updated.Actions)
 	}
 
 	if updated.Name != "Renamed worker" ||
@@ -281,7 +281,7 @@ func TestAPIKeyServiceUsageMetadataRespectsStaleInterval(t *testing.T) {
 	result, err := svc.Create(context.Background(), service.APIKeyCreateInput{
 		UserID:  "user-1",
 		Name:    "Worker",
-		Actions: []string{string(model.APIActionGoalsRead)},
+		Actions: []string{string(model.APIActionAccountRead)},
 	})
 	if err != nil {
 		t.Fatalf("Create() error = %v", err)
@@ -325,7 +325,7 @@ func TestAPIKeyServiceAllowsAuthorizedRequestDuringConcurrentRevocation(t *testi
 	repo := newMemoryAPIKeyRepo()
 	svc := service.NewAPIKeyService(repo, []byte("01234567890123456789012345678901"), apiKeyTestPrefix, time.Hour)
 	result, err := svc.Create(context.Background(), service.APIKeyCreateInput{
-		UserID: "user-1", Name: "Worker", Actions: []string{string(model.APIActionGoalsRead)},
+		UserID: "user-1", Name: "Worker", Actions: []string{string(model.APIActionAccountRead)},
 	})
 	if err != nil {
 		t.Fatalf("Create() error = %v", err)
@@ -353,7 +353,7 @@ func TestAPIKeyIDFromRaw(t *testing.T) {
 	result, err := svc.Create(context.Background(), service.APIKeyCreateInput{
 		UserID:  "user-1",
 		Name:    "Worker",
-		Actions: []string{string(model.APIActionGoalsRead)},
+		Actions: []string{string(model.APIActionAccountRead)},
 	})
 	if err != nil {
 		t.Fatalf("Create() error = %v", err)

@@ -3,7 +3,7 @@ package model
 import (
 	"strings"
 
-	"github.com/YashedP/go-boilerplate/internal/api"
+	"github.com/YashedP/Anchor/internal/api"
 )
 
 type PathRequest struct {

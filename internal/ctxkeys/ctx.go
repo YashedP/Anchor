@@ -4,8 +4,8 @@ package ctxkeys
 import (
 	"context"
 
-	"github.com/YashedP/go-boilerplate/internal/config"
-	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/Anchor/internal/config"
+	"github.com/YashedP/Anchor/internal/model"
 )
 
 type Key[T any] string

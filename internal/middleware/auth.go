@@ -7,12 +7,12 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/YashedP/go-boilerplate/internal/api"
-	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
-	"github.com/YashedP/go-boilerplate/internal/httpcookie"
-	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/repository"
-	"github.com/YashedP/go-boilerplate/internal/service"
+	"github.com/YashedP/Anchor/internal/api"
+	"github.com/YashedP/Anchor/internal/ctxkeys"
+	"github.com/YashedP/Anchor/internal/httpcookie"
+	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/repository"
+	"github.com/YashedP/Anchor/internal/service"
 )
 
 type authSessionService interface {

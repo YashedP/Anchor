@@ -1,6 +1,6 @@
 package model
 
-import "github.com/YashedP/go-boilerplate/internal/timestamp"
+import "github.com/YashedP/Anchor/internal/timestamp"
 
 type User struct {
 	ID           string          `db:"id"            json:"id"`
@@ -21,10 +21,8 @@ type UserResponse struct {
 }
 
 type MeResponse struct {
-	User         *UserResponse       `json:"user"`
-	Profile      *Profile            `json:"profile"`
-	Subscription *Subscription       `json:"subscription"`
-	Entitlements SessionEntitlements `json:"entitlements"`
+	User    *UserResponse `json:"user"`
+	Profile *Profile      `json:"profile"`
 }
 
 func (u *User) HasPasswordConfigured() bool {

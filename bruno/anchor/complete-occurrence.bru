@@ -1,0 +1,16 @@
+meta {
+  name: Complete Occurrence
+  type: http
+  seq: 14
+}
+post {
+  url: {{base_url}}/v1/occurrences/{{occurrence_id}}/complete
+  body: none
+  auth: none
+}
+headers {
+  X-CSRF-Token: {{csrf_token}}
+}
+assert {
+  res.status: eq 200
+}

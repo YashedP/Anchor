@@ -7,11 +7,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/YashedP/go-boilerplate/internal/config"
-	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
-	"github.com/YashedP/go-boilerplate/internal/httpcookie"
-	"github.com/YashedP/go-boilerplate/internal/middleware"
-	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/Anchor/internal/config"
+	"github.com/YashedP/Anchor/internal/ctxkeys"
+	"github.com/YashedP/Anchor/internal/httpcookie"
+	"github.com/YashedP/Anchor/internal/middleware"
+	"github.com/YashedP/Anchor/internal/model"
 )
 
 func TestCSRFProtectionSafeMethodsGenerateOrReuseToken(t *testing.T) {
@@ -145,8 +145,8 @@ func TestCSRFProtectionBypassesWebhooksAndVerifiedAPIKeyAuth(t *testing.T) {
 		path string
 		ctx  func() context.Context
 	}{
-		{name: "webhook path", path: "/webhooks/payment/stripe", ctx: context.Background},
-		{name: "verified api key auth", path: "/v1/goals", ctx: verifiedAPIKeyContext},
+		{name: "webhook path", path: "/webhooks/pushover/receipts/delivery-1", ctx: context.Background},
+		{name: "verified api key auth", path: "/v1/rules", ctx: verifiedAPIKeyContext},
 	}
 
 	for _, test := range tests {

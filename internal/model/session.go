@@ -3,7 +3,7 @@ package model
 import (
 	"time"
 
-	"github.com/YashedP/go-boilerplate/internal/timestamp"
+	"github.com/YashedP/Anchor/internal/timestamp"
 )
 
 type Session struct {
@@ -47,16 +47,8 @@ type SessionResponse struct {
 	CSRFToken          string              `json:"csrf_token"`
 	User               *UserResponse       `json:"user,omitempty"`
 	Profile            *Profile            `json:"profile,omitempty"`
-	Subscription       *Subscription       `json:"subscription,omitempty"`
-	Entitlements       SessionEntitlements `json:"entitlements"`
 	PublicConfig       SessionPublicConfig `json:"public_config"`
 	RecentAuth         RecentAuthState     `json:"recent_auth"`
-}
-
-type SessionEntitlements struct {
-	GoalLimit       int  `json:"goal_limit"`
-	CanExport       bool `json:"can_export"`
-	PrioritySupport bool `json:"priority_support"`
 }
 
 type SessionPublicConfig struct {
@@ -64,7 +56,6 @@ type SessionPublicConfig struct {
 	AppEnv             string `json:"app_env"`
 	AppURL             string `json:"app_url"`
 	SupportEmail       string `json:"support_email"`
-	BillingEnabled     bool   `json:"billing_enabled"`
 	GoogleOAuthEnabled bool   `json:"google_oauth_enabled"`
 	GitHubOAuthEnabled bool   `json:"github_oauth_enabled"`
 }

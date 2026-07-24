@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/YashedP/go-boilerplate/internal/clientip"
+	"github.com/YashedP/Anchor/internal/clientip"
 )
 
 type clientIPResolver interface {

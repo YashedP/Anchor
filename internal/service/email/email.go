@@ -2,35 +2,30 @@ package email
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/resend/resend-go/v2"
 
-	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
+	"github.com/YashedP/Anchor/internal/ctxkeys"
 )
 
-var ErrNewsletterAudienceNotConfigured = errors.New("newsletter audience not configured")
-
 type ResendEmailService struct {
-	client     *resend.Client
-	fromEmail  string
-	audienceID string
-	appName    string
+	client    *resend.Client
+	fromEmail string
+	appName   string
 }
 
 var _ EmailService = (*ResendEmailService)(nil)
 
-func NewEmailService(apiKey, fromEmail, audienceID, appName string) *ResendEmailService {
+func NewEmailService(apiKey, fromEmail, appName string) *ResendEmailService {
 	client := resend.NewClient(apiKey)
 
 	return &ResendEmailService{
-		client:     client,
-		fromEmail:  fromEmail,
-		audienceID: audienceID,
-		appName:    appName,
+		client:    client,
+		fromEmail: fromEmail,
+		appName:   appName,
 	}
 }
 
@@ -96,26 +91,6 @@ func (s *ResendEmailService) SendRecentAuthCodeEmail(ctx context.Context, email,
 	if err != nil {
 		return fmt.Errorf("send recent auth code email: %w", err)
 	}
-
-	return nil
-}
-
-func (s *ResendEmailService) SubscribeNewsletter(ctx context.Context, email string) error {
-	if s.audienceID == "" {
-		return ErrNewsletterAudienceNotConfigured
-	}
-
-	params := &resend.CreateContactRequest{
-		Email:      email,
-		AudienceId: s.audienceID,
-	}
-
-	_, err := s.client.Contacts.CreateWithContext(ctx, params)
-	if err != nil {
-		return fmt.Errorf("create newsletter contact: %w", err)
-	}
-
-	slog.InfoContext(ctx, "newsletter subscription successful", "email", email)
 
 	return nil
 }

@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/YashedP/go-boilerplate/internal/clientip"
+	"github.com/YashedP/Anchor/internal/clientip"
 )
 
 func TestResolverIgnoresForwardedHeadersFromUntrustedRemote(t *testing.T) {

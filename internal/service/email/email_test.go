@@ -3,13 +3,12 @@ package email
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/YashedP/go-boilerplate/internal/config"
-	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
+	"github.com/YashedP/Anchor/internal/config"
+	"github.com/YashedP/Anchor/internal/ctxkeys"
 )
 
 func TestEmailTemplatesRenderRequiredValues(t *testing.T) {
@@ -131,7 +130,7 @@ func TestEmailTemplatesRenderRequiredValues(t *testing.T) {
 }
 
 func TestDevEmailServiceMethodsAreLocalNoOps(t *testing.T) {
-	service := NewDevEmailService("noreply@example.com", "", "Acme")
+	service := NewDevEmailService("noreply@example.com", "Acme")
 	ctx := ctxkeys.Set(context.Background(), ctxkeys.Config, &config.Config{
 		FrontendURL:     "https://app.example.com",
 		FrontendAppPath: "/app/dashboard",
@@ -148,7 +147,6 @@ func TestDevEmailServiceMethodsAreLocalNoOps(t *testing.T) {
 		{name: "recent-auth code", call: func() error {
 			return service.SendRecentAuthCodeEmail(ctx, "ada@example.com", "JKMN-PQRS", 10*time.Minute)
 		}},
-		{name: "newsletter", call: func() error { return service.SubscribeNewsletter(ctx, "ada@example.com") }},
 		{name: "welcome", call: func() error { return service.SendWelcomeEmail(ctx, "ada@example.com", "Ada") }},
 		{name: "email change code", call: func() error {
 			return service.SendEmailChangeCodeEmail(ctx, "new@example.com", "MAIL-CODE", "Ada", 10*time.Minute)
@@ -171,14 +169,5 @@ func TestDevEmailServiceMethodsAreLocalNoOps(t *testing.T) {
 				t.Fatalf("%s error = %v, want nil", tt.name, err)
 			}
 		})
-	}
-}
-
-func TestResendSubscribeNewsletterRequiresAudience(t *testing.T) {
-	service := NewEmailService("unused-api-key", "noreply@example.com", "", "Acme")
-
-	err := service.SubscribeNewsletter(context.Background(), "ada@example.com")
-	if !errors.Is(err, ErrNewsletterAudienceNotConfigured) {
-		t.Fatalf("SubscribeNewsletter() error = %v, want ErrNewsletterAudienceNotConfigured", err)
 	}
 }

@@ -1,0 +1,568 @@
+package service
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/pushover"
+	"github.com/YashedP/Anchor/internal/repository"
+	"github.com/YashedP/Anchor/internal/timestamp"
+)
+
+type PushoverProvider interface {
+	Send(ctx context.Context, request pushover.SendRequest) (pushover.SendResult, error)
+	Receipt(ctx context.Context, token, receipt string) (pushover.ReceiptResult, error)
+	Cancel(ctx context.Context, token, receipt string) error
+}
+
+var ErrCallbackInvalid = errors.New("pushover callback is invalid")
+
+type anchorWorkerRepository interface {
+	repository.AnchorRepository
+	repository.AnchorDeliveryRepository
+}
+
+type Workers struct {
+	repo        anchorWorkerRepository
+	anchor      *AnchorService
+	tokens      *ResponseTokenService
+	provider    PushoverProvider
+	clock       Clock
+	frontendURL string
+	backendURL  string
+	workerID    string
+	waitGroup   sync.WaitGroup
+}
+
+var errRetryAttemptOutsideRange = errors.New("retry attempt outside configured range")
+
+func NewWorkers(
+	repo anchorWorkerRepository,
+	anchor *AnchorService,
+	tokens *ResponseTokenService,
+	provider PushoverProvider,
+	clock Clock,
+	frontendURL, backendURL string,
+) *Workers {
+	return &Workers{
+		repo: repo, anchor: anchor, tokens: tokens, provider: provider, clock: clock,
+		frontendURL: frontendURL, backendURL: backendURL, workerID: uuid.NewString(),
+	}
+}
+
+func (w *Workers) Start(ctx context.Context) {
+	w.startLoop(ctx, 30*time.Second, "scheduler", w.RunScheduler)
+	w.startLoop(ctx, time.Second, "dispatcher", w.RunDispatcher)
+	w.startLoop(ctx, 10*time.Second, "occurrence_sweeper", w.RunSweeper)
+	w.startLoop(ctx, 30*time.Second, "receipt_reconciler", w.RunReceiptReconciler)
+}
+
+func (w *Workers) Wait() {
+	w.waitGroup.Wait()
+}
+
+func (w *Workers) startLoop(ctx context.Context, interval time.Duration, name string, run func(context.Context) error) {
+	w.waitGroup.Add(1)
+	go func() {
+		defer w.waitGroup.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+
+		for {
+			if err := run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+				slog.Error("Anchor worker iteration failed", "worker", name, "error", err)
+			}
+
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+}
+
+func (w *Workers) RunScheduler(ctx context.Context) error {
+	now := timestamp.From(w.clock.Now())
+	rules, err := w.repo.DueRules(ctx, now, 100)
+	if err != nil {
+		return err
+	}
+	if len(rules) > 0 {
+		oldestLag := time.Duration(0)
+		if rules[0].NextDueAt != nil {
+			oldestLag = max(0, now.Sub(rules[0].NextDueAt.Time))
+		}
+		slog.InfoContext(ctx, "Anchor scheduler due-rule summary",
+			"due_rules", len(rules), "scheduler_lag_seconds", int(oldestLag.Seconds()))
+	}
+
+	for _, rule := range rules {
+		if err := w.processDueRule(ctx, rule, now); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (w *Workers) processDueRule(ctx context.Context, rule *model.NotificationRule, now timestamp.Time) error {
+	if rule.NextDueAt == nil || rule.Title == nil || rule.Message == nil {
+		return nil
+	}
+
+	settings, err := w.repo.Settings(ctx, rule.UserID)
+	if err != nil {
+		return fmt.Errorf("scheduler load settings: %w", err)
+	}
+
+	due := *rule.NextDueAt
+	location, err := time.LoadLocation(settings.HomeTimezone)
+	if err != nil {
+		return fmt.Errorf("scheduler load timezone: %w", err)
+	}
+
+	exception, err := w.repo.IsRuleException(ctx, rule.UserID, rule.ID, due.In(location).Format(time.DateOnly))
+	if err != nil {
+		return err
+	}
+	if !exception {
+		input := TriggerInput{
+			IdempotencyKey: "schedule:" + due.String(),
+			Title:          *rule.Title, Message: *rule.Message, SourceURL: rule.SourceURL,
+			SourceLabel: rule.SourceLabel, Scheduled: true, DueAt: &due,
+		}
+		occurrence, _, triggerErr := w.anchor.Trigger(ctx, rule.UserID, rule.ID, input)
+		if triggerErr != nil {
+			return fmt.Errorf("scheduler create occurrence: %w", triggerErr)
+		}
+		catchUpDeadline := due.Add(time.Duration(settings.DefaultCatchUpGraceSeconds) * time.Second)
+		if now.After(catchUpDeadline.Time) {
+			if _, updateErr := w.repo.UpdateOccurrenceState(ctx, rule.UserID, occurrence.ID,
+				[]model.OccurrenceState{model.OccurrenceQueued}, model.OccurrenceMissed, now, nil, nil); updateErr != nil {
+				return fmt.Errorf("mark late scheduled occurrence missed: %w", updateErr)
+			}
+		}
+	}
+
+	next, err := NextScheduleInstant(rule.Schedule, settings.HomeTimezone, due.Time)
+	if err != nil {
+		return fmt.Errorf("compute next scheduled instant: %w", err)
+	}
+
+	var nextTimestamp *timestamp.Time
+	if !next.IsZero() {
+		nextTimestamp = timestamp.Ptr(next)
+	}
+
+	return w.repo.UpdateRuleNextDue(ctx, rule.UserID, rule.ID, nextTimestamp, now)
+}
+
+func (w *Workers) RunSweeper(ctx context.Context) error {
+	now := timestamp.From(w.clock.Now())
+	occurrences, err := w.repo.SweepableOccurrences(ctx, now, 100)
+	if err != nil {
+		return err
+	}
+
+	for _, occurrence := range occurrences {
+		if occurrence.DeadlineAt != nil && !occurrence.DeadlineAt.After(now.Time) ||
+			occurrence.PromptCount >= occurrence.MaximumPrompts {
+			if _, err := w.repo.UpdateOccurrenceState(ctx, occurrence.UserID, occurrence.ID,
+				[]model.OccurrenceState{model.OccurrenceQueued, model.OccurrenceActive, model.OccurrenceSnoozed},
+				model.OccurrenceMissed, now, nil, nil); err != nil {
+				return err
+			}
+			if err := w.cleanupOccurrence(ctx, occurrence, now); err != nil {
+				return err
+			}
+			continue
+		}
+
+		urgency := occurrence.InitialUrgency
+		nextPromptNumber := occurrence.PromptCount + 1
+		if nextPromptNumber >= occurrence.EscalationThreshold && urgency == model.UrgencyRoutine &&
+			occurrence.MaximumUrgency != model.UrgencyRoutine {
+			urgency = model.UrgencyImportant
+		}
+		if occurrence.MaximumUrgency == model.UrgencyEmergency && nextPromptNumber >= occurrence.EscalationThreshold {
+			urgency = model.UrgencyEmergency
+		}
+
+		settings, settingsErr := w.repo.Settings(ctx, occurrence.UserID)
+		if settingsErr != nil {
+			return settingsErr
+		}
+		policyOccurrence := *occurrence
+		policyOccurrence.CurrentUrgency = urgency
+		allowedAt, policyErr := NextAllowedDelivery(&policyOccurrence, settings, now.Time)
+		if policyErr != nil {
+			return policyErr
+		}
+		if allowedAt.IsZero() {
+			if _, updateErr := w.repo.UpdateOccurrenceState(ctx, occurrence.UserID, occurrence.ID,
+				[]model.OccurrenceState{model.OccurrenceQueued, model.OccurrenceActive, model.OccurrenceSnoozed},
+				model.OccurrenceMissed, now, nil, nil); updateErr != nil {
+				return updateErr
+			}
+			continue
+		}
+		if allowedAt.After(now.Time) {
+			if deferErr := w.repo.DeferOccurrence(ctx, occurrence.UserID, occurrence.ID, timestamp.From(allowedAt), now); deferErr != nil {
+				return deferErr
+			}
+			continue
+		}
+
+		delivery := newDelivery(occurrence, nextPromptNumber, urgency, now)
+		if err := w.repo.CreateDelivery(ctx, delivery); err != nil {
+			return err
+		}
+		slog.InfoContext(ctx, "Anchor delivery queued",
+			"rule_id", occurrence.RuleID, "occurrence_id", occurrence.ID,
+			"delivery_id", delivery.ID, "cycle", delivery.Cycle, "urgency", urgency)
+
+		nextPromptAt := now.Add(time.Duration(occurrence.RepeatSeconds) * time.Second)
+		if urgency == model.UrgencyEmergency {
+			nextPromptAt = now.Add(30 * time.Minute)
+		}
+		if _, err := w.repo.AdvanceOccurrencePrompt(ctx, occurrence.UserID, occurrence.ID, urgency, nextPromptAt, now); err != nil &&
+			!errors.Is(err, repository.ErrOccurrenceConflict) {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func newDelivery(occurrence *model.NotificationOccurrence, cycle int, urgency model.Urgency, now timestamp.Time) *model.NotificationDelivery {
+	priority := 0
+	var sound *string
+	switch urgency {
+	case model.UrgencyRoutine:
+	case model.UrgencyImportant:
+		priority = 1
+	case model.UrgencyEmergency:
+		priority = 2
+		persistent := "persistent"
+		sound = &persistent
+	}
+
+	publicID := uuid.NewString()
+	callbackHash := sha256.Sum256([]byte(publicID))
+	callbackCredentialHash := hex.EncodeToString(callbackHash[:])
+
+	return &model.NotificationDelivery{
+		ID: uuid.NewString(), PublicID: publicID, OccurrenceID: occurrence.ID,
+		UserID: occurrence.UserID, Cycle: cycle, Provider: "pushover",
+		Priority: priority, Sound: sound, State: model.DeliveryQueued,
+		NextAttemptAt: now, CallbackCredentialHash: &callbackCredentialHash,
+		CreatedAt: now, UpdatedAt: now,
+	}
+}
+
+func (w *Workers) RunDispatcher(ctx context.Context) error {
+	now := timestamp.From(w.clock.Now())
+	delivery, err := w.repo.ClaimDelivery(ctx, w.workerID, now, now.Add(30*time.Second))
+	if errors.Is(err, repository.ErrOccurrenceNotFound) || errors.Is(err, repository.ErrOccurrenceConflict) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	occurrence, err := w.repo.Occurrence(ctx, delivery.UserID, delivery.OccurrenceID)
+	if err != nil {
+		return err
+	}
+	if occurrence.Terminal() {
+		_, err := w.repo.CancelOccurrenceDeliveries(ctx, occurrence.UserID, occurrence.ID, now)
+		return err
+	}
+
+	settings, err := w.repo.Settings(ctx, delivery.UserID)
+	if err != nil {
+		return err
+	}
+	if settings.ConnectionHealth == model.ConnectionUnhealthy {
+		return w.repo.RetryDelivery(ctx, delivery.ID, now.Add(time.Minute), now)
+	}
+
+	token, userKey, err := w.anchor.PushoverCredentials(ctx, delivery.UserID)
+	if err != nil {
+		return w.repo.RetryDelivery(ctx, delivery.ID, now.Add(time.Minute), now)
+	}
+
+	responseToken, err := w.tokens.Issue(ctx, occurrence)
+	if err != nil {
+		return err
+	}
+
+	responseURL := w.frontendURL + "/respond/" + occurrence.PublicID + "#token=" + responseToken
+	callbackURL := w.backendURL + "/webhooks/pushover/receipts/" + delivery.PublicID
+	expire := 1800
+	if occurrence.DeadlineAt != nil {
+		remaining := int(occurrence.DeadlineAt.Sub(now.Time).Seconds())
+		expire = min(expire, max(60, remaining))
+	}
+	sound := ""
+	if delivery.Sound != nil {
+		sound = *delivery.Sound
+	}
+
+	result, sendErr := w.provider.Send(ctx, pushover.SendRequest{
+		Token: token, User: userKey, Title: occurrence.Title, Message: occurrence.Message,
+		URL: responseURL, URLTitle: "Respond in Anchor", Priority: delivery.Priority,
+		Retry: 60, Expire: expire, Sound: sound, CallbackURL: callbackURL,
+	})
+	finished := timestamp.From(w.clock.Now())
+	attemptNumber, countErr := w.repo.DeliveryAttemptCount(ctx, delivery.ID)
+	if countErr != nil {
+		return countErr
+	}
+	attemptNumber++
+
+	attempt := &model.NotificationDeliveryAttempt{
+		ID: uuid.NewString(), DeliveryID: delivery.ID, UserID: delivery.UserID,
+		AttemptNumber: attemptNumber, StartedAt: now, FinishedAt: &finished,
+	}
+	if result.RequestID != "" {
+		attempt.ProviderRequestID = &result.RequestID
+	}
+
+	if sendErr == nil {
+		attempt.Outcome = "accepted"
+		if err := w.repo.RecordAttempt(ctx, attempt); err != nil {
+			return err
+		}
+		var requestID, receipt *string
+		if result.RequestID != "" {
+			requestID = &result.RequestID
+		}
+		if result.Receipt != "" {
+			receipt = &result.Receipt
+		}
+		var expiresAt *timestamp.Time
+		if delivery.Priority == 2 {
+			expiresAt = timestamp.Ptr(finished.Add(time.Duration(expire) * time.Second).Time)
+		}
+		if err := w.repo.AcceptDelivery(ctx, delivery.ID, requestID, receipt, finished, expiresAt); err != nil {
+			return err
+		}
+		slog.InfoContext(ctx, "Anchor delivery accepted",
+			"rule_id", occurrence.RuleID, "occurrence_id", occurrence.ID,
+			"delivery_id", delivery.ID, "cycle", delivery.Cycle)
+
+		_ = w.repo.MarkConnectionHealth(ctx, delivery.UserID, model.ConnectionHealthy, finished)
+		if occurrence.ResponseRequirement == model.ResponseInform {
+			if _, err := w.repo.UpdateOccurrenceState(ctx, occurrence.UserID, occurrence.ID,
+				[]model.OccurrenceState{model.OccurrenceActive, model.OccurrenceQueued},
+				model.OccurrenceSent, finished, nil, nil); err != nil {
+				return err
+			}
+			return w.cleanupOccurrence(ctx, occurrence, finished)
+		}
+
+		return nil
+	}
+
+	attempt.Outcome = "failed"
+	safeCode := "provider_temporary"
+	switch {
+	case errors.Is(sendErr, pushover.ErrInvalidCredentials):
+		safeCode = "invalid_credentials"
+		_ = w.repo.MarkConnectionHealth(ctx, delivery.UserID, model.ConnectionUnhealthy, finished)
+	case errors.Is(sendErr, pushover.ErrInvalidContent):
+		safeCode = "invalid_content"
+	default:
+		safeCode = "provider_temporary"
+	}
+	attempt.SafeErrorCode = &safeCode
+	if err := w.repo.RecordAttempt(ctx, attempt); err != nil {
+		return err
+	}
+
+	if errors.Is(sendErr, pushover.ErrInvalidCredentials) {
+		slog.WarnContext(ctx, "Anchor delivery suspended for invalid credentials",
+			"rule_id", occurrence.RuleID, "occurrence_id", occurrence.ID,
+			"delivery_id", delivery.ID, "safe_error", safeCode)
+		return w.repo.RetryDelivery(ctx, delivery.ID, finished.Add(time.Minute), finished)
+	}
+	if errors.Is(sendErr, pushover.ErrInvalidContent) || attemptNumber >= 5 {
+		if err := w.repo.FailDelivery(ctx, delivery.ID, finished); err != nil {
+			return err
+		}
+		_, err := w.repo.UpdateOccurrenceState(ctx, occurrence.UserID, occurrence.ID,
+			[]model.OccurrenceState{model.OccurrenceActive, model.OccurrenceQueued},
+			model.OccurrenceDeliveryFailed, finished, nil, nil)
+		slog.WarnContext(ctx, "Anchor delivery failed",
+			"rule_id", occurrence.RuleID, "occurrence_id", occurrence.ID,
+			"delivery_id", delivery.ID, "attempt", attemptNumber, "safe_error", safeCode)
+		return err
+	}
+
+	var retryDelay time.Duration
+	switch attemptNumber {
+	case 1:
+		retryDelay = 5 * time.Second
+	case 2:
+		retryDelay = 30 * time.Second
+	case 3:
+		retryDelay = 2 * time.Minute
+	case 4:
+		retryDelay = 5 * time.Minute
+	default:
+		return errRetryAttemptOutsideRange
+	}
+	nextAttempt := finished.Add(retryDelay)
+	slog.InfoContext(ctx, "Anchor delivery retry scheduled",
+		"rule_id", occurrence.RuleID, "occurrence_id", occurrence.ID,
+		"delivery_id", delivery.ID, "attempt", attemptNumber,
+		"next_attempt_at", nextAttempt.String(), "safe_error", safeCode)
+
+	return w.repo.RetryDelivery(ctx, delivery.ID, nextAttempt, finished)
+}
+
+func (w *Workers) RunReceiptReconciler(ctx context.Context) error {
+	canceled, err := w.repo.CanceledReceipts(ctx, 100)
+	if err != nil {
+		return err
+	}
+	for _, delivery := range canceled {
+		if delivery.ProviderReceipt == nil {
+			continue
+		}
+		token, _, credentialErr := w.anchor.PushoverCredentials(ctx, delivery.UserID)
+		if credentialErr != nil {
+			continue
+		}
+		if cancelErr := w.provider.Cancel(ctx, token, *delivery.ProviderReceipt); cancelErr != nil {
+			if errors.Is(cancelErr, pushover.ErrTemporary) {
+				continue
+			}
+			return cancelErr
+		}
+		if markErr := w.repo.MarkProviderCanceled(ctx, delivery.ID, timestamp.From(w.clock.Now())); markErr != nil {
+			return markErr
+		}
+	}
+
+	deliveries, err := w.repo.ActiveReceipts(ctx, 100)
+	if err != nil {
+		return err
+	}
+
+	for _, delivery := range deliveries {
+		if delivery.ProviderReceipt == nil {
+			continue
+		}
+		token, _, credentialErr := w.anchor.PushoverCredentials(ctx, delivery.UserID)
+		if credentialErr != nil {
+			continue
+		}
+
+		result, receiptErr := w.provider.Receipt(ctx, token, *delivery.ProviderReceipt)
+		if receiptErr != nil {
+			if errors.Is(receiptErr, pushover.ErrTemporary) {
+				continue
+			}
+			return receiptErr
+		}
+		if !result.Acknowledged && !result.Expired {
+			continue
+		}
+
+		now := timestamp.From(w.clock.Now())
+		occurrence, occurrenceErr := w.repo.Occurrence(ctx, delivery.UserID, delivery.OccurrenceID)
+		if occurrenceErr != nil {
+			return occurrenceErr
+		}
+		if result.Acknowledged {
+			_ = w.repo.MarkReceiptAcknowledged(ctx, delivery.ID, now)
+			terminal := occurrence.ResponseRequirement == model.ResponseAcknowledge
+			next := now.Add(time.Duration(occurrence.CompletionGraceSeconds) * time.Second)
+			updated, updateErr := w.repo.RecordProviderAcknowledgment(ctx, occurrence.UserID, occurrence.ID, terminal, now, next)
+			if updateErr != nil {
+				return updateErr
+			}
+			if terminal {
+				return w.cleanupOccurrence(ctx, updated, now)
+			}
+			if cancelErr := w.cancelOccurrenceReceipts(ctx, updated, now); cancelErr != nil {
+				return cancelErr
+			}
+		}
+		if result.Expired && occurrence.PromptCount >= occurrence.MaximumPrompts {
+			if _, updateErr := w.repo.UpdateOccurrenceState(ctx, occurrence.UserID, occurrence.ID,
+				[]model.OccurrenceState{model.OccurrenceActive}, model.OccurrenceMissed, now, nil, nil); updateErr != nil {
+				return updateErr
+			}
+		}
+	}
+
+	return nil
+}
+
+// ReconcileCallback verifies the unguessable callback credential before using
+// the unsigned callback as a hint. Provider receipt state remains authoritative.
+func (w *Workers) ReconcileCallback(ctx context.Context, publicID string) error {
+	delivery, err := w.repo.DeliveryByPublicID(ctx, publicID)
+	if err != nil || delivery.CallbackCredentialHash == nil {
+		return ErrCallbackInvalid
+	}
+	sum := sha256.Sum256([]byte(publicID))
+	candidate := hex.EncodeToString(sum[:])
+	if subtle.ConstantTimeCompare([]byte(candidate), []byte(*delivery.CallbackCredentialHash)) != 1 {
+		slog.WarnContext(ctx, "Anchor callback verification failed", "delivery_id", delivery.ID)
+		return ErrCallbackInvalid
+	}
+	slog.InfoContext(ctx, "Anchor callback verified", "delivery_id", delivery.ID)
+
+	return w.RunReceiptReconciler(ctx)
+}
+
+func (w *Workers) cleanupOccurrence(ctx context.Context, occurrence *model.NotificationOccurrence, now timestamp.Time) error {
+	if err := w.cancelOccurrenceReceipts(ctx, occurrence, now); err != nil {
+		return err
+	}
+	_ = w.repo.RevokeResponseTokens(ctx, occurrence.UserID, occurrence.ID, now)
+
+	return nil
+}
+
+func (w *Workers) cancelOccurrenceReceipts(ctx context.Context, occurrence *model.NotificationOccurrence, now timestamp.Time) error {
+	receipts, err := w.repo.CancelOccurrenceDeliveries(ctx, occurrence.UserID, occurrence.ID, now)
+	if err != nil {
+		return err
+	}
+	if len(receipts) == 0 {
+		return nil
+	}
+
+	token, _, err := w.anchor.PushoverCredentials(ctx, occurrence.UserID)
+	if err != nil {
+		return nil //nolint:nilerr // Local cancellation is durable; absent credentials only prevent best-effort remote cancellation.
+	}
+	for _, receipt := range receipts {
+		if cancelErr := w.provider.Cancel(ctx, token, receipt); cancelErr != nil &&
+			!errors.Is(cancelErr, pushover.ErrTemporary) {
+			slog.Warn("Pushover receipt cancellation failed", "occurrence_id", occurrence.ID, "safe_error", "provider_cancel_failed")
+		}
+	}
+
+	return nil
+}
+
+func DeliverySafeSummary(delivery *model.NotificationDelivery) string {
+	return delivery.Provider + ":" + strconv.Itoa(delivery.Cycle) + ":" + string(delivery.State)
+}

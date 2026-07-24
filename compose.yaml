@@ -1,5 +1,5 @@
 services:
-  boilerplate:
+  anchor:
     build:
       context: .
       dockerfile: Dockerfile

@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/repository"
-	"github.com/YashedP/go-boilerplate/internal/timestamp"
+	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/repository"
+	"github.com/YashedP/Anchor/internal/timestamp"
 )
 
 func TestAPIKeyRepositoryCreateListUpdateRevokeAndUsage(t *testing.T) {
@@ -29,7 +29,7 @@ func TestAPIKeyRepositoryCreateListUpdateRevokeAndUsage(t *testing.T) {
 		KeyPrefix:   "gbp_ak123",
 		KeyHash:     "hash-1",
 		HashVersion: model.APIKeyHashVersionHMACSHA256,
-		Actions:     model.APIKeyActions{model.APIActionGoalsRead},
+		Actions:     model.APIKeyActions{model.APIActionAccountRead},
 		Status:      model.APIKeyStatusActive,
 		IPAllowlist: model.APIKeyIPAllowlist{"127.0.0.1/32"},
 		CreatedAt:   now,
@@ -73,7 +73,7 @@ func updateAPIKeyRepositoryKey(t *testing.T, repo repository.APIKeyRepository, k
 	t.Helper()
 
 	key.Name = "Updated"
-	key.Actions = model.APIKeyActions{model.APIActionGoalsWrite}
+	key.Actions = model.APIKeyActions{model.APIActionRulesTrigger}
 	notBefore := now.Add(time.Hour)
 	expiresAt := now.Add(24 * time.Hour)
 	key.NotBefore = &notBefore
@@ -85,7 +85,7 @@ func updateAPIKeyRepositoryKey(t *testing.T, repo repository.APIKeyRepository, k
 		t.Fatalf("Update() error = %v", err)
 	}
 
-	if updated.Name != "Updated" || !model.APIActionAllows(updated.Actions, model.APIActionGoalsRead) || model.APIActionAllows(updated.Actions, model.APIActionGoalsWrite) ||
+	if updated.Name != "Updated" || !model.APIActionAllows(updated.Actions, model.APIActionAccountRead) || model.APIActionAllows(updated.Actions, model.APIActionRulesTrigger) ||
 		updated.NotBefore == nil || !updated.NotBefore.Equal(notBefore.Time) ||
 		updated.ExpiresAt == nil || !updated.ExpiresAt.Equal(expiresAt.Time) ||
 		strings.Join(updated.IPAllowlist.Strings(), ",") != "203.0.113.0/24" {
@@ -252,7 +252,7 @@ func TestAPIKeyRepositoryScopesByUser(t *testing.T) {
 		KeyPrefix:   "gbp_ak123",
 		KeyHash:     "hash-1",
 		HashVersion: model.APIKeyHashVersionHMACSHA256,
-		Actions:     model.APIKeyActions{model.APIActionGoalsRead},
+		Actions:     model.APIKeyActions{model.APIActionAccountRead},
 		Status:      model.APIKeyStatusActive,
 		CreatedAt:   now,
 		UpdatedAt:   now,
@@ -290,7 +290,7 @@ func TestAPIKeyRepositoryUniqueConstraintsUseRealMigration(t *testing.T) {
 		KeyPrefix:   "gbp_ak123",
 		KeyHash:     "hash-1",
 		HashVersion: model.APIKeyHashVersionHMACSHA256,
-		Actions:     model.APIKeyActions{model.APIActionGoalsRead},
+		Actions:     model.APIKeyActions{model.APIActionAccountRead},
 		Status:      model.APIKeyStatusActive,
 		CreatedAt:   now,
 		UpdatedAt:   now,
@@ -325,7 +325,7 @@ func apiKeyRepositoryFixture(id, keyID, userID string, status model.APIKeyStatus
 		KeyPrefix:   "gbp_" + keyID,
 		KeyHash:     "hash-" + id,
 		HashVersion: model.APIKeyHashVersionHMACSHA256,
-		Actions:     model.APIKeyActions{model.APIActionGoalsRead},
+		Actions:     model.APIKeyActions{model.APIActionAccountRead},
 		Status:      status,
 		CreatedAt:   createdAt,
 		UpdatedAt:   createdAt,

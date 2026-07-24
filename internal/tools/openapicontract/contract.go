@@ -114,11 +114,11 @@ var brunoOnlyOperations = map[operationKey]string{
 }
 
 var brunoAssertionOptionalOperations = map[operationKey]struct{}{
-	{"GET", "/auth/google"}:                  {},
-	{"GET", "/auth/google/callback"}:         {},
-	{"GET", "/auth/github"}:                  {},
-	{"GET", "/auth/github/callback"}:         {},
-	{"POST", "/webhooks/payment/{provider}"}: {},
+	{"GET", "/auth/google"}:                                      {},
+	{"GET", "/auth/google/callback"}:                             {},
+	{"GET", "/auth/github"}:                                      {},
+	{"GET", "/auth/github/callback"}:                             {},
+	{"POST", "/webhooks/pushover/receipts/{delivery_public_id}"}: {},
 }
 
 // Normalize rewrites only the known Swag OpenAPI 3 generation gaps.
@@ -1560,13 +1560,13 @@ func parseBrunoRequest(data []byte) (string, string, bool) {
 		name := strings.TrimSuffix(strings.TrimPrefix(value, "{{"), "}}")
 		aliases := map[string]string{
 			"account_session_id":          "id",
-			"blog_slug":                   "slug",
-			"blog_tag":                    "tag",
-			"docs_page":                   "path",
 			"api_key_id":                  "id",
 			"goal_id":                     "id",
 			"goal_step":                   "step",
-			"legal_page":                  "page",
+			"rule_id":                     "rule_id",
+			"occurrence_id":               "occurrence_id",
+			"occurrence_public_id":        "occurrence_public_id",
+			"delivery_public_id":          "delivery_public_id",
 			"email_challenge_id":          "id",
 			"recent_email_challenge_id":   "id",
 			"password_reset_challenge_id": "id",
@@ -1703,6 +1703,11 @@ func verifyBrunoEnvironments(root string) error {
 		"api_key_id",
 		"account_session_id",
 		"goal_id",
+		"rule_id",
+		"occurrence_id",
+		"occurrence_public_id",
+		"delivery_public_id",
+		"response_token",
 	}
 
 	entries, err := os.ReadDir(root)

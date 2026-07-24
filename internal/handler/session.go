@@ -5,18 +5,17 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/YashedP/go-boilerplate/internal/api"
-	"github.com/YashedP/go-boilerplate/internal/config"
-	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
-	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/service"
+	"github.com/YashedP/Anchor/internal/api"
+	"github.com/YashedP/Anchor/internal/config"
+	"github.com/YashedP/Anchor/internal/ctxkeys"
+	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/service"
 )
 
 type SessionHandler struct {
-	userService         userReader
-	profileService      profileReader
-	subscriptionService subscriptionReader
-	recentAuthService   recentAuthReader
+	userService       userReader
+	profileService    profileReader
+	recentAuthService recentAuthReader
 }
 
 type recentAuthReader interface {
@@ -25,19 +24,18 @@ type recentAuthReader interface {
 
 var _ recentAuthReader = (*service.AuthService)(nil)
 
-func NewSessionHandler(userService userReader, profileService profileReader, subscriptionService subscriptionReader, recentAuthService recentAuthReader) *SessionHandler {
+func NewSessionHandler(userService userReader, profileService profileReader, recentAuthService recentAuthReader) *SessionHandler {
 	return &SessionHandler{
-		userService:         userService,
-		profileService:      profileService,
-		subscriptionService: subscriptionService,
-		recentAuthService:   recentAuthService,
+		userService:       userService,
+		profileService:    profileService,
+		recentAuthService: recentAuthService,
 	}
 }
 
 // Session returns the current frontend boot state.
 //
 //	@Summary		Get current session
-//	@Description	Returns authenticated user, profile, subscription, entitlement, public config, and CSRF boot state.
+//	@Description	Returns authenticated user, profile, public config, recent-auth state, and CSRF boot state.
 //	@Tags			session
 //	@Produce		json
 //	@Success		200	{object}	model.SessionResponse
@@ -49,7 +47,7 @@ func (h *SessionHandler) Session(w http.ResponseWriter, r *http.Request) error {
 	csrfToken := ctxkeys.Get(r.Context(), ctxkeys.CSRFToken)
 
 	if userID == "" {
-		writeSessionResponse(r.Context(), w, http.StatusOK, cfg, nil, nil, nil, csrfToken, nil)
+		writeSessionResponse(r.Context(), w, http.StatusOK, cfg, nil, nil, csrfToken, nil)
 
 		return nil
 	}
@@ -69,12 +67,7 @@ func (h *SessionHandler) Session(w http.ResponseWriter, r *http.Request) error {
 		return fmt.Errorf("load session profile: %w", err)
 	}
 
-	subscription, err := h.subscriptionService.Subscription(r.Context(), userID)
-	if err != nil {
-		return fmt.Errorf("load session subscription: %w", err)
-	}
-
-	writeSessionResponse(r.Context(), w, http.StatusOK, cfg, user, profile, subscription, csrfToken, recentAuth)
+	writeSessionResponse(r.Context(), w, http.StatusOK, cfg, user, profile, csrfToken, recentAuth)
 
 	return nil
 }
@@ -88,7 +81,7 @@ func (h *SessionHandler) recentAuthState(ctx context.Context, sessionID string) 
 	return state, nil
 }
 
-func writeSessionResponse(ctx context.Context, w http.ResponseWriter, status int, cfg *config.Config, user *model.User, profile *model.Profile, subscription *model.Subscription, csrfToken string, recentAuth *model.RecentAuthState) {
+func writeSessionResponse(ctx context.Context, w http.ResponseWriter, status int, cfg *config.Config, user *model.User, profile *model.Profile, csrfToken string, recentAuth *model.RecentAuthState) {
 	// Session responses contain user-specific auth and CSRF state. Prevent browser
 	// and shared-cache storage, retain legacy cache compatibility, and separate any
 	// erroneously cached representation by its request cookie.
@@ -109,7 +102,6 @@ func writeSessionResponse(ctx context.Context, w http.ResponseWriter, status int
 			AppEnv:             cfg.AppEnv,
 			AppURL:             cfg.AppURL,
 			SupportEmail:       cfg.SupportEmail,
-			BillingEnabled:     cfg.BillingEnabled,
 			GoogleOAuthEnabled: cfg.GoogleClientID != "",
 			GitHubOAuthEnabled: cfg.GitHubClientID != "",
 		}
@@ -125,22 +117,9 @@ func writeSessionResponse(ctx context.Context, w http.ResponseWriter, status int
 		response.Profile = profile
 	}
 
-	if subscription != nil {
-		response.Subscription = subscription
-		response.Entitlements = newSessionEntitlements(subscription)
-	}
-
 	if recentAuth != nil {
 		response.RecentAuth = *recentAuth
 	}
 
 	api.WriteJSON(ctx, w, status, response)
-}
-
-func newSessionEntitlements(subscription *model.Subscription) model.SessionEntitlements {
-	return model.SessionEntitlements{
-		GoalLimit:       subscription.GetGoalLimit(),
-		CanExport:       subscription.HasFeature(model.FeatureExport),
-		PrioritySupport: subscription.HasFeature(model.FeaturePrioritySupport),
-	}
 }

@@ -1,0 +1,16 @@
+meta {
+  name: Duplicate Rule
+  type: http
+  seq: 9
+}
+post {
+  url: {{base_url}}/v1/rules/{{rule_id}}/duplicate
+  body: none
+  auth: none
+}
+headers {
+  X-CSRF-Token: {{csrf_token}}
+}
+assert {
+  res.status: eq 201
+}

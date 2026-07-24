@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/YashedP/go-boilerplate/internal/config"
-	"github.com/YashedP/go-boilerplate/internal/httpcookie"
+	"github.com/YashedP/Anchor/internal/config"
+	"github.com/YashedP/Anchor/internal/httpcookie"
 )
 
 func TestAuthCookiesProductionNamesUseHostPrefix(t *testing.T) {

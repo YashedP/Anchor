@@ -1,0 +1,589 @@
+package handler
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/YashedP/Anchor/internal/api"
+	"github.com/YashedP/Anchor/internal/ctxkeys"
+	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/pushover"
+	"github.com/YashedP/Anchor/internal/repository"
+	"github.com/YashedP/Anchor/internal/service"
+	"github.com/YashedP/Anchor/internal/timestamp"
+)
+
+type AnchorHandler struct {
+	service    anchorService
+	connection pushoverConnectionService
+}
+
+type pushoverConnectionService interface {
+	Test(ctx context.Context, userID string) error
+}
+
+type anchorService interface {
+	Settings(ctx context.Context, userID string) (*model.AnchorSettings, error)
+	UpdateSettings(ctx context.Context, userID string, input service.SettingsUpdate) (*model.AnchorSettings, error)
+	CreateRule(ctx context.Context, userID string, rule *model.NotificationRule) (*model.NotificationRule, error)
+	Rule(ctx context.Context, userID, ruleID string) (*model.NotificationRule, error)
+	Rules(ctx context.Context, userID, state, triggerSource string, limit, offset int) ([]*model.NotificationRule, error)
+	UpdateRule(ctx context.Context, userID string, rule *model.NotificationRule) (*model.NotificationRule, error)
+	DuplicateRule(ctx context.Context, userID, ruleID string) (*model.NotificationRule, error)
+	DeleteRule(ctx context.Context, userID, ruleID string) error
+	Trigger(ctx context.Context, userID, ruleID string, input service.TriggerInput) (*model.NotificationOccurrence, bool, error)
+	Occurrence(ctx context.Context, userID, occurrenceID string) (*model.NotificationOccurrence, error)
+	Occurrences(ctx context.Context, userID, state, ruleID string, limit, offset int) ([]*model.NotificationOccurrence, error)
+	Respond(ctx context.Context, userID, occurrenceID, action string, snoozedUntil *timestamp.Time, note *string) (*model.NotificationOccurrence, error)
+}
+
+var _ anchorService = (*service.AnchorService)(nil)
+
+func NewAnchorHandler(anchorService anchorService, connection pushoverConnectionService) *AnchorHandler {
+	return &AnchorHandler{service: anchorService, connection: connection}
+}
+
+type settingsRequest struct {
+	HomeTimezone               string          `json:"home_timezone"                         validate:"required"`
+	QuietEnabled               bool            `json:"quiet_enabled"`
+	QuietStart                 string          `json:"quiet_start"                           validate:"required"`
+	QuietEnd                   string          `json:"quiet_end"                             validate:"required"`
+	GlobalPauseUntil           *timestamp.Time `json:"global_pause_until,omitempty"`
+	PushoverApplicationToken   *string         `json:"pushover_application_token,omitempty"`
+	PushoverUserKey            *string         `json:"pushover_user_key,omitempty"`
+	ClearPushoverCredentials   bool            `json:"clear_pushover_credentials"`
+	DefaultRepeatSeconds       int             `json:"default_repeat_seconds"                validate:"min=60,max=86400"`
+	DefaultCompletionGrace     int             `json:"default_completion_grace_seconds"      validate:"min=60,max=86400"`
+	DefaultEscalationThreshold int             `json:"default_escalation_threshold"          validate:"min=1,max=100"`
+	DefaultMaximumPrompts      int             `json:"default_maximum_prompts"                validate:"min=1,max=100"`
+	DefaultCatchUpGraceSeconds int             `json:"default_catch_up_grace_seconds"        validate:"min=0,max=86400"`
+}
+
+type ruleRequest struct {
+	Name                       string             `json:"name"                           validate:"required"`
+	State                      string             `enums:"active,paused,archived"                json:"state"                validate:"required,oneof=active paused archived"`
+	TriggerSource              string             `enums:"schedule,api"                          json:"trigger_source"       validate:"required,oneof=schedule api"`
+	ResponseRequirement        string             `enums:"inform,acknowledge,complete"            json:"response_requirement" validate:"required,oneof=inform acknowledge complete"`
+	InitialUrgency             string             `enums:"routine,important,emergency"            json:"initial_urgency"       validate:"required,oneof=routine important emergency"`
+	MaximumUrgency             string             `enums:"routine,important,emergency"            json:"maximum_urgency"       validate:"required,oneof=routine important emergency"`
+	EmergencyEscalationEnabled bool               `json:"emergency_escalation_enabled"`
+	SkipEnabled                bool               `json:"skip_enabled"`
+	SnoozeEnabled              bool               `json:"snooze_enabled"`
+	RepeatSeconds              int                `json:"repeat_seconds"                  validate:"min=60,max=86400"`
+	CompletionGraceSeconds     int                `json:"completion_grace_seconds"        validate:"min=60,max=86400"`
+	EscalationThreshold        int                `json:"escalation_threshold"            validate:"min=1,max=100"`
+	MaximumPrompts             int                `json:"maximum_prompts"                  validate:"min=1,max=100"`
+	DeadlineSeconds            *int               `json:"deadline_seconds,omitempty"`
+	DeliveryWindowStart        *string            `json:"delivery_window_start,omitempty"`
+	DeliveryWindowEnd          *string            `json:"delivery_window_end,omitempty"`
+	CooldownSeconds            int                `json:"cooldown_seconds"                validate:"min=0,max=2592000"`
+	OverlapEnabled             bool               `json:"overlap_enabled"`
+	Title                      *string            `json:"title,omitempty"`
+	Message                    *string            `json:"message,omitempty"`
+	SourceURL                  *string            `json:"source_url,omitempty"`
+	SourceLabel                *string            `json:"source_label,omitempty"`
+	Schedule                   model.ScheduleSpec `json:"schedule,omitzero"`
+	ExceptionDates             []string           `json:"exception_dates,omitempty"`
+}
+
+type triggerRequest struct {
+	IdempotencyKey    string                   `json:"idempotency_key" validate:"required,max=255"`
+	Title             string                   `json:"title"           validate:"required"`
+	Message           string                   `json:"message"         validate:"required"`
+	SourceURL         *string                  `json:"source_url,omitempty"`
+	SourceLabel       *string                  `json:"source_label,omitempty"`
+	ExternalReference *model.ExternalReference `json:"external_reference,omitempty"`
+}
+
+type responseRequest struct {
+	SnoozedUntil *timestamp.Time `json:"snoozed_until,omitempty"`
+	Note         *string         `json:"note,omitempty"`
+}
+
+type listAnchorRequest struct {
+	Limit         int    `query:"limit"          validate:"min=1,max=100"`
+	Cursor        int    `query:"cursor"         validate:"min=0"`
+	State         string `query:"state"`
+	TriggerSource string `query:"trigger_source"`
+	RuleID        string `query:"rule_id"`
+}
+
+type rulesListResponse struct {
+	Items      []*model.NotificationRule `json:"items"`
+	Limit      int                       `json:"limit"`
+	NextCursor string                    `json:"next_cursor,omitempty"`
+}
+
+type occurrencesListResponse struct {
+	Items      []*model.NotificationOccurrence `json:"items"`
+	Limit      int                             `json:"limit"`
+	NextCursor string                          `json:"next_cursor,omitempty"`
+}
+
+// APISettings returns sanitized owner settings.
+//
+//	@Summary	Get Anchor settings
+//	@Tags		settings
+//	@Produce	json
+//	@Security	SessionCookie
+//	@Success	200	{object}	model.AnchorSettings
+//	@Failure	401	{object}	api.Problem
+//	@Failure	404	{object}	api.Problem
+//	@Router		/v1/anchor-settings [get]
+func (h *AnchorHandler) APISettings(w http.ResponseWriter, r *http.Request) error {
+	settings, err := h.service.Settings(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID))
+	if err != nil {
+		return mapAnchorAPIError(err)
+	}
+
+	api.WriteJSON(r.Context(), w, http.StatusOK, settings)
+
+	return nil
+}
+
+// APIUpdateSettings creates or updates owner settings.
+//
+//	@Summary	Update Anchor settings
+//	@Tags		settings
+//	@Accept		json
+//	@Produce	json
+//	@Security	SessionCookie && CSRFToken
+//	@Param		request	body		settingsRequest	true	"Settings"
+//	@Success	200		{object}	model.AnchorSettings
+//	@Failure	400		{object}	api.Problem
+//	@Failure	401		{object}	api.Problem
+//	@Failure	422		{object}	api.Problem
+//	@Router		/v1/anchor-settings [patch]
+func (h *AnchorHandler) APIUpdateSettings(w http.ResponseWriter, r *http.Request) error {
+	var body settingsRequest
+	if err := api.DecodeJSON(r, &body); err != nil {
+		return err
+	}
+	if err := api.Validate(body); err != nil {
+		return err
+	}
+
+	updated, err := h.service.UpdateSettings(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), service.SettingsUpdate{
+		HomeTimezone: body.HomeTimezone, QuietEnabled: body.QuietEnabled,
+		QuietStart: body.QuietStart, QuietEnd: body.QuietEnd, GlobalPauseUntil: body.GlobalPauseUntil,
+		PushoverApplicationToken: body.PushoverApplicationToken, PushoverUserKey: body.PushoverUserKey,
+		ClearPushoverCredentials: body.ClearPushoverCredentials,
+		DefaultRepeatSeconds:     body.DefaultRepeatSeconds, DefaultCompletionGrace: body.DefaultCompletionGrace,
+		DefaultEscalationThreshold: body.DefaultEscalationThreshold,
+		DefaultMaximumPrompts:      body.DefaultMaximumPrompts,
+		DefaultCatchUpGraceSeconds: body.DefaultCatchUpGraceSeconds,
+	})
+	if err != nil {
+		return mapAnchorAPIError(err)
+	}
+
+	api.WriteJSON(r.Context(), w, http.StatusOK, updated)
+
+	return nil
+}
+
+// APITestPushover sends one immediate Routine/Inform test.
+//
+//	@Summary	Test Pushover connection
+//	@Tags		settings
+//	@Produce	json
+//	@Security	SessionCookie && CSRFToken
+//	@Success	204
+//	@Failure	422	{object}	api.Problem
+//	@Failure	503	{object}	api.Problem
+//	@Router		/v1/anchor-settings/pushover-test [post]
+func (h *AnchorHandler) APITestPushover(w http.ResponseWriter, r *http.Request) error {
+	if err := h.connection.Test(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID)); err != nil {
+		return mapAnchorAPIError(err)
+	}
+	api.WriteNoContent(w)
+
+	return nil
+}
+
+// APIRules lists owner rules.
+//
+//	@Summary	List notification rules
+//	@Tags		rules
+//	@Produce	json
+//	@Security	SessionCookie
+//	@Param		limit			query		int		false	"Page size"
+//	@Param		cursor			query		int		false	"Offset cursor"
+//	@Param		state			query		string	false	"Rule state"
+//	@Param		trigger_source	query		string	false	"Trigger source"
+//	@Success	200				{object}	rulesListResponse
+//	@Router		/v1/rules [get]
+func (h *AnchorHandler) APIRules(w http.ResponseWriter, r *http.Request) error {
+	request := listAnchorRequest{Limit: api.DefaultLimit}
+	if err := api.ParseQuery(r, &request); err != nil {
+		return err
+	}
+	if err := api.Validate(request); err != nil {
+		return err
+	}
+
+	rules, err := h.service.Rules(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), request.State, request.TriggerSource, request.Limit+1, request.Cursor)
+	if err != nil {
+		return mapAnchorAPIError(err)
+	}
+
+	next := nextCursor(request.Cursor, request.Limit, len(rules))
+	if len(rules) > request.Limit {
+		rules = rules[:request.Limit]
+	}
+	api.WriteJSON(r.Context(), w, http.StatusOK, rulesListResponse{Items: rules, Limit: request.Limit, NextCursor: next})
+
+	return nil
+}
+
+// APICreateRule creates a rule.
+//
+//	@Summary	Create notification rule
+//	@Tags		rules
+//	@Accept		json
+//	@Produce	json
+//	@Security	SessionCookie && CSRFToken
+//	@Param		request	body		ruleRequest	true	"Rule"
+//	@Success	201		{object}	model.NotificationRule
+//	@Failure	422		{object}	api.Problem
+//	@Router		/v1/rules [post]
+func (h *AnchorHandler) APICreateRule(w http.ResponseWriter, r *http.Request) error {
+	var body ruleRequest
+	if err := api.DecodeJSON(r, &body); err != nil {
+		return err
+	}
+	normalizeRuleRequest(&body)
+	if err := api.Validate(body); err != nil {
+		return err
+	}
+
+	rule, err := h.service.CreateRule(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), body.rule())
+	if err != nil {
+		return mapAnchorAPIError(err)
+	}
+	api.WriteJSON(r.Context(), w, http.StatusCreated, rule)
+
+	return nil
+}
+
+// APIRule returns one owner-scoped rule.
+//
+//	@Summary	Get notification rule
+//	@Tags		rules
+//	@Produce	json
+//	@Security	SessionCookie
+//	@Param		rule_id	path		string	true	"Rule ID"
+//	@Success	200		{object}	model.NotificationRule
+//	@Failure	404		{object}	api.Problem
+//	@Router		/v1/rules/{rule_id} [get]
+func (h *AnchorHandler) APIRule(w http.ResponseWriter, r *http.Request) error {
+	rule, err := h.service.Rule(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), r.PathValue("rule_id"))
+	if err != nil {
+		return mapAnchorAPIError(err)
+	}
+	api.WriteJSON(r.Context(), w, http.StatusOK, rule)
+
+	return nil
+}
+
+// APIUpdateRule updates future rule configuration.
+//
+//	@Summary	Update notification rule
+//	@Tags		rules
+//	@Accept		application/merge-patch+json
+//	@Produce	json
+//	@Security	SessionCookie && CSRFToken
+//	@Param		rule_id	path		string		true	"Rule ID"
+//	@Param		request	body		ruleRequest	true	"Rule merge patch"
+//	@Success	200		{object}	model.NotificationRule
+//	@Failure	404		{object}	api.Problem
+//	@Failure	422		{object}	api.Problem
+//	@Router		/v1/rules/{rule_id} [patch]
+func (h *AnchorHandler) APIUpdateRule(w http.ResponseWriter, r *http.Request) error {
+	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	current, err := h.service.Rule(r.Context(), userID, r.PathValue("rule_id"))
+	if err != nil {
+		return mapAnchorAPIError(err)
+	}
+
+	merged, request, err := api.MergePatch[model.NotificationRule, ruleRequest](r, *current)
+	if err != nil {
+		return err
+	}
+	normalizeRuleRequest(&request)
+	if err := api.Validate(request); err != nil {
+		return err
+	}
+
+	updated, err := h.service.UpdateRule(r.Context(), userID, &merged)
+	if err != nil {
+		return mapAnchorAPIError(err)
+	}
+	api.WriteJSON(r.Context(), w, http.StatusOK, updated)
+
+	return nil
+}
+
+// APIDeleteRule permanently deletes a rule and its cascaded operational state.
+//
+//	@Summary	Delete notification rule
+//	@Tags		rules
+//	@Security	SessionCookie && CSRFToken
+//	@Param		rule_id	path	string	true	"Rule ID"
+//	@Success	204
+//	@Failure	404	{object}	api.Problem
+//	@Router		/v1/rules/{rule_id} [delete]
+func (h *AnchorHandler) APIDeleteRule(w http.ResponseWriter, r *http.Request) error {
+	if err := h.service.DeleteRule(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), r.PathValue("rule_id")); err != nil {
+		return mapAnchorAPIError(err)
+	}
+	api.WriteNoContent(w)
+
+	return nil
+}
+
+// APIDuplicateRule creates a paused copy.
+//
+//	@Summary	Duplicate notification rule
+//	@Tags		rules
+//	@Security	SessionCookie && CSRFToken
+//	@Param		rule_id	path		string	true	"Rule ID"
+//	@Success	201		{object}	model.NotificationRule
+//	@Router		/v1/rules/{rule_id}/duplicate [post]
+func (h *AnchorHandler) APIDuplicateRule(w http.ResponseWriter, r *http.Request) error {
+	rule, err := h.service.DuplicateRule(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), r.PathValue("rule_id"))
+	if err != nil {
+		return mapAnchorAPIError(err)
+	}
+	api.WriteJSON(r.Context(), w, http.StatusCreated, rule)
+
+	return nil
+}
+
+// APITriggerRule durably creates an immediate occurrence.
+//
+//	@Summary	Trigger API notification rule
+//	@Tags		rules
+//	@Accept		json
+//	@Produce	json
+//	@Security	SessionCookie && CSRFToken
+//	@Security	BearerAPIKey
+//	@Param		rule_id	path		string			true	"Rule ID"
+//	@Param		request	body		triggerRequest	true	"Complete notification content"
+//	@Success	201		{object}	model.NotificationOccurrence
+//	@Success	200		{object}	model.NotificationOccurrence
+//	@Failure	409		{object}	api.Problem
+//	@Router		/v1/rules/{rule_id}/trigger [post]
+func (h *AnchorHandler) APITriggerRule(w http.ResponseWriter, r *http.Request) error {
+	var body triggerRequest
+	if err := api.DecodeJSON(r, &body); err != nil {
+		return err
+	}
+	body.IdempotencyKey = strings.TrimSpace(body.IdempotencyKey)
+	body.Title = strings.TrimSpace(body.Title)
+	body.Message = strings.TrimSpace(body.Message)
+	if err := api.Validate(body); err != nil {
+		return err
+	}
+
+	occurrence, replay, err := h.service.Trigger(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), r.PathValue("rule_id"), service.TriggerInput{
+		IdempotencyKey: body.IdempotencyKey, Title: body.Title, Message: body.Message,
+		SourceURL: body.SourceURL, SourceLabel: body.SourceLabel, ExternalReference: body.ExternalReference,
+		IsTest: ctxkeys.Get(r.Context(), ctxkeys.AuthKind) == model.AuthKindSession,
+	})
+	if err != nil {
+		return mapAnchorAPIError(err)
+	}
+
+	status := http.StatusCreated
+	if replay {
+		status = http.StatusOK
+	}
+	api.WriteJSON(r.Context(), w, status, occurrence)
+
+	return nil
+}
+
+// APIOccurrences lists owner occurrences.
+//
+//	@Summary	List notification occurrences
+//	@Tags		occurrences
+//	@Produce	json
+//	@Security	SessionCookie
+//	@Param		limit	query		int		false	"Page size"
+//	@Param		cursor	query		int		false	"Offset cursor"
+//	@Param		state	query		string	false	"Occurrence state"
+//	@Param		rule_id	query		string	false	"Rule ID"
+//	@Success	200		{object}	occurrencesListResponse
+//	@Router		/v1/occurrences [get]
+func (h *AnchorHandler) APIOccurrences(w http.ResponseWriter, r *http.Request) error {
+	request := listAnchorRequest{Limit: api.DefaultLimit}
+	if err := api.ParseQuery(r, &request); err != nil {
+		return err
+	}
+	if err := api.Validate(request); err != nil {
+		return err
+	}
+
+	occurrences, err := h.service.Occurrences(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), request.State, request.RuleID, request.Limit+1, request.Cursor)
+	if err != nil {
+		return mapAnchorAPIError(err)
+	}
+
+	next := nextCursor(request.Cursor, request.Limit, len(occurrences))
+	if len(occurrences) > request.Limit {
+		occurrences = occurrences[:request.Limit]
+	}
+	api.WriteJSON(r.Context(), w, http.StatusOK, occurrencesListResponse{Items: occurrences, Limit: request.Limit, NextCursor: next})
+
+	return nil
+}
+
+// APIOccurrence returns one owner-scoped occurrence.
+//
+//	@Summary	Get notification occurrence
+//	@Tags		occurrences
+//	@Produce	json
+//	@Security	SessionCookie
+//	@Param		occurrence_id	path		string	true	"Occurrence ID"
+//	@Success	200				{object}	model.NotificationOccurrence
+//	@Failure	404				{object}	api.Problem
+//	@Router		/v1/occurrences/{occurrence_id} [get]
+func (h *AnchorHandler) APIOccurrence(w http.ResponseWriter, r *http.Request) error {
+	occurrence, err := h.service.Occurrence(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), r.PathValue("occurrence_id"))
+	if err != nil {
+		return mapAnchorAPIError(err)
+	}
+	api.WriteJSON(r.Context(), w, http.StatusOK, occurrence)
+
+	return nil
+}
+
+// APIRespondOccurrence applies an explicit owner action.
+//
+//	@Summary	Respond to notification occurrence
+//	@Tags		occurrences
+//	@Accept		json
+//	@Produce	json
+//	@Security	SessionCookie && CSRFToken
+//	@Param		occurrence_id	path		string			true	"Occurrence ID"
+//	@Param		request			body		responseRequest	false	"Action parameters"
+//	@Success	200				{object}	model.NotificationOccurrence
+//	@Failure	409				{object}	api.Problem
+//	@Router		/v1/occurrences/{occurrence_id}/acknowledge [post]
+//	@Router		/v1/occurrences/{occurrence_id}/complete [post]
+//	@Router		/v1/occurrences/{occurrence_id}/snooze [post]
+//	@Router		/v1/occurrences/{occurrence_id}/skip [post]
+//	@Router		/v1/occurrences/{occurrence_id}/cancel [post]
+func (h *AnchorHandler) APIRespondOccurrence(w http.ResponseWriter, r *http.Request) error {
+	var body responseRequest
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := api.DecodeJSON(r, &body); err != nil {
+			return err
+		}
+	}
+
+	occurrence, err := h.service.Respond(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), r.PathValue("occurrence_id"), r.PathValue("action"), body.SnoozedUntil, body.Note)
+	if err != nil {
+		return mapAnchorAPIError(err)
+	}
+	api.WriteJSON(r.Context(), w, http.StatusOK, occurrence)
+
+	return nil
+}
+
+func (h *AnchorHandler) APIAcknowledgeOccurrence(w http.ResponseWriter, r *http.Request) error {
+	r.SetPathValue("action", "acknowledge")
+
+	return h.APIRespondOccurrence(w, r)
+}
+
+func (h *AnchorHandler) APICompleteOccurrence(w http.ResponseWriter, r *http.Request) error {
+	r.SetPathValue("action", "complete")
+
+	return h.APIRespondOccurrence(w, r)
+}
+
+func (h *AnchorHandler) APISnoozeOccurrence(w http.ResponseWriter, r *http.Request) error {
+	r.SetPathValue("action", "snooze")
+
+	return h.APIRespondOccurrence(w, r)
+}
+
+func (h *AnchorHandler) APISkipOccurrence(w http.ResponseWriter, r *http.Request) error {
+	r.SetPathValue("action", "skip")
+
+	return h.APIRespondOccurrence(w, r)
+}
+
+func (h *AnchorHandler) APICancelOccurrence(w http.ResponseWriter, r *http.Request) error {
+	r.SetPathValue("action", "cancel")
+
+	return h.APIRespondOccurrence(w, r)
+}
+
+func (r ruleRequest) rule() *model.NotificationRule {
+	return &model.NotificationRule{
+		Name: r.Name, State: model.RuleState(r.State), TriggerSource: model.TriggerSource(r.TriggerSource),
+		ResponseRequirement: model.ResponseRequirement(r.ResponseRequirement),
+		InitialUrgency:      model.Urgency(r.InitialUrgency),
+		MaximumUrgency:      model.Urgency(r.MaximumUrgency), EmergencyEscalationEnabled: r.EmergencyEscalationEnabled,
+		SkipEnabled: r.SkipEnabled, SnoozeEnabled: r.SnoozeEnabled, RepeatSeconds: r.RepeatSeconds,
+		CompletionGraceSeconds: r.CompletionGraceSeconds, EscalationThreshold: r.EscalationThreshold,
+		MaximumPrompts: r.MaximumPrompts, DeadlineSeconds: r.DeadlineSeconds,
+		DeliveryWindowStart: r.DeliveryWindowStart, DeliveryWindowEnd: r.DeliveryWindowEnd,
+		CooldownSeconds: r.CooldownSeconds, OverlapEnabled: r.OverlapEnabled,
+		Title: r.Title, Message: r.Message, SourceURL: r.SourceURL, SourceLabel: r.SourceLabel,
+		Schedule: r.Schedule, ExceptionDates: r.ExceptionDates,
+	}
+}
+
+func normalizeRuleRequest(request *ruleRequest) {
+	request.Name = strings.TrimSpace(request.Name)
+	if request.Title != nil {
+		value := strings.TrimSpace(*request.Title)
+		request.Title = &value
+	}
+	if request.Message != nil {
+		value := strings.TrimSpace(*request.Message)
+		request.Message = &value
+	}
+}
+
+func nextCursor(cursor, limit, itemCount int) string {
+	if itemCount <= limit {
+		return ""
+	}
+
+	return strconv.Itoa(cursor + limit)
+}
+
+func mapAnchorAPIError(err error) error {
+	switch {
+	case errors.Is(err, repository.ErrRuleNotFound), errors.Is(err, repository.ErrOccurrenceNotFound):
+		return api.Error(http.StatusNotFound, "not_found", "Not found", "The requested resource was not found.")
+	case errors.Is(err, service.ErrAnchorSettingsRequired):
+		return api.Error(http.StatusNotFound, "anchor_settings_required", "Settings required", "Complete Anchor onboarding first.")
+	case errors.Is(err, service.ErrRuleInactive):
+		return api.Error(http.StatusConflict, "rule_inactive", "Rule inactive", "The selected rule is not active.")
+	case errors.Is(err, service.ErrWrongTriggerSource):
+		return api.Error(http.StatusConflict, "wrong_trigger_source", "Wrong trigger source", "The selected rule cannot be triggered through this contract.")
+	case errors.Is(err, repository.ErrIdempotencyConflict):
+		return api.Error(http.StatusConflict, "idempotency_conflict", "Idempotency conflict", "The idempotency key was already used with different content.")
+	case errors.Is(err, service.ErrInvalidOccurrenceAction), errors.Is(err, repository.ErrOccurrenceConflict):
+		return api.Error(http.StatusConflict, "occurrence_action_conflict", "Action unavailable", "The action is unavailable in the current occurrence state.")
+	case errors.Is(err, service.ErrInvalidRule), errors.Is(err, service.ErrInvalidSchedule):
+		return api.Error(http.StatusUnprocessableEntity, "invalid_anchor_configuration", "Invalid configuration", "One or more Anchor fields are invalid.")
+	case errors.Is(err, pushover.ErrInvalidCredentials):
+		return api.Error(http.StatusUnprocessableEntity, "pushover_invalid_credentials", "Pushover credentials rejected", "Pushover rejected the configured credentials.")
+	case errors.Is(err, pushover.ErrInvalidContent):
+		return api.Error(http.StatusUnprocessableEntity, "pushover_invalid_content", "Pushover request rejected", "Pushover rejected the test notification.")
+	case errors.Is(err, pushover.ErrTemporary):
+		return api.Error(http.StatusServiceUnavailable, "pushover_unavailable", "Pushover unavailable", "Pushover could not be reached. Try again later.")
+	default:
+		return err
+	}
+}

@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
+	"github.com/YashedP/Anchor/internal/ctxkeys"
 )
 
 // SecurityHeaders adds security-related HTTP headers to all responses
@@ -146,7 +146,7 @@ func SecurityHeaders(next http.Handler) http.Handler {
 		//     Controls which images can be loaded.
 		//     'self' = images from your domain
 		//     data: = data URLs (data:image/png;base64,...)
-		//     https: = any HTTPS image source (for user avatars from S3, etc.)
+		//     https: = any HTTPS image source used by retained UI surfaces.
 		//
 		//   font-src 'self' data:
 		//     Controls which fonts can be loaded.
@@ -190,12 +190,12 @@ func SecurityHeaders(next http.Handler) http.Handler {
 			"default-src 'self'",
 			"script-src 'self' 'nonce-" + nonce + "' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com",
 			"style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com",
-			imgSrc, // Dynamic img-src with S3 endpoint
+			imgSrc,
 			"font-src 'self' data:",
 			"connect-src 'self'",
 			"frame-ancestors 'none'",
 			"base-uri 'self'",
-			"form-action 'self' https://checkout.stripe.com",
+			"form-action 'self'",
 		}, "; ")
 
 		w.Header().Set("Content-Security-Policy", cspPolicy)

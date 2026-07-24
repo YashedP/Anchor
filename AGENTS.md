@@ -3,7 +3,7 @@
 <!-- ============================================================================ -->
 <!-- YOUR CUSTOM RULES                                                            -->
 <!-- This block is yours. Add project-specific rules below.                       -->
-<!-- boilerplate updates should not touch this block.                             -->
+<!-- Anchor specialization updates should not touch this block.                  -->
 <!-- Rules in this block take precedence over the defaults below.                 -->
 <!-- ============================================================================ -->
 
@@ -29,13 +29,13 @@
 - Avoid preflight ownership reads before mutations when the repository method already scopes by owner and checks rows affected.
 - Make one-time credential consumption and state transitions atomic. Prefer conditional `UPDATE ... RETURNING` operations over separate read-then-write steps.
 - Store opaque session and browser-handoff secrets as hashes, keep raw secrets limited to the client cookie or link that needs them, and use constant-time comparisons for security tokens where applicable.
-- API and DB timestamps controlled by this app must use `internal/timestamp`: emit RFC 3339 UTC second-precision strings such as `2026-07-05T15:19:23Z`, never expose timezone offsets or fractional seconds in API responses, and never rely on DB `CURRENT_TIMESTAMP` for app-owned timestamps. Use `timestamp.Time`/`*timestamp.Time` for serialized or persisted model, DTO, and service-boundary timestamp values; keep plain `time.Time` for internal clocks, durations, request timing, rate-limit windows, HTTP cache metadata, and other values that are not part of the API/DB timestamp contract. SQLite timestamp columns use `TEXT`; Postgres timestamp columns use `TIMESTAMPTZ(0)`. Date-only domains such as blog publish dates, sitemap `lastmod`, and legal display dates stay date-only.
+- API and DB timestamps controlled by this app must use `internal/timestamp`: emit RFC 3339 UTC second-precision strings such as `2026-07-05T15:19:23Z`, never expose timezone offsets or fractional seconds in API responses, and never rely on DB `CURRENT_TIMESTAMP` for app-owned timestamps. Use `timestamp.Time`/`*timestamp.Time` for serialized or persisted model, DTO, and service-boundary timestamp values; keep plain `time.Time` for internal clocks, durations, request timing, rate-limit windows, HTTP cache metadata, and other values that are not part of the API/DB timestamp contract. SQLite timestamp columns use `TEXT`; Postgres timestamp columns use `TIMESTAMPTZ(0)`.
 - Sanitize data at exposure boundaries: put only `Config.Sanitized()` into request context, mark sensitive model fields with `json:"-"`, and prepare account models before returning them so credentials cannot serialize.
-- Treat onboarding as frontend/account UX state, not backend route authorization. The canonical onboarding flag is `users.onboarded_at`; never infer onboarding from profile fields, store onboarding truth in request context, or add generic backend onboarding gates to boilerplate routes. Keep `requires_onboarding` from `/v1/session` as frontend routing state only.
+- Treat onboarding as frontend/account UX state, not backend route authorization. The canonical onboarding flag is `users.onboarded_at`; never infer onboarding from profile fields, store onboarding truth in request context, or add generic backend onboarding gates to Anchor routes. Keep `requires_onboarding` from `/v1/session` as frontend routing state only.
 - Treat middleware order as application behavior. Preserve dependencies such as request correlation before logging, sanitized config before consumers, CSRF before protected handlers, and authentication context before authorization checks.
 - Client IP resolution must be deployment-explicit: default to generic forwarded headers, never globally trust provider-specific headers for every deployment, and keep all forwarded/provider header strategies gated by trusted proxy CIDRs.
 - Keep webhooks defensive: `/webhooks/*` is a reserved server-to-server namespace that bypasses CSRF by convention; never place browser/session/API routes there, verify provider signatures or equivalent authentication before processing, handle duplicate or out-of-order events idempotently when safe, and document intentionally ignored errors with narrow lint comments.
-- Keep environment-specific implementation selection in `internal/app/app.go`. Production wires real providers and required configuration; development wires explicit dev or disabled implementations without leaking concrete infrastructure through service APIs.
+- Keep environment-specific implementation selection in `internal/app/app.go`. Production wires Pushover and email providers with required configuration; development uses explicit local implementations without leaking concrete infrastructure through service APIs.
 - Keep migrations and repository SQL compatible with both SQLite and PostgreSQL unless a change explicitly narrows database support.
 - Do not add DB enum/check constraints for app-owned constants by default; validate user-controlled values at app boundaries.
 - Client-facing bad-request errors should be generic enough to avoid leaking parser or internal details; keep detailed wrapped errors internal for logs/debugging.
@@ -45,12 +45,12 @@
 ### Testing methodology
 
 - Start every robust test from a concrete bug hypothesis: an auth bypass, ownership leak, forbidden field persistence, cross-database mismatch, duplicate webhook application, rate-limit bypass, or similar reusable failure mode.
-- Test reusable boilerplate behavior, not coverage for coverage's sake. If no meaningful bug can be named, use a light smoke test or skip the test.
-- Use `docs/test-coverage-audit.md` as the package-level yes/no map for where robust tests belong. Avoid robust tests for plain DTO fields, simple getters, thin command wrappers, framework glue, and downstream product-specific behavior.
+- Test reusable foundation behavior, not coverage for coverage's sake. If no meaningful bug can be named, use a light smoke test or skip the test.
+- Avoid robust tests for plain DTO fields, simple getters, thin command wrappers, and framework glue.
 - Do not cargo-cult test helpers or fixtures from another package. Read the local package, callers, callees, routes, and migrations first; then shape the test around that boundary's actual invariant.
 - Use the smallest test tier that can catch the bug: unit tests for pure logic, `httptest` for HTTP/auth boundaries, migration-backed repository tests for SQL behavior, fake providers for external boundaries, and fixture/golden tests for contract tooling.
 - Repository tests should use real migrations by default. Optional Postgres compatibility tests must be gated behind `GOBOILERPLATE_POSTGRES_TEST_DSN` and skipped cleanly by default.
-- External provider tests must use fakes or local test servers only. Do not require live Stripe, Resend, S3, Docker, network credentials, or production services.
+- External provider tests must use fakes or local test servers only. Do not require live Pushover, Resend, OAuth, network credentials, or production services.
 - Robust test sets should cover the meaningful risk shape: success, denial, invalid input, missing/empty values, state transitions or idempotency, sentinel/API error mapping, and at least one regression case for the riskiest known failure mode.
 - Assert behavior and durable effects rather than incidental implementation details: authorization outcome, response contract, repository/service inputs, persisted state, wrapped sentinel errors, and absence of leaked secrets.
 - Test handoffs should summarize bug hypotheses covered, tests added, bugs found or production behavior changed, verification commands run, and known gaps intentionally deferred. Report baseline verification failures separately from failures introduced by the current change.
@@ -60,18 +60,18 @@
 - Consumers own dependency interfaces. Define interfaces in the package/type that consumes the dependency, not next to the concrete implementation.
 - Keep dependency interfaces narrow. Include only the methods the consumer calls.
 - Constructors that accept dependencies should accept the consumer-owned interface, not the concrete implementation.
-- Concrete implementations remain structs and satisfy interfaces implicitly. Add explicit compile-time assertions only for important cross-package contracts or where breakage would be easy to miss; avoid boilerplate assertions for every local fake or trivial helper.
+- Concrete implementations remain structs and satisfy interfaces implicitly. Add explicit compile-time assertions only for important cross-package contracts or where breakage would be easy to miss; avoid repetitive assertions for every local fake or trivial helper.
 - `internal/app/app.go` is the composition root. It constructs concrete implementations and wires them into interface-accepting constructors.
 - Handlers define service interfaces they consume. Middleware defines service interfaces it consumes. Services define narrow interfaces for other services they consume.
 - Repositories are the persistence boundary exception: `internal/repository` owns cohesive `*Repository` interfaces, and concrete SQL repositories assert they satisfy them. Services should depend on `repository.*Repository` for database access.
-- Avoid broad producer-owned interfaces such as exported "all methods" service contracts unless the package is defining a true infrastructure or provider boundary, such as repositories or `payment.Provider`.
-- Mark intentional producer-owned repository, storage, or provider contracts with `//consumeriface:ignore` directly above the interface declaration. Do not add package-path or interface-name exceptions to the analyzer.
+- Avoid broad producer-owned interfaces such as exported "all methods" service contracts unless the package is defining a true infrastructure or provider boundary.
+- Mark intentional producer-owned repository or provider contracts with `//consumeriface:ignore` directly above the interface declaration. Do not add package-path or interface-name exceptions to the analyzer.
 
 <!-- ============================================================================ -->
-<!-- END CUSTOM RULES. boilerplate-maintained content below.                      -->
+<!-- END CUSTOM RULES. Anchor-maintained content below.                          -->
 <!-- ============================================================================ -->
 
-You are working inside **boilerplate**, a backend-only Go API boilerplate. This repo owns backend behavior and API contracts. Frontend screens, routing, components, and client state live outside this repo.
+You are working inside **Anchor**, a backend-only Go API. This repo owns Anchor behavior, durable orchestration, and API contracts. Frontend screens, routing, components, and client state live in `Anchor-Frontend`.
 
 ## Stack
 
@@ -80,7 +80,7 @@ You are working inside **boilerplate**, a backend-only Go API boilerplate. This 
 - **goose** migrations embedded and run on startup.
 - **Server-side opaque sessions** stored in the database and sent as `session_id` HttpOnly cookies.
 - **Problem Details JSON** for API errors.
-- **Stripe** for billing, **Resend** for email, S3-compatible storage, and optional Sentry error tracking.
+- **Pushover** for notification delivery, **Resend** for authentication email, and optional Sentry error tracking.
 - **OpenAPI 3.1** generated with `swaggo/swag`; public API-key docs are served at `/docs/api/*`, and non-production browser/session development docs are served at `/docs/session/*`.
 
 ## House Rules
@@ -91,9 +91,10 @@ You are working inside **boilerplate**, a backend-only Go API boilerplate. This 
 - New internal JSON keys use lower snake_case unless an external contract requires otherwise.
 - API mutations require `X-CSRF-Token`; `/v1/session` returns the current CSRF token.
 - Browser auth uses `session_id` cookies only. Do not reintroduce stateless browser token sessions.
-- Billing is Stripe-only. Do not reintroduce payment-provider abstractions for removed providers.
 - Do not add backend-rendered UI, frontend assets, server-rendered files, or frontend routes.
 - Keep dependencies boring and justified.
+- Preserve the independent response-capability, session-cookie, and scoped API-key trust boundaries.
+- Never use a live Pushover provider in automated tests.
 
 ## Architecture
 
@@ -136,11 +137,15 @@ Run `make test`, `make build`, `make docs`, and `make lint` before handing off c
 | Config | `internal/config/config.go`, `.env.example` |
 | API helpers | `internal/api/` |
 | Auth/session/CSRF | `internal/service/auth.go`, `internal/repository/session.go`, `internal/middleware/` |
-| Billing | `internal/service/payment/stripe.go`, `internal/service/subscription.go` |
-| Content APIs | `internal/service/{blog,docs,legal}.go`, `internal/handler/content.go` |
-| Storage | `internal/storage/`, `internal/service/file.go` |
+| Anchor rules and occurrences | `internal/service/anchor.go`, `internal/repository/anchor.go` |
+| Durable workers | `internal/service/workers.go`, `internal/repository/anchor_delivery.go` |
+| Pushover | `internal/pushover/`, `internal/service/pushover_connection.go` |
+| Response capabilities | `internal/service/response_token.go`, `internal/handler/occurrence_response.go` |
 | Migrations | `internal/db/migrations/` |
 
 ## Existing Backend Surface
 
-The repo currently includes auth, account/profile APIs, subscription billing, goals APIs, content APIs for blog/docs/legal markdown, newsletter signup, SEO endpoints, file uploads, Swagger docs, structured logging, and optional Sentry error tracking.
+The repo includes auth and account/profile APIs, scoped API keys, Anchor settings,
+rules, schedules, occurrences, durable delivery workers, Pushover receipts and
+callbacks, secure mobile response capabilities, Swagger docs, structured
+logging, health checks, and optional Sentry error tracking.

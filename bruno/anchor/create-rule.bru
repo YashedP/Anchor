@@ -1,0 +1,37 @@
+meta {
+  name: Create API Rule
+  type: http
+  seq: 5
+}
+post {
+  url: {{base_url}}/v1/rules
+  body: json
+  auth: none
+}
+headers {
+  Content-Type: application/json
+  X-CSRF-Token: {{csrf_token}}
+}
+body:json {
+  {
+    "name": "Life Tracker attention",
+    "state": "active",
+    "trigger_source": "api",
+    "response_requirement": "acknowledge",
+    "initial_urgency": "routine",
+    "maximum_urgency": "important",
+    "emergency_escalation_enabled": false,
+    "skip_enabled": true,
+    "snooze_enabled": true,
+    "repeat_seconds": 300,
+    "completion_grace_seconds": 300,
+    "escalation_threshold": 10,
+    "maximum_prompts": 20,
+    "cooldown_seconds": 0,
+    "overlap_enabled": false
+  }
+}
+assert {
+  res.status: eq 201
+  res.body.id: isString
+}

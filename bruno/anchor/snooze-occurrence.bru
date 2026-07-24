@@ -1,0 +1,22 @@
+meta {
+  name: Snooze Occurrence
+  type: http
+  seq: 15
+}
+post {
+  url: {{base_url}}/v1/occurrences/{{occurrence_id}}/snooze
+  body: json
+  auth: none
+}
+headers {
+  Content-Type: application/json
+  X-CSRF-Token: {{csrf_token}}
+}
+body:json {
+  {
+    "snoozed_until": "2026-07-25T12:00:00Z"
+  }
+}
+assert {
+  res.status: eq 200
+}

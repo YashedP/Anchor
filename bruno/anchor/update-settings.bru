@@ -1,0 +1,30 @@
+meta {
+  name: Update Anchor Settings
+  type: http
+  seq: 2
+}
+patch {
+  url: {{base_url}}/v1/anchor-settings
+  body: json
+  auth: none
+}
+headers {
+  Content-Type: application/json
+  X-CSRF-Token: {{csrf_token}}
+}
+body:json {
+  {
+    "home_timezone": "America/New_York",
+    "quiet_enabled": true,
+    "quiet_start": "22:00",
+    "quiet_end": "07:00",
+    "default_repeat_seconds": 300,
+    "default_completion_grace_seconds": 300,
+    "default_escalation_threshold": 10,
+    "default_maximum_prompts": 20,
+    "default_catch_up_grace_seconds": 900
+  }
+}
+assert {
+  res.status: eq 200
+}

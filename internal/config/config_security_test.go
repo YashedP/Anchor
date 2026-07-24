@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/YashedP/go-boilerplate/internal/config"
+	"github.com/YashedP/Anchor/internal/config"
 )
 
 func TestConfigValidatesAuthenticationBaseURLs(t *testing.T) {
@@ -49,5 +49,19 @@ func TestConfigValidatesAuthenticationBaseURLs(t *testing.T) {
 				t.Fatalf("normalized URLs = %q/%q, want no trailing slash", cfg.AppURL, cfg.FrontendURL)
 			}
 		})
+	}
+}
+
+func TestConfigRequiresProductionPushoverTLS(t *testing.T) {
+	t.Parallel()
+
+	cfg := &config.Config{
+		AppEnv:         "production",
+		AppURL:         "https://api.example.com",
+		FrontendURL:    "https://app.example.com",
+		PushoverAPIURL: "http://api.pushover.example",
+	}
+	if err := cfg.Validate(); !errors.Is(err, config.ErrInvalidPushoverURL) {
+		t.Fatalf("Validate() error = %v, want ErrInvalidPushoverURL", err)
 	}
 }

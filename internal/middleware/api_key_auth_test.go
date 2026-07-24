@@ -10,14 +10,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/YashedP/go-boilerplate/internal/config"
-	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
-	"github.com/YashedP/go-boilerplate/internal/httpcookie"
-	"github.com/YashedP/go-boilerplate/internal/middleware"
-	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/ratelimit"
-	"github.com/YashedP/go-boilerplate/internal/routes"
-	"github.com/YashedP/go-boilerplate/internal/service"
+	"github.com/YashedP/Anchor/internal/config"
+	"github.com/YashedP/Anchor/internal/ctxkeys"
+	"github.com/YashedP/Anchor/internal/httpcookie"
+	"github.com/YashedP/Anchor/internal/middleware"
+	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/ratelimit"
+	"github.com/YashedP/Anchor/internal/routes"
+	"github.com/YashedP/Anchor/internal/service"
 )
 
 const (
@@ -53,21 +53,22 @@ func TestAPIKeyAuthMiddlewareRejectsBearerOnKnownNonAPIKeyRoute(t *testing.T) {
 		{name: "sign in methods", method: http.MethodGet, path: "/v1/account/sign-in-methods"},
 		{name: "oauth connect", method: http.MethodPost, path: "/v1/account/oauth/google/connect"},
 		{name: "oauth disconnect", method: http.MethodDelete, path: "/v1/account/oauth/google"},
-		{name: "avatar read", method: http.MethodGet, path: "/v1/account/avatar"},
-		{name: "avatar upload", method: http.MethodPost, path: "/v1/account/avatar"},
-		{name: "avatar delete", method: http.MethodDelete, path: "/v1/account/avatar"},
+		{name: "settings read", method: http.MethodGet, path: "/v1/anchor-settings"},
+		{name: "settings update", method: http.MethodPatch, path: "/v1/anchor-settings"},
+		{name: "Pushover test", method: http.MethodPost, path: "/v1/anchor-settings/pushover-test"},
+		{name: "rules list", method: http.MethodGet, path: "/v1/rules"},
+		{name: "rule create", method: http.MethodPost, path: "/v1/rules"},
+		{name: "occurrences list", method: http.MethodGet, path: "/v1/occurrences"},
 		{name: "account delete", method: http.MethodDelete, path: "/v1/account"},
 		{name: "api key list", method: http.MethodGet, path: "/v1/account/api-keys"},
 		{name: "api key create", method: http.MethodPost, path: "/v1/account/api-keys"},
 		{name: "api key update", method: http.MethodPatch, path: "/v1/account/api-keys/4b7358f0-2b63-4b2c-9cf4-c108f3db69f5"},
 		{name: "api key revoke", method: http.MethodDelete, path: "/v1/account/api-keys/4b7358f0-2b63-4b2c-9cf4-c108f3db69f5"},
-		{name: "checkout", method: http.MethodPost, path: "/v1/billing/checkout"},
-		{name: "billing portal", method: http.MethodPost, path: "/v1/billing/portal"},
 		{name: "google oauth start", method: http.MethodGet, path: "/auth/google"},
 		{name: "google oauth callback", method: http.MethodGet, path: "/auth/google/callback"},
 		{name: "github oauth start", method: http.MethodGet, path: "/auth/github"},
 		{name: "github oauth callback", method: http.MethodGet, path: "/auth/github/callback"},
-		{name: "public content", method: http.MethodGet, path: "/v1/content/blog/posts"},
+		{name: "mobile response", method: http.MethodGet, path: "/v1/occurrence-responses/public-1"},
 	}
 
 	for _, route := range routes {
@@ -138,7 +139,7 @@ func TestAPIKeyAuthMiddlewarePopulatesContext(t *testing.T) {
 	key := &model.APIKey{
 		ID:      "key-1",
 		UserID:  middlewareTestUserID,
-		Actions: model.APIKeyActions{model.APIActionGoalsRead},
+		Actions: model.APIKeyActions{model.APIActionAccountRead},
 	}
 	mw := middleware.APIKeyAuthMiddleware(
 		fakeAPIKeyAuthenticator{key: key},
@@ -156,14 +157,14 @@ func TestAPIKeyAuthMiddlewarePopulatesContext(t *testing.T) {
 			t.Fatalf("UserID = %q, want user-1", got)
 		}
 
-		if got := ctxkeys.Get(r.Context(), ctxkeys.APIKeyActions); !model.APIActionAllows(got, model.APIActionGoalsRead) {
-			t.Fatalf("APIKeyActions = %#v, want goals:read", got)
+		if got := ctxkeys.Get(r.Context(), ctxkeys.APIKeyActions); !model.APIActionAllows(got, model.APIActionAccountRead) {
+			t.Fatalf("APIKeyActions = %#v, want account:read", got)
 		}
 
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/goals", nil)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/me", nil)
 	request.Header.Set("Authorization", "Bearer "+validRawAPIKeyForTest("ak000000000000000001"))
 
 	response := httptest.NewRecorder()
@@ -184,15 +185,7 @@ func TestAPIKeyAuthMiddlewareAllowsBearerOnAPIKeyCapableRoutes(t *testing.T) {
 		path   string
 	}{
 		{name: "me", method: http.MethodGet, path: "/v1/me"},
-		{name: "billing subscription", method: http.MethodGet, path: "/v1/billing/subscription"},
-		{name: "goals list", method: http.MethodGet, path: "/v1/goals"},
-		{name: "goals create", method: http.MethodPost, path: "/v1/goals"},
-		{name: "goal read", method: http.MethodGet, path: "/v1/goals/goal-1"},
-		{name: "goal update", method: http.MethodPatch, path: "/v1/goals/goal-1"},
-		{name: "goal delete", method: http.MethodDelete, path: "/v1/goals/goal-1"},
-		{name: "goal entry complete", method: http.MethodPost, path: "/v1/goals/goal-1/entries/1/complete"},
-		{name: "goal entry update", method: http.MethodPatch, path: "/v1/goals/goal-1/entries/1"},
-		{name: "goal entry delete", method: http.MethodDelete, path: "/v1/goals/goal-1/entries/1"},
+		{name: "rule trigger", method: http.MethodPost, path: "/v1/rules/rule-1/trigger"},
 	}
 
 	for _, route := range routes {
@@ -203,7 +196,7 @@ func TestAPIKeyAuthMiddlewareAllowsBearerOnAPIKeyCapableRoutes(t *testing.T) {
 			handlerCalled := false
 			mw := middleware.APIKeyAuthMiddleware(
 				fakeAPIKeyAuthenticator{
-					key:   &model.APIKey{ID: "key-1", UserID: middlewareTestUserID, Actions: model.APIKeyActions{model.APIActionGoalsWrite}},
+					key:   &model.APIKey{ID: "key-1", UserID: middlewareTestUserID, Actions: model.APIKeyActions{model.APIActionRulesTrigger}},
 					calls: &authenticateCalls,
 				},
 				middlewareTestAPIKeyPrefix,
@@ -255,7 +248,7 @@ func TestAPIKeyAuthMiddlewarePassesThroughBearerOnUnknownRoute(t *testing.T) {
 	limiters.FailedKey = failedKey
 	mw := middleware.APIKeyAuthMiddleware(
 		fakeAPIKeyAuthenticator{
-			key:   &model.APIKey{ID: "key-1", UserID: middlewareTestUserID, Actions: model.APIKeyActions{model.APIActionGoalsRead}},
+			key:   &model.APIKey{ID: "key-1", UserID: middlewareTestUserID, Actions: model.APIKeyActions{model.APIActionAccountRead}},
 			calls: &authenticateCalls,
 		},
 		middlewareTestAPIKeyPrefix,
@@ -311,7 +304,7 @@ func TestAPIKeyAuthMiddlewarePassesThroughNonBearerAuthorization(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/goals", nil)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/me", nil)
 	request.Header.Set("Authorization", "Basic abc123")
 
 	response := httptest.NewRecorder()
@@ -354,7 +347,7 @@ func TestAPIKeyAuthMiddlewareDoesNotRateLimitMissingOrNonBearerAuthorization(t *
 				w.WriteHeader(http.StatusNoContent)
 			}))
 
-			request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/goals", nil)
+			request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/me", nil)
 			if test.authorization != "" {
 				request.Header.Set("Authorization", test.authorization)
 			}
@@ -391,7 +384,7 @@ func TestAPIKeyAuthMiddlewareLimitsMalformedBearerByIP(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/goals", nil)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/me", nil)
 	request.Header.Set("Authorization", "Bearer")
 
 	response := httptest.NewRecorder()
@@ -426,7 +419,7 @@ func TestAPIKeyAuthMiddlewareLimitsDuplicateBearerByIPOnce(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/goals", nil)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/me", nil)
 	request.Header.Add("Authorization", "Bearer "+validRawAPIKeyForTest("ak000000000000000001"))
 	request.Header.Add("Authorization", "Bearer "+validRawAPIKeyForTest("ak000000000000000002"))
 
@@ -466,7 +459,7 @@ func TestAPIKeyAuthMiddlewareLimitsInvalidParseableBearerByIPAndKey(t *testing.T
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/goals", nil)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/me", nil)
 	request.Header.Set("Authorization", "Bearer "+validRawAPIKeyForTest("ak000000000000000001"))
 
 	response := httptest.NewRecorder()
@@ -505,7 +498,7 @@ func TestAPIKeyAuthMiddlewareRotatingInvalidKeyIDsHitsIPLimit(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
-	first := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/goals", nil)
+	first := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/me", nil)
 	first.Header.Set("Authorization", "Bearer "+validRawAPIKeyForTest("ak000000000000000001"))
 
 	firstResponse := httptest.NewRecorder()
@@ -515,7 +508,7 @@ func TestAPIKeyAuthMiddlewareRotatingInvalidKeyIDsHitsIPLimit(t *testing.T) {
 		t.Fatalf("first status = %d, want %d", firstResponse.Code, http.StatusUnauthorized)
 	}
 
-	second := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/goals", nil)
+	second := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/me", nil)
 	second.Header.Set("Authorization", "Bearer "+validRawAPIKeyForTest("ak000000000000000002"))
 
 	secondResponse := httptest.NewRecorder()
@@ -565,7 +558,7 @@ func TestAPIKeyAuthMiddlewareAuthenticatedRateLimitOrderAndHeaders(t *testing.T)
 			t.Parallel()
 
 			mw := middleware.APIKeyAuthMiddleware(
-				fakeAPIKeyAuthenticator{key: &model.APIKey{ID: "key-1", UserID: middlewareTestUserID, Actions: model.APIKeyActions{model.APIActionGoalsRead}}},
+				fakeAPIKeyAuthenticator{key: &model.APIKey{ID: "key-1", UserID: middlewareTestUserID, Actions: model.APIKeyActions{model.APIActionAccountRead}}},
 				middlewareTestAPIKeyPrefix,
 				fakeClientIPResolver{ip: "127.0.0.1"},
 				middleware.APIKeyRateLimiters{
@@ -579,7 +572,7 @@ func TestAPIKeyAuthMiddlewareAuthenticatedRateLimitOrderAndHeaders(t *testing.T)
 			handler := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusNoContent)
 			}))
-			request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/goals", nil)
+			request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/me", nil)
 			request.Header.Set("Authorization", "Bearer "+validRawAPIKeyForTest("ak000000000000000001"))
 
 			response := httptest.NewRecorder()
@@ -612,7 +605,7 @@ func TestAPIKeyAuthMiddlewareAuthenticatedRateLimitOrderAndHeaders(t *testing.T)
 func TestAPIKeyAuthMiddlewareCSRFBypassRequiresVerifiedAPIKey(t *testing.T) {
 	t.Parallel()
 
-	validKey := &model.APIKey{ID: "key-1", UserID: middlewareTestUserID, Actions: model.APIKeyActions{model.APIActionGoalsWrite}}
+	validKey := &model.APIKey{ID: "key-1", UserID: middlewareTestUserID, Actions: model.APIKeyActions{model.APIActionRulesTrigger}}
 	tests := []struct {
 		name          string
 		verifier      fakeAPIKeyAuthenticator
@@ -690,7 +683,7 @@ func TestAPIKeyAuthMiddlewareCSRFBypassRequiresVerifiedAPIKey(t *testing.T) {
 				middleware.CSRFProtection(fakeClientIPResolver{ip: "127.0.0.1"}, authCookies),
 			)
 
-			request := httptest.NewRequestWithContext(test.ctx(), http.MethodPost, "/v1/goals", nil)
+			request := httptest.NewRequestWithContext(test.ctx(), http.MethodPost, "/v1/rules/rule-1/trigger", nil)
 			if test.authHeader != "" {
 				request.Header.Set("Authorization", test.authHeader)
 			}
@@ -719,15 +712,15 @@ func TestAPIKeyAuthMiddlewareCSRFBypassRequiresVerifiedAPIKey(t *testing.T) {
 func TestRequireAPIAccessRejectsInsufficientAPIKeyScope(t *testing.T) {
 	t.Parallel()
 
-	handler := middleware.RequireAPIAccess(model.APIActionGoalsWrite, func(w http.ResponseWriter, _ *http.Request) error {
+	handler := middleware.RequireAPIAccess(model.APIActionRulesTrigger, func(w http.ResponseWriter, _ *http.Request) error {
 		w.WriteHeader(http.StatusNoContent)
 
 		return nil
 	})
 
 	ctx := ctxkeys.Set(context.Background(), ctxkeys.AuthKind, model.AuthKindAPIKey)
-	ctx = ctxkeys.Set(ctx, ctxkeys.APIKeyActions, model.APIKeyActions{model.APIActionGoalsRead})
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/v1/goals", nil).WithContext(ctx)
+	ctx = ctxkeys.Set(ctx, ctxkeys.APIKeyActions, model.APIKeyActions{model.APIActionAccountRead})
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/v1/rules/rule-1/trigger", nil).WithContext(ctx)
 	response := httptest.NewRecorder()
 
 	err := handler(response, request)
@@ -750,25 +743,26 @@ func TestRequireAPIAccessActionBoundaries(t *testing.T) {
 		wantAllowed    bool
 	}{
 		{
-			name:           "goals write can read goals",
-			actions:        model.APIKeyActions{model.APIActionGoalsWrite},
-			requiredAction: model.APIActionGoalsRead,
+			name:           "rules trigger cannot read account",
+			actions:        model.APIKeyActions{model.APIActionRulesTrigger},
+			requiredAction: model.APIActionAccountRead,
+		},
+		{
+			name:           "account read cannot trigger rules",
+			actions:        model.APIKeyActions{model.APIActionAccountRead},
+			requiredAction: model.APIActionRulesTrigger,
+		},
+		{
+			name:           "account read can read account",
+			actions:        model.APIKeyActions{model.APIActionAccountRead},
+			requiredAction: model.APIActionAccountRead,
 			wantAllowed:    true,
 		},
 		{
-			name:           "goals read cannot write goals",
-			actions:        model.APIKeyActions{model.APIActionGoalsRead},
-			requiredAction: model.APIActionGoalsWrite,
-		},
-		{
-			name:           "account read cannot read billing subscription",
-			actions:        model.APIKeyActions{model.APIActionAccountRead},
-			requiredAction: model.APIActionBillingSubscriptionRead,
-		},
-		{
-			name:           "billing subscription read cannot read account",
-			actions:        model.APIKeyActions{model.APIActionBillingSubscriptionRead},
-			requiredAction: model.APIActionAccountRead,
+			name:           "rules trigger can trigger rules",
+			actions:        model.APIKeyActions{model.APIActionRulesTrigger},
+			requiredAction: model.APIActionRulesTrigger,
+			wantAllowed:    true,
 		},
 	}
 
@@ -787,7 +781,7 @@ func TestRequireAPIAccessActionBoundaries(t *testing.T) {
 
 			ctx := ctxkeys.Set(context.Background(), ctxkeys.AuthKind, model.AuthKindAPIKey)
 			ctx = ctxkeys.Set(ctx, ctxkeys.APIKeyActions, test.actions)
-			request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/goals", nil)
+			request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/me", nil)
 			response := httptest.NewRecorder()
 
 			err := handler(response, request)
@@ -927,31 +921,24 @@ func testAPIKeyRoutePolicy() *routes.Router {
 	router.HandleFunc("GET /v1/account/sign-in-methods", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("POST /v1/account/oauth/{provider}/connect", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("DELETE /v1/account/oauth/{provider}", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("GET /v1/account/avatar", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("POST /v1/account/avatar", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("DELETE /v1/account/avatar", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("GET /v1/anchor-settings", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("PATCH /v1/anchor-settings", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("POST /v1/anchor-settings/pushover-test", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("GET /v1/rules", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("POST /v1/rules", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("GET /v1/occurrences", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("DELETE /v1/account", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("GET /v1/account/api-keys", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("POST /v1/account/api-keys", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("PATCH /v1/account/api-keys/{id}", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("DELETE /v1/account/api-keys/{id}", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("POST /v1/billing/checkout", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("POST /v1/billing/portal", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("GET /auth/google", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("GET /auth/google/callback", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("GET /auth/github", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("GET /auth/github/callback", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("GET /v1/content/blog/posts", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("GET /v1/occurrence-responses/{occurrence_public_id}", func(http.ResponseWriter, *http.Request) {})
 	router.HandleAPIKey("GET /v1/me", model.APIActionAccountRead, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("GET /v1/billing/subscription", model.APIActionBillingSubscriptionRead, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("GET /v1/goals", model.APIActionGoalsRead, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("POST /v1/goals", model.APIActionGoalsWrite, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("GET /v1/goals/{id}", model.APIActionGoalsRead, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("PATCH /v1/goals/{id}", model.APIActionGoalsWrite, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("DELETE /v1/goals/{id}", model.APIActionGoalsWrite, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("POST /v1/goals/{id}/entries/{step}/complete", model.APIActionGoalsWrite, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("PATCH /v1/goals/{id}/entries/{step}", model.APIActionGoalsWrite, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("DELETE /v1/goals/{id}/entries/{step}", model.APIActionGoalsWrite, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/rules/{rule_id}/trigger", model.APIActionRulesTrigger, handler, middleware.RequireAPIAuth)
 
 	return router
 }

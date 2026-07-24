@@ -1,0 +1,22 @@
+meta {
+  name: Update Rule
+  type: http
+  seq: 7
+}
+patch {
+  url: {{base_url}}/v1/rules/{{rule_id}}
+  body: json
+  auth: none
+}
+headers {
+  Content-Type: application/merge-patch+json
+  X-CSRF-Token: {{csrf_token}}
+}
+body:json {
+  {
+    "state": "paused"
+  }
+}
+assert {
+  res.status: eq 200
+}

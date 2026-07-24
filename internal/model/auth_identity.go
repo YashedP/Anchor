@@ -1,6 +1,6 @@
 package model
 
-import "github.com/YashedP/go-boilerplate/internal/timestamp"
+import "github.com/YashedP/Anchor/internal/timestamp"
 
 type OAuthProvider string
 

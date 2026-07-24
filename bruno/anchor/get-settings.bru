@@ -1,0 +1,13 @@
+meta {
+  name: Get Anchor Settings
+  type: http
+  seq: 1
+}
+get {
+  url: {{base_url}}/v1/anchor-settings
+  body: none
+  auth: none
+}
+assert {
+  res.status: eq 200
+}

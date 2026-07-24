@@ -1,0 +1,118 @@
+package repository_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/repository"
+	"github.com/YashedP/Anchor/internal/timestamp"
+)
+
+func TestAnchorRepositoryOwnerScopingAndHardDeleteCascade(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	seedUser(t, database, "owner-a")
+	seedUser(t, database, "owner-b")
+	repo := repository.NewAnchorRepository(database)
+	now := timestamp.From(repositoryTestNow())
+
+	for _, owner := range []string{"owner-a", "owner-b"} {
+		settings := &model.AnchorSettings{
+			UserID: owner, HomeTimezone: "UTC", QuietEnabled: true,
+			QuietStart: "22:00", QuietEnd: "07:00", EncryptionKeyVersion: 1,
+			ConnectionHealth: model.ConnectionUntested, DefaultRepeatSeconds: 300,
+			DefaultCompletionGrace: 300, DefaultEscalationThreshold: 10,
+			DefaultMaximumPrompts: 20, DefaultCatchUpGraceSeconds: 900,
+			CreatedAt: now, UpdatedAt: now,
+		}
+		if _, err := repo.UpsertSettings(context.Background(), settings); err != nil {
+			t.Fatalf("UpsertSettings(%s) error = %v", owner, err)
+		}
+	}
+
+	title, message := "Daily check", "Respond when complete."
+	rule := &model.NotificationRule{
+		ID: uuid.NewString(), UserID: "owner-a", Name: "Owner A rule",
+		State: model.RuleStateActive, TriggerSource: model.TriggerSourceSchedule,
+		ResponseRequirement: model.ResponseComplete, InitialUrgency: model.UrgencyRoutine,
+		MaximumUrgency: model.UrgencyImportant, SkipEnabled: true, SnoozeEnabled: true,
+		RepeatSeconds: 300, CompletionGraceSeconds: 300, EscalationThreshold: 10,
+		MaximumPrompts: 20, Title: &title, Message: &message,
+		Schedule: model.ScheduleSpec{
+			Version: 1, Kind: model.ScheduleDaily, ActiveStart: "2026-07-01",
+			Times: []string{"09:00"},
+		},
+		NextDueAt: &now, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := repo.CreateRule(context.Background(), rule); err != nil {
+		t.Fatalf("CreateRule() error = %v", err)
+	}
+	if _, err := repo.Rule(context.Background(), "owner-b", rule.ID); !errors.Is(err, repository.ErrRuleNotFound) {
+		t.Fatalf("cross-owner Rule() error = %v, want ErrRuleNotFound", err)
+	}
+
+	idempotencyKey := "stable-key"
+	requestHash := "canonical-hash"
+	occurrenceID, publicID := repository.NewOccurrenceID()
+	occurrence := &model.NotificationOccurrence{
+		ID: occurrenceID, PublicID: publicID, UserID: "owner-a", RuleID: rule.ID,
+		TriggerSource: model.TriggerSourceSchedule, IdempotencyKey: &idempotencyKey,
+		CanonicalRequestHash: &requestHash, Title: title, Message: message,
+		ResponseRequirement: model.ResponseComplete, InitialUrgency: model.UrgencyRoutine,
+		CurrentUrgency: model.UrgencyRoutine, MaximumUrgency: model.UrgencyImportant,
+		SkipEnabled: true, SnoozeEnabled: true, RepeatSeconds: 300,
+		CompletionGraceSeconds: 300, EscalationThreshold: 10, MaximumPrompts: 20,
+		State: model.OccurrenceQueued, ConfiguredTimezone: "UTC", DueAt: now,
+		NextPromptAt: &now, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := repo.CreateOccurrence(context.Background(), occurrence); err != nil {
+		t.Fatalf("CreateOccurrence() error = %v", err)
+	}
+	if _, err := repo.Occurrence(context.Background(), "owner-b", occurrence.ID); !errors.Is(err, repository.ErrOccurrenceNotFound) {
+		t.Fatalf("cross-owner Occurrence() error = %v, want ErrOccurrenceNotFound", err)
+	}
+
+	delivery := &model.NotificationDelivery{
+		ID: uuid.NewString(), PublicID: uuid.NewString(), OccurrenceID: occurrence.ID,
+		UserID: "owner-a", Cycle: 1, Provider: "pushover", Priority: 0,
+		State: model.DeliveryQueued, NextAttemptAt: now, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := repo.CreateDelivery(context.Background(), delivery); err != nil {
+		t.Fatalf("CreateDelivery() error = %v", err)
+	}
+	claimed, err := repo.ClaimDelivery(context.Background(), "worker-a", now, now.Add(30*time.Second))
+	if err != nil {
+		t.Fatalf("ClaimDelivery() first error = %v", err)
+	}
+	if _, err := repo.ClaimDelivery(context.Background(), "worker-b", now, now.Add(30*time.Second)); !errors.Is(err, repository.ErrOccurrenceNotFound) {
+		t.Fatalf("overlapping ClaimDelivery() error = %v, want no available work", err)
+	}
+	recoveredAt := now.Add(31 * time.Second)
+	recovered, err := repo.ClaimDelivery(context.Background(), "worker-b", recoveredAt, recoveredAt.Add(30*time.Second))
+	if err != nil || recovered.ID != claimed.ID {
+		t.Fatalf("expired lease recovery = %v/%v, want %s/nil", recovered, err, claimed.ID)
+	}
+	token := &model.OccurrenceResponseToken{
+		ID: uuid.NewString(), OccurrenceID: occurrence.ID, UserID: "owner-a",
+		TokenHash: "hashed-token", CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute),
+	}
+	if err := repo.CreateResponseToken(context.Background(), token); err != nil {
+		t.Fatalf("CreateResponseToken() error = %v", err)
+	}
+
+	if err := repo.DeleteRule(context.Background(), "owner-a", rule.ID); err != nil {
+		t.Fatalf("DeleteRule() error = %v", err)
+	}
+	for table, count := range map[string]int{
+		"notification_rules": 0, "notification_occurrences": 0,
+		"notification_deliveries": 0, "occurrence_response_tokens": 0,
+	} {
+		if got := mustCount(t, database, "SELECT COUNT(*) FROM "+table); got != count {
+			t.Fatalf("%s count = %d, want %d", table, got, count)
+		}
+	}
+}

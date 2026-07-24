@@ -27,30 +27,6 @@
                 },
                 "type": "object"
             },
-            "api.StatusResponse": {
-                "properties": {
-                    "status": {
-                        "type": "string"
-                    }
-                },
-                "type": "object"
-            },
-            "handler.URLResponse": {
-                "properties": {
-                    "url": {
-                        "type": "string"
-                    }
-                },
-                "type": "object"
-            },
-            "handler.WebhookResponse": {
-                "properties": {
-                    "received": {
-                        "type": "boolean"
-                    }
-                },
-                "type": "object"
-            },
             "handler.apiAccountSessionListResponse": {
                 "properties": {
                     "items": {
@@ -127,32 +103,6 @@
                 ],
                 "type": "object"
             },
-            "handler.apiCreateCheckoutRequest": {
-                "properties": {
-                    "interval": {
-                        "default": "monthly",
-                        "enum": [
-                            "monthly",
-                            "yearly"
-                        ],
-                        "type": "string"
-                    },
-                    "plan_id": {
-                        "enum": [
-                            "pro",
-                            "enterprise"
-                        ],
-                        "type": "string"
-                    },
-                    "provider": {
-                        "type": "string"
-                    }
-                },
-                "required": [
-                    "plan_id"
-                ],
-                "type": "object"
-            },
             "handler.apiDeleteAccountRequest": {
                 "properties": {
                     "delete_confirmation": {
@@ -187,43 +137,13 @@
                 ],
                 "type": "object"
             },
-            "handler.apiGoalEntryRequest": {
-                "properties": {
-                    "completed_at": {
-                        "type": "string"
-                    },
-                    "note": {
-                        "type": "string"
-                    }
-                },
-                "required": [
-                    "note"
-                ],
-                "type": "object"
-            },
-            "handler.apiGoalRequest": {
-                "properties": {
-                    "description": {
-                        "type": "string"
-                    },
-                    "title": {
-                        "type": "string"
-                    }
-                },
-                "required": [
-                    "title"
-                ],
-                "type": "object"
-            },
             "handler.apiKeyCreateRequest": {
                 "properties": {
                     "actions": {
                         "items": {
                             "enum": [
                                 "account:read",
-                                "billing_subscription:read",
-                                "goals:read",
-                                "goals:write"
+                                "rules:trigger"
                             ],
                             "type": "string"
                         },
@@ -284,18 +204,6 @@
                 },
                 "required": [
                     "name"
-                ],
-                "type": "object"
-            },
-            "handler.apiNewsletterSubscribeRequest": {
-                "properties": {
-                    "email": {
-                        "maxLength": 254,
-                        "type": "string"
-                    }
-                },
-                "required": [
-                    "email"
                 ],
                 "type": "object"
             },
@@ -370,74 +278,6 @@
                 ],
                 "type": "object"
             },
-            "handler.blogPostsResponse": {
-                "properties": {
-                    "items": {
-                        "items": {
-                            "$ref": "#/components/schemas/model.BlogPost"
-                        },
-                        "type": "array",
-                        "uniqueItems": false
-                    },
-                    "limit": {
-                        "type": "integer"
-                    },
-                    "next_cursor": {
-                        "type": "string"
-                    }
-                },
-                "type": "object"
-            },
-            "handler.docsResponse": {
-                "properties": {
-                    "next_page": {
-                        "$ref": "#/components/schemas/model.DocPage"
-                    },
-                    "page": {
-                        "$ref": "#/components/schemas/model.DocPage"
-                    },
-                    "prev_page": {
-                        "$ref": "#/components/schemas/model.DocPage"
-                    },
-                    "tree": {
-                        "$ref": "#/components/schemas/model.DocPage"
-                    }
-                },
-                "type": "object"
-            },
-            "handler.goalDetailResponse": {
-                "properties": {
-                    "entries": {
-                        "items": {
-                            "$ref": "#/components/schemas/model.GoalEntry"
-                        },
-                        "type": "array",
-                        "uniqueItems": false
-                    },
-                    "goal": {
-                        "$ref": "#/components/schemas/model.Goal"
-                    }
-                },
-                "type": "object"
-            },
-            "handler.goalsListResponse": {
-                "properties": {
-                    "items": {
-                        "items": {
-                            "$ref": "#/components/schemas/model.Goal"
-                        },
-                        "type": "array",
-                        "uniqueItems": false
-                    },
-                    "limit": {
-                        "type": "integer"
-                    },
-                    "next_cursor": {
-                        "type": "string"
-                    }
-                },
-                "type": "object"
-            },
             "handler.oauthConnectStartResponse": {
                 "properties": {
                     "authorization_url": {
@@ -446,19 +286,273 @@
                 },
                 "type": "object"
             },
+            "handler.occurrencesListResponse": {
+                "properties": {
+                    "items": {
+                        "items": {
+                            "$ref": "#/components/schemas/model.NotificationOccurrence"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "limit": {
+                        "type": "integer"
+                    },
+                    "next_cursor": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "handler.responseRequest": {
+                "properties": {
+                    "note": {
+                        "type": "string"
+                    },
+                    "snoozed_until": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "handler.ruleRequest": {
+                "properties": {
+                    "completion_grace_seconds": {
+                        "maximum": 86400,
+                        "minimum": 60,
+                        "type": "integer"
+                    },
+                    "cooldown_seconds": {
+                        "maximum": 2592000,
+                        "minimum": 0,
+                        "type": "integer"
+                    },
+                    "deadline_seconds": {
+                        "type": "integer"
+                    },
+                    "delivery_window_end": {
+                        "type": "string"
+                    },
+                    "delivery_window_start": {
+                        "type": "string"
+                    },
+                    "emergency_escalation_enabled": {
+                        "type": "boolean"
+                    },
+                    "escalation_threshold": {
+                        "maximum": 100,
+                        "minimum": 1,
+                        "type": "integer"
+                    },
+                    "exception_dates": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "initial_urgency": {
+                        "enum": [
+                            "routine",
+                            "important",
+                            "emergency"
+                        ],
+                        "type": "string"
+                    },
+                    "maximum_prompts": {
+                        "maximum": 100,
+                        "minimum": 1,
+                        "type": "integer"
+                    },
+                    "maximum_urgency": {
+                        "enum": [
+                            "routine",
+                            "important",
+                            "emergency"
+                        ],
+                        "type": "string"
+                    },
+                    "message": {
+                        "type": "string"
+                    },
+                    "name": {
+                        "type": "string"
+                    },
+                    "overlap_enabled": {
+                        "type": "boolean"
+                    },
+                    "repeat_seconds": {
+                        "maximum": 86400,
+                        "minimum": 60,
+                        "type": "integer"
+                    },
+                    "response_requirement": {
+                        "enum": [
+                            "inform",
+                            "acknowledge",
+                            "complete"
+                        ],
+                        "type": "string"
+                    },
+                    "schedule": {
+                        "$ref": "#/components/schemas/model.ScheduleSpec"
+                    },
+                    "skip_enabled": {
+                        "type": "boolean"
+                    },
+                    "snooze_enabled": {
+                        "type": "boolean"
+                    },
+                    "source_label": {
+                        "type": "string"
+                    },
+                    "source_url": {
+                        "type": "string"
+                    },
+                    "state": {
+                        "enum": [
+                            "active",
+                            "paused",
+                            "archived"
+                        ],
+                        "type": "string"
+                    },
+                    "title": {
+                        "type": "string"
+                    },
+                    "trigger_source": {
+                        "enum": [
+                            "schedule",
+                            "api"
+                        ],
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "initial_urgency",
+                    "maximum_urgency",
+                    "name",
+                    "response_requirement",
+                    "state",
+                    "trigger_source"
+                ],
+                "type": "object"
+            },
+            "handler.rulesListResponse": {
+                "properties": {
+                    "items": {
+                        "items": {
+                            "$ref": "#/components/schemas/model.NotificationRule"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "limit": {
+                        "type": "integer"
+                    },
+                    "next_cursor": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "handler.settingsRequest": {
+                "properties": {
+                    "clear_pushover_credentials": {
+                        "type": "boolean"
+                    },
+                    "default_catch_up_grace_seconds": {
+                        "maximum": 86400,
+                        "minimum": 0,
+                        "type": "integer"
+                    },
+                    "default_completion_grace_seconds": {
+                        "maximum": 86400,
+                        "minimum": 60,
+                        "type": "integer"
+                    },
+                    "default_escalation_threshold": {
+                        "maximum": 100,
+                        "minimum": 1,
+                        "type": "integer"
+                    },
+                    "default_maximum_prompts": {
+                        "maximum": 100,
+                        "minimum": 1,
+                        "type": "integer"
+                    },
+                    "default_repeat_seconds": {
+                        "maximum": 86400,
+                        "minimum": 60,
+                        "type": "integer"
+                    },
+                    "global_pause_until": {
+                        "type": "string"
+                    },
+                    "home_timezone": {
+                        "type": "string"
+                    },
+                    "pushover_application_token": {
+                        "type": "string"
+                    },
+                    "pushover_user_key": {
+                        "type": "string"
+                    },
+                    "quiet_enabled": {
+                        "type": "boolean"
+                    },
+                    "quiet_end": {
+                        "type": "string"
+                    },
+                    "quiet_start": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "home_timezone",
+                    "quiet_end",
+                    "quiet_start"
+                ],
+                "type": "object"
+            },
+            "handler.triggerRequest": {
+                "properties": {
+                    "external_reference": {
+                        "$ref": "#/components/schemas/model.ExternalReference"
+                    },
+                    "idempotency_key": {
+                        "maxLength": 255,
+                        "type": "string"
+                    },
+                    "message": {
+                        "type": "string"
+                    },
+                    "source_label": {
+                        "type": "string"
+                    },
+                    "source_url": {
+                        "type": "string"
+                    },
+                    "title": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "idempotency_key",
+                    "message",
+                    "title"
+                ],
+                "type": "object"
+            },
             "model.APIAction": {
                 "enum": [
                     "account:read",
-                    "billing_subscription:read",
-                    "goals:read",
-                    "goals:write"
+                    "rules:trigger"
                 ],
                 "type": "string",
                 "x-enum-varnames": [
                     "APIActionAccountRead",
-                    "APIActionBillingSubscriptionRead",
-                    "APIActionGoalsRead",
-                    "APIActionGoalsWrite"
+                    "APIActionRulesTrigger"
                 ]
             },
             "model.APIKey": {
@@ -566,6 +660,56 @@
                     "APIKeyStatusSuspended"
                 ]
             },
+            "model.AnchorSettings": {
+                "properties": {
+                    "connection_health": {
+                        "$ref": "#/components/schemas/model.ConnectionHealth"
+                    },
+                    "connection_last_tested_at": {
+                        "type": "string"
+                    },
+                    "created_at": {
+                        "type": "string"
+                    },
+                    "default_catch_up_grace_seconds": {
+                        "type": "integer"
+                    },
+                    "default_completion_grace_seconds": {
+                        "type": "integer"
+                    },
+                    "default_escalation_threshold": {
+                        "type": "integer"
+                    },
+                    "default_maximum_prompts": {
+                        "type": "integer"
+                    },
+                    "default_repeat_seconds": {
+                        "type": "integer"
+                    },
+                    "global_pause_until": {
+                        "type": "string"
+                    },
+                    "has_pushover_credentials": {
+                        "type": "boolean"
+                    },
+                    "home_timezone": {
+                        "type": "string"
+                    },
+                    "quiet_enabled": {
+                        "type": "boolean"
+                    },
+                    "quiet_end": {
+                        "type": "string"
+                    },
+                    "quiet_start": {
+                        "type": "string"
+                    },
+                    "updated_at": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
             "model.AuthIdentity": {
                 "properties": {
                     "connected_at": {
@@ -586,105 +730,37 @@
                 },
                 "type": "object"
             },
-            "model.BillingSubscriptionResponse": {
-                "properties": {
-                    "entitlements": {
-                        "$ref": "#/components/schemas/model.SessionEntitlements"
-                    },
-                    "subscription": {
-                        "$ref": "#/components/schemas/model.Subscription"
-                    }
-                },
-                "type": "object"
+            "model.ConnectionHealth": {
+                "enum": [
+                    "untested",
+                    "healthy",
+                    "unhealthy"
+                ],
+                "type": "string",
+                "x-enum-varnames": [
+                    "ConnectionUntested",
+                    "ConnectionHealthy",
+                    "ConnectionUnhealthy"
+                ]
             },
-            "model.BlogPost": {
+            "model.DeliveryAttemptSummary": {
                 "properties": {
-                    "author": {
-                        "type": "string"
-                    },
-                    "content": {
-                        "type": "string"
-                    },
-                    "date": {
-                        "type": "string"
-                    },
-                    "description": {
-                        "type": "string"
-                    },
-                    "hero_image": {
-                        "type": "string"
-                    },
-                    "html_content": {
-                        "type": "string"
-                    },
-                    "read_time": {
+                    "attempt_number": {
                         "type": "integer"
                     },
-                    "slug": {
+                    "finished_at": {
                         "type": "string"
                     },
-                    "tags": {
-                        "items": {
-                            "type": "string"
-                        },
-                        "type": "array",
-                        "uniqueItems": false
-                    },
-                    "title": {
-                        "type": "string"
-                    }
-                },
-                "type": "object"
-            },
-            "model.DocHeading": {
-                "properties": {
-                    "id": {
-                        "type": "string"
-                    },
-                    "level": {
+                    "http_status": {
                         "type": "integer"
                     },
-                    "text": {
-                        "type": "string"
-                    }
-                },
-                "type": "object"
-            },
-            "model.DocPage": {
-                "properties": {
-                    "children": {
-                        "items": {
-                            "$ref": "#/components/schemas/model.DocPage"
-                        },
-                        "type": "array",
-                        "uniqueItems": false
-                    },
-                    "content": {
+                    "outcome": {
                         "type": "string"
                     },
-                    "description": {
+                    "safe_error_code": {
                         "type": "string"
                     },
-                    "headings": {
-                        "items": {
-                            "$ref": "#/components/schemas/model.DocHeading"
-                        },
-                        "type": "array",
-                        "uniqueItems": false
-                    },
-                    "html_content": {
-                        "type": "string"
-                    },
-                    "order": {
-                        "type": "integer"
-                    },
-                    "path": {
-                        "type": "string"
-                    },
-                    "slug": {
-                        "type": "string"
-                    },
-                    "title": {
+                    "started_at": {
                         "type": "string"
                     }
                 },
@@ -712,102 +788,254 @@
                 },
                 "type": "object"
             },
-            "model.Goal": {
+            "model.ExternalReference": {
                 "properties": {
-                    "created_at": {
+                    "resource_id": {
                         "type": "string"
                     },
-                    "current_step": {
-                        "type": "integer"
-                    },
-                    "description": {
+                    "resource_type": {
                         "type": "string"
                     },
-                    "id": {
-                        "type": "string"
-                    },
-                    "status": {
-                        "$ref": "#/components/schemas/model.GoalStatus"
-                    },
-                    "title": {
-                        "type": "string"
-                    },
-                    "updated_at": {
-                        "type": "string"
-                    },
-                    "user_id": {
+                    "system": {
                         "type": "string"
                     }
                 },
                 "type": "object"
             },
-            "model.GoalEntry": {
+            "model.JSONExternalReference": {
                 "properties": {
-                    "completed": {
-                        "type": "boolean"
-                    },
-                    "completed_at": {
-                        "type": "string"
-                    },
-                    "created_at": {
-                        "type": "string"
-                    },
-                    "goal_id": {
-                        "type": "string"
-                    },
-                    "id": {
-                        "type": "string"
-                    },
-                    "note": {
-                        "type": "string"
-                    },
-                    "step": {
-                        "type": "integer"
-                    }
-                },
-                "type": "object"
-            },
-            "model.GoalStatus": {
-                "enum": [
-                    "active",
-                    "completed"
-                ],
-                "type": "string",
-                "x-enum-varnames": [
-                    "GoalStatusActive",
-                    "GoalStatusCompleted"
-                ]
-            },
-            "model.LegalPage": {
-                "properties": {
-                    "html_content": {
-                        "type": "string"
-                    },
-                    "last_updated": {
-                        "type": "string"
-                    },
-                    "slug": {
-                        "type": "string"
-                    },
-                    "title": {
-                        "type": "string"
+                    "reference": {
+                        "$ref": "#/components/schemas/model.ExternalReference"
                     }
                 },
                 "type": "object"
             },
             "model.MeResponse": {
                 "properties": {
-                    "entitlements": {
-                        "$ref": "#/components/schemas/model.SessionEntitlements"
-                    },
                     "profile": {
                         "$ref": "#/components/schemas/model.Profile"
                     },
-                    "subscription": {
-                        "$ref": "#/components/schemas/model.Subscription"
-                    },
                     "user": {
                         "$ref": "#/components/schemas/model.UserResponse"
+                    }
+                },
+                "type": "object"
+            },
+            "model.NotificationOccurrence": {
+                "properties": {
+                    "acknowledged_at": {
+                        "type": "string"
+                    },
+                    "attempt_count": {
+                        "type": "integer"
+                    },
+                    "completed_at": {
+                        "type": "string"
+                    },
+                    "completion_grace_seconds": {
+                        "type": "integer"
+                    },
+                    "configured_timezone": {
+                        "type": "string"
+                    },
+                    "created_at": {
+                        "type": "string"
+                    },
+                    "current_urgency": {
+                        "$ref": "#/components/schemas/model.Urgency"
+                    },
+                    "deadline_at": {
+                        "type": "string"
+                    },
+                    "delivery_attempts": {
+                        "items": {
+                            "$ref": "#/components/schemas/model.DeliveryAttemptSummary"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "delivery_window_end": {
+                        "type": "string"
+                    },
+                    "delivery_window_start": {
+                        "type": "string"
+                    },
+                    "due_at": {
+                        "type": "string"
+                    },
+                    "escalation_threshold": {
+                        "type": "integer"
+                    },
+                    "external_reference": {
+                        "$ref": "#/components/schemas/model.JSONExternalReference"
+                    },
+                    "id": {
+                        "type": "string"
+                    },
+                    "initial_urgency": {
+                        "$ref": "#/components/schemas/model.Urgency"
+                    },
+                    "is_test": {
+                        "type": "boolean"
+                    },
+                    "maximum_prompts": {
+                        "type": "integer"
+                    },
+                    "maximum_urgency": {
+                        "$ref": "#/components/schemas/model.Urgency"
+                    },
+                    "message": {
+                        "type": "string"
+                    },
+                    "missed_at": {
+                        "type": "string"
+                    },
+                    "next_prompt_at": {
+                        "type": "string"
+                    },
+                    "prompt_count": {
+                        "type": "integer"
+                    },
+                    "public_id": {
+                        "type": "string"
+                    },
+                    "repeat_seconds": {
+                        "type": "integer"
+                    },
+                    "response_requirement": {
+                        "$ref": "#/components/schemas/model.ResponseRequirement"
+                    },
+                    "rule_id": {
+                        "type": "string"
+                    },
+                    "skip_enabled": {
+                        "type": "boolean"
+                    },
+                    "skip_note": {
+                        "type": "string"
+                    },
+                    "skipped_at": {
+                        "type": "string"
+                    },
+                    "snooze_enabled": {
+                        "type": "boolean"
+                    },
+                    "snoozed_until": {
+                        "type": "string"
+                    },
+                    "source_label": {
+                        "type": "string"
+                    },
+                    "source_url": {
+                        "type": "string"
+                    },
+                    "state": {
+                        "$ref": "#/components/schemas/model.OccurrenceState"
+                    },
+                    "suppressed_at": {
+                        "type": "string"
+                    },
+                    "title": {
+                        "type": "string"
+                    },
+                    "trigger_source": {
+                        "$ref": "#/components/schemas/model.TriggerSource"
+                    },
+                    "updated_at": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "model.NotificationRule": {
+                "properties": {
+                    "completion_grace_seconds": {
+                        "type": "integer"
+                    },
+                    "cooldown_seconds": {
+                        "type": "integer"
+                    },
+                    "created_at": {
+                        "type": "string"
+                    },
+                    "deadline_seconds": {
+                        "type": "integer"
+                    },
+                    "delivery_window_end": {
+                        "type": "string"
+                    },
+                    "delivery_window_start": {
+                        "type": "string"
+                    },
+                    "emergency_escalation_enabled": {
+                        "type": "boolean"
+                    },
+                    "escalation_threshold": {
+                        "type": "integer"
+                    },
+                    "exception_dates": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "id": {
+                        "type": "string"
+                    },
+                    "initial_urgency": {
+                        "$ref": "#/components/schemas/model.Urgency"
+                    },
+                    "maximum_prompts": {
+                        "type": "integer"
+                    },
+                    "maximum_urgency": {
+                        "$ref": "#/components/schemas/model.Urgency"
+                    },
+                    "message": {
+                        "type": "string"
+                    },
+                    "name": {
+                        "type": "string"
+                    },
+                    "next_due_at": {
+                        "type": "string"
+                    },
+                    "overlap_enabled": {
+                        "type": "boolean"
+                    },
+                    "repeat_seconds": {
+                        "type": "integer"
+                    },
+                    "response_requirement": {
+                        "$ref": "#/components/schemas/model.ResponseRequirement"
+                    },
+                    "schedule": {
+                        "$ref": "#/components/schemas/model.ScheduleSpec"
+                    },
+                    "skip_enabled": {
+                        "type": "boolean"
+                    },
+                    "snooze_enabled": {
+                        "type": "boolean"
+                    },
+                    "source_label": {
+                        "type": "string"
+                    },
+                    "source_url": {
+                        "type": "string"
+                    },
+                    "state": {
+                        "$ref": "#/components/schemas/model.RuleState"
+                    },
+                    "title": {
+                        "type": "string"
+                    },
+                    "trigger_source": {
+                        "$ref": "#/components/schemas/model.TriggerSource"
+                    },
+                    "updated_at": {
+                        "type": "string"
                     }
                 },
                 "type": "object"
@@ -821,6 +1049,35 @@
                 "x-enum-varnames": [
                     "OAuthProviderGoogle",
                     "OAuthProviderGitHub"
+                ]
+            },
+            "model.OccurrenceState": {
+                "enum": [
+                    "queued",
+                    "active",
+                    "snoozed",
+                    "sent",
+                    "acknowledged",
+                    "completed",
+                    "skipped",
+                    "missed",
+                    "suppressed",
+                    "delivery_failed",
+                    "canceled"
+                ],
+                "type": "string",
+                "x-enum-varnames": [
+                    "OccurrenceQueued",
+                    "OccurrenceActive",
+                    "OccurrenceSnoozed",
+                    "OccurrenceSent",
+                    "OccurrenceAcknowledged",
+                    "OccurrenceCompleted",
+                    "OccurrenceSkipped",
+                    "OccurrenceMissed",
+                    "OccurrenceSuppressed",
+                    "OccurrenceDeliveryFailed",
+                    "OccurrenceCanceled"
                 ]
             },
             "model.PasswordSignInMethod": {
@@ -862,16 +1119,90 @@
                 },
                 "type": "object"
             },
-            "model.SessionEntitlements": {
+            "model.ResponseRequirement": {
+                "enum": [
+                    "inform",
+                    "acknowledge",
+                    "complete"
+                ],
+                "type": "string",
+                "x-enum-varnames": [
+                    "ResponseInform",
+                    "ResponseAcknowledge",
+                    "ResponseComplete"
+                ]
+            },
+            "model.RuleState": {
+                "enum": [
+                    "active",
+                    "paused",
+                    "archived"
+                ],
+                "type": "string",
+                "x-enum-varnames": [
+                    "RuleStateActive",
+                    "RuleStatePaused",
+                    "RuleStateArchived"
+                ]
+            },
+            "model.ScheduleKind": {
+                "enum": [
+                    "one_time",
+                    "daily",
+                    "selected_weekdays",
+                    "weekly",
+                    "monthly",
+                    "interval"
+                ],
+                "type": "string",
+                "x-enum-varnames": [
+                    "ScheduleOneTime",
+                    "ScheduleDaily",
+                    "ScheduleSelectedWeekday",
+                    "ScheduleWeekly",
+                    "ScheduleMonthly",
+                    "ScheduleInterval"
+                ]
+            },
+            "model.ScheduleSpec": {
                 "properties": {
-                    "can_export": {
-                        "type": "boolean"
+                    "active_end": {
+                        "type": "string"
                     },
-                    "goal_limit": {
+                    "active_start": {
+                        "type": "string"
+                    },
+                    "day_of_month": {
                         "type": "integer"
                     },
-                    "priority_support": {
-                        "type": "boolean"
+                    "interval_unit": {
+                        "type": "string"
+                    },
+                    "interval_value": {
+                        "type": "integer"
+                    },
+                    "kind": {
+                        "$ref": "#/components/schemas/model.ScheduleKind"
+                    },
+                    "one_time_at": {
+                        "type": "string"
+                    },
+                    "times": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "version": {
+                        "type": "integer"
+                    },
+                    "weekdays": {
+                        "items": {
+                            "type": "integer"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
                     }
                 },
                 "type": "object"
@@ -886,9 +1217,6 @@
                     },
                     "app_url": {
                         "type": "string"
-                    },
-                    "billing_enabled": {
-                        "type": "boolean"
                     },
                     "github_oauth_enabled": {
                         "type": "boolean"
@@ -910,9 +1238,6 @@
                     "csrf_token": {
                         "type": "string"
                     },
-                    "entitlements": {
-                        "$ref": "#/components/schemas/model.SessionEntitlements"
-                    },
                     "profile": {
                         "$ref": "#/components/schemas/model.Profile"
                     },
@@ -924,9 +1249,6 @@
                     },
                     "requires_onboarding": {
                         "type": "boolean"
-                    },
-                    "subscription": {
-                        "$ref": "#/components/schemas/model.Subscription"
                     },
                     "user": {
                         "$ref": "#/components/schemas/model.UserResponse"
@@ -952,109 +1274,28 @@
                 },
                 "type": "object"
             },
-            "model.Subscription": {
-                "properties": {
-                    "amount": {
-                        "type": "integer"
-                    },
-                    "cancel_at_period_end": {
-                        "type": "boolean"
-                    },
-                    "created_at": {
-                        "type": "string"
-                    },
-                    "currency": {
-                        "type": "string"
-                    },
-                    "current_period_end": {
-                        "type": "string"
-                    },
-                    "id": {
-                        "type": "string"
-                    },
-                    "interval": {
-                        "$ref": "#/components/schemas/model.SubscriptionInterval"
-                    },
-                    "plan_id": {
-                        "$ref": "#/components/schemas/model.SubscriptionPlanID"
-                    },
-                    "provider": {
-                        "$ref": "#/components/schemas/model.SubscriptionProvider"
-                    },
-                    "provider_customer_id": {
-                        "type": "string"
-                    },
-                    "provider_subscription_id": {
-                        "type": "string"
-                    },
-                    "status": {
-                        "$ref": "#/components/schemas/model.SubscriptionStatus"
-                    },
-                    "updated_at": {
-                        "type": "string"
-                    },
-                    "user_id": {
-                        "type": "string"
-                    }
-                },
-                "type": "object"
-            },
-            "model.SubscriptionInterval": {
+            "model.TriggerSource": {
                 "enum": [
-                    "monthly",
-                    "yearly"
+                    "schedule",
+                    "api"
                 ],
                 "type": "string",
                 "x-enum-varnames": [
-                    "SubscriptionIntervalMonthly",
-                    "SubscriptionIntervalYearly"
+                    "TriggerSourceSchedule",
+                    "TriggerSourceAPI"
                 ]
             },
-            "model.SubscriptionPlanID": {
+            "model.Urgency": {
                 "enum": [
-                    "free",
-                    "pro",
-                    "enterprise"
+                    "routine",
+                    "important",
+                    "emergency"
                 ],
                 "type": "string",
                 "x-enum-varnames": [
-                    "SubscriptionPlanFree",
-                    "SubscriptionPlanPro",
-                    "SubscriptionPlanEnterprise"
-                ]
-            },
-            "model.SubscriptionProvider": {
-                "enum": [
-                    "none",
-                    "stripe"
-                ],
-                "type": "string",
-                "x-enum-varnames": [
-                    "ProviderNone",
-                    "ProviderStripe"
-                ]
-            },
-            "model.SubscriptionStatus": {
-                "enum": [
-                    "active",
-                    "trialing",
-                    "past_due",
-                    "incomplete",
-                    "incomplete_expired",
-                    "paused",
-                    "unpaid",
-                    "canceled"
-                ],
-                "type": "string",
-                "x-enum-varnames": [
-                    "SubscriptionStatusActive",
-                    "SubscriptionStatusTrialing",
-                    "SubscriptionStatusPastDue",
-                    "SubscriptionStatusIncomplete",
-                    "SubscriptionStatusIncompleteExpired",
-                    "SubscriptionStatusPaused",
-                    "SubscriptionStatusUnpaid",
-                    "SubscriptionStatusCanceled"
+                    "UrgencyRoutine",
+                    "UrgencyImportant",
+                    "UrgencyEmergency"
                 ]
             },
             "model.UserResponse": {
@@ -1107,8 +1348,8 @@
         "url": ""
     },
     "info": {
-        "description": "Backend-only Go API service for authentication, billing, content, and product data.",
-        "title": "Boilerplate API",
+        "description": "Private notification orchestration and accountability API.",
+        "title": "Anchor API",
         "version": "1.0.0"
     },
     "openapi": "3.1.0",
@@ -1267,58 +1508,6 @@
                 "summary": "Service health check",
                 "tags": [
                     "operations"
-                ]
-            }
-        },
-        "/robots.txt": {
-            "get": {
-                "description": "Returns robots.txt content from static files or a default fallback.",
-                "responses": {
-                    "200": {
-                        "content": {
-                            "text/plain": {
-                                "schema": {
-                                    "type": "string"
-                                }
-                            }
-                        },
-                        "description": "robots.txt"
-                    }
-                },
-                "summary": "Get robots.txt",
-                "tags": [
-                    "seo"
-                ]
-            }
-        },
-        "/sitemap.xml": {
-            "get": {
-                "description": "Returns a dynamically generated sitemap.",
-                "responses": {
-                    "200": {
-                        "content": {
-                            "text/xml": {
-                                "schema": {
-                                    "type": "string"
-                                }
-                            }
-                        },
-                        "description": "sitemap.xml"
-                    },
-                    "500": {
-                        "content": {
-                            "text/xml": {
-                                "schema": {
-                                    "type": "string"
-                                }
-                            }
-                        },
-                        "description": "Failed to generate sitemap"
-                    }
-                },
-                "summary": "Get sitemap.xml",
-                "tags": [
-                    "seo"
                 ]
             }
         },
@@ -1781,181 +1970,6 @@
                 "summary": "Update API key",
                 "tags": [
                     "api-keys"
-                ]
-            }
-        },
-        "/v1/account/avatar": {
-            "delete": {
-                "description": "Deletes the authenticated user's profile avatar if present.",
-                "responses": {
-                    "204": {
-                        "description": "No Content"
-                    },
-                    "401": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Unauthorized"
-                    },
-                    "500": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Internal Server Error"
-                    }
-                },
-                "security": [
-                    {
-                        "CSRFToken": [],
-                        "SessionCookie": []
-                    }
-                ],
-                "summary": "Delete avatar",
-                "tags": [
-                    "account"
-                ]
-            },
-            "get": {
-                "description": "Streams the avatar with one-hour private caching and conditional request support.",
-                "responses": {
-                    "200": {
-                        "content": {
-                            "application/octet-stream": {
-                                "schema": {
-                                    "type": "file"
-                                }
-                            }
-                        },
-                        "description": "OK"
-                    },
-                    "304": {
-                        "description": "Not Modified"
-                    },
-                    "401": {
-                        "content": {
-                            "application/octet-stream": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Unauthorized"
-                    },
-                    "404": {
-                        "content": {
-                            "application/octet-stream": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Not Found"
-                    },
-                    "500": {
-                        "content": {
-                            "application/octet-stream": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Internal Server Error"
-                    }
-                },
-                "security": [
-                    {
-                        "SessionCookie": []
-                    }
-                ],
-                "summary": "Get avatar",
-                "tags": [
-                    "account"
-                ]
-            },
-            "post": {
-                "description": "Uploads a profile avatar using multipart form field avatar.",
-                "requestBody": {
-                    "content": {
-                        "multipart/form-data": {
-                            "schema": {
-                                "properties": {
-                                    "avatar": {
-                                        "format": "binary",
-                                        "type": "string"
-                                    }
-                                },
-                                "required": [
-                                    "avatar"
-                                ],
-                                "type": "object"
-                            }
-                        }
-                    },
-                    "description": "Avatar image",
-                    "required": true
-                },
-                "responses": {
-                    "204": {
-                        "description": "No Content"
-                    },
-                    "400": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Bad Request"
-                    },
-                    "401": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Unauthorized"
-                    },
-                    "422": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Unprocessable Entity"
-                    },
-                    "500": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Internal Server Error"
-                    }
-                },
-                "security": [
-                    {
-                        "CSRFToken": [],
-                        "SessionCookie": []
-                    }
-                ],
-                "summary": "Upload avatar",
-                "tags": [
-                    "account"
                 ]
             }
         },
@@ -2680,6 +2694,157 @@
                 "summary": "Get sign-in methods",
                 "tags": [
                     "account"
+                ]
+            }
+        },
+        "/v1/anchor-settings": {
+            "get": {
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/model.AnchorSettings"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    }
+                },
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "summary": "Get Anchor settings",
+                "tags": [
+                    "settings"
+                ]
+            },
+            "patch": {
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/handler.settingsRequest",
+                                "description": "Settings",
+                                "summary": "request"
+                            }
+                        }
+                    },
+                    "description": "Settings",
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/model.AnchorSettings"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Bad Request"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    }
+                },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
+                "summary": "Update Anchor settings",
+                "tags": [
+                    "settings"
+                ]
+            }
+        },
+        "/v1/anchor-settings/pushover-test": {
+            "post": {
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "503": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
+                "summary": "Test Pushover connection",
+                "tags": [
+                    "settings"
                 ]
             }
         },
@@ -3659,1456 +3824,9 @@
                 ]
             }
         },
-        "/v1/billing/checkout": {
-            "post": {
-                "description": "Durably reserves a checkout session with the selected payment provider and returns its URL. Identical pending requests reuse the URL.",
-                "requestBody": {
-                    "content": {
-                        "application/json": {
-                            "schema": {
-                                "$ref": "#/components/schemas/handler.apiCreateCheckoutRequest",
-                                "description": "Checkout request",
-                                "summary": "request"
-                            }
-                        }
-                    },
-                    "description": "Checkout request",
-                    "required": true
-                },
-                "responses": {
-                    "200": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/handler.URLResponse"
-                                }
-                            }
-                        },
-                        "description": "OK"
-                    },
-                    "400": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Bad Request"
-                    },
-                    "401": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Unauthorized"
-                    },
-                    "403": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Forbidden"
-                    },
-                    "409": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Conflict"
-                    },
-                    "422": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Unprocessable Entity"
-                    },
-                    "500": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Internal Server Error"
-                    },
-                    "503": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Service Unavailable"
-                    }
-                },
-                "security": [
-                    {
-                        "CSRFToken": [],
-                        "SessionCookie": []
-                    }
-                ],
-                "summary": "Create checkout session",
-                "tags": [
-                    "billing"
-                ]
-            }
-        },
-        "/v1/billing/portal": {
-            "post": {
-                "description": "Creates a customer portal session using the provider associated with the current subscription.",
-                "responses": {
-                    "200": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/handler.URLResponse"
-                                }
-                            }
-                        },
-                        "description": "OK"
-                    },
-                    "401": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Unauthorized"
-                    },
-                    "403": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Forbidden"
-                    },
-                    "422": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Unprocessable Entity"
-                    },
-                    "500": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Internal Server Error"
-                    },
-                    "503": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Service Unavailable"
-                    }
-                },
-                "security": [
-                    {
-                        "CSRFToken": [],
-                        "SessionCookie": []
-                    }
-                ],
-                "summary": "Create customer portal session",
-                "tags": [
-                    "billing"
-                ]
-            }
-        },
-        "/v1/billing/subscription": {
-            "get": {
-                "description": "Returns the authenticated user's current subscription and entitlements.",
-                "responses": {
-                    "200": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/model.BillingSubscriptionResponse"
-                                }
-                            }
-                        },
-                        "description": "OK"
-                    },
-                    "401": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Unauthorized"
-                    },
-                    "403": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Forbidden"
-                    },
-                    "500": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Internal Server Error"
-                    }
-                },
-                "security": [
-                    {
-                        "SessionCookie": []
-                    },
-                    {
-                        "BearerAPIKey": []
-                    }
-                ],
-                "summary": "Get billing subscription",
-                "tags": [
-                    "billing"
-                ]
-            }
-        },
-        "/v1/content/blog/posts": {
-            "get": {
-                "description": "Returns parsed blog posts from backend-owned markdown content.",
-                "parameters": [
-                    {
-                        "description": "Page size",
-                        "in": "query",
-                        "name": "limit",
-                        "schema": {
-                            "default": 25,
-                            "maximum": 100,
-                            "minimum": 1,
-                            "type": "integer"
-                        }
-                    },
-                    {
-                        "description": "Offset cursor",
-                        "in": "query",
-                        "name": "cursor",
-                        "schema": {
-                            "default": 0,
-                            "minimum": 0,
-                            "type": "integer"
-                        }
-                    },
-                    {
-                        "description": "Sort order",
-                        "in": "query",
-                        "name": "sort",
-                        "schema": {
-                            "default": "recent",
-                            "enum": [
-                                "recent",
-                                "title"
-                            ],
-                            "type": "string"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/handler.blogPostsResponse"
-                                }
-                            }
-                        },
-                        "description": "OK"
-                    },
-                    "422": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Unprocessable Entity"
-                    },
-                    "500": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Internal Server Error"
-                    }
-                },
-                "summary": "List blog posts",
-                "tags": [
-                    "content"
-                ]
-            }
-        },
-        "/v1/content/blog/posts/{slug}": {
-            "get": {
-                "description": "Returns one parsed blog post by slug.",
-                "parameters": [
-                    {
-                        "description": "Blog post slug",
-                        "in": "path",
-                        "name": "slug",
-                        "required": true,
-                        "schema": {
-                            "type": "string"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/model.BlogPost"
-                                }
-                            }
-                        },
-                        "description": "OK"
-                    },
-                    "404": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Not Found"
-                    },
-                    "422": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Unprocessable Entity"
-                    }
-                },
-                "summary": "Get blog post",
-                "tags": [
-                    "content"
-                ]
-            }
-        },
-        "/v1/content/blog/tags/{tag}/posts": {
-            "get": {
-                "description": "Returns parsed blog posts matching a tag.",
-                "parameters": [
-                    {
-                        "description": "Blog tag",
-                        "in": "path",
-                        "name": "tag",
-                        "required": true,
-                        "schema": {
-                            "type": "string"
-                        }
-                    },
-                    {
-                        "description": "Page size",
-                        "in": "query",
-                        "name": "limit",
-                        "schema": {
-                            "default": 25,
-                            "maximum": 100,
-                            "minimum": 1,
-                            "type": "integer"
-                        }
-                    },
-                    {
-                        "description": "Offset cursor",
-                        "in": "query",
-                        "name": "cursor",
-                        "schema": {
-                            "default": 0,
-                            "minimum": 0,
-                            "type": "integer"
-                        }
-                    },
-                    {
-                        "description": "Sort order",
-                        "in": "query",
-                        "name": "sort",
-                        "schema": {
-                            "default": "recent",
-                            "enum": [
-                                "recent",
-                                "title"
-                            ],
-                            "type": "string"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/handler.blogPostsResponse"
-                                }
-                            }
-                        },
-                        "description": "OK"
-                    },
-                    "422": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Unprocessable Entity"
-                    },
-                    "500": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Internal Server Error"
-                    }
-                },
-                "summary": "List blog posts by tag",
-                "tags": [
-                    "content"
-                ]
-            }
-        },
-        "/v1/content/docs": {
-            "get": {
-                "description": "Returns the docs navigation tree, default docs page, and adjacent pages.",
-                "responses": {
-                    "200": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/handler.docsResponse"
-                                }
-                            }
-                        },
-                        "description": "OK"
-                    },
-                    "404": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Not Found"
-                    },
-                    "500": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Internal Server Error"
-                    }
-                },
-                "summary": "Get default docs page",
-                "tags": [
-                    "content"
-                ]
-            }
-        },
-        "/v1/content/docs/{path}": {
-            "get": {
-                "description": "Returns a docs page, navigation tree, and adjacent pages.",
-                "parameters": [
-                    {
-                        "description": "Docs page path",
-                        "in": "path",
-                        "name": "path",
-                        "required": true,
-                        "schema": {
-                            "type": "string"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/handler.docsResponse"
-                                }
-                            }
-                        },
-                        "description": "OK"
-                    },
-                    "404": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Not Found"
-                    },
-                    "422": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Unprocessable Entity"
-                    },
-                    "500": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Internal Server Error"
-                    }
-                },
-                "summary": "Get docs page",
-                "tags": [
-                    "content"
-                ]
-            }
-        },
-        "/v1/content/legal/{page}": {
-            "get": {
-                "description": "Returns one parsed legal markdown page.",
-                "parameters": [
-                    {
-                        "description": "Legal page slug",
-                        "in": "path",
-                        "name": "page",
-                        "required": true,
-                        "schema": {
-                            "type": "string"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/model.LegalPage"
-                                }
-                            }
-                        },
-                        "description": "OK"
-                    },
-                    "404": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Not Found"
-                    },
-                    "422": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Unprocessable Entity"
-                    },
-                    "500": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Internal Server Error"
-                    }
-                },
-                "summary": "Get legal page",
-                "tags": [
-                    "content"
-                ]
-            }
-        },
-        "/v1/goals": {
-            "get": {
-                "description": "Returns the authenticated user's goals sorted by recent, progress, or title.",
-                "parameters": [
-                    {
-                        "description": "Page size",
-                        "in": "query",
-                        "name": "limit",
-                        "schema": {
-                            "default": 25,
-                            "maximum": 100,
-                            "minimum": 1,
-                            "type": "integer"
-                        }
-                    },
-                    {
-                        "description": "Offset cursor",
-                        "in": "query",
-                        "name": "cursor",
-                        "schema": {
-                            "default": 0,
-                            "minimum": 0,
-                            "type": "integer"
-                        }
-                    },
-                    {
-                        "description": "Sort order",
-                        "in": "query",
-                        "name": "sort",
-                        "schema": {
-                            "default": "recent",
-                            "enum": [
-                                "recent",
-                                "progress",
-                                "title"
-                            ],
-                            "type": "string"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/handler.goalsListResponse"
-                                }
-                            }
-                        },
-                        "description": "OK"
-                    },
-                    "401": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Unauthorized"
-                    },
-                    "403": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Forbidden"
-                    },
-                    "422": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Unprocessable Entity"
-                    },
-                    "500": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Internal Server Error"
-                    }
-                },
-                "security": [
-                    {
-                        "SessionCookie": []
-                    },
-                    {
-                        "BearerAPIKey": []
-                    }
-                ],
-                "summary": "List goals",
-                "tags": [
-                    "goals"
-                ]
-            },
-            "post": {
-                "description": "Creates a goal for the authenticated user.",
-                "requestBody": {
-                    "content": {
-                        "application/json": {
-                            "schema": {
-                                "$ref": "#/components/schemas/handler.apiGoalRequest",
-                                "description": "Goal request",
-                                "summary": "request"
-                            }
-                        }
-                    },
-                    "description": "Goal request",
-                    "required": true
-                },
-                "responses": {
-                    "201": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/model.Goal"
-                                }
-                            }
-                        },
-                        "description": "Created"
-                    },
-                    "400": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Bad Request"
-                    },
-                    "401": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Unauthorized"
-                    },
-                    "403": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Forbidden"
-                    },
-                    "409": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Conflict"
-                    },
-                    "422": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Unprocessable Entity"
-                    },
-                    "500": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Internal Server Error"
-                    }
-                },
-                "security": [
-                    {
-                        "CSRFToken": [],
-                        "SessionCookie": []
-                    },
-                    {
-                        "BearerAPIKey": []
-                    }
-                ],
-                "summary": "Create goal",
-                "tags": [
-                    "goals"
-                ]
-            }
-        },
-        "/v1/goals/{id}": {
-            "delete": {
-                "description": "Deletes a goal owned by the authenticated user.",
-                "parameters": [
-                    {
-                        "description": "Goal ID",
-                        "in": "path",
-                        "name": "id",
-                        "required": true,
-                        "schema": {
-                            "type": "string"
-                        }
-                    }
-                ],
-                "responses": {
-                    "204": {
-                        "description": "No Content"
-                    },
-                    "401": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Unauthorized"
-                    },
-                    "403": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Forbidden"
-                    },
-                    "404": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Not Found"
-                    },
-                    "422": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Unprocessable Entity"
-                    },
-                    "500": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Internal Server Error"
-                    }
-                },
-                "security": [
-                    {
-                        "CSRFToken": [],
-                        "SessionCookie": []
-                    },
-                    {
-                        "BearerAPIKey": []
-                    }
-                ],
-                "summary": "Delete goal",
-                "tags": [
-                    "goals"
-                ]
-            },
-            "get": {
-                "description": "Returns a goal and its 100 entries.",
-                "parameters": [
-                    {
-                        "description": "Goal ID",
-                        "in": "path",
-                        "name": "id",
-                        "required": true,
-                        "schema": {
-                            "type": "string"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/handler.goalDetailResponse"
-                                }
-                            }
-                        },
-                        "description": "OK"
-                    },
-                    "401": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Unauthorized"
-                    },
-                    "403": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Forbidden"
-                    },
-                    "404": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Not Found"
-                    },
-                    "422": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Unprocessable Entity"
-                    },
-                    "500": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Internal Server Error"
-                    }
-                },
-                "security": [
-                    {
-                        "SessionCookie": []
-                    },
-                    {
-                        "BearerAPIKey": []
-                    }
-                ],
-                "summary": "Get goal",
-                "tags": [
-                    "goals"
-                ]
-            },
-            "patch": {
-                "description": "Updates a goal title and description with an RFC 7396 merge patch while preserving current status.",
-                "parameters": [
-                    {
-                        "description": "Goal ID",
-                        "in": "path",
-                        "name": "id",
-                        "required": true,
-                        "schema": {
-                            "type": "string"
-                        }
-                    }
-                ],
-                "requestBody": {
-                    "content": {
-                        "application/merge-patch+json": {
-                            "schema": {
-                                "$ref": "#/components/schemas/handler.apiGoalRequest"
-                            }
-                        }
-                    },
-                    "description": "Goal merge patch",
-                    "required": true
-                },
-                "responses": {
-                    "200": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/handler.goalDetailResponse"
-                                }
-                            }
-                        },
-                        "description": "OK"
-                    },
-                    "400": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Bad Request"
-                    },
-                    "401": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Unauthorized"
-                    },
-                    "403": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Forbidden"
-                    },
-                    "404": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Not Found"
-                    },
-                    "422": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Unprocessable Entity"
-                    },
-                    "500": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Internal Server Error"
-                    }
-                },
-                "security": [
-                    {
-                        "CSRFToken": [],
-                        "SessionCookie": []
-                    },
-                    {
-                        "BearerAPIKey": []
-                    }
-                ],
-                "summary": "Update goal",
-                "tags": [
-                    "goals"
-                ]
-            }
-        },
-        "/v1/goals/{id}/entries/{step}": {
-            "delete": {
-                "description": "Uncompletes the current completed entry.",
-                "parameters": [
-                    {
-                        "description": "Goal ID",
-                        "in": "path",
-                        "name": "id",
-                        "required": true,
-                        "schema": {
-                            "type": "string"
-                        }
-                    },
-                    {
-                        "description": "Entry step",
-                        "in": "path",
-                        "name": "step",
-                        "required": true,
-                        "schema": {
-                            "type": "integer"
-                        }
-                    }
-                ],
-                "responses": {
-                    "204": {
-                        "description": "No Content"
-                    },
-                    "400": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Bad Request"
-                    },
-                    "401": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Unauthorized"
-                    },
-                    "403": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Forbidden"
-                    },
-                    "404": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Not Found"
-                    },
-                    "422": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Unprocessable Entity"
-                    },
-                    "500": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Internal Server Error"
-                    }
-                },
-                "security": [
-                    {
-                        "CSRFToken": [],
-                        "SessionCookie": []
-                    },
-                    {
-                        "BearerAPIKey": []
-                    }
-                ],
-                "summary": "Uncomplete goal entry",
-                "tags": [
-                    "goals"
-                ]
-            },
-            "patch": {
-                "description": "Updates note and completed_at for a completed goal entry with an RFC 7396 merge patch. Requires Content-Type: application/merge-patch+json.",
-                "parameters": [
-                    {
-                        "description": "Goal ID",
-                        "in": "path",
-                        "name": "id",
-                        "required": true,
-                        "schema": {
-                            "type": "string"
-                        }
-                    },
-                    {
-                        "description": "Entry step",
-                        "in": "path",
-                        "name": "step",
-                        "required": true,
-                        "schema": {
-                            "type": "integer"
-                        }
-                    }
-                ],
-                "requestBody": {
-                    "content": {
-                        "application/merge-patch+json": {
-                            "schema": {
-                                "$ref": "#/components/schemas/handler.apiGoalEntryRequest"
-                            }
-                        }
-                    },
-                    "description": "Entry merge patch",
-                    "required": true
-                },
-                "responses": {
-                    "200": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/handler.goalDetailResponse"
-                                }
-                            }
-                        },
-                        "description": "OK"
-                    },
-                    "400": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Bad Request"
-                    },
-                    "401": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Unauthorized"
-                    },
-                    "403": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Forbidden"
-                    },
-                    "404": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Not Found"
-                    },
-                    "422": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Unprocessable Entity"
-                    },
-                    "500": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Internal Server Error"
-                    }
-                },
-                "security": [
-                    {
-                        "CSRFToken": [],
-                        "SessionCookie": []
-                    },
-                    {
-                        "BearerAPIKey": []
-                    }
-                ],
-                "summary": "Update goal entry",
-                "tags": [
-                    "goals"
-                ]
-            }
-        },
-        "/v1/goals/{id}/entries/{step}/complete": {
-            "post": {
-                "description": "Completes a goal entry by step and returns the updated goal with entries.",
-                "parameters": [
-                    {
-                        "description": "Goal ID",
-                        "in": "path",
-                        "name": "id",
-                        "required": true,
-                        "schema": {
-                            "type": "string"
-                        }
-                    },
-                    {
-                        "description": "Entry step",
-                        "in": "path",
-                        "name": "step",
-                        "required": true,
-                        "schema": {
-                            "type": "integer"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/handler.goalDetailResponse"
-                                }
-                            }
-                        },
-                        "description": "OK"
-                    },
-                    "400": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Bad Request"
-                    },
-                    "401": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Unauthorized"
-                    },
-                    "403": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Forbidden"
-                    },
-                    "404": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Not Found"
-                    },
-                    "422": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Unprocessable Entity"
-                    },
-                    "500": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/api.Problem"
-                                }
-                            }
-                        },
-                        "description": "Internal Server Error"
-                    }
-                },
-                "security": [
-                    {
-                        "CSRFToken": [],
-                        "SessionCookie": []
-                    },
-                    {
-                        "BearerAPIKey": []
-                    }
-                ],
-                "summary": "Complete goal entry",
-                "tags": [
-                    "goals"
-                ]
-            }
-        },
         "/v1/me": {
             "get": {
-                "description": "Returns stable user, profile, subscription, and entitlement data for browser sessions or API keys with account:read access.",
+                "description": "Returns stable user and profile data for browser sessions or API keys with account:read access.",
                 "responses": {
                     "200": {
                         "content": {
@@ -5165,34 +3883,112 @@
                 ]
             }
         },
-        "/v1/newsletter/subscribe": {
+        "/v1/occurrence-responses/{occurrence_public_id}": {
+            "get": {
+                "parameters": [
+                    {
+                        "description": "Public occurrence ID",
+                        "in": "path",
+                        "name": "occurrence_public_id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Opaque response token",
+                        "in": "header",
+                        "name": "X-Anchor-Response-Token",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/model.NotificationOccurrence"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    },
+                    "410": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Gone"
+                    }
+                },
+                "summary": "View response-capable occurrence",
+                "tags": [
+                    "occurrence-responses"
+                ]
+            }
+        },
+        "/v1/occurrence-responses/{occurrence_public_id}/acknowledge": {
             "post": {
-                "description": "Accepts a newsletter signup request. Valid requests always return accepted to avoid email enumeration.",
+                "parameters": [
+                    {
+                        "description": "Public occurrence ID",
+                        "in": "path",
+                        "name": "occurrence_public_id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Opaque response token",
+                        "in": "header",
+                        "name": "X-Anchor-Response-Token",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
                 "requestBody": {
                     "content": {
                         "application/json": {
                             "schema": {
-                                "$ref": "#/components/schemas/handler.apiNewsletterSubscribeRequest",
-                                "description": "Newsletter subscription request",
+                                "$ref": "#/components/schemas/handler.responseRequest",
+                                "description": "Action parameters",
                                 "summary": "request"
                             }
                         }
                     },
-                    "description": "Newsletter subscription request",
-                    "required": true
+                    "description": "Action parameters"
                 },
                 "responses": {
-                    "202": {
+                    "200": {
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "$ref": "#/components/schemas/api.StatusResponse"
+                                    "$ref": "#/components/schemas/model.NotificationOccurrence"
                                 }
                             }
                         },
-                        "description": "Accepted"
+                        "description": "OK"
                     },
-                    "400": {
+                    "404": {
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -5200,9 +3996,9 @@
                                 }
                             }
                         },
-                        "description": "Bad Request"
+                        "description": "Not Found"
                     },
-                    "422": {
+                    "410": {
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -5210,17 +4006,628 @@
                                 }
                             }
                         },
-                        "description": "Unprocessable Entity"
+                        "description": "Gone"
+                    }
+                },
+                "summary": "Respond through an occurrence capability",
+                "tags": [
+                    "occurrence-responses"
+                ]
+            }
+        },
+        "/v1/occurrence-responses/{occurrence_public_id}/complete": {
+            "post": {
+                "parameters": [
+                    {
+                        "description": "Public occurrence ID",
+                        "in": "path",
+                        "name": "occurrence_public_id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Opaque response token",
+                        "in": "header",
+                        "name": "X-Anchor-Response-Token",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/handler.responseRequest",
+                                "description": "Action parameters",
+                                "summary": "request"
+                            }
+                        }
+                    },
+                    "description": "Action parameters"
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/model.NotificationOccurrence"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    },
+                    "410": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Gone"
+                    }
+                },
+                "summary": "Respond through an occurrence capability",
+                "tags": [
+                    "occurrence-responses"
+                ]
+            }
+        },
+        "/v1/occurrence-responses/{occurrence_public_id}/skip": {
+            "post": {
+                "parameters": [
+                    {
+                        "description": "Public occurrence ID",
+                        "in": "path",
+                        "name": "occurrence_public_id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Opaque response token",
+                        "in": "header",
+                        "name": "X-Anchor-Response-Token",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/handler.responseRequest",
+                                "description": "Action parameters",
+                                "summary": "request"
+                            }
+                        }
+                    },
+                    "description": "Action parameters"
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/model.NotificationOccurrence"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    },
+                    "410": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Gone"
+                    }
+                },
+                "summary": "Respond through an occurrence capability",
+                "tags": [
+                    "occurrence-responses"
+                ]
+            }
+        },
+        "/v1/occurrence-responses/{occurrence_public_id}/snooze": {
+            "post": {
+                "parameters": [
+                    {
+                        "description": "Public occurrence ID",
+                        "in": "path",
+                        "name": "occurrence_public_id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Opaque response token",
+                        "in": "header",
+                        "name": "X-Anchor-Response-Token",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/handler.responseRequest",
+                                "description": "Action parameters",
+                                "summary": "request"
+                            }
+                        }
+                    },
+                    "description": "Action parameters"
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/model.NotificationOccurrence"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    },
+                    "410": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Gone"
+                    }
+                },
+                "summary": "Respond through an occurrence capability",
+                "tags": [
+                    "occurrence-responses"
+                ]
+            }
+        },
+        "/v1/occurrences": {
+            "get": {
+                "parameters": [
+                    {
+                        "description": "Page size",
+                        "in": "query",
+                        "name": "limit",
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "Offset cursor",
+                        "in": "query",
+                        "name": "cursor",
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "Occurrence state",
+                        "in": "query",
+                        "name": "state",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Rule ID",
+                        "in": "query",
+                        "name": "rule_id",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/handler.occurrencesListResponse"
+                                }
+                            }
+                        },
+                        "description": "OK"
                     }
                 },
                 "security": [
                     {
-                        "CSRFToken": []
+                        "SessionCookie": []
                     }
                 ],
-                "summary": "Subscribe to newsletter",
+                "summary": "List notification occurrences",
                 "tags": [
-                    "newsletter"
+                    "occurrences"
+                ]
+            }
+        },
+        "/v1/occurrences/{occurrence_id}": {
+            "get": {
+                "parameters": [
+                    {
+                        "description": "Occurrence ID",
+                        "in": "path",
+                        "name": "occurrence_id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/model.NotificationOccurrence"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    }
+                },
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "summary": "Get notification occurrence",
+                "tags": [
+                    "occurrences"
+                ]
+            }
+        },
+        "/v1/occurrences/{occurrence_id}/acknowledge": {
+            "post": {
+                "parameters": [
+                    {
+                        "description": "Occurrence ID",
+                        "in": "path",
+                        "name": "occurrence_id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/handler.responseRequest",
+                                "description": "Action parameters",
+                                "summary": "request"
+                            }
+                        }
+                    },
+                    "description": "Action parameters"
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/model.NotificationOccurrence"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Conflict"
+                    }
+                },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
+                "summary": "Respond to notification occurrence",
+                "tags": [
+                    "occurrences"
+                ]
+            }
+        },
+        "/v1/occurrences/{occurrence_id}/cancel": {
+            "post": {
+                "parameters": [
+                    {
+                        "description": "Occurrence ID",
+                        "in": "path",
+                        "name": "occurrence_id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/handler.responseRequest",
+                                "description": "Action parameters",
+                                "summary": "request"
+                            }
+                        }
+                    },
+                    "description": "Action parameters"
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/model.NotificationOccurrence"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Conflict"
+                    }
+                },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
+                "summary": "Respond to notification occurrence",
+                "tags": [
+                    "occurrences"
+                ]
+            }
+        },
+        "/v1/occurrences/{occurrence_id}/complete": {
+            "post": {
+                "parameters": [
+                    {
+                        "description": "Occurrence ID",
+                        "in": "path",
+                        "name": "occurrence_id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/handler.responseRequest",
+                                "description": "Action parameters",
+                                "summary": "request"
+                            }
+                        }
+                    },
+                    "description": "Action parameters"
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/model.NotificationOccurrence"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Conflict"
+                    }
+                },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
+                "summary": "Respond to notification occurrence",
+                "tags": [
+                    "occurrences"
+                ]
+            }
+        },
+        "/v1/occurrences/{occurrence_id}/skip": {
+            "post": {
+                "parameters": [
+                    {
+                        "description": "Occurrence ID",
+                        "in": "path",
+                        "name": "occurrence_id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/handler.responseRequest",
+                                "description": "Action parameters",
+                                "summary": "request"
+                            }
+                        }
+                    },
+                    "description": "Action parameters"
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/model.NotificationOccurrence"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Conflict"
+                    }
+                },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
+                "summary": "Respond to notification occurrence",
+                "tags": [
+                    "occurrences"
+                ]
+            }
+        },
+        "/v1/occurrences/{occurrence_id}/snooze": {
+            "post": {
+                "parameters": [
+                    {
+                        "description": "Occurrence ID",
+                        "in": "path",
+                        "name": "occurrence_id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/handler.responseRequest",
+                                "description": "Action parameters",
+                                "summary": "request"
+                            }
+                        }
+                    },
+                    "description": "Action parameters"
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/model.NotificationOccurrence"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Conflict"
+                    }
+                },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
+                "summary": "Respond to notification occurrence",
+                "tags": [
+                    "occurrences"
                 ]
             }
         },
@@ -5302,9 +4709,375 @@
                 ]
             }
         },
+        "/v1/rules": {
+            "get": {
+                "parameters": [
+                    {
+                        "description": "Page size",
+                        "in": "query",
+                        "name": "limit",
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "Offset cursor",
+                        "in": "query",
+                        "name": "cursor",
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "Rule state",
+                        "in": "query",
+                        "name": "state",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Trigger source",
+                        "in": "query",
+                        "name": "trigger_source",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/handler.rulesListResponse"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    }
+                },
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "summary": "List notification rules",
+                "tags": [
+                    "rules"
+                ]
+            },
+            "post": {
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/handler.ruleRequest",
+                                "description": "Rule",
+                                "summary": "request"
+                            }
+                        }
+                    },
+                    "description": "Rule",
+                    "required": true
+                },
+                "responses": {
+                    "201": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/model.NotificationRule"
+                                }
+                            }
+                        },
+                        "description": "Created"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    }
+                },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
+                "summary": "Create notification rule",
+                "tags": [
+                    "rules"
+                ]
+            }
+        },
+        "/v1/rules/{rule_id}": {
+            "delete": {
+                "parameters": [
+                    {
+                        "description": "Rule ID",
+                        "in": "path",
+                        "name": "rule_id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    }
+                },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
+                "summary": "Delete notification rule",
+                "tags": [
+                    "rules"
+                ]
+            },
+            "get": {
+                "parameters": [
+                    {
+                        "description": "Rule ID",
+                        "in": "path",
+                        "name": "rule_id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/model.NotificationRule"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    }
+                },
+                "security": [
+                    {
+                        "SessionCookie": []
+                    }
+                ],
+                "summary": "Get notification rule",
+                "tags": [
+                    "rules"
+                ]
+            },
+            "patch": {
+                "parameters": [
+                    {
+                        "description": "Rule ID",
+                        "in": "path",
+                        "name": "rule_id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/merge-patch+json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/handler.ruleRequest"
+                            }
+                        }
+                    },
+                    "description": "Rule merge patch",
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/model.NotificationRule"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    }
+                },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
+                "summary": "Update notification rule",
+                "tags": [
+                    "rules"
+                ]
+            }
+        },
+        "/v1/rules/{rule_id}/duplicate": {
+            "post": {
+                "parameters": [
+                    {
+                        "description": "Rule ID",
+                        "in": "path",
+                        "name": "rule_id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/model.NotificationRule"
+                                }
+                            }
+                        },
+                        "description": "Created"
+                    }
+                },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    }
+                ],
+                "summary": "Duplicate notification rule",
+                "tags": [
+                    "rules"
+                ]
+            }
+        },
+        "/v1/rules/{rule_id}/trigger": {
+            "post": {
+                "parameters": [
+                    {
+                        "description": "Rule ID",
+                        "in": "path",
+                        "name": "rule_id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/handler.triggerRequest",
+                                "description": "Complete notification content",
+                                "summary": "request"
+                            }
+                        }
+                    },
+                    "description": "Complete notification content",
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/model.NotificationOccurrence"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "201": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/model.NotificationOccurrence"
+                                }
+                            }
+                        },
+                        "description": "Created"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Conflict"
+                    }
+                },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    },
+                    {
+                        "BearerAPIKey": []
+                    }
+                ],
+                "summary": "Trigger API notification rule",
+                "tags": [
+                    "rules"
+                ]
+            }
+        },
         "/v1/session": {
             "get": {
-                "description": "Returns authenticated user, profile, subscription, entitlement, public config, and CSRF boot state.",
+                "description": "Returns authenticated user, profile, public config, recent-auth state, and CSRF boot state.",
                 "responses": {
                     "200": {
                         "content": {
@@ -5323,82 +5096,25 @@
                 ]
             }
         },
-        "/webhooks/payment/{provider}": {
+        "/webhooks/pushover/receipts/{delivery_public_id}": {
             "post": {
-                "description": "Receives provider-signed webhook events, verifies the provider signature, and applies subscription updates. This route does not use browser session or CSRF authentication.",
                 "parameters": [
                     {
-                        "description": "Payment provider name",
+                        "description": "Unguessable delivery callback ID",
                         "in": "path",
-                        "name": "provider",
+                        "name": "delivery_public_id",
                         "required": true,
                         "schema": {
                             "type": "string"
                         }
                     }
                 ],
-                "requestBody": {
-                    "content": {
-                        "application/json": {
-                            "schema": {
-                                "type": "object"
-                            }
-                        }
-                    }
-                },
                 "responses": {
-                    "200": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/handler.WebhookResponse"
-                                }
-                            }
-                        },
-                        "description": "OK"
-                    },
-                    "400": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "type": "string"
-                                }
-                            }
-                        },
-                        "description": "Failed to process webhook"
-                    },
-                    "404": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "type": "string"
-                                }
-                            }
-                        },
-                        "description": "Unknown or disabled payment provider"
-                    },
-                    "413": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "type": "string"
-                                }
-                            }
-                        },
-                        "description": "Webhook payload too large"
-                    },
-                    "500": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "type": "string"
-                                }
-                            }
-                        },
-                        "description": "Failed to process webhook"
+                    "204": {
+                        "description": "No Content"
                     }
                 },
-                "summary": "Handle payment webhook",
+                "summary": "Reconcile a Pushover emergency receipt",
                 "tags": [
                     "webhooks"
                 ]

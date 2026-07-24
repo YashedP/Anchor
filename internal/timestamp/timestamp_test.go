@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/YashedP/go-boilerplate/internal/timestamp"
+	"github.com/YashedP/Anchor/internal/timestamp"
 )
 
 const normalizedTimestamp = "2026-07-05T15:19:23Z"

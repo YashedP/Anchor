@@ -7,12 +7,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/YashedP/go-boilerplate/internal/api"
-	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
-	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/repository"
-	"github.com/YashedP/go-boilerplate/internal/service"
-	"github.com/YashedP/go-boilerplate/internal/timestamp"
+	"github.com/YashedP/Anchor/internal/api"
+	"github.com/YashedP/Anchor/internal/ctxkeys"
+	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/repository"
+	"github.com/YashedP/Anchor/internal/service"
+	"github.com/YashedP/Anchor/internal/timestamp"
 )
 
 type APIKeyHandler struct {
@@ -34,8 +34,8 @@ func NewAPIKeyHandler(apiKeyService apiKeyService) *APIKeyHandler {
 }
 
 type apiKeyCreateRequest struct {
-	Name        string          `json:"name"                                                           validate:"required"`
-	Actions     []string        `enums:"account:read,billing_subscription:read,goals:read,goals:write" json:"actions"      validate:"required,min=1,dive,oneof=account:read billing_subscription:read goals:read goals:write"`
+	Name        string          `json:"name"                        validate:"required"`
+	Actions     []string        `enums:"account:read,rules:trigger" json:"actions"      validate:"required,min=1,dive,oneof=account:read rules:trigger"`
 	NotBefore   *timestamp.Time `json:"not_before,omitempty"`
 	ExpiresAt   *timestamp.Time `json:"expires_at,omitempty"`
 	IPAllowlist []string        `json:"ip_allowlist,omitempty"`

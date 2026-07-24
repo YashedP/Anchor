@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
-	"github.com/YashedP/go-boilerplate/internal/middleware"
+	"github.com/YashedP/Anchor/internal/ctxkeys"
+	"github.com/YashedP/Anchor/internal/middleware"
 )
 
 func TestSecurityHeadersSetsCoreHeadersAndNormalCSP(t *testing.T) {
@@ -44,7 +44,7 @@ func TestSecurityHeadersSetsCoreHeadersAndNormalCSP(t *testing.T) {
 		"default-src 'self'",
 		"script-src 'self' 'nonce-nonce-for-test'",
 		"connect-src 'self'",
-		"form-action 'self' https://checkout.stripe.com",
+		"form-action 'self'",
 	} {
 		if !strings.Contains(csp, want) {
 			t.Fatalf("Content-Security-Policy missing %q in %q", want, csp)

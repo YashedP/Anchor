@@ -10,15 +10,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/YashedP/go-boilerplate/internal/api"
-	"github.com/YashedP/go-boilerplate/internal/config"
-	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
-	"github.com/YashedP/go-boilerplate/internal/handler"
-	"github.com/YashedP/go-boilerplate/internal/httpcookie"
-	"github.com/YashedP/go-boilerplate/internal/middleware"
-	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/service"
-	"github.com/YashedP/go-boilerplate/internal/timestamp"
+	"github.com/YashedP/Anchor/internal/api"
+	"github.com/YashedP/Anchor/internal/config"
+	"github.com/YashedP/Anchor/internal/ctxkeys"
+	"github.com/YashedP/Anchor/internal/handler"
+	"github.com/YashedP/Anchor/internal/httpcookie"
+	"github.com/YashedP/Anchor/internal/middleware"
+	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/service"
+	"github.com/YashedP/Anchor/internal/timestamp"
 )
 
 //nolint:gosec // Test fixture IDs are not credentials.
@@ -134,7 +134,7 @@ func TestAPIKeyManagementMutationsRequireCSRF(t *testing.T) {
 			name:    "create",
 			method:  http.MethodPost,
 			path:    "/v1/account/api-keys",
-			body:    `{"name":"Worker","actions":["goals:read"]}`,
+			body:    `{"name":"Worker","actions":["account:read"]}`,
 			handler: func(h *handler.APIKeyHandler) api.HandlerFunc { return h.APICreate },
 		},
 		{
@@ -200,7 +200,7 @@ func TestAPIKeyManagementRejectsAPIKeyAuthForAllHandlers(t *testing.T) {
 		handler func(*handler.APIKeyHandler) api.HandlerFunc
 	}{
 		{name: "list", method: http.MethodGet, path: "/v1/account/api-keys", handler: func(h *handler.APIKeyHandler) api.HandlerFunc { return h.APIKeys }},
-		{name: "create", method: http.MethodPost, path: "/v1/account/api-keys", body: `{"name":"Worker","actions":["goals:read"]}`, handler: func(h *handler.APIKeyHandler) api.HandlerFunc { return h.APICreate }},
+		{name: "create", method: http.MethodPost, path: "/v1/account/api-keys", body: `{"name":"Worker","actions":["account:read"]}`, handler: func(h *handler.APIKeyHandler) api.HandlerFunc { return h.APICreate }},
 		{name: "patch", method: http.MethodPatch, path: "/v1/account/api-keys/" + apiKeyIDForHandlerTest, body: `{"name":"Updated"}`, handler: func(h *handler.APIKeyHandler) api.HandlerFunc { return h.APIUpdate }},
 		{name: "delete", method: http.MethodDelete, path: "/v1/account/api-keys/" + apiKeyIDForHandlerTest, handler: func(h *handler.APIKeyHandler) api.HandlerFunc { return h.APIRevoke }},
 	}
@@ -248,7 +248,7 @@ func TestAPIKeyHandlerResponsesDoNotLeakSecretsOrHashes(t *testing.T) {
 	apiKeyHandler := handler.NewAPIKeyHandler(apiKeyService)
 	ctx := withUserID(context.Background(), handlerTestUserID)
 
-	createRequest := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/account/api-keys", strings.NewReader(`{"name":"Worker","actions":["goals:read","account:read"]}`))
+	createRequest := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/account/api-keys", strings.NewReader(`{"name":"Worker","actions":["account:read","account:read"]}`))
 	createRequest.Header.Set("Content-Type", api.JSONContentType)
 
 	createResponse := httptest.NewRecorder()
@@ -764,7 +764,7 @@ func apiKeyFixture() *model.APIKey {
 		KeyPrefix:         "gbp_ak000000000000000001",
 		KeyHash:           handlerTestHash,
 		HashVersion:       model.APIKeyHashVersionHMACSHA256,
-		Actions:           model.APIKeyActions{model.APIActionGoalsRead},
+		Actions:           model.APIKeyActions{model.APIActionAccountRead},
 		Status:            model.APIKeyStatusActive,
 		LastUsedIP:        "127.0.0.1",
 		LastUsedUserAgent: "agent",
@@ -789,7 +789,7 @@ func withAPIKeyAuth(ctx context.Context, userID string) context.Context {
 	ctx = withUserID(ctx, userID)
 	ctx = ctxkeys.Set(ctx, ctxkeys.AuthKind, model.AuthKindAPIKey)
 	ctx = ctxkeys.Set(ctx, ctxkeys.APIKeyID, apiKeyIDForHandlerTest)
-	ctx = ctxkeys.Set(ctx, ctxkeys.APIKeyActions, model.APIKeyActions{model.APIActionGoalsRead})
+	ctx = ctxkeys.Set(ctx, ctxkeys.APIKeyActions, model.APIKeyActions{model.APIActionAccountRead})
 
 	return ctx
 }

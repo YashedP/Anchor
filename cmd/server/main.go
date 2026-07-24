@@ -11,10 +11,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/YashedP/go-boilerplate/internal/app"
-	"github.com/YashedP/go-boilerplate/internal/config"
-	"github.com/YashedP/go-boilerplate/internal/logger"
-	"github.com/YashedP/go-boilerplate/internal/routes"
+	"github.com/YashedP/Anchor/internal/app"
+	"github.com/YashedP/Anchor/internal/config"
+	"github.com/YashedP/Anchor/internal/logger"
+	"github.com/YashedP/Anchor/internal/routes"
 )
 
 const (
@@ -26,9 +26,9 @@ const (
 	shutdownTimeout   = 10 * time.Second
 )
 
-//	@title						Boilerplate API
+//	@title						Anchor API
 //	@version					1.0.0
-//	@description				Backend-only Go API service for authentication, billing, content, and product data.
+//	@description				Private notification orchestration and accountability API.
 //	@servers.url				http://localhost:8090/
 //	@servers.description		Local development server
 //	@securityDefinitions.apikey	SessionCookie
@@ -69,8 +69,9 @@ func runMain() error {
 	}
 
 	handler := routes.SetupRoutes(application)
+	application.StartBackground(ctx)
 
-	slog.Info("server starting", "port", cfg.Port, "env", cfg.AppEnv, "url", "http://localhost:"+cfg.Port)
+	slog.Info("server starting", "port", cfg.Port, "env", cfg.AppEnv, "url", cfg.AppURL)
 
 	server := &http.Server{
 		Addr:              ":" + cfg.Port,

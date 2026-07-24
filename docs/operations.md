@@ -1,0 +1,141 @@
+# Anchor operations
+
+## Architecture and trust boundaries
+
+The public frontend uses cookie sessions and CSRF protection for owner actions.
+Machine callers use one-time-visible, hashed API keys and require
+`rules:trigger` for direct rule triggers. Mobile response links carry an
+expiring, single-occurrence capability in the URL fragment; the frontend moves
+it to an `X-Anchor-Response-Token` header and removes the fragment without
+writing browser storage.
+
+The backend runs four durable database-backed loops: scheduler, dispatcher,
+occurrence sweeper, and Pushover receipt reconciler. Worker leases make claimed
+delivery work recoverable after restart. Provider callbacks are only hints:
+Anchor validates the delivery callback capability and confirms status through
+Pushover's receipt API before changing occurrence state.
+
+Owner Pushover application tokens and user keys are encrypted with AES-256-GCM.
+`ANCHOR_DATA_ENCRYPTION_KEY` is not stored in the database and must be protected
+and backed up separately. Logs contain IDs and safe state/error codes, never
+notification bodies, trigger payloads, API keys, capabilities, or provider
+credentials.
+
+## Production deployment
+
+Use externally managed PostgreSQL and deploy `compose.yaml` through Dokploy.
+Do not include `compose.development.yaml` in production. Terminate TLS at the
+reverse proxy and make both `APP_URL` and `FRONTEND_URL` public HTTPS origins.
+The backend must be reachable for browser traffic and
+`/webhooks/pushover/receipts/{delivery_public_id}`.
+
+Required production values are listed in `.env.example`. In particular:
+
+- `DB_DRIVER=pgx` and a TLS-enabled `DB_CONNECTION`;
+- exact `APP_URL`, `FRONTEND_URL`, and `CORS_ALLOWED_ORIGINS`;
+- independent 32-byte base64 values for OAuth state, API-key hashing, and
+  Anchor data encryption;
+- `RESEND_API_KEY` and `EMAIL_FROM`.
+
+Keep PostgreSQL private to the application network. Run migrations by starting
+one backend instance first, verify `/health`, then scale normally. `/health`
+does not call Pushover; delivery health is shown separately in Anchor settings.
+
+Post-deploy smoke:
+
+1. verify `/health`, sign-in, CSRF-protected settings reads, and API docs;
+2. confirm scheduler/dispatcher logs have no repeated errors or excessive lag;
+3. send a Pushover test notification;
+4. trigger one routine rule and complete its expected response;
+5. restart the backend and confirm active work resumes without duplication.
+
+## PostgreSQL backup and tested restore
+
+Schedule encrypted daily custom-format backups and retain several generations:
+
+```bash
+pg_dump --format=custom --no-owner --file=anchor-$(date +%F).dump "$DB_CONNECTION"
+pg_restore --list anchor-2026-07-24.dump >/dev/null
+```
+
+Test restoration regularly into an isolated empty database:
+
+```bash
+createdb anchor_restore_test
+pg_restore --exit-on-error --no-owner --dbname=anchor_restore_test anchor-2026-07-24.dump
+psql anchor_restore_test -c 'select count(*) from notification_rules'
+psql anchor_restore_test -c 'select count(*) from notification_occurrences'
+dropdb anchor_restore_test
+```
+
+The restore is accepted only when migrations, owner/settings counts, rules,
+occurrences, deliveries, attempts, and response-token rows are readable and a
+test backend can start against the restored database. Never run the restore
+test against production. Separately back up the exact data-encryption key and
+its version in a secret manager; a database backup alone cannot decrypt
+Pushover credentials.
+
+Restore verification record: on 2026-07-24, migrations 001–004 were applied to
+PostgreSQL 17, a custom-format dump was listed and restored into an empty
+database with `--exit-on-error`, the seeded owner survived, and all five Anchor
+rule/occurrence/delivery tables were present.
+
+For SQLite development, stop the process and use SQLite's online backup command:
+
+```bash
+sqlite3 data/anchor.db '.backup /tmp/anchor-backup.db'
+sqlite3 /tmp/anchor-backup.db 'pragma integrity_check'
+```
+
+## Runbook
+
+### Pushover credential rotation
+
+Pause non-Emergency delivery globally, replace both owner credentials in
+Settings, run Test Notification, then resume. Existing encrypted values are
+replaced atomically; never paste credentials into logs or support tickets.
+
+### Data-encryption-key rotation
+
+Create a database backup and retain the old key. Deploy code/config supporting
+the next key version, decrypt each credential with its stored version and
+re-encrypt with the new key, verify connection tests, then retire the old key
+only after every row reports the new version. A config-only key swap will make
+existing credentials unreadable.
+
+### Stuck delivery and lease recovery
+
+Inspect structured logs by `occurrence_id` or `delivery_id`, not message text.
+Expired leases are reclaimed automatically. Confirm connection health and
+Pushover availability before restarting a worker. Do not edit attempt history;
+at-least-once submission means an ambiguous timeout can create a duplicate.
+
+### Global pause
+
+Use the Settings or Dashboard control. Routine and Important occurrences are
+suppressed while paused; explicitly configured Emergency rules bypass it.
+Resuming affects future work and does not resurrect suppressed occurrences.
+Rule pause stops new occurrences but active occurrences continue.
+
+### Receipt reconciliation
+
+Check verified-callback, active-receipt, and cancellation logs. The periodic
+reconciler remains authoritative when callbacks are absent or spoofed. Terminal,
+suspended, superseded, deleted, skipped, completed, and missed work must have
+provider retries canceled before records disappear.
+
+### Failed migration
+
+Stop rollout, preserve the failed database, and inspect the exact Goose version.
+Do not blindly run down migrations: specialization migration 004 intentionally
+does not recreate removed product tables. Restore the pre-deploy backup, deploy
+the prior image, diagnose in an isolated copy, and only then retry.
+
+### Incident-safe diagnostics
+
+Use bounded counts grouped by worker/state and narrow by rule, occurrence, or
+delivery ID. Never dump request headers, arbitrary trigger bodies, response
+tokens, callback credentials, provider responses, or encrypted credential
+columns. Monitor due-rule count, scheduler lag, active occurrences, accepted and
+failed deliveries, retries, callback verification failures, and recovered
+leases.
