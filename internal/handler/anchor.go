@@ -646,6 +646,8 @@ func mapAnchorAPIError(err error) error {
 		return api.Error(http.StatusConflict, "wrong_trigger_source", "Wrong trigger source", "The selected rule cannot be triggered through this contract.")
 	case errors.Is(err, repository.ErrIdempotencyConflict):
 		return api.Error(http.StatusConflict, "idempotency_conflict", "Idempotency conflict", "The idempotency key was already used with different content.")
+	case errors.Is(err, service.ErrInvalidSnoozeTime):
+		return api.Error(http.StatusUnprocessableEntity, "invalid_snooze_time", "Invalid snooze time", "Choose a snooze time later than the current time.")
 	case errors.Is(err, service.ErrInvalidOccurrenceAction), errors.Is(err, repository.ErrOccurrenceConflict):
 		return api.Error(http.StatusConflict, "occurrence_action_conflict", "Action unavailable", "The action is unavailable in the current notification state.")
 	case errors.Is(err, service.ErrInvalidRule), errors.Is(err, service.ErrInvalidSchedule):

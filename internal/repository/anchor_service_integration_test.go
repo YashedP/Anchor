@@ -135,3 +135,103 @@ func TestAnchorServiceCredentialsIdempotencyConflictAndCooldown(t *testing.T) {
 		t.Fatalf("active occurrence after rule pause = %s/%v, want queued/nil", continued.State, err)
 	}
 }
+
+func TestAnchorServiceValidatesSnoozeTimeSeparatelyFromActionConflicts(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	seedUser(t, database, "snooze-owner")
+	repo := repository.NewAnchorRepository(database)
+	clock := fixedClock{now: repositoryTestNow()}
+	cipher, err := service.NewCredentialCipher(bytes.Repeat([]byte{7}, 32), 1)
+	if err != nil {
+		t.Fatalf("NewCredentialCipher() error = %v", err)
+	}
+	anchor := service.NewAnchorService(repo, cipher, clock)
+	if _, err := anchor.UpdateSettings(context.Background(), "snooze-owner", service.SettingsUpdate{
+		HomeTimezone: "UTC", QuietStart: "22:00", QuietEnd: "07:00",
+		DefaultRepeatSeconds: 300, DefaultCompletionGrace: 300,
+		DefaultEscalationThreshold: 3, DefaultMaximumPrompts: 10,
+		DefaultCatchUpGraceSeconds: 900,
+	}); err != nil {
+		t.Fatalf("UpdateSettings() error = %v", err)
+	}
+
+	rule, err := anchor.CreateRule(context.Background(), "snooze-owner", &model.NotificationRule{
+		Name: "Snooze validation", State: model.RuleStateActive,
+		TriggerSource: model.TriggerSourceAPI, ResponseRequirement: model.ResponseAcknowledge,
+		InitialUrgency: model.UrgencyRoutine, MaximumUrgency: model.UrgencyRoutine,
+		SkipEnabled: true, SnoozeEnabled: true, RepeatSeconds: 300,
+		CompletionGraceSeconds: 300, EscalationThreshold: 3, MaximumPrompts: 10,
+	})
+	if err != nil {
+		t.Fatalf("CreateRule() error = %v", err)
+	}
+	occurrence, _, err := anchor.Trigger(context.Background(), "snooze-owner", rule.ID, service.TriggerInput{
+		IdempotencyKey: "snooze-validation", Title: "Take a break", Message: "Step away from the screen.",
+	})
+	if err != nil {
+		t.Fatalf("Trigger() error = %v", err)
+	}
+
+	equal := timestamp.From(clock.now)
+	past := timestamp.From(clock.now.Add(-time.Minute))
+	for name, snoozedUntil := range map[string]*timestamp.Time{
+		"missing": nil,
+		"equal":   &equal,
+		"past":    &past,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, respondErr := anchor.Respond(
+				context.Background(),
+				"snooze-owner",
+				occurrence.ID,
+				"snooze",
+				snoozedUntil,
+				nil,
+			)
+			if !errors.Is(respondErr, service.ErrInvalidSnoozeTime) {
+				t.Fatalf("Respond(snooze) error = %v, want ErrInvalidSnoozeTime", respondErr)
+			}
+		})
+	}
+
+	future := timestamp.From(clock.now.Add(15 * time.Minute))
+	snoozed, err := anchor.Respond(
+		context.Background(),
+		"snooze-owner",
+		occurrence.ID,
+		"snooze",
+		&future,
+		nil,
+	)
+	if err != nil || snoozed.State != model.OccurrenceSnoozed {
+		t.Fatalf("Respond(future snooze) state/error = %s/%v, want snoozed/nil", snoozed.State, err)
+	}
+
+	rule.SnoozeEnabled = false
+	rule.Name = "Snooze disabled"
+	disabledRule, err := anchor.CreateRule(context.Background(), "snooze-owner", rule)
+	if err != nil {
+		t.Fatalf("CreateRule(disabled snooze) error = %v", err)
+	}
+	disabledOccurrence, _, err := anchor.Trigger(
+		context.Background(),
+		"snooze-owner",
+		disabledRule.ID,
+		service.TriggerInput{
+			IdempotencyKey: "snooze-disabled", Title: "No snooze", Message: "Respond now.",
+		},
+	)
+	if err != nil {
+		t.Fatalf("Trigger(disabled snooze) error = %v", err)
+	}
+	if _, err := anchor.Respond(
+		context.Background(),
+		"snooze-owner",
+		disabledOccurrence.ID,
+		"snooze",
+		&future,
+		nil,
+	); !errors.Is(err, service.ErrInvalidOccurrenceAction) {
+		t.Fatalf("Respond(disabled snooze) error = %v, want ErrInvalidOccurrenceAction", err)
+	}
+}

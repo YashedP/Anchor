@@ -25,6 +25,7 @@ var (
 	ErrWrongTriggerSource      = errors.New("notification rule has the wrong trigger source")
 	ErrInvalidRule             = errors.New("invalid notification rule")
 	ErrInvalidOccurrenceAction = errors.New("invalid occurrence action")
+	ErrInvalidSnoozeTime       = errors.New("invalid snooze time")
 	ErrPushoverUnavailable     = errors.New("Pushover provider is unavailable") //nolint:staticcheck // Pushover is a proper noun.
 )
 
@@ -677,9 +678,11 @@ func (s *AnchorService) Respond(ctx context.Context, userID, occurrenceID, actio
 		}
 		target = model.OccurrenceCompleted
 	case "snooze":
-		if occurrence.ResponseRequirement == model.ResponseInform || !occurrence.SnoozeEnabled ||
-			snoozedUntil == nil || !snoozedUntil.After(now.Time) {
+		if occurrence.ResponseRequirement == model.ResponseInform || !occurrence.SnoozeEnabled {
 			return nil, ErrInvalidOccurrenceAction
+		}
+		if snoozedUntil == nil || !snoozedUntil.After(now.Time) {
+			return nil, ErrInvalidSnoozeTime
 		}
 		target = model.OccurrenceSnoozed
 	case "skip":

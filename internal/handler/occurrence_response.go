@@ -72,8 +72,10 @@ func (h *OccurrenceResponseHandler) APIView(w http.ResponseWriter, r *http.Reque
 //	@Param		X-Anchor-Response-Token	header		string			true	"Opaque response token"
 //	@Param		request					body		responseRequest	false	"Action parameters"
 //	@Success	200						{object}	model.NotificationOccurrence
+//	@Failure	409						{object}	api.Problem
 //	@Failure	404						{object}	api.Problem
 //	@Failure	410						{object}	api.Problem
+//	@Failure	422						{object}	api.Problem
 //	@Router		/v1/occurrence-responses/{occurrence_public_id}/acknowledge [post]
 //	@Router		/v1/occurrence-responses/{occurrence_public_id}/complete [post]
 //	@Router		/v1/occurrence-responses/{occurrence_public_id}/snooze [post]

@@ -2742,12 +2742,24 @@ paths:
               schema:
                 $ref: '#/components/schemas/api.Problem'
           description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Conflict
         "410":
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/api.Problem'
           description: Gone
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
       summary: Respond through a notification capability
       tags:
       - notification-responses
@@ -2787,12 +2799,24 @@ paths:
               schema:
                 $ref: '#/components/schemas/api.Problem'
           description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Conflict
         "410":
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/api.Problem'
           description: Gone
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
       summary: Respond through a notification capability
       tags:
       - notification-responses
@@ -2832,12 +2856,24 @@ paths:
               schema:
                 $ref: '#/components/schemas/api.Problem'
           description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Conflict
         "410":
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/api.Problem'
           description: Gone
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
       summary: Respond through a notification capability
       tags:
       - notification-responses
@@ -2877,12 +2913,24 @@ paths:
               schema:
                 $ref: '#/components/schemas/api.Problem'
           description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Conflict
         "410":
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/api.Problem'
           description: Gone
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
       summary: Respond through a notification capability
       tags:
       - notification-responses
