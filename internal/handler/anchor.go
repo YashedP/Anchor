@@ -429,10 +429,10 @@ func (h *AnchorHandler) APIDuplicateRule(w http.ResponseWriter, r *http.Request)
 	return nil
 }
 
-// APITriggerRule durably creates an immediate occurrence.
+// APITriggerRule durably creates an immediate notification occurrence.
 //
 //	@Summary		Trigger API notification rule
-//	@Description	Durably creates an occurrence for an API-triggered rule. API keys require the rules:trigger action.
+//	@Description	Durably creates a notification for an API-triggered rule. The response resource is a notification occurrence. API keys require the rules:trigger action.
 //	@Tags			rules
 //	@Accept			json
 //	@Produce		json
@@ -474,17 +474,17 @@ func (h *AnchorHandler) APITriggerRule(w http.ResponseWriter, r *http.Request) e
 	return nil
 }
 
-// APIOccurrences lists owner occurrences.
+// APIOccurrences lists owner notification occurrences.
 //
-//	@Summary		List notification occurrences
-//	@Description	Lists owner-scoped occurrences. API keys require the anchor:read action.
-//	@Tags			occurrences
+//	@Summary		List notifications
+//	@Description	Lists owner-scoped notifications. Each response item is represented by a notification occurrence resource. API keys require the anchor:read action.
+//	@Tags			notifications
 //	@Produce		json
 //	@Security		SessionCookie
 //	@Security		BearerAPIKey
 //	@Param			limit	query		int		false	"Page size"
 //	@Param			cursor	query		int		false	"Offset cursor"
-//	@Param			state	query		string	false	"Occurrence state"
+//	@Param			state	query		string	false	"Notification state"
 //	@Param			rule_id	query		string	false	"Rule ID"
 //	@Success		200		{object}	occurrencesListResponse
 //	@Router			/v1/occurrences [get]
@@ -511,11 +511,11 @@ func (h *AnchorHandler) APIOccurrences(w http.ResponseWriter, r *http.Request) e
 	return nil
 }
 
-// APIOccurrence returns one owner-scoped occurrence.
+// APIOccurrence returns one owner-scoped notification occurrence.
 //
-//	@Summary		Get notification occurrence
-//	@Description	Returns one owner-scoped occurrence. API keys require the anchor:read action.
-//	@Tags			occurrences
+//	@Summary		Get notification
+//	@Description	Returns one owner-scoped notification occurrence. API keys require the anchor:read action.
+//	@Tags			notifications
 //	@Produce		json
 //	@Security		SessionCookie
 //	@Security		BearerAPIKey
@@ -535,9 +535,9 @@ func (h *AnchorHandler) APIOccurrence(w http.ResponseWriter, r *http.Request) er
 
 // APIRespondOccurrence applies an explicit owner action.
 //
-//	@Summary		Respond to notification occurrence
-//	@Description	Applies an owner occurrence action. API keys require the anchor:manage action.
-//	@Tags			occurrences
+//	@Summary		Respond to notification
+//	@Description	Applies an action to an owner-scoped notification occurrence. API keys require the anchor:manage action.
+//	@Tags			notifications
 //	@Accept			json
 //	@Produce		json
 //	@Security		SessionCookie && CSRFToken
@@ -647,7 +647,7 @@ func mapAnchorAPIError(err error) error {
 	case errors.Is(err, repository.ErrIdempotencyConflict):
 		return api.Error(http.StatusConflict, "idempotency_conflict", "Idempotency conflict", "The idempotency key was already used with different content.")
 	case errors.Is(err, service.ErrInvalidOccurrenceAction), errors.Is(err, repository.ErrOccurrenceConflict):
-		return api.Error(http.StatusConflict, "occurrence_action_conflict", "Action unavailable", "The action is unavailable in the current occurrence state.")
+		return api.Error(http.StatusConflict, "occurrence_action_conflict", "Action unavailable", "The action is unavailable in the current notification state.")
 	case errors.Is(err, service.ErrInvalidRule), errors.Is(err, service.ErrInvalidSchedule):
 		return api.Error(http.StatusUnprocessableEntity, "invalid_anchor_configuration", "Invalid configuration", "One or more Anchor fields are invalid.")
 	case errors.Is(err, pushover.ErrInvalidCredentials):

@@ -6,7 +6,7 @@ order: 70
 
 ## Stored secrets
 
-Pushover credentials are encrypted with the configured Anchor data-encryption key. Session tokens, API-key secrets, and occurrence response tokens are stored as hashes rather than recoverable plaintext.
+Pushover credentials are encrypted with the configured Anchor data-encryption key. Session tokens, API-key secrets, and notification response tokens are stored as hashes rather than recoverable plaintext.
 
 ## Browser security
 

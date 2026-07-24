@@ -3,11 +3,11 @@ title: Privacy Policy
 lastUpdated: 2026-07-24
 ---
 
-Anchor stores the account, configuration, rules, occurrences, and delivery records needed to provide the service.
+Anchor stores the account, configuration, rules, notifications, and delivery records needed to provide the service.
 
 ## Information processed
 
-This includes your email address, display name, authentication methods, session metadata, API-key metadata, encrypted Pushover credentials, rule content, occurrence history, and operational request logs. OAuth providers may share the account identity you approve.
+This includes your email address, display name, authentication methods, session metadata, API-key metadata, encrypted Pushover credentials, rule content, notification history, and operational request logs. OAuth providers may share the account identity you approve.
 
 ## Service providers
 
@@ -15,7 +15,7 @@ Anchor sends notification content to Pushover. Depending on deployment configura
 
 ## Security and retention
 
-Credential secrets are encrypted or hashed where appropriate. Expired authentication grants, email challenges, and sessions are removed by scheduled maintenance. Rules and occurrence history remain until you delete the rule or account, subject to backup retention.
+Credential secrets are encrypted or hashed where appropriate. Expired authentication grants, email challenges, and sessions are removed by scheduled maintenance. Rules and notification history remain until you delete the rule or account, subject to backup retention.
 
 ## Your choices
 

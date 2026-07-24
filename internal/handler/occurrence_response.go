@@ -41,10 +41,10 @@ func NewPushoverCallbackHandler(reconciler interface {
 	return &PushoverCallbackHandler{reconciler: reconciler}
 }
 
-// APIView returns the narrow occurrence capability.
+// APIView returns the narrow notification-response capability.
 //
-//	@Summary	View response-capable occurrence
-//	@Tags		occurrence-responses
+//	@Summary	View response-capable notification
+//	@Tags		notification-responses
 //	@Produce	json
 //	@Param		occurrence_public_id	path		string	true	"Public occurrence ID"
 //	@Param		X-Anchor-Response-Token	header		string	true	"Opaque response token"
@@ -64,8 +64,8 @@ func (h *OccurrenceResponseHandler) APIView(w http.ResponseWriter, r *http.Reque
 
 // APIRespond applies a capability-scoped response action.
 //
-//	@Summary	Respond through an occurrence capability
-//	@Tags		occurrence-responses
+//	@Summary	Respond through a notification capability
+//	@Tags		notification-responses
 //	@Accept		json
 //	@Produce	json
 //	@Param		occurrence_public_id	path		string			true	"Public occurrence ID"

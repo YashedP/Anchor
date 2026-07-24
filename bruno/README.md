@@ -9,10 +9,10 @@ printed by the development email service, then complete onboarding. Save Anchor
 settings before creating rules. The Anchor product requests use
 `Authorization: Bearer {{api_key}}`; create a key with `anchor:read`,
 `anchor:manage`, and `rules:trigger`, then copy the returned secret into the
-secret environment. Copy created `rule_id`, `occurrence_id`, and their public
-IDs into the environment as requests require.
+secret environment. Copy created `rule_id`, notification `occurrence_id`, and
+the public occurrence ID into the environment as requests require.
 
-`POST /v1/rules/{rule_id}/trigger` is the machine occurrence-creation
+`POST /v1/rules/{rule_id}/trigger` is the machine notification-creation
 contract. Browser sessions still use CSRF for product mutations, while verified
 API keys do not.
 

@@ -724,8 +724,8 @@ paths:
       - account
   /v1/occurrences:
     get:
-      description: Lists owner-scoped occurrences. API keys require the anchor:read
-        action.
+      description: Lists owner-scoped notifications. Each response item is represented
+        by a notification occurrence resource. API keys require the anchor:read action.
       parameters:
       - description: Page size
         in: query
@@ -737,7 +737,7 @@ paths:
         name: cursor
         schema:
           type: integer
-      - description: Occurrence state
+      - description: Notification state
         in: query
         name: state
         schema:
@@ -757,13 +757,13 @@ paths:
       security:
       - SessionCookie: []
       - BearerAPIKey: []
-      summary: List notification occurrences
+      summary: List notifications
       tags:
-      - occurrences
+      - notifications
   /v1/occurrences/{occurrence_id}:
     get:
-      description: Returns one owner-scoped occurrence. API keys require the anchor:read
-        action.
+      description: Returns one owner-scoped notification occurrence. API keys require
+        the anchor:read action.
       parameters:
       - description: Occurrence ID
         in: path
@@ -787,13 +787,13 @@ paths:
       security:
       - SessionCookie: []
       - BearerAPIKey: []
-      summary: Get notification occurrence
+      summary: Get notification
       tags:
-      - occurrences
+      - notifications
   /v1/occurrences/{occurrence_id}/acknowledge:
     post:
-      description: Applies an owner occurrence action. API keys require the anchor:manage
-        action.
+      description: Applies an action to an owner-scoped notification occurrence. API
+        keys require the anchor:manage action.
       parameters:
       - description: Occurrence ID
         in: path
@@ -826,13 +826,13 @@ paths:
       - CSRFToken: []
         SessionCookie: []
       - BearerAPIKey: []
-      summary: Respond to notification occurrence
+      summary: Respond to notification
       tags:
-      - occurrences
+      - notifications
   /v1/occurrences/{occurrence_id}/cancel:
     post:
-      description: Applies an owner occurrence action. API keys require the anchor:manage
-        action.
+      description: Applies an action to an owner-scoped notification occurrence. API
+        keys require the anchor:manage action.
       parameters:
       - description: Occurrence ID
         in: path
@@ -865,13 +865,13 @@ paths:
       - CSRFToken: []
         SessionCookie: []
       - BearerAPIKey: []
-      summary: Respond to notification occurrence
+      summary: Respond to notification
       tags:
-      - occurrences
+      - notifications
   /v1/occurrences/{occurrence_id}/complete:
     post:
-      description: Applies an owner occurrence action. API keys require the anchor:manage
-        action.
+      description: Applies an action to an owner-scoped notification occurrence. API
+        keys require the anchor:manage action.
       parameters:
       - description: Occurrence ID
         in: path
@@ -904,13 +904,13 @@ paths:
       - CSRFToken: []
         SessionCookie: []
       - BearerAPIKey: []
-      summary: Respond to notification occurrence
+      summary: Respond to notification
       tags:
-      - occurrences
+      - notifications
   /v1/occurrences/{occurrence_id}/skip:
     post:
-      description: Applies an owner occurrence action. API keys require the anchor:manage
-        action.
+      description: Applies an action to an owner-scoped notification occurrence. API
+        keys require the anchor:manage action.
       parameters:
       - description: Occurrence ID
         in: path
@@ -943,13 +943,13 @@ paths:
       - CSRFToken: []
         SessionCookie: []
       - BearerAPIKey: []
-      summary: Respond to notification occurrence
+      summary: Respond to notification
       tags:
-      - occurrences
+      - notifications
   /v1/occurrences/{occurrence_id}/snooze:
     post:
-      description: Applies an owner occurrence action. API keys require the anchor:manage
-        action.
+      description: Applies an action to an owner-scoped notification occurrence. API
+        keys require the anchor:manage action.
       parameters:
       - description: Occurrence ID
         in: path
@@ -982,9 +982,9 @@ paths:
       - CSRFToken: []
         SessionCookie: []
       - BearerAPIKey: []
-      summary: Respond to notification occurrence
+      summary: Respond to notification
       tags:
-      - occurrences
+      - notifications
   /v1/rules:
     get:
       description: Lists owner-scoped rules. API keys require the anchor:read action.
@@ -1180,8 +1180,9 @@ paths:
       - rules
   /v1/rules/{rule_id}/trigger:
     post:
-      description: Durably creates an occurrence for an API-triggered rule. API keys
-        require the rules:trigger action.
+      description: Durably creates a notification for an API-triggered rule. The response
+        resource is a notification occurrence. API keys require the rules:trigger
+        action.
       parameters:
       - description: Rule ID
         in: path

@@ -20,8 +20,8 @@ Keys can have a not-before time, expiry, and IP allowlist. Revoke a key immediat
 ## Permissions
 
 - `account:read` reads the current account identity.
-- `anchor:read` reads Anchor settings, rules, and occurrences.
-- `anchor:manage` manages settings, rules, and occurrence actions.
+- `anchor:read` reads Anchor settings, rules, and notifications.
+- `anchor:manage` manages settings, rules, and notification actions.
 - `rules:trigger` triggers rules.
 
 ## API reference

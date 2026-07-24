@@ -10,9 +10,9 @@ Anchor turns rules into persistent notifications that remain actionable until th
 
 1. Connect a Pushover application token and user key.
 2. Create a rule with a schedule or trigger it through the API.
-3. Anchor creates an occurrence and delivers a notification.
-4. Acknowledge, complete, snooze, skip, or cancel the occurrence as allowed by the rule.
-5. Anchor keeps the occurrence history available until you delete its rule or your account.
+3. Anchor creates and delivers a notification.
+4. Acknowledge, complete, snooze, skip, or cancel the notification as allowed by the rule.
+5. Anchor keeps the notification history available until you delete its rule or your account.
 
 ## Response requirements
 
