@@ -9,7 +9,7 @@ import (
 
 const (
 	corsAllowMethods = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
-	corsAllowHeaders = "Content-Type, X-CSRF-Token, Authorization, Accept"
+	corsAllowHeaders = "Content-Type, X-CSRF-Token, X-Anchor-Response-Token, Authorization, Accept"
 )
 
 func CORS(cfg *config.Config) func(http.Handler) http.Handler {
