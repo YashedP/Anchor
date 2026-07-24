@@ -2536,8 +2536,8 @@ paths:
       - auth
   /v1/content/docs:
     get:
-      description: Returns the product documentation navigation tree, default page,
-        and adjacent pages.
+      description: Returns the docs navigation tree, default docs page, and adjacent
+        pages.
       responses:
         "200":
           content:
@@ -2557,15 +2557,14 @@ paths:
               schema:
                 $ref: '#/components/schemas/api.Problem'
           description: Internal Server Error
-      summary: Get default product documentation
+      summary: Get default docs page
       tags:
       - content
   /v1/content/docs/{path}:
     get:
-      description: Returns one product documentation page, the navigation tree, and
-        adjacent pages.
+      description: Returns a docs page, navigation tree, and adjacent pages.
       parameters:
-      - description: Documentation page path
+      - description: Docs page path
         in: path
         name: path
         required: true
@@ -2596,12 +2595,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/api.Problem'
           description: Internal Server Error
-      summary: Get product documentation page
+      summary: Get docs page
       tags:
       - content
   /v1/content/legal/{page}:
     get:
-      description: Returns one public Anchor legal document.
+      description: Returns one parsed legal markdown page.
       parameters:
       - description: Legal page slug
         in: path

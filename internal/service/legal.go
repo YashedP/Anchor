@@ -1,4 +1,3 @@
-//nolint:wsl_v5,nlreturn // Legal file validation, parsing, and metadata fallback are one linear operation.
 package service
 
 import (
@@ -7,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/text/cases"
@@ -18,58 +18,165 @@ import (
 
 var ErrLegalPageNotFound = errors.New("legal page not found")
 
+const legalContentDirMode = 0o755
+
 type LegalService struct {
 	contentDir string
-	parser     *markdown.Parser
+	mu         sync.RWMutex
+	pages      map[string]*model.LegalPage
 }
 
 func NewLegalService(contentDir string) *LegalService {
-	return &LegalService{contentDir: filepath.Join(contentDir, "legal"), parser: markdown.NewParser()}
+	return &LegalService{
+		contentDir: filepath.Join(contentDir, "legal"),
+		pages:      make(map[string]*model.LegalPage),
+	}
+}
+
+func (s *LegalService) LoadPages() error {
+	pages := make(map[string]*model.LegalPage)
+
+	files, err := os.ReadDir(s.contentDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			// Create directory if it doesn't exist
+			err = os.MkdirAll(s.contentDir, legalContentDirMode)
+			if err != nil {
+				return fmt.Errorf("failed to create legal directory: %w", err)
+			}
+
+			s.replacePages(pages)
+
+			return nil
+		}
+
+		return fmt.Errorf("failed to read legal directory: %w", err)
+	}
+
+	for _, file := range files {
+		if file.IsDir() || !strings.HasSuffix(file.Name(), ".md") {
+			continue
+		}
+
+		slug := strings.TrimSuffix(file.Name(), ".md")
+
+		page, err := s.loadPage(slug)
+		if err != nil {
+			return fmt.Errorf("failed to load page %s: %w", slug, err)
+		}
+
+		pages[slug] = page
+	}
+
+	s.replacePages(pages)
+
+	return nil
 }
 
 func (s *LegalService) Page(slug string) (*model.LegalPage, error) {
-	if slug != "terms" && slug != "privacy" && slug != "cookies" {
+	// Reload to get latest content in development
+	err := s.LoadPages()
+	if err != nil {
+		return nil, err
+	}
+
+	s.mu.RLock()
+	page, ok := s.pages[slug]
+	s.mu.RUnlock()
+
+	if !ok {
 		return nil, fmt.Errorf("%w: %s", ErrLegalPageNotFound, slug)
 	}
-	path := filepath.Join(s.contentDir, slug+".md")
-	content, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("%w: %s", ErrLegalPageNotFound, slug)
-		}
-		return nil, fmt.Errorf("read legal page: %w", err)
-	}
-	html, metadata, err := s.parser.ParseWithFrontmatter(content)
-	if err != nil {
-		return nil, fmt.Errorf("parse legal page: %w", err)
-	}
-	title, _ := metadata["title"].(string)
-	if title == "" {
-		title = cases.Title(language.English).String(slug)
-	}
-	lastUpdated := parseLegalDate(metadata["lastUpdated"])
-	if lastUpdated == "" {
-		info, statErr := os.Stat(path)
-		if statErr != nil {
-			return nil, fmt.Errorf("stat legal page: %w", statErr)
-		}
-		lastUpdated = info.ModTime().Format("January 2, 2006")
-	}
-	return &model.LegalPage{Title: title, Slug: slug, Content: string(html), LastUpdated: lastUpdated}, nil
+
+	return page, nil
 }
 
-func parseLegalDate(value any) string {
-	if date, ok := value.(time.Time); ok {
-		return date.Format("January 2, 2006")
+func (s *LegalService) replacePages(pages map[string]*model.LegalPage) {
+	s.mu.Lock()
+	s.pages = pages
+	s.mu.Unlock()
+}
+
+func (s *LegalService) loadPage(slug string) (*model.LegalPage, error) {
+	filePath := filepath.Join(s.contentDir, slug+".md")
+
+	content, err := os.ReadFile(filePath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read file: %w", err)
 	}
-	dateString, ok := value.(string)
-	if !ok {
+
+	parser := markdown.NewParser()
+
+	html, meta, err := parser.ParseWithFrontmatter(content)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse markdown: %w", err)
+	}
+
+	// Get file info for last updated date
+	info, err := os.Stat(filePath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get file info: %w", err)
+	}
+
+	title, _ := meta["title"].(string)
+	if title == "" {
+		// Generate title from slug
+		title = cases.Title(language.English).String(strings.ReplaceAll(slug, "-", " "))
+	}
+
+	// Get lastUpdated from frontmatter first, fallback to file modification time
+	var lastUpdated string
+
+	dateValue, ok := meta["lastUpdated"]
+	if ok {
+		// Try to parse various date formats
+		lastUpdated = s.parseDate(dateValue)
+	}
+
+	// Fallback to file modification time if not in frontmatter
+	if lastUpdated == "" {
+		lastUpdated = info.ModTime().Format("January 2, 2006")
+	}
+
+	return &model.LegalPage{
+		Title:       title,
+		Slug:        slug,
+		Content:     string(html),
+		LastUpdated: lastUpdated,
+	}, nil
+}
+
+// parseDate tries to parse various date formats and returns formatted date
+func (s *LegalService) parseDate(value any) string {
+	var dateStr string
+
+	switch v := value.(type) {
+	case string:
+		dateStr = v
+	case time.Time:
+		return v.Format("January 2, 2006")
+	default:
 		return ""
 	}
-	for _, format := range []string{"2006-01-02", time.RFC3339, "January 2, 2006"} {
-		if date, err := time.Parse(format, dateString); err == nil {
-			return date.Format("January 2, 2006")
+
+	// Try various date formats
+	formats := []string{
+		"2006-01-02",      // ISO date
+		"2006/01/02",      // Alternative
+		"02.01.2006",      // European
+		"01/02/2006",      // US format
+		"Jan 2, 2006",     // Short month
+		"January 2, 2006", // Full month
+		time.RFC3339,      // RFC3339
+	}
+
+	for _, format := range formats {
+		t, err := time.Parse(format, dateStr)
+		if err == nil {
+			return t.Format("January 2, 2006")
 		}
 	}
-	return strings.TrimSpace(dateString)
+
+	// Return as-is if parsing fails
+	return dateStr
 }

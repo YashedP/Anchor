@@ -1,4 +1,3 @@
-//nolint:wsl_v5 // Handler validation and legal content lookup stay linear.
 package handler
 
 import (
@@ -12,23 +11,35 @@ import (
 )
 
 type LegalHandler struct {
-	service legalService
+	legalService legalService
 }
 
 type legalService interface {
+	LoadPages() error
 	Page(slug string) (*model.LegalPage, error)
 }
 
 var _ legalService = (*service.LegalService)(nil)
 
-func NewLegalHandler(service legalService) *LegalHandler {
-	return &LegalHandler{service: service}
+func NewLegalHandler(legalService legalService) *LegalHandler {
+	handler := &LegalHandler{
+		legalService: legalService,
+	}
+
+	// Load legal pages on initialization
+	err := handler.legalService.LoadPages()
+	if err != nil {
+		// Silently continue - pages might be added later
+		_ = err
+	}
+
+	return handler
 }
 
-// APIShowPage returns an Anchor legal page.
+// APIShowPage returns one legal page.
 //
 //	@Summary		Get legal page
-//	@Description	Returns one public Anchor legal document.
+//	@Description	Returns one parsed legal markdown page.
 //	@Tags			content
 //	@Produce		json
 //	@Param			page	path		string	true	"Legal page slug"
@@ -38,11 +49,14 @@ func NewLegalHandler(service legalService) *LegalHandler {
 //	@Failure		500		{object}	api.Problem
 //	@Router			/v1/content/legal/{page} [get]
 func (h *LegalHandler) APIShowPage(w http.ResponseWriter, r *http.Request) error {
-	path := model.PathRequest{Path: r.PathValue("page")}
+	slug := r.PathValue("page")
+
+	path := model.PathRequest{Path: slug}
 	if err := api.Validate(path); err != nil {
 		return err //nolint:wrapcheck
 	}
-	page, err := h.service.Page(path.Path)
+
+	page, err := h.legalService.Page(path.Path)
 	if err != nil {
 		if errors.Is(err, service.ErrLegalPageNotFound) {
 			return api.Error(http.StatusNotFound, "legal_page_not_found", "Legal page not found", "The requested legal page was not found.") //nolint:wrapcheck

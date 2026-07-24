@@ -1,4 +1,3 @@
-//nolint:wsl_v5 // Handler validation, service reads, and response assembly stay linear.
 package handler
 
 import (
@@ -14,13 +13,14 @@ import (
 )
 
 type DocsHandler struct {
-	service docsService
+	docsService docsService
 }
 
 type docsService interface {
+	BuildDocsTree() error
 	DocPage(slug string) (*model.DocPage, error)
 	DocsTree() (*model.DocPage, error)
-	PrevNextPages(current *model.DocPage) (previous, next *model.DocPage)
+	PrevNextPages(currentPage *model.DocPage) (prev, next *model.DocPage)
 }
 
 var _ docsService = (*service.DocsService)(nil)
@@ -32,14 +32,25 @@ type docsResponse struct {
 	NextPage *model.DocPage `json:"next_page,omitempty"`
 }
 
-func NewDocsHandler(service docsService) *DocsHandler {
-	return &DocsHandler{service: service}
+func NewDocsHandler(docsService docsService) *DocsHandler {
+	handler := &DocsHandler{
+		docsService: docsService,
+	}
+
+	// Build the docs tree on initialization
+	err := handler.docsService.BuildDocsTree()
+	if err != nil {
+		// Silently continue - docs might be added later
+		_ = err
+	}
+
+	return handler
 }
 
-// APIDocs returns the default product documentation page and navigation tree.
+// APIDocs returns the default docs page and docs tree.
 //
-//	@Summary		Get default product documentation
-//	@Description	Returns the product documentation navigation tree, default page, and adjacent pages.
+//	@Summary		Get default docs page
+//	@Description	Returns the docs navigation tree, default docs page, and adjacent pages.
 //	@Tags			content
 //	@Produce		json
 //	@Success		200	{object}	docsResponse
@@ -47,34 +58,38 @@ func NewDocsHandler(service docsService) *DocsHandler {
 //	@Failure		500	{object}	api.Problem
 //	@Router			/v1/content/docs [get]
 func (h *DocsHandler) APIDocs(w http.ResponseWriter, r *http.Request) error {
-	return h.writePage(r.Context(), w, "")
+	return h.apiDocsPage(r.Context(), w, "")
 }
 
-// APIDocsPage returns one product documentation page.
+// APIDocsPage returns a docs page by path.
+// Runtime route uses {path...}; OpenAPI documents this as {path}.
 //
-//	@Summary		Get product documentation page
-//	@Description	Returns one product documentation page, the navigation tree, and adjacent pages.
+//	@Summary		Get docs page
+//	@Description	Returns a docs page, navigation tree, and adjacent pages.
 //	@Tags			content
 //	@Produce		json
-//	@Param			path	path		string	true	"Documentation page path"
+//
+//	@Param			path	path		string	true	"Docs page path"
 //	@Success		200		{object}	docsResponse
 //	@Failure		404		{object}	api.Problem
 //	@Failure		422		{object}	api.Problem
 //	@Failure		500		{object}	api.Problem
 //	@Router			/v1/content/docs/{path} [get]
 //
-//nolint:dupword // Swagger path parameter syntax repeats the parameter name and location.
+//nolint:dupword // Swagger path parameter syntax requires both parameter name and location.
 func (h *DocsHandler) APIDocsPage(w http.ResponseWriter, r *http.Request) error {
-	path := model.PathRequest{Path: strings.TrimSuffix(r.PathValue("path"), "/")}
+	pathString := strings.TrimSuffix(r.PathValue("path"), "/")
+
+	path := model.PathRequest{Path: pathString}
 	if err := api.Validate(path); err != nil {
 		return err //nolint:wrapcheck
 	}
 
-	return h.writePage(r.Context(), w, path.Path)
+	return h.apiDocsPage(r.Context(), w, path.Path)
 }
 
-func (h *DocsHandler) writePage(ctx context.Context, w http.ResponseWriter, slug string) error {
-	page, err := h.service.DocPage(slug)
+func (h *DocsHandler) apiDocsPage(ctx context.Context, w http.ResponseWriter, slug string) error {
+	page, err := h.docsService.DocPage(slug)
 	if err != nil {
 		if errors.Is(err, service.ErrDocumentationPageNotFound) {
 			return api.Error(http.StatusNotFound, "docs_page_not_found", "Docs page not found", "The requested documentation page was not found.") //nolint:wrapcheck
@@ -82,12 +97,20 @@ func (h *DocsHandler) writePage(ctx context.Context, w http.ResponseWriter, slug
 
 		return fmt.Errorf("load docs page: %w", err)
 	}
-	tree, err := h.service.DocsTree()
+
+	docsTree, err := h.docsService.DocsTree()
 	if err != nil {
 		return fmt.Errorf("load docs tree: %w", err)
 	}
-	previous, next := h.service.PrevNextPages(page)
-	api.WriteJSON(ctx, w, http.StatusOK, docsResponse{Tree: tree, Page: page, PrevPage: previous, NextPage: next})
+
+	prevPage, nextPage := h.docsService.PrevNextPages(page)
+
+	api.WriteJSON(ctx, w, http.StatusOK, docsResponse{
+		Tree:     docsTree,
+		Page:     page,
+		PrevPage: prevPage,
+		NextPage: nextPage,
+	})
 
 	return nil
 }

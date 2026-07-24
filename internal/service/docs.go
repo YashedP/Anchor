@@ -1,4 +1,3 @@
-//nolint:wsl_v5,nlreturn // Tree construction keeps filesystem and hierarchy operations adjacent.
 package service
 
 import (
@@ -25,80 +24,98 @@ type DocsService struct {
 }
 
 func NewDocsService(contentPath string) *DocsService {
-	return &DocsService{parser: markdown.NewParser(), contentPath: contentPath}
+	return &DocsService{
+		parser:      markdown.NewParser(),
+		contentPath: contentPath,
+	}
 }
 
 func (s *DocsService) BuildDocsTree() error {
 	docsPath := filepath.Join(s.contentPath, "docs")
-	tree := &model.DocPage{Title: "Documentation", Children: []*model.DocPage{}}
-	directoryMetadata := make(map[string]*model.DocPage)
+	s.docsTree = &model.DocPage{
+		Title:    "Documentation",
+		Slug:     "",
+		Path:     "",
+		Children: []*model.DocPage{},
+	}
 
-	err := filepath.Walk(docsPath, func(path string, info os.FileInfo, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
+	// Track directory metadata from _index.md files
+	dirMetadata := make(map[string]*model.DocPage)
+
+	err := filepath.Walk(docsPath, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info.IsDir() || !strings.HasSuffix(path, ".md") {
+			return err
 		}
-		if info.IsDir() || !strings.HasSuffix(path, ".md") {
-			return nil
-		}
-		relativePath, err := filepath.Rel(docsPath, path)
+
+		relPath, err := filepath.Rel(docsPath, path)
 		if err != nil {
 			return fmt.Errorf("get docs relative path: %w", err)
 		}
-		relativePath = filepath.ToSlash(relativePath)
-		page, err := s.loadDocPage(path, relativePath)
+
+		// Normalize to forward slashes for consistency
+		relPath = filepath.ToSlash(relPath)
+
+		page, err := s.loadDocPage(path, relPath)
 		if err != nil {
 			return err
 		}
-		if relativePath == "_index.md" {
-			directoryMetadata[""] = page
-			tree.Title = page.Title
-			tree.Description = page.Description
-			tree.HTMLContent = page.HTMLContent
-			tree.Headings = page.Headings
+
+		// Handle _index.md specially - store metadata for the directory
+		if strings.HasSuffix(relPath, "_index.md") {
+			dir := strings.TrimSuffix(relPath, "/_index.md")
+			if dir == "_index.md" { // root _index.md
+				dir = ""
+			}
+
+			dirMetadata[dir] = page
 
 			return nil
 		}
-		if directoryPath, ok := strings.CutSuffix(relativePath, "/_index.md"); ok {
-			directoryMetadata[directoryPath] = page
 
-			return nil
-		}
-		s.insertPage(tree, page, relativePath, directoryMetadata)
+		// Insert regular pages into tree
+		s.insertPage(page, relPath, dirMetadata)
 
 		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("walk docs tree: %w", err)
 	}
-	s.sortTree(tree)
-	s.docsTree = tree
+
+	s.sortTree(s.docsTree)
 
 	return nil
 }
 
 func (s *DocsService) DocPage(slug string) (*model.DocPage, error) {
 	if s.docsTree == nil {
-		if err := s.BuildDocsTree(); err != nil {
+		err := s.BuildDocsTree()
+		if err != nil {
 			return nil, err
 		}
 	}
-	if slug == "" {
-		if page := s.findFirstContentPage(s.docsTree); page != nil {
-			return page, nil
-		}
 
+	if slug == "" {
+		// Find the first actual content page (not a directory)
+		firstPage := s.findFirstContentPage(s.docsTree)
+		if firstPage != nil {
+			return firstPage, nil
+		}
+		// Fall back to tree root if no content pages
 		return s.docsTree, nil
 	}
-	if page := s.findPage(s.docsTree, slug); page != nil {
-		return page, nil
+
+	page := s.findPage(s.docsTree, slug)
+	if page == nil {
+		return nil, fmt.Errorf("%w: %s", ErrDocumentationPageNotFound, slug)
 	}
 
-	return nil, fmt.Errorf("%w: %s", ErrDocumentationPageNotFound, slug)
+	return page, nil
 }
 
 func (s *DocsService) DocsTree() (*model.DocPage, error) {
 	if s.docsTree == nil {
-		if err := s.BuildDocsTree(); err != nil {
+		err := s.BuildDocsTree()
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -106,79 +123,137 @@ func (s *DocsService) DocsTree() (*model.DocPage, error) {
 	return s.docsTree, nil
 }
 
-func (s *DocsService) PrevNextPages(current *model.DocPage) (previous, next *model.DocPage) {
-	pages := make([]*model.DocPage, 0)
-	s.collectPages(s.docsTree, &pages)
-	for index, page := range pages {
-		if page.Slug != current.Slug {
-			continue
-		}
-		if index > 0 {
-			previous = pages[index-1]
-		}
-		if index+1 < len(pages) {
-			next = pages[index+1]
-		}
-
-		break
+// FlatDocsList returns all documentation pages in a flat list, in the order they appear in the sidebar
+func (s *DocsService) FlatDocsList() []*model.DocPage {
+	if s.docsTree == nil {
+		return []*model.DocPage{}
 	}
-	return previous, next
+
+	var pages []*model.DocPage
+	s.collectPagesInOrder(s.docsTree, &pages)
+
+	return pages
 }
 
-func (s *DocsService) loadDocPage(fullPath, relativePath string) (*model.DocPage, error) {
+// PrevNextPages returns the previous and next pages in the documentation flow
+func (s *DocsService) PrevNextPages(currentPage *model.DocPage) (prev, next *model.DocPage) {
+	pages := s.FlatDocsList()
+
+	for i, page := range pages {
+		if page.Slug == currentPage.Slug {
+			if i > 0 {
+				prev = pages[i-1]
+			}
+
+			if i < len(pages)-1 {
+				next = pages[i+1]
+			}
+
+			break
+		}
+	}
+
+	return prev, next
+}
+
+func (s *DocsService) loadDocPage(fullPath, relPath string) (*model.DocPage, error) {
 	content, err := os.ReadFile(fullPath)
 	if err != nil {
 		return nil, fmt.Errorf("read docs page: %w", err)
 	}
-	htmlContent, metadata, err := s.parser.ParseWithFrontmatter(content)
+
+	htmlContent, meta, err := s.parser.ParseWithFrontmatter(content)
 	if err != nil {
 		return nil, fmt.Errorf("parse docs page markdown: %w", err)
 	}
-	slug := strings.TrimSuffix(relativePath, ".md")
+
+	// relPath already normalized to forward slashes
+	slug := strings.TrimSuffix(relPath, ".md")
+
 	page := &model.DocPage{
-		Slug: slug, Path: relativePath, Content: string(content), HTMLContent: string(htmlContent),
-		Headings: s.parser.ExtractHeadings(content), Children: []*model.DocPage{},
+		Slug:        slug,
+		Path:        relPath,
+		HTMLContent: string(htmlContent),
+		Content:     string(content),
+		Headings:    s.parser.ExtractHeadings(content),
+		Children:    []*model.DocPage{},
 	}
-	if title, ok := metadata["title"].(string); ok {
+
+	title, ok := meta["title"].(string)
+	if ok {
 		page.Title = title
 	} else {
-		page.Title = titleFromSlug(slug)
+		page.Title = s.titleFromSlug(slug)
 	}
-	if description, ok := metadata["description"].(string); ok {
+
+	description, ok := meta["description"].(string)
+	if ok {
 		page.Description = description
 	}
-	switch order := metadata["order"].(type) {
-	case int:
+
+	order, ok := meta["order"].(int)
+	if ok {
 		page.Order = order
-	case float64:
-		page.Order = int(order)
+	} else {
+		orderFloat, ok := meta["order"].(float64)
+		if ok {
+			page.Order = int(orderFloat)
+		}
 	}
+
 	return page, nil
 }
 
-func (s *DocsService) insertPage(tree, page *model.DocPage, relativePath string, metadata map[string]*model.DocPage) {
-	parts := strings.Split(relativePath, "/")
-	current := tree
-	for index := range len(parts) - 1 {
-		slug := strings.Join(parts[:index+1], "/")
-		var directory *model.DocPage
+func (s *DocsService) insertPage(page *model.DocPage, relPath string, dirMetadata map[string]*model.DocPage) {
+	parts := strings.Split(relPath, "/") // Already normalized to forward slashes
+	current := s.docsTree
+
+	// Build/traverse the directory structure
+	for i := range len(parts) - 1 {
+		dirSlug := strings.Join(parts[:i+1], "/")
+
+		// Check if this directory already exists
+		var found *model.DocPage
+
 		for _, child := range current.Children {
-			if child.Slug == slug {
-				directory = child
+			if child.Slug == dirSlug {
+				found = child
 
 				break
 			}
 		}
-		if directory == nil {
-			directory = &model.DocPage{Title: titleFromSlug(parts[index]), Slug: slug, Path: slug, Parent: current, Children: []*model.DocPage{}}
-			if meta := metadata[slug]; meta != nil {
-				directory.Title, directory.Description, directory.Order = meta.Title, meta.Description, meta.Order
-				directory.HTMLContent, directory.Content, directory.Headings = meta.HTMLContent, meta.Content, meta.Headings
+
+		if found == nil {
+			// Create new directory node
+			dirPage := &model.DocPage{
+				Slug:     dirSlug,
+				Path:     dirSlug,
+				Children: []*model.DocPage{},
+				Parent:   current,
 			}
-			current.Children = append(current.Children, directory)
+
+			// Apply metadata from _index.md if available
+			meta, ok := dirMetadata[dirSlug]
+			if ok {
+				dirPage.Title = meta.Title
+				dirPage.Description = meta.Description
+				dirPage.Order = meta.Order
+				dirPage.HTMLContent = meta.HTMLContent
+				dirPage.Content = meta.Content
+				dirPage.Headings = meta.Headings
+			} else {
+				// Generate title from slug
+				dirPage.Title = s.titleFromSlug(parts[i])
+			}
+
+			current.Children = append(current.Children, dirPage)
+			current = dirPage
+		} else {
+			current = found
 		}
-		current = directory
 	}
+
+	// Add the page to its parent directory
 	page.Parent = current
 	current.Children = append(current.Children, page)
 }
@@ -188,22 +263,29 @@ func (s *DocsService) sortTree(node *model.DocPage) {
 		if node.Children[i].Order != node.Children[j].Order {
 			return node.Children[i].Order < node.Children[j].Order
 		}
+
 		return node.Children[i].Title < node.Children[j].Title
 	})
+
 	for _, child := range node.Children {
 		s.sortTree(child)
 	}
 }
 
 func (s *DocsService) findFirstContentPage(node *model.DocPage) *model.DocPage {
+	// Check children in order
 	for _, child := range node.Children {
+		// If this child has no children, it's a content page
 		if len(child.Children) == 0 {
 			return child
 		}
-		if page := s.findFirstContentPage(child); page != nil {
+		// Otherwise, recursively check this child's children
+		page := s.findFirstContentPage(child)
+		if page != nil {
 			return page
 		}
 	}
+
 	return nil
 }
 
@@ -211,29 +293,43 @@ func (s *DocsService) findPage(node *model.DocPage, slug string) *model.DocPage 
 	if node.Slug == slug {
 		return node
 	}
+
 	for _, child := range node.Children {
-		if found := s.findPage(child, slug); found != nil {
+		found := s.findPage(child, slug)
+		if found != nil {
 			return found
 		}
 	}
+
 	return nil
 }
 
-func (s *DocsService) collectPages(node *model.DocPage, pages *[]*model.DocPage) {
+// collectPagesInOrder recursively collects all pages in sidebar order
+func (s *DocsService) collectPagesInOrder(node *model.DocPage, pages *[]*model.DocPage) {
+	// Don't add the root node or category pages (nodes with children are categories)
 	if node.Slug != "" && len(node.Children) == 0 {
 		*pages = append(*pages, node)
 	}
+
+	// Add all children recursively
 	for _, child := range node.Children {
-		s.collectPages(child, pages)
+		s.collectPagesInOrder(child, pages)
 	}
 }
 
-func titleFromSlug(slug string) string {
+func (s *DocsService) titleFromSlug(slug string) string {
 	parts := strings.Split(slug, "/")
-	words := strings.Fields(strings.NewReplacer("-", " ", "_", " ").Replace(parts[len(parts)-1]))
+	lastPart := parts[len(parts)-1]
+
+	lastPart = strings.ReplaceAll(lastPart, "-", " ")
+	lastPart = strings.ReplaceAll(lastPart, "_", " ")
+
+	words := strings.Fields(lastPart)
+
 	caser := cases.Title(language.English)
-	for index := range words {
-		words[index] = caser.String(words[index])
+	for i, word := range words {
+		words[i] = caser.String(word)
 	}
+
 	return strings.Join(words, " ")
 }
