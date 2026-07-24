@@ -151,6 +151,19 @@ func RequireAPIRecentAuth(authService recentAuthService, next api.HandlerFunc) a
 	})
 }
 
+// RequireAPIRecentSessionOrAPIKey preserves recent-auth checks for browser
+// sessions while treating a verified, route-scoped API key as sufficient
+// machine authentication.
+func RequireAPIRecentSessionOrAPIKey(authService recentAuthService, next api.HandlerFunc) api.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		if ctxkeys.Get(r.Context(), ctxkeys.AuthKind) == model.AuthKindAPIKey {
+			return RequireAPIAuth(next)(w, r)
+		}
+
+		return RequireAPIRecentAuth(authService, next)(w, r)
+	}
+}
+
 func IsAPIRequest(r *http.Request) bool {
 	return strings.HasPrefix(r.URL.Path, "/v1/")
 }

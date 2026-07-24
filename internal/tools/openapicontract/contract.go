@@ -259,6 +259,17 @@ func Verify(sessionJSON, sessionYAML, apiJSON, apiYAML, handlerDir, routesPath, 
 	if err := compareOperationSets("routes", routes, "session OpenAPI", sessionOperations); err != nil {
 		return err
 	}
+	apiKeyRoutes, err := parseAPIKeyRoutes(routesPath)
+	if err != nil {
+		return err
+	}
+	apiOperations, err := specOperations(apiSpec)
+	if err != nil {
+		return err
+	}
+	if err := compareOperationSets("API-key routes", apiKeyRoutes, "api OpenAPI", apiOperations); err != nil {
+		return err
+	}
 
 	bruno, err := parseBruno(brunoDir)
 	if err != nil {
@@ -1479,6 +1490,24 @@ func parseRoutes(path string) (map[operationKey]struct{}, error) {
 	}
 	if len(routes) == 0 {
 		return nil, errors.New("no routes found")
+	}
+
+	return routes, nil
+}
+
+func parseAPIKeyRoutes(path string) (map[operationKey]struct{}, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read routes: %w", err)
+	}
+
+	routes := make(map[operationKey]struct{})
+	for _, match := range apiKeyRoutePattern.FindAllStringSubmatch(string(data), -1) {
+		key := operationKey{Method: match[1], Path: canonicalPath(match[2])}
+		routes[key] = struct{}{}
+	}
+	if len(routes) == 0 {
+		return nil, errors.New("no API-key routes found")
 	}
 
 	return routes, nil

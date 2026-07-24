@@ -96,6 +96,8 @@ components:
           items:
             enum:
             - account:read
+            - anchor:read
+            - anchor:manage
             - rules:trigger
             type: string
           minItems: 1
@@ -378,10 +380,14 @@ components:
     model.APIAction:
       enum:
       - account:read
+      - anchor:read
+      - anchor:manage
       - rules:trigger
       type: string
       x-enum-varnames:
       - APIActionAccountRead
+      - APIActionAnchorRead
+      - APIActionAnchorManage
       - APIActionRulesTrigger
     model.APIKey:
       properties:
@@ -1771,6 +1777,8 @@ paths:
       - account
   /v1/anchor-settings:
     get:
+      description: Returns sanitized Anchor settings. API keys require the anchor:read
+        action.
       responses:
         "200":
           content:
@@ -1792,10 +1800,13 @@ paths:
           description: Not Found
       security:
       - SessionCookie: []
+      - BearerAPIKey: []
       summary: Get Anchor settings
       tags:
       - settings
     patch:
+      description: Updates Anchor settings, including Pushover credentials. API keys
+        require the anchor:manage action.
       requestBody:
         content:
           application/json:
@@ -1833,11 +1844,14 @@ paths:
       security:
       - CSRFToken: []
         SessionCookie: []
+      - BearerAPIKey: []
       summary: Update Anchor settings
       tags:
       - settings
   /v1/anchor-settings/pushover-test:
     post:
+      description: Sends a Pushover test notification. API keys require the anchor:manage
+        action.
       responses:
         "204":
           description: No Content
@@ -1856,6 +1870,7 @@ paths:
       security:
       - CSRFToken: []
         SessionCookie: []
+      - BearerAPIKey: []
       summary: Test Pushover connection
       tags:
       - settings
@@ -2715,6 +2730,8 @@ paths:
       - occurrence-responses
   /v1/occurrences:
     get:
+      description: Lists owner-scoped occurrences. API keys require the anchor:read
+        action.
       parameters:
       - description: Page size
         in: query
@@ -2745,11 +2762,14 @@ paths:
           description: OK
       security:
       - SessionCookie: []
+      - BearerAPIKey: []
       summary: List notification occurrences
       tags:
       - occurrences
   /v1/occurrences/{occurrence_id}:
     get:
+      description: Returns one owner-scoped occurrence. API keys require the anchor:read
+        action.
       parameters:
       - description: Occurrence ID
         in: path
@@ -2772,11 +2792,14 @@ paths:
           description: Not Found
       security:
       - SessionCookie: []
+      - BearerAPIKey: []
       summary: Get notification occurrence
       tags:
       - occurrences
   /v1/occurrences/{occurrence_id}/acknowledge:
     post:
+      description: Applies an owner occurrence action. API keys require the anchor:manage
+        action.
       parameters:
       - description: Occurrence ID
         in: path
@@ -2808,11 +2831,14 @@ paths:
       security:
       - CSRFToken: []
         SessionCookie: []
+      - BearerAPIKey: []
       summary: Respond to notification occurrence
       tags:
       - occurrences
   /v1/occurrences/{occurrence_id}/cancel:
     post:
+      description: Applies an owner occurrence action. API keys require the anchor:manage
+        action.
       parameters:
       - description: Occurrence ID
         in: path
@@ -2844,11 +2870,14 @@ paths:
       security:
       - CSRFToken: []
         SessionCookie: []
+      - BearerAPIKey: []
       summary: Respond to notification occurrence
       tags:
       - occurrences
   /v1/occurrences/{occurrence_id}/complete:
     post:
+      description: Applies an owner occurrence action. API keys require the anchor:manage
+        action.
       parameters:
       - description: Occurrence ID
         in: path
@@ -2880,11 +2909,14 @@ paths:
       security:
       - CSRFToken: []
         SessionCookie: []
+      - BearerAPIKey: []
       summary: Respond to notification occurrence
       tags:
       - occurrences
   /v1/occurrences/{occurrence_id}/skip:
     post:
+      description: Applies an owner occurrence action. API keys require the anchor:manage
+        action.
       parameters:
       - description: Occurrence ID
         in: path
@@ -2916,11 +2948,14 @@ paths:
       security:
       - CSRFToken: []
         SessionCookie: []
+      - BearerAPIKey: []
       summary: Respond to notification occurrence
       tags:
       - occurrences
   /v1/occurrences/{occurrence_id}/snooze:
     post:
+      description: Applies an owner occurrence action. API keys require the anchor:manage
+        action.
       parameters:
       - description: Occurrence ID
         in: path
@@ -2952,6 +2987,7 @@ paths:
       security:
       - CSRFToken: []
         SessionCookie: []
+      - BearerAPIKey: []
       summary: Respond to notification occurrence
       tags:
       - occurrences
@@ -3005,6 +3041,7 @@ paths:
       - profile
   /v1/rules:
     get:
+      description: Lists owner-scoped rules. API keys require the anchor:read action.
       parameters:
       - description: Page size
         in: query
@@ -3035,10 +3072,13 @@ paths:
           description: OK
       security:
       - SessionCookie: []
+      - BearerAPIKey: []
       summary: List notification rules
       tags:
       - rules
     post:
+      description: Creates an owner-scoped notification rule. API keys require the
+        anchor:manage action.
       requestBody:
         content:
           application/json:
@@ -3064,11 +3104,14 @@ paths:
       security:
       - CSRFToken: []
         SessionCookie: []
+      - BearerAPIKey: []
       summary: Create notification rule
       tags:
       - rules
   /v1/rules/{rule_id}:
     delete:
+      description: Permanently deletes a rule and its operational state. API keys
+        require the anchor:manage action.
       parameters:
       - description: Rule ID
         in: path
@@ -3088,10 +3131,13 @@ paths:
       security:
       - CSRFToken: []
         SessionCookie: []
+      - BearerAPIKey: []
       summary: Delete notification rule
       tags:
       - rules
     get:
+      description: Returns one owner-scoped rule. API keys require the anchor:read
+        action.
       parameters:
       - description: Rule ID
         in: path
@@ -3114,10 +3160,13 @@ paths:
           description: Not Found
       security:
       - SessionCookie: []
+      - BearerAPIKey: []
       summary: Get notification rule
       tags:
       - rules
     patch:
+      description: Updates future rule configuration. API keys require the anchor:manage
+        action.
       parameters:
       - description: Rule ID
         in: path
@@ -3154,11 +3203,14 @@ paths:
       security:
       - CSRFToken: []
         SessionCookie: []
+      - BearerAPIKey: []
       summary: Update notification rule
       tags:
       - rules
   /v1/rules/{rule_id}/duplicate:
     post:
+      description: Creates a paused copy of a rule. API keys require the anchor:manage
+        action.
       parameters:
       - description: Rule ID
         in: path
@@ -3176,11 +3228,14 @@ paths:
       security:
       - CSRFToken: []
         SessionCookie: []
+      - BearerAPIKey: []
       summary: Duplicate notification rule
       tags:
       - rules
   /v1/rules/{rule_id}/trigger:
     post:
+      description: Durably creates an occurrence for an API-triggered rule. API keys
+        require the rules:trigger action.
       parameters:
       - description: Rule ID
         in: path

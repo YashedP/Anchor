@@ -6,8 +6,15 @@ secret environment before browser-session mutations.
 
 For development sign-in, start and verify an email challenge using the code
 printed by the development email service, then complete onboarding. Save Anchor
-settings before creating rules. Copy created `rule_id`, `occurrence_id`, and
-their public IDs into the environment as requests require.
+settings before creating rules. The Anchor product requests use
+`Authorization: Bearer {{api_key}}`; create a key with `anchor:read`,
+`anchor:manage`, and `rules:trigger`, then copy the returned secret into the
+secret environment. Copy created `rule_id`, `occurrence_id`, and their public
+IDs into the environment as requests require.
+
+`POST /v1/rules/{rule_id}/trigger` is the machine occurrence-creation
+contract. Browser sessions still use CSRF for product mutations, while verified
+API keys do not.
 
 The raw `api_key` and `response_token` values are secrets. Never commit either
 value. API-key docs are at `/docs/api/`; the full session contract is available

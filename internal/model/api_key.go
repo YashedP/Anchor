@@ -30,6 +30,8 @@ const (
 
 const (
 	APIActionAccountRead  APIAction = "account:read"
+	APIActionAnchorRead   APIAction = "anchor:read"
+	APIActionAnchorManage APIAction = "anchor:manage"
 	APIActionRulesTrigger APIAction = "rules:trigger"
 )
 
@@ -217,7 +219,7 @@ func NormalizeAPIKeyActions(actions []string) (APIKeyActions, error) {
 
 func IsAPIKeyAction(value string) bool {
 	switch APIAction(value) {
-	case APIActionAccountRead, APIActionRulesTrigger:
+	case APIActionAccountRead, APIActionAnchorRead, APIActionAnchorManage, APIActionRulesTrigger:
 		return true
 	default:
 		return false

@@ -402,6 +402,56 @@ func TestRequireAPIRecentAuth(t *testing.T) {
 	}
 }
 
+func TestRequireAPIRecentSessionOrAPIKey(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name            string
+		ctx             func() context.Context
+		recentAuthErr   error
+		wantStatus      int
+		wantCalled      bool
+		wantRecentCalls int
+	}{
+		{name: "missing auth rejected", ctx: context.Background, wantStatus: http.StatusUnauthorized},
+		{name: "verified api key accepted without recent auth", ctx: apiKeyAuthContext, wantStatus: http.StatusNoContent, wantCalled: true},
+		{name: "session still requires recent auth", ctx: sessionAuthContext, recentAuthErr: service.ErrRecentAuthRequired, wantStatus: http.StatusForbidden, wantRecentCalls: 1},
+		{name: "recent session accepted", ctx: sessionAuthContext, wantStatus: http.StatusNoContent, wantCalled: true, wantRecentCalls: 1},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			recentAuth := &recentAuthServiceStub{err: test.recentAuthErr}
+			called := false
+			handler := api.Handle(middleware.RequireAPIRecentSessionOrAPIKey(recentAuth, func(w http.ResponseWriter, _ *http.Request) error {
+				called = true
+
+				w.WriteHeader(http.StatusNoContent)
+
+				return nil
+			}))
+			request := httptest.NewRequestWithContext(test.ctx(), http.MethodPatch, "/v1/anchor-settings", nil)
+			response := httptest.NewRecorder()
+
+			handler.ServeHTTP(response, request)
+
+			if response.Code != test.wantStatus {
+				t.Fatalf("status = %d, want %d", response.Code, test.wantStatus)
+			}
+
+			if called != test.wantCalled {
+				t.Fatalf("handler called = %t, want %t", called, test.wantCalled)
+			}
+
+			if len(recentAuth.sessions) != test.wantRecentCalls {
+				t.Fatalf("recent auth calls = %d, want %d", len(recentAuth.sessions), test.wantRecentCalls)
+			}
+		})
+	}
+}
+
 type authSessionServiceStub struct {
 	session *model.Session
 	err     error

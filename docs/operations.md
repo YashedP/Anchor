@@ -3,11 +3,13 @@
 ## Architecture and trust boundaries
 
 The public frontend uses cookie sessions and CSRF protection for owner actions.
-Machine callers use one-time-visible, hashed API keys and require
-`rules:trigger` for direct rule triggers. Mobile response links carry an
-expiring, single-occurrence capability in the URL fragment; the frontend moves
-it to an `X-Anchor-Response-Token` header and removes the fragment without
-writing browser storage.
+Machine callers use one-time-visible, hashed API keys. `anchor:read` covers
+settings, rules, and occurrence reads; `anchor:manage` covers settings,
+Pushover credentials and tests, rule management, and occurrence actions; and
+`rules:trigger` covers direct rule triggers. The actions are independent.
+Mobile response links carry an expiring, single-occurrence capability in the
+URL fragment; the frontend moves it to an `X-Anchor-Response-Token` header and
+removes the fragment without writing browser storage.
 
 The backend runs four durable database-backed loops: scheduler, dispatcher,
 occurrence sweeper, and Pushover receipt reconciler. Worker leases make claimed

@@ -8,6 +8,9 @@ get {
   body: none
   auth: none
 }
+headers {
+  Authorization: Bearer {{api_key}}
+}
 assert {
   res.status: eq 200
   res.body.items: isArray

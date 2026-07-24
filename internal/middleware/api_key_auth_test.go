@@ -53,12 +53,6 @@ func TestAPIKeyAuthMiddlewareRejectsBearerOnKnownNonAPIKeyRoute(t *testing.T) {
 		{name: "sign in methods", method: http.MethodGet, path: "/v1/account/sign-in-methods"},
 		{name: "oauth connect", method: http.MethodPost, path: "/v1/account/oauth/google/connect"},
 		{name: "oauth disconnect", method: http.MethodDelete, path: "/v1/account/oauth/google"},
-		{name: "settings read", method: http.MethodGet, path: "/v1/anchor-settings"},
-		{name: "settings update", method: http.MethodPatch, path: "/v1/anchor-settings"},
-		{name: "Pushover test", method: http.MethodPost, path: "/v1/anchor-settings/pushover-test"},
-		{name: "rules list", method: http.MethodGet, path: "/v1/rules"},
-		{name: "rule create", method: http.MethodPost, path: "/v1/rules"},
-		{name: "occurrences list", method: http.MethodGet, path: "/v1/occurrences"},
 		{name: "account delete", method: http.MethodDelete, path: "/v1/account"},
 		{name: "api key list", method: http.MethodGet, path: "/v1/account/api-keys"},
 		{name: "api key create", method: http.MethodPost, path: "/v1/account/api-keys"},
@@ -185,7 +179,23 @@ func TestAPIKeyAuthMiddlewareAllowsBearerOnAPIKeyCapableRoutes(t *testing.T) {
 		path   string
 	}{
 		{name: "me", method: http.MethodGet, path: "/v1/me"},
+		{name: "settings read", method: http.MethodGet, path: "/v1/anchor-settings"},
+		{name: "settings update", method: http.MethodPatch, path: "/v1/anchor-settings"},
+		{name: "Pushover test", method: http.MethodPost, path: "/v1/anchor-settings/pushover-test"},
+		{name: "rules list", method: http.MethodGet, path: "/v1/rules"},
+		{name: "rule create", method: http.MethodPost, path: "/v1/rules"},
+		{name: "rule detail", method: http.MethodGet, path: "/v1/rules/rule-1"},
+		{name: "rule update", method: http.MethodPatch, path: "/v1/rules/rule-1"},
+		{name: "rule delete", method: http.MethodDelete, path: "/v1/rules/rule-1"},
+		{name: "rule duplicate", method: http.MethodPost, path: "/v1/rules/rule-1/duplicate"},
 		{name: "rule trigger", method: http.MethodPost, path: "/v1/rules/rule-1/trigger"},
+		{name: "occurrences list", method: http.MethodGet, path: "/v1/occurrences"},
+		{name: "occurrence detail", method: http.MethodGet, path: "/v1/occurrences/occurrence-1"},
+		{name: "occurrence acknowledge", method: http.MethodPost, path: "/v1/occurrences/occurrence-1/acknowledge"},
+		{name: "occurrence complete", method: http.MethodPost, path: "/v1/occurrences/occurrence-1/complete"},
+		{name: "occurrence snooze", method: http.MethodPost, path: "/v1/occurrences/occurrence-1/snooze"},
+		{name: "occurrence skip", method: http.MethodPost, path: "/v1/occurrences/occurrence-1/skip"},
+		{name: "occurrence cancel", method: http.MethodPost, path: "/v1/occurrences/occurrence-1/cancel"},
 	}
 
 	for _, route := range routes {
@@ -196,7 +206,16 @@ func TestAPIKeyAuthMiddlewareAllowsBearerOnAPIKeyCapableRoutes(t *testing.T) {
 			handlerCalled := false
 			mw := middleware.APIKeyAuthMiddleware(
 				fakeAPIKeyAuthenticator{
-					key:   &model.APIKey{ID: "key-1", UserID: middlewareTestUserID, Actions: model.APIKeyActions{model.APIActionRulesTrigger}},
+					key: &model.APIKey{
+						ID:     "key-1",
+						UserID: middlewareTestUserID,
+						Actions: model.APIKeyActions{
+							model.APIActionAccountRead,
+							model.APIActionAnchorRead,
+							model.APIActionAnchorManage,
+							model.APIActionRulesTrigger,
+						},
+					},
 					calls: &authenticateCalls,
 				},
 				middlewareTestAPIKeyPrefix,
@@ -764,6 +783,28 @@ func TestRequireAPIAccessActionBoundaries(t *testing.T) {
 			requiredAction: model.APIActionRulesTrigger,
 			wantAllowed:    true,
 		},
+		{
+			name:           "anchor read cannot manage product",
+			actions:        model.APIKeyActions{model.APIActionAnchorRead},
+			requiredAction: model.APIActionAnchorManage,
+		},
+		{
+			name:           "anchor manage cannot read product",
+			actions:        model.APIKeyActions{model.APIActionAnchorManage},
+			requiredAction: model.APIActionAnchorRead,
+		},
+		{
+			name:           "anchor read can read product",
+			actions:        model.APIKeyActions{model.APIActionAnchorRead},
+			requiredAction: model.APIActionAnchorRead,
+			wantAllowed:    true,
+		},
+		{
+			name:           "anchor manage can manage product",
+			actions:        model.APIKeyActions{model.APIActionAnchorManage},
+			requiredAction: model.APIActionAnchorManage,
+			wantAllowed:    true,
+		},
 	}
 
 	for _, test := range tests {
@@ -921,12 +962,6 @@ func testAPIKeyRoutePolicy() *routes.Router {
 	router.HandleFunc("GET /v1/account/sign-in-methods", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("POST /v1/account/oauth/{provider}/connect", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("DELETE /v1/account/oauth/{provider}", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("GET /v1/anchor-settings", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("PATCH /v1/anchor-settings", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("POST /v1/anchor-settings/pushover-test", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("GET /v1/rules", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("POST /v1/rules", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("GET /v1/occurrences", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("DELETE /v1/account", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("GET /v1/account/api-keys", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("POST /v1/account/api-keys", func(http.ResponseWriter, *http.Request) {})
@@ -938,7 +973,23 @@ func testAPIKeyRoutePolicy() *routes.Router {
 	router.HandleFunc("GET /auth/github/callback", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("GET /v1/occurrence-responses/{occurrence_public_id}", func(http.ResponseWriter, *http.Request) {})
 	router.HandleAPIKey("GET /v1/me", model.APIActionAccountRead, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("GET /v1/anchor-settings", model.APIActionAnchorRead, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("PATCH /v1/anchor-settings", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/anchor-settings/pushover-test", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("GET /v1/rules", model.APIActionAnchorRead, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/rules", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("GET /v1/rules/{rule_id}", model.APIActionAnchorRead, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("PATCH /v1/rules/{rule_id}", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("DELETE /v1/rules/{rule_id}", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/rules/{rule_id}/duplicate", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
 	router.HandleAPIKey("POST /v1/rules/{rule_id}/trigger", model.APIActionRulesTrigger, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("GET /v1/occurrences", model.APIActionAnchorRead, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("GET /v1/occurrences/{occurrence_id}", model.APIActionAnchorRead, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/occurrences/{occurrence_id}/acknowledge", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/occurrences/{occurrence_id}/complete", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/occurrences/{occurrence_id}/snooze", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/occurrences/{occurrence_id}/skip", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/occurrences/{occurrence_id}/cancel", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
 
 	return router
 }

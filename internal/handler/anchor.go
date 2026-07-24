@@ -173,14 +173,16 @@ type occurrencesListResponse struct {
 
 // APISettings returns sanitized owner settings.
 //
-//	@Summary	Get Anchor settings
-//	@Tags		settings
-//	@Produce	json
-//	@Security	SessionCookie
-//	@Success	200	{object}	model.AnchorSettings
-//	@Failure	401	{object}	api.Problem
-//	@Failure	404	{object}	api.Problem
-//	@Router		/v1/anchor-settings [get]
+//	@Summary		Get Anchor settings
+//	@Description	Returns sanitized Anchor settings. API keys require the anchor:read action.
+//	@Tags			settings
+//	@Produce		json
+//	@Security		SessionCookie
+//	@Security		BearerAPIKey
+//	@Success		200	{object}	model.AnchorSettings
+//	@Failure		401	{object}	api.Problem
+//	@Failure		404	{object}	api.Problem
+//	@Router			/v1/anchor-settings [get]
 func (h *AnchorHandler) APISettings(w http.ResponseWriter, r *http.Request) error {
 	settings, err := h.service.Settings(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID))
 	if err != nil {
@@ -194,17 +196,19 @@ func (h *AnchorHandler) APISettings(w http.ResponseWriter, r *http.Request) erro
 
 // APIUpdateSettings creates or updates owner settings.
 //
-//	@Summary	Update Anchor settings
-//	@Tags		settings
-//	@Accept		json
-//	@Produce	json
-//	@Security	SessionCookie && CSRFToken
-//	@Param		request	body		settingsRequest	true	"Settings"
-//	@Success	200		{object}	model.AnchorSettings
-//	@Failure	400		{object}	api.Problem
-//	@Failure	401		{object}	api.Problem
-//	@Failure	422		{object}	api.Problem
-//	@Router		/v1/anchor-settings [patch]
+//	@Summary		Update Anchor settings
+//	@Description	Updates Anchor settings, including Pushover credentials. API keys require the anchor:manage action.
+//	@Tags			settings
+//	@Accept			json
+//	@Produce		json
+//	@Security		SessionCookie && CSRFToken
+//	@Security		BearerAPIKey
+//	@Param			request	body		settingsRequest	true	"Settings"
+//	@Success		200		{object}	model.AnchorSettings
+//	@Failure		400		{object}	api.Problem
+//	@Failure		401		{object}	api.Problem
+//	@Failure		422		{object}	api.Problem
+//	@Router			/v1/anchor-settings [patch]
 func (h *AnchorHandler) APIUpdateSettings(w http.ResponseWriter, r *http.Request) error {
 	var body settingsRequest
 	if err := api.DecodeJSON(r, &body); err != nil {
@@ -235,14 +239,16 @@ func (h *AnchorHandler) APIUpdateSettings(w http.ResponseWriter, r *http.Request
 
 // APITestPushover sends one immediate Routine/Inform test.
 //
-//	@Summary	Test Pushover connection
-//	@Tags		settings
-//	@Produce	json
-//	@Security	SessionCookie && CSRFToken
-//	@Success	204
-//	@Failure	422	{object}	api.Problem
-//	@Failure	503	{object}	api.Problem
-//	@Router		/v1/anchor-settings/pushover-test [post]
+//	@Summary		Test Pushover connection
+//	@Description	Sends a Pushover test notification. API keys require the anchor:manage action.
+//	@Tags			settings
+//	@Produce		json
+//	@Security		SessionCookie && CSRFToken
+//	@Security		BearerAPIKey
+//	@Success		204
+//	@Failure		422	{object}	api.Problem
+//	@Failure		503	{object}	api.Problem
+//	@Router			/v1/anchor-settings/pushover-test [post]
 func (h *AnchorHandler) APITestPushover(w http.ResponseWriter, r *http.Request) error {
 	if err := h.connection.Test(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID)); err != nil {
 		return mapAnchorAPIError(err)
@@ -254,16 +260,18 @@ func (h *AnchorHandler) APITestPushover(w http.ResponseWriter, r *http.Request) 
 
 // APIRules lists owner rules.
 //
-//	@Summary	List notification rules
-//	@Tags		rules
-//	@Produce	json
-//	@Security	SessionCookie
-//	@Param		limit			query		int		false	"Page size"
-//	@Param		cursor			query		int		false	"Offset cursor"
-//	@Param		state			query		string	false	"Rule state"
-//	@Param		trigger_source	query		string	false	"Trigger source"
-//	@Success	200				{object}	rulesListResponse
-//	@Router		/v1/rules [get]
+//	@Summary		List notification rules
+//	@Description	Lists owner-scoped rules. API keys require the anchor:read action.
+//	@Tags			rules
+//	@Produce		json
+//	@Security		SessionCookie
+//	@Security		BearerAPIKey
+//	@Param			limit			query		int		false	"Page size"
+//	@Param			cursor			query		int		false	"Offset cursor"
+//	@Param			state			query		string	false	"Rule state"
+//	@Param			trigger_source	query		string	false	"Trigger source"
+//	@Success		200				{object}	rulesListResponse
+//	@Router			/v1/rules [get]
 func (h *AnchorHandler) APIRules(w http.ResponseWriter, r *http.Request) error {
 	request := listAnchorRequest{Limit: api.DefaultLimit}
 	if err := api.ParseQuery(r, &request); err != nil {
@@ -289,15 +297,17 @@ func (h *AnchorHandler) APIRules(w http.ResponseWriter, r *http.Request) error {
 
 // APICreateRule creates a rule.
 //
-//	@Summary	Create notification rule
-//	@Tags		rules
-//	@Accept		json
-//	@Produce	json
-//	@Security	SessionCookie && CSRFToken
-//	@Param		request	body		ruleRequest	true	"Rule"
-//	@Success	201		{object}	model.NotificationRule
-//	@Failure	422		{object}	api.Problem
-//	@Router		/v1/rules [post]
+//	@Summary		Create notification rule
+//	@Description	Creates an owner-scoped notification rule. API keys require the anchor:manage action.
+//	@Tags			rules
+//	@Accept			json
+//	@Produce		json
+//	@Security		SessionCookie && CSRFToken
+//	@Security		BearerAPIKey
+//	@Param			request	body		ruleRequest	true	"Rule"
+//	@Success		201		{object}	model.NotificationRule
+//	@Failure		422		{object}	api.Problem
+//	@Router			/v1/rules [post]
 func (h *AnchorHandler) APICreateRule(w http.ResponseWriter, r *http.Request) error {
 	var body ruleRequest
 	if err := api.DecodeJSON(r, &body); err != nil {
@@ -319,14 +329,16 @@ func (h *AnchorHandler) APICreateRule(w http.ResponseWriter, r *http.Request) er
 
 // APIRule returns one owner-scoped rule.
 //
-//	@Summary	Get notification rule
-//	@Tags		rules
-//	@Produce	json
-//	@Security	SessionCookie
-//	@Param		rule_id	path		string	true	"Rule ID"
-//	@Success	200		{object}	model.NotificationRule
-//	@Failure	404		{object}	api.Problem
-//	@Router		/v1/rules/{rule_id} [get]
+//	@Summary		Get notification rule
+//	@Description	Returns one owner-scoped rule. API keys require the anchor:read action.
+//	@Tags			rules
+//	@Produce		json
+//	@Security		SessionCookie
+//	@Security		BearerAPIKey
+//	@Param			rule_id	path		string	true	"Rule ID"
+//	@Success		200		{object}	model.NotificationRule
+//	@Failure		404		{object}	api.Problem
+//	@Router			/v1/rules/{rule_id} [get]
 func (h *AnchorHandler) APIRule(w http.ResponseWriter, r *http.Request) error {
 	rule, err := h.service.Rule(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), r.PathValue("rule_id"))
 	if err != nil {
@@ -339,17 +351,19 @@ func (h *AnchorHandler) APIRule(w http.ResponseWriter, r *http.Request) error {
 
 // APIUpdateRule updates future rule configuration.
 //
-//	@Summary	Update notification rule
-//	@Tags		rules
-//	@Accept		application/merge-patch+json
-//	@Produce	json
-//	@Security	SessionCookie && CSRFToken
-//	@Param		rule_id	path		string		true	"Rule ID"
-//	@Param		request	body		ruleRequest	true	"Rule merge patch"
-//	@Success	200		{object}	model.NotificationRule
-//	@Failure	404		{object}	api.Problem
-//	@Failure	422		{object}	api.Problem
-//	@Router		/v1/rules/{rule_id} [patch]
+//	@Summary		Update notification rule
+//	@Description	Updates future rule configuration. API keys require the anchor:manage action.
+//	@Tags			rules
+//	@Accept			application/merge-patch+json
+//	@Produce		json
+//	@Security		SessionCookie && CSRFToken
+//	@Security		BearerAPIKey
+//	@Param			rule_id	path		string		true	"Rule ID"
+//	@Param			request	body		ruleRequest	true	"Rule merge patch"
+//	@Success		200		{object}	model.NotificationRule
+//	@Failure		404		{object}	api.Problem
+//	@Failure		422		{object}	api.Problem
+//	@Router			/v1/rules/{rule_id} [patch]
 func (h *AnchorHandler) APIUpdateRule(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 	current, err := h.service.Rule(r.Context(), userID, r.PathValue("rule_id"))
@@ -377,13 +391,15 @@ func (h *AnchorHandler) APIUpdateRule(w http.ResponseWriter, r *http.Request) er
 
 // APIDeleteRule permanently deletes a rule and its cascaded operational state.
 //
-//	@Summary	Delete notification rule
-//	@Tags		rules
-//	@Security	SessionCookie && CSRFToken
-//	@Param		rule_id	path	string	true	"Rule ID"
-//	@Success	204
-//	@Failure	404	{object}	api.Problem
-//	@Router		/v1/rules/{rule_id} [delete]
+//	@Summary		Delete notification rule
+//	@Description	Permanently deletes a rule and its operational state. API keys require the anchor:manage action.
+//	@Tags			rules
+//	@Security		SessionCookie && CSRFToken
+//	@Security		BearerAPIKey
+//	@Param			rule_id	path	string	true	"Rule ID"
+//	@Success		204
+//	@Failure		404	{object}	api.Problem
+//	@Router			/v1/rules/{rule_id} [delete]
 func (h *AnchorHandler) APIDeleteRule(w http.ResponseWriter, r *http.Request) error {
 	if err := h.service.DeleteRule(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), r.PathValue("rule_id")); err != nil {
 		return mapAnchorAPIError(err)
@@ -395,12 +411,14 @@ func (h *AnchorHandler) APIDeleteRule(w http.ResponseWriter, r *http.Request) er
 
 // APIDuplicateRule creates a paused copy.
 //
-//	@Summary	Duplicate notification rule
-//	@Tags		rules
-//	@Security	SessionCookie && CSRFToken
-//	@Param		rule_id	path		string	true	"Rule ID"
-//	@Success	201		{object}	model.NotificationRule
-//	@Router		/v1/rules/{rule_id}/duplicate [post]
+//	@Summary		Duplicate notification rule
+//	@Description	Creates a paused copy of a rule. API keys require the anchor:manage action.
+//	@Tags			rules
+//	@Security		SessionCookie && CSRFToken
+//	@Security		BearerAPIKey
+//	@Param			rule_id	path		string	true	"Rule ID"
+//	@Success		201		{object}	model.NotificationRule
+//	@Router			/v1/rules/{rule_id}/duplicate [post]
 func (h *AnchorHandler) APIDuplicateRule(w http.ResponseWriter, r *http.Request) error {
 	rule, err := h.service.DuplicateRule(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), r.PathValue("rule_id"))
 	if err != nil {
@@ -413,18 +431,19 @@ func (h *AnchorHandler) APIDuplicateRule(w http.ResponseWriter, r *http.Request)
 
 // APITriggerRule durably creates an immediate occurrence.
 //
-//	@Summary	Trigger API notification rule
-//	@Tags		rules
-//	@Accept		json
-//	@Produce	json
-//	@Security	SessionCookie && CSRFToken
-//	@Security	BearerAPIKey
-//	@Param		rule_id	path		string			true	"Rule ID"
-//	@Param		request	body		triggerRequest	true	"Complete notification content"
-//	@Success	201		{object}	model.NotificationOccurrence
-//	@Success	200		{object}	model.NotificationOccurrence
-//	@Failure	409		{object}	api.Problem
-//	@Router		/v1/rules/{rule_id}/trigger [post]
+//	@Summary		Trigger API notification rule
+//	@Description	Durably creates an occurrence for an API-triggered rule. API keys require the rules:trigger action.
+//	@Tags			rules
+//	@Accept			json
+//	@Produce		json
+//	@Security		SessionCookie && CSRFToken
+//	@Security		BearerAPIKey
+//	@Param			rule_id	path		string			true	"Rule ID"
+//	@Param			request	body		triggerRequest	true	"Complete notification content"
+//	@Success		201		{object}	model.NotificationOccurrence
+//	@Success		200		{object}	model.NotificationOccurrence
+//	@Failure		409		{object}	api.Problem
+//	@Router			/v1/rules/{rule_id}/trigger [post]
 func (h *AnchorHandler) APITriggerRule(w http.ResponseWriter, r *http.Request) error {
 	var body triggerRequest
 	if err := api.DecodeJSON(r, &body); err != nil {
@@ -457,16 +476,18 @@ func (h *AnchorHandler) APITriggerRule(w http.ResponseWriter, r *http.Request) e
 
 // APIOccurrences lists owner occurrences.
 //
-//	@Summary	List notification occurrences
-//	@Tags		occurrences
-//	@Produce	json
-//	@Security	SessionCookie
-//	@Param		limit	query		int		false	"Page size"
-//	@Param		cursor	query		int		false	"Offset cursor"
-//	@Param		state	query		string	false	"Occurrence state"
-//	@Param		rule_id	query		string	false	"Rule ID"
-//	@Success	200		{object}	occurrencesListResponse
-//	@Router		/v1/occurrences [get]
+//	@Summary		List notification occurrences
+//	@Description	Lists owner-scoped occurrences. API keys require the anchor:read action.
+//	@Tags			occurrences
+//	@Produce		json
+//	@Security		SessionCookie
+//	@Security		BearerAPIKey
+//	@Param			limit	query		int		false	"Page size"
+//	@Param			cursor	query		int		false	"Offset cursor"
+//	@Param			state	query		string	false	"Occurrence state"
+//	@Param			rule_id	query		string	false	"Rule ID"
+//	@Success		200		{object}	occurrencesListResponse
+//	@Router			/v1/occurrences [get]
 func (h *AnchorHandler) APIOccurrences(w http.ResponseWriter, r *http.Request) error {
 	request := listAnchorRequest{Limit: api.DefaultLimit}
 	if err := api.ParseQuery(r, &request); err != nil {
@@ -492,14 +513,16 @@ func (h *AnchorHandler) APIOccurrences(w http.ResponseWriter, r *http.Request) e
 
 // APIOccurrence returns one owner-scoped occurrence.
 //
-//	@Summary	Get notification occurrence
-//	@Tags		occurrences
-//	@Produce	json
-//	@Security	SessionCookie
-//	@Param		occurrence_id	path		string	true	"Occurrence ID"
-//	@Success	200				{object}	model.NotificationOccurrence
-//	@Failure	404				{object}	api.Problem
-//	@Router		/v1/occurrences/{occurrence_id} [get]
+//	@Summary		Get notification occurrence
+//	@Description	Returns one owner-scoped occurrence. API keys require the anchor:read action.
+//	@Tags			occurrences
+//	@Produce		json
+//	@Security		SessionCookie
+//	@Security		BearerAPIKey
+//	@Param			occurrence_id	path		string	true	"Occurrence ID"
+//	@Success		200				{object}	model.NotificationOccurrence
+//	@Failure		404				{object}	api.Problem
+//	@Router			/v1/occurrences/{occurrence_id} [get]
 func (h *AnchorHandler) APIOccurrence(w http.ResponseWriter, r *http.Request) error {
 	occurrence, err := h.service.Occurrence(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), r.PathValue("occurrence_id"))
 	if err != nil {
@@ -512,20 +535,22 @@ func (h *AnchorHandler) APIOccurrence(w http.ResponseWriter, r *http.Request) er
 
 // APIRespondOccurrence applies an explicit owner action.
 //
-//	@Summary	Respond to notification occurrence
-//	@Tags		occurrences
-//	@Accept		json
-//	@Produce	json
-//	@Security	SessionCookie && CSRFToken
-//	@Param		occurrence_id	path		string			true	"Occurrence ID"
-//	@Param		request			body		responseRequest	false	"Action parameters"
-//	@Success	200				{object}	model.NotificationOccurrence
-//	@Failure	409				{object}	api.Problem
-//	@Router		/v1/occurrences/{occurrence_id}/acknowledge [post]
-//	@Router		/v1/occurrences/{occurrence_id}/complete [post]
-//	@Router		/v1/occurrences/{occurrence_id}/snooze [post]
-//	@Router		/v1/occurrences/{occurrence_id}/skip [post]
-//	@Router		/v1/occurrences/{occurrence_id}/cancel [post]
+//	@Summary		Respond to notification occurrence
+//	@Description	Applies an owner occurrence action. API keys require the anchor:manage action.
+//	@Tags			occurrences
+//	@Accept			json
+//	@Produce		json
+//	@Security		SessionCookie && CSRFToken
+//	@Security		BearerAPIKey
+//	@Param			occurrence_id	path		string			true	"Occurrence ID"
+//	@Param			request			body		responseRequest	false	"Action parameters"
+//	@Success		200				{object}	model.NotificationOccurrence
+//	@Failure		409				{object}	api.Problem
+//	@Router			/v1/occurrences/{occurrence_id}/acknowledge [post]
+//	@Router			/v1/occurrences/{occurrence_id}/complete [post]
+//	@Router			/v1/occurrences/{occurrence_id}/snooze [post]
+//	@Router			/v1/occurrences/{occurrence_id}/skip [post]
+//	@Router			/v1/occurrences/{occurrence_id}/cancel [post]
 func (h *AnchorHandler) APIRespondOccurrence(w http.ResponseWriter, r *http.Request) error {
 	var body responseRequest
 	if r.Body != nil && r.ContentLength != 0 {

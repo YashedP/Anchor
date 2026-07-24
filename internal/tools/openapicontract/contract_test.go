@@ -1359,7 +1359,7 @@ func writeRoutes(t *testing.T, path string, routes []operationKey) {
 	var builder strings.Builder
 	builder.WriteString("package routes\n\nfunc setup() {\n")
 	for _, route := range routes {
-		if route.Path == "/v1/me" {
+		if route.Path == "/v1/me" || route.Path == "/v1/rules/{rule_id}/exceptions/{exception_date}" {
 			builder.WriteString("\trouter.HandleAPIKey(\"")
 		} else {
 			builder.WriteString("\trouter.HandleAPI(\"")

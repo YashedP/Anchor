@@ -9,8 +9,8 @@ post {
   auth: none
 }
 headers {
+  Authorization: Bearer {{api_key}}
   Content-Type: application/json
-  X-CSRF-Token: {{csrf_token}}
 }
 body:json {
   {
