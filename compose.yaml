@@ -9,6 +9,8 @@ services:
       PORT: "80"
     expose:
       - "80"
+    volumes:
+      - anchor_production_sqlite_data:/app/data
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/health"]
@@ -16,3 +18,7 @@ services:
       timeout: 3s
       retries: 5
       start_period: 10s
+
+volumes:
+  anchor_production_sqlite_data:
+    name: anchor_production_sqlite_data

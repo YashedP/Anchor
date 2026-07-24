@@ -31,7 +31,7 @@ COPY --from=build /out/dbcleanup ./dbcleanup
 COPY --from=build /app/content ./content
 COPY --from=build /app/docs/api_swagger.json /app/docs/session_swagger.json ./docs/
 
-RUN chown -R app:app /app
+RUN mkdir -p /app/data && chown -R app:app /app
 USER app
 
 EXPOSE 80
