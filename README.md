@@ -29,6 +29,10 @@ API-key OpenAPI is served at `/docs/api/` and includes the full owner-scoped
 Anchor product surface. Non-production environments also serve the
 browser/session contract at `/docs/session/`.
 
+The public frontend reads product guides and legal pages from
+`/v1/content/docs` and `/v1/content/legal/{page}`. Their Markdown sources live
+under `content/` and are copied into the production image.
+
 ```bash
 make test
 make build
@@ -39,3 +43,23 @@ git diff --check
 
 Operational architecture, deployment, backup/restore, security boundaries, and
 incident procedures are documented in [docs/operations.md](docs/operations.md).
+
+## Scheduled authentication cleanup
+
+Expired authentication grants, email challenges, and sessions are removed by a
+bounded maintenance command:
+
+```bash
+make db-cleanup BATCH_SIZE=500 MAX_BATCHES=10
+```
+
+The production image includes `/app/dbcleanup`. Invoke it hourly through the
+deployment platform's scheduler with the same database configuration as the
+server:
+
+```bash
+/app/dbcleanup -batch-size=500 -max-batches=10
+```
+
+The command does not start the API server or require Pushover or object-storage
+configuration. It exits non-zero if any resource cleanup fails.

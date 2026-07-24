@@ -2,6 +2,7 @@
 /bin/
 /tmp/
 /server
+/dbcleanup
 *.exe
 *.exe~
 *.dll

@@ -23,6 +23,8 @@ func SetupRoutes(app *app.App) http.Handler {
 	pushoverCallback := handler.NewPushoverCallbackHandler(app.Workers)
 	me := handler.NewMeHandler(app.UserService, app.ProfileService)
 	apiSession := handler.NewSessionHandler(app.UserService, app.ProfileService, app.AuthService)
+	docs := handler.NewDocsHandler(app.DocsService)
+	legal := handler.NewLegalHandler(app.LegalService)
 
 	router := NewRouter()
 	requireRecentAuth := func(next api.HandlerFunc) api.HandlerFunc {
@@ -44,6 +46,9 @@ func SetupRoutes(app *app.App) http.Handler {
 
 	// API
 	router.HandleAPI("GET /v1/session", apiSession.Session)
+	router.HandleAPI("GET /v1/content/docs", docs.APIDocs)
+	router.HandleAPI("GET /v1/content/docs/{path...}", docs.APIDocsPage)
+	router.HandleAPI("GET /v1/content/legal/{page}", legal.APIShowPage)
 	router.HandleAPI("POST /v1/auth/email-challenges", auth.APIStartEmailChallenge, authRateLimiter.LimitEmailChallengeSend)
 	router.HandleAPI("POST /v1/auth/email-challenges/{id}/verify", auth.APIVerifyEmailChallenge, authRateLimiter.LimitEmailCodeVerification)
 	router.HandleAPI("POST /v1/auth/password", auth.APIPasswordAuth, authRateLimiter.LimitPasswordLogin)

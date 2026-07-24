@@ -1,0 +1,23 @@
+meta {
+  name: List Product Docs
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{base_url}}/v1/content/docs
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+  res.body.tree: isObject
+  res.body.page: isObject
+}
+
+docs {
+  # List Product Docs
+
+  Returns Anchor's public documentation tree and default page.
+}

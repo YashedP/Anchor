@@ -1,0 +1,57 @@
+//nolint:wsl_v5 // Handler validation and legal content lookup stay linear.
+package handler
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+
+	"github.com/YashedP/Anchor/internal/api"
+	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/service"
+)
+
+type LegalHandler struct {
+	service legalService
+}
+
+type legalService interface {
+	Page(slug string) (*model.LegalPage, error)
+}
+
+var _ legalService = (*service.LegalService)(nil)
+
+func NewLegalHandler(service legalService) *LegalHandler {
+	return &LegalHandler{service: service}
+}
+
+// APIShowPage returns an Anchor legal page.
+//
+//	@Summary		Get legal page
+//	@Description	Returns one public Anchor legal document.
+//	@Tags			content
+//	@Produce		json
+//	@Param			page	path		string	true	"Legal page slug"
+//	@Success		200		{object}	model.LegalPage
+//	@Failure		404		{object}	api.Problem
+//	@Failure		422		{object}	api.Problem
+//	@Failure		500		{object}	api.Problem
+//	@Router			/v1/content/legal/{page} [get]
+func (h *LegalHandler) APIShowPage(w http.ResponseWriter, r *http.Request) error {
+	path := model.PathRequest{Path: r.PathValue("page")}
+	if err := api.Validate(path); err != nil {
+		return err //nolint:wrapcheck
+	}
+	page, err := h.service.Page(path.Path)
+	if err != nil {
+		if errors.Is(err, service.ErrLegalPageNotFound) {
+			return api.Error(http.StatusNotFound, "legal_page_not_found", "Legal page not found", "The requested legal page was not found.") //nolint:wrapcheck
+		}
+
+		return fmt.Errorf("load legal page: %w", err)
+	}
+
+	api.WriteJSON(r.Context(), w, http.StatusOK, page)
+
+	return nil
+}

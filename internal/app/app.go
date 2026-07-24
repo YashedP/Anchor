@@ -33,6 +33,8 @@ type App struct {
 	ResponseTokenService      *service.ResponseTokenService
 	PushoverConnectionService *service.PushoverConnectionService
 	Workers                   *service.Workers
+	DocsService               *service.DocsService
+	LegalService              *service.LegalService
 	workersStarted            bool
 }
 
@@ -112,6 +114,8 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		cfg.FrontendURL,
 		cfg.AppURL,
 	)
+	docsService := service.NewDocsService("content")
+	legalService := service.NewLegalService("content")
 	apiKeyRateLimiters := middleware.APIKeyRateLimiters{
 		PerKey:    ratelimit.NewMemoryLimiter(cfg.APIKeyPerKeyRateLimitRequests, cfg.APIKeyRateLimitWindow),
 		PerUser:   ratelimit.NewMemoryLimiter(cfg.APIKeyPerUserRateLimitRequests, cfg.APIKeyRateLimitWindow),
@@ -148,6 +152,8 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		ResponseTokenService:      responseTokenService,
 		PushoverConnectionService: pushoverConnectionService,
 		Workers:                   workers,
+		DocsService:               docsService,
+		LegalService:              legalService,
 	}, nil
 }
 

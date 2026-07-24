@@ -1,0 +1,22 @@
+meta {
+  name: Get Product Docs Page
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{base_url}}/v1/content/docs/{{path}}
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+  res.body.page.slug: eq {{path}}
+}
+
+docs {
+  # Get Product Docs Page
+
+  Returns one Anchor product guide and its navigation context.
+}

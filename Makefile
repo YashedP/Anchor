@@ -4,11 +4,13 @@ GOVULNCHECK_VERSION ?= v1.6.0
 SWAG ?= $(shell $(GO) env GOPATH)/bin/swag
 GOLANGCI_LINT ?= $(shell $(GO) env GOPATH)/bin/golangci-lint
 APP_BIN ?= server
+BATCH_SIZE ?= 500
+MAX_BATCHES ?= 10
 COMPOSE ?= docker compose -f compose.yaml -f compose.development.yaml
 
 .DEFAULT_GOAL := help
 
-.PHONY: help setup deps tools run run-native test race coverage build docs govuln verify lint lint-interfaces
+.PHONY: help setup deps tools run run-native db-cleanup test race coverage build docs govuln verify lint lint-interfaces
 
 help: ## Show available commands
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make <target>\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*##/ {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -64,6 +66,9 @@ run: setup ## Run the Compose service in the foreground
 run-native: ## Start the API server directly with Go
 	$(GO) run ./cmd/server/main.go
 
+db-cleanup: ## Delete expired authentication resources in bounded batches
+	$(GO) run ./cmd/dbcleanup -batch-size=$(BATCH_SIZE) -max-batches=$(MAX_BATCHES)
+
 test: ## Run all Go tests
 	$(GO) test ./...
 
@@ -76,6 +81,7 @@ coverage: ## Generate and print Go coverage summary
 
 build: ## Build the server binary
 	$(GO) build -o $(APP_BIN) ./cmd/server
+	$(GO) build -o dbcleanup ./cmd/dbcleanup
 
 docs: ## Regenerate Swagger docs
 	$(SWAG) --version | grep 'v2\.'
@@ -100,6 +106,7 @@ verify: ## Run the local release verification gate
 	$(GO) test -race ./...
 	$(GO) test -coverprofile=coverage.out ./...
 	$(GO) build -o $(APP_BIN) ./cmd/server
+	$(GO) build -o dbcleanup ./cmd/dbcleanup
 	$(MAKE) docs
 	@before_file="$$(mktemp)"; after_file="$$(mktemp)"; \
 	shasum docs/session_swagger.json docs/session_swagger.yaml docs/api_swagger.json docs/api_swagger.yaml > "$$before_file"; \

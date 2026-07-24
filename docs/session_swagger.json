@@ -280,6 +280,23 @@
                 ],
                 "type": "object"
             },
+            "handler.docsResponse": {
+                "properties": {
+                    "next_page": {
+                        "$ref": "#/components/schemas/model.DocPage"
+                    },
+                    "page": {
+                        "$ref": "#/components/schemas/model.DocPage"
+                    },
+                    "prev_page": {
+                        "$ref": "#/components/schemas/model.DocPage"
+                    },
+                    "tree": {
+                        "$ref": "#/components/schemas/model.DocPage"
+                    }
+                },
+                "type": "object"
+            },
             "handler.oauthConnectStartResponse": {
                 "properties": {
                     "authorization_url": {
@@ -772,6 +789,60 @@
                 },
                 "type": "object"
             },
+            "model.DocHeading": {
+                "properties": {
+                    "id": {
+                        "type": "string"
+                    },
+                    "level": {
+                        "type": "integer"
+                    },
+                    "text": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "model.DocPage": {
+                "properties": {
+                    "children": {
+                        "items": {
+                            "$ref": "#/components/schemas/model.DocPage"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "content": {
+                        "type": "string"
+                    },
+                    "description": {
+                        "type": "string"
+                    },
+                    "headings": {
+                        "items": {
+                            "$ref": "#/components/schemas/model.DocHeading"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "html_content": {
+                        "type": "string"
+                    },
+                    "order": {
+                        "type": "integer"
+                    },
+                    "path": {
+                        "type": "string"
+                    },
+                    "slug": {
+                        "type": "string"
+                    },
+                    "title": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
             "model.EmailChallengeResponse": {
                 "properties": {
                     "challenge_id": {
@@ -812,6 +883,23 @@
                 "properties": {
                     "reference": {
                         "$ref": "#/components/schemas/model.ExternalReference"
+                    }
+                },
+                "type": "object"
+            },
+            "model.LegalPage": {
+                "properties": {
+                    "html_content": {
+                        "type": "string"
+                    },
+                    "last_updated": {
+                        "type": "string"
+                    },
+                    "slug": {
+                        "type": "string"
+                    },
+                    "title": {
+                        "type": "string"
                     }
                 },
                 "type": "object"
@@ -3839,6 +3927,171 @@
                 "summary": "Reset password",
                 "tags": [
                     "auth"
+                ]
+            }
+        },
+        "/v1/content/docs": {
+            "get": {
+                "description": "Returns the product documentation navigation tree, default page, and adjacent pages.",
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/handler.docsResponse"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    },
+                    "500": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    }
+                },
+                "summary": "Get default product documentation",
+                "tags": [
+                    "content"
+                ]
+            }
+        },
+        "/v1/content/docs/{path}": {
+            "get": {
+                "description": "Returns one product documentation page, the navigation tree, and adjacent pages.",
+                "parameters": [
+                    {
+                        "description": "Documentation page path",
+                        "in": "path",
+                        "name": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/handler.docsResponse"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "500": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    }
+                },
+                "summary": "Get product documentation page",
+                "tags": [
+                    "content"
+                ]
+            }
+        },
+        "/v1/content/legal/{page}": {
+            "get": {
+                "description": "Returns one public Anchor legal document.",
+                "parameters": [
+                    {
+                        "description": "Legal page slug",
+                        "in": "path",
+                        "name": "page",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/model.LegalPage"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    },
+                    "500": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Internal Server Error"
+                    }
+                },
+                "summary": "Get legal page",
+                "tags": [
+                    "content"
                 ]
             }
         },

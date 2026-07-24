@@ -9,8 +9,9 @@ RUN go mod download
 # Copy the rest of the project.
 COPY . .
 
-# Build the static Anchor server.
-RUN CGO_ENABLED=0 GOOS=linux go build -o /out/server ./cmd/server
+# Build the static Anchor server and maintenance command.
+RUN CGO_ENABLED=0 GOOS=linux go build -o /out/server ./cmd/server && \
+    CGO_ENABLED=0 GOOS=linux go build -o /out/dbcleanup ./cmd/dbcleanup
 
 # Deploy stage
 FROM alpine:3.20.2
@@ -26,6 +27,8 @@ ENV APP_ENV=production \
 
 # Copy binaries and runtime assets.
 COPY --from=build /out/server ./server
+COPY --from=build /out/dbcleanup ./dbcleanup
+COPY --from=build /app/content ./content
 COPY --from=build /app/docs/api_swagger.json /app/docs/session_swagger.json ./docs/
 
 RUN chown -R app:app /app

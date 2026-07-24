@@ -51,6 +51,20 @@ Post-deploy smoke:
 4. trigger one routine rule and complete its expected response;
 5. restart the backend and confirm active work resumes without duplication.
 
+## Scheduled authentication cleanup
+
+Run `/app/dbcleanup -batch-size=500 -max-batches=10` hourly using the deployment
+platform's scheduler. It removes expired authentication grants, email
+challenges, and browser sessions in bounded batches, logs per-resource counts,
+and exits non-zero on failure. It uses the normal database configuration but
+does not start HTTP workers or contact Pushover.
+
+Alert on repeated failures or `*_limit_reached=true`. A limit reached on one run
+is safe—the next run continues—but repeated limits indicate that the schedule or
+batch bounds are not keeping pace. Active authentication records and all Anchor
+rule, occurrence, delivery, API-key, and response-token history are outside this
+maintenance command.
+
 ## PostgreSQL backup and tested restore
 
 Schedule encrypted daily custom-format backups and retain several generations:
