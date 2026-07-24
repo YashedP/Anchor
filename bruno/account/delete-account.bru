@@ -5,7 +5,7 @@ meta {
 }
 
 delete {
-  url: {{base_url}}/api/v1/account
+  url: {{base_url}}/v1/account
   body: json
   auth: none
 }
@@ -28,5 +28,6 @@ assert {
 docs {
   # Delete Account
 
-  Permanently deletes the authenticated account. Run this last.
+  Permanently deletes the authenticated account. A pending or provider-completed
+  checkout reservation returns `409 checkout_pending`. Run this last.
 }

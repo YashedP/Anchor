@@ -1,0 +1,37 @@
+meta {
+  name: Start Email Change Challenge
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{base_url}}/v1/account/email-challenges
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+  X-CSRF-Token: {{csrf_token}}
+}
+
+body:json {
+  {
+    "email": "{{new_email}}"
+  }
+}
+
+assert {
+  res.status: eq 202
+  res.body.status: eq accepted
+  res.body.challenge_id: isString
+  res.body.expires_at: isString
+}
+
+docs {
+  # Start Email Change Challenge
+
+  Requires recent authentication, stores `new_email` as pending, and sends a
+  code to it. Copy `challenge_id` into `email_change_challenge_id` and the
+  development email code into `email_change_code`.
+}

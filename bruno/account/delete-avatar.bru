@@ -1,11 +1,11 @@
 meta {
   name: Delete Avatar
   type: http
-  seq: 7
+  seq: 8
 }
 
 delete {
-  url: {{base_url}}/api/v1/account/avatar
+  url: {{base_url}}/v1/account/avatar
   body: none
   auth: none
 }
@@ -15,7 +15,7 @@ headers {
 }
 
 assert {
-  res.status: eq 200
+  res.status: eq 204
 }
 
 docs {

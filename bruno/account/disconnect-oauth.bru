@@ -1,0 +1,26 @@
+meta {
+  name: Disconnect OAuth
+  type: http
+  seq: 8
+}
+
+delete {
+  url: {{base_url}}/v1/account/oauth/{{provider}}
+  body: none
+  auth: none
+}
+
+headers {
+  X-CSRF-Token: {{csrf_token}}
+}
+
+assert {
+  res.status: eq 204
+}
+
+docs {
+  # Disconnect OAuth
+
+  Disconnects an OAuth sign-in method for `google` or `github`. Requires recent
+  authentication and at least one remaining sign-in path.
+}

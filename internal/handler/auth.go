@@ -1,0 +1,1641 @@
+package handler
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/github"
+	"golang.org/x/oauth2/google"
+	"google.golang.org/api/idtoken"
+
+	"github.com/YashedP/go-boilerplate/internal/api"
+	"github.com/YashedP/go-boilerplate/internal/authredirect"
+	"github.com/YashedP/go-boilerplate/internal/clientip"
+	"github.com/YashedP/go-boilerplate/internal/config"
+	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
+	"github.com/YashedP/go-boilerplate/internal/httpcookie"
+	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/repository"
+	"github.com/YashedP/go-boilerplate/internal/service"
+	"github.com/YashedP/go-boilerplate/internal/timestamp"
+	"github.com/YashedP/go-boilerplate/internal/validation"
+)
+
+const (
+	oauthStateCookieMaxAge  = 10 * 60
+	oauthStateBytes         = 32
+	oauthStateCookieVersion = "v2"
+	oauthStateAAD           = "oauth_state:v2"
+	forgotPasswordMinDelay  = time.Second
+	forgotPasswordMaxJitter = 250 * time.Millisecond
+	maxRandomByte           = 255
+	oauthModeSignIn         = "sign_in"
+	oauthModeConnect        = "connect"
+	oauthModeRecentAuth     = "recent_auth"
+	emailAuthCodeLength     = 8
+)
+
+var (
+	ErrProviderEmailRequestFailed   = errors.New("provider email request failed")
+	ErrProviderIdentityUnavailable  = errors.New("provider identity unavailable")
+	ErrProviderVerifiedEmailMissing = errors.New("provider verified email missing")
+	errInvalidOAuthStateFormat      = errors.New("invalid oauth state cookie format")
+	errInvalidOAuthStateNonceSize   = errors.New("invalid oauth state nonce size")
+)
+
+type authHandler struct {
+	authService             authAuthService
+	userService             userReader
+	profileService          profileReader
+	subscriptionService     subscriptionReader
+	googleOAuthConfig       *oauth2.Config
+	githubOAuthConfig       *oauth2.Config
+	oauthStateEncryptionKey []byte
+	clientIPResolver        authClientIPResolver
+	authCookies             *httpcookie.AuthCookies
+}
+
+//nolint:interfacebloat
+type authAuthService interface {
+	StartEmailSignIn(ctx context.Context, email string) (*service.EmailAuthChallengeStart, error)
+	StartRecentEmailAuth(ctx context.Context, userID, sessionID string) (*service.EmailAuthChallengeStart, error)
+	StartPasswordReset(ctx context.Context, email string) (*service.EmailAuthChallengeStart, error)
+	CompleteEmailSignIn(ctx context.Context, challengeID, browserSecret, code string, info service.SessionRequestInfo) (*service.EmailSignInCompletion, error)
+	CompleteRecentEmailAuth(ctx context.Context, challengeID, browserSecret, code, userID, sessionID string) error
+	CompletePasswordResetChallenge(ctx context.Context, challengeID, browserSecret, code string) (*service.PasswordResetStart, error)
+	ResetPassword(ctx context.Context, grantSecret, newPassword string, info service.SessionRequestInfo) (*service.PasswordResetCompletion, error)
+	ConfirmRecentAuthPassword(ctx context.Context, userID, sessionID, password string) error
+	AuthenticateOAuth(ctx context.Context, input service.OAuthIdentityInput) (*model.User, error)
+	StartRecentAuthOAuth(ctx context.Context, userID string, provider model.OAuthProvider) error
+	CompleteRecentAuthOAuth(ctx context.Context, userID, sessionID string, input service.OAuthIdentityInput) error
+	ConnectOAuthIdentity(ctx context.Context, userID, sessionID string, input service.OAuthIdentityInput) error
+	DisconnectOAuthIdentity(ctx context.Context, userID string, provider model.OAuthProvider) error
+	SignInMethods(ctx context.Context, userID string) (*model.SignInMethods, error)
+	CreateSession(ctx context.Context, userID string, info service.SessionRequestInfo) (*service.SessionStart, error)
+	RecentAuthState(ctx context.Context, sessionID string) (*model.RecentAuthState, error)
+	DeleteUserSession(ctx context.Context, userID, sessionID string) error
+	Login(ctx context.Context, email, password string) (*model.User, error)
+	CompleteOnboarding(ctx context.Context, userID, name string) error
+}
+
+type authClientIPResolver interface {
+	Resolve(request *http.Request) string
+}
+
+type userReader interface {
+	ByID(ctx context.Context, id string) (*model.User, error)
+}
+
+type profileReader interface {
+	ByUserID(ctx context.Context, userID string) (*model.Profile, error)
+}
+
+type subscriptionReader interface {
+	Subscription(ctx context.Context, userID string) (*model.Subscription, error)
+}
+
+var (
+	_ authAuthService      = (*service.AuthService)(nil)
+	_ authClientIPResolver = (*clientip.Resolver)(nil)
+	_ userReader           = (*service.UserService)(nil)
+	_ profileReader        = (*service.ProfileService)(nil)
+	_ subscriptionReader   = (*service.SubscriptionService)(nil)
+)
+
+func NewAuthHandler(
+	authService authAuthService,
+	userService userReader,
+	profileService profileReader,
+	subscriptionService subscriptionReader,
+	cfg *config.Config,
+	clientIPResolver authClientIPResolver,
+	authCookies *httpcookie.AuthCookies,
+) *authHandler {
+	return &authHandler{
+		authService:             authService,
+		userService:             userService,
+		profileService:          profileService,
+		subscriptionService:     subscriptionService,
+		oauthStateEncryptionKey: append([]byte(nil), cfg.OAuthStateEncryptionKey...),
+		clientIPResolver:        clientIPResolver,
+		authCookies:             authCookies,
+		googleOAuthConfig: &oauth2.Config{
+			ClientID:     cfg.GoogleClientID,
+			ClientSecret: cfg.GoogleClientSecret,
+			RedirectURL:  cfg.AppURL + "/auth/google/callback",
+			Scopes:       []string{"openid", "email", "profile"},
+			Endpoint:     google.Endpoint,
+		},
+		githubOAuthConfig: &oauth2.Config{
+			ClientID:     cfg.GitHubClientID,
+			ClientSecret: cfg.GitHubClientSecret,
+			RedirectURL:  cfg.AppURL + "/auth/github/callback",
+			Scopes:       []string{"user:email"},
+			Endpoint:     github.Endpoint,
+		},
+	}
+}
+
+type apiEmailChallengePathRequest struct {
+	ID string `json:"id" validate:"required,uuid4"`
+}
+
+type apiEmailCodeVerifyRequest struct {
+	Code string `json:"code" validate:"required"`
+}
+
+func (r apiEmailCodeVerifyRequest) Validate() error {
+	return validateEmailCode(r.Code)
+}
+
+func validateEmailCode(code string) error {
+	if len(code) != emailAuthCodeLength {
+		return validation.Field("code", "Enter a valid email code.") //nolint:wrapcheck
+	}
+
+	for _, character := range code {
+		if !strings.ContainsRune("0123456789ABCDEFGHJKMNPQRSTVWXYZ", character) {
+			return validation.Field("code", "Enter a valid email code.") //nolint:wrapcheck
+		}
+	}
+
+	return nil
+}
+
+func normalizeEmailCode(code string) string {
+	code = strings.ToUpper(strings.TrimSpace(code))
+	code = strings.ReplaceAll(code, "-", "")
+
+	return strings.ReplaceAll(code, " ", "")
+}
+
+type apiEmailRequest struct {
+	Email string `json:"email" validate:"required,email,max=254"`
+}
+
+type apiPasswordLoginRequest struct {
+	Email    string `json:"email"    validate:"required,email,max=254"`
+	Password string `json:"password" validate:"required"`
+}
+
+type apiRecentAuthPasswordRequest struct {
+	Password string `json:"password" validate:"required"`
+}
+
+type apiResetPasswordRequest struct {
+	NewPassword     string `json:"new_password"     validate:"required,min=12"`
+	ConfirmPassword string `json:"confirm_password" validate:"required,eqfield=NewPassword"`
+}
+
+func (r apiResetPasswordRequest) Validate() error {
+	return validateNewPassword(r.NewPassword)
+}
+
+type apiOnboardingRequest struct {
+	Name string `json:"name" validate:"required,max=100"`
+}
+
+type oauthCallbackQueryRequest struct {
+	State string `query:"state" validate:"required"`
+	Code  string `query:"code"  validate:"required"`
+}
+
+type oauthProviderPathRequest struct {
+	Provider string `json:"provider" validate:"required,oneof=google github"`
+}
+
+type oauthConnectStartResponse struct {
+	AuthorizationURL string `json:"authorization_url"`
+}
+
+type oauthStateEnvelope struct {
+	State        string         `json:"state"`
+	Provider     string         `json:"provider"`
+	Mode         string         `json:"mode"`
+	CSRFToken    string         `json:"csrf_token,omitempty"`
+	UserID       string         `json:"user_id,omitempty"`
+	SessionID    string         `json:"session_id,omitempty"`
+	PKCEVerifier string         `json:"pkce_verifier"`
+	OIDCNonce    string         `json:"oidc_nonce,omitempty"`
+	ExpiresAt    timestamp.Time `json:"expires_at"`
+}
+
+type oauthCallbackStateValidation struct {
+	Callback  oauthCallbackQueryRequest
+	Envelope  oauthStateEnvelope
+	Provider  string
+	UserID    string
+	SessionID string
+	CSRFToken string
+	Now       time.Time
+}
+
+func (v oauthCallbackStateValidation) Validate() error {
+	switch {
+	case v.Envelope.State != v.Callback.State:
+		return validation.Field("state", "oauth state does not match callback") //nolint:wrapcheck
+	case v.Envelope.Provider != v.Provider:
+		return validation.Field("provider", "oauth provider does not match state") //nolint:wrapcheck
+	case v.Envelope.PKCEVerifier == "":
+		return validation.Field("pkce_verifier", "oauth PKCE verifier is missing") //nolint:wrapcheck
+	case v.Provider == string(model.OAuthProviderGoogle) && v.Envelope.OIDCNonce == "":
+		return validation.Field("oidc_nonce", "oauth OIDC nonce is missing") //nolint:wrapcheck
+	case v.Envelope.ExpiresAt.Before(v.Now):
+		return validation.Field("expires_at", "oauth state has expired") //nolint:wrapcheck
+	}
+
+	switch v.Envelope.Mode {
+	case oauthModeSignIn:
+		return nil
+	case oauthModeConnect, oauthModeRecentAuth:
+		switch {
+		case v.UserID == "" || v.UserID != v.Envelope.UserID:
+			return validation.Field("user_id", "oauth state user binding is invalid") //nolint:wrapcheck
+		case v.SessionID == "" || v.SessionID != v.Envelope.SessionID:
+			return validation.Field("session_id", "oauth state session binding is invalid") //nolint:wrapcheck
+		case v.CSRFToken == "" || v.CSRFToken != v.Envelope.CSRFToken:
+			return validation.Field("csrf_token", "oauth state csrf binding is invalid") //nolint:wrapcheck
+		default:
+			return nil
+		}
+	default:
+		return validation.Field("mode", "oauth state mode is invalid") //nolint:wrapcheck
+	}
+}
+
+// GoogleAuth starts Google OAuth sign-in.
+//
+//	@Summary		Start Google OAuth sign-in
+//	@Description	Starts a browser sign-in flow, stores an OAuth state cookie, and redirects the browser to Google. Use POST /v1/account/oauth/{provider}/connect to connect Google to an existing signed-in account.
+//	@Tags			auth
+//	@Produce		plain
+//	@Success		307	"Redirect to Google OAuth sign-in"
+//	@Failure		429	{object}	api.Problem
+//	@Router			/auth/google [get]
+func (h *authHandler) GoogleAuth(w http.ResponseWriter, r *http.Request) {
+	cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
+
+	authorizationURL, err := h.startOAuth(w, r, model.OAuthProviderGoogle, oauthModeSignIn, "", "")
+	if err != nil {
+		slog.ErrorContext(r.Context(), "start google oauth failed", "error", err)
+		http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorOAuthStartFailed), http.StatusSeeOther)
+
+		return
+	}
+
+	http.Redirect(w, r, authorizationURL, http.StatusTemporaryRedirect)
+}
+
+// GoogleCallback handles the OAuth callback from Google.
+//
+//	@Summary		Handle Google OAuth callback
+//	@Description	Validates OAuth state, exchanges the provider code, and redirects to the appropriate frontend handoff route.
+//	@Tags			auth
+//	@Produce		plain
+//	@Param			state	query	string	true	"OAuth state"
+//	@Param			code	query	string	true	"OAuth code"
+//	@Success		303		"Redirect to frontend handoff"
+//	@Failure		303		"Redirect to frontend handoff error"
+//	@Failure		429		{string}	string	"Too many requests"
+//	@Router			/auth/google/callback [get]
+func (h *authHandler) GoogleCallback(w http.ResponseWriter, r *http.Request) {
+	h.oauthCallback(w, r, string(model.OAuthProviderGoogle), h.googleOAuthConfig, h.fetchGoogleIdentity)
+}
+
+// GitHubAuth starts GitHub OAuth sign-in.
+//
+//	@Summary		Start GitHub OAuth sign-in
+//	@Description	Starts a browser sign-in flow, stores an OAuth state cookie, and redirects the browser to GitHub. Use POST /v1/account/oauth/{provider}/connect to connect GitHub to an existing signed-in account.
+//	@Tags			auth
+//	@Produce		plain
+//	@Success		307	"Redirect to GitHub OAuth sign-in"
+//	@Failure		429	{object}	api.Problem
+//	@Router			/auth/github [get]
+func (h *authHandler) GitHubAuth(w http.ResponseWriter, r *http.Request) {
+	cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
+
+	authorizationURL, err := h.startOAuth(w, r, model.OAuthProviderGitHub, oauthModeSignIn, "", "")
+	if err != nil {
+		slog.ErrorContext(r.Context(), "start github oauth failed", "error", err)
+		http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorOAuthStartFailed), http.StatusSeeOther)
+
+		return
+	}
+
+	http.Redirect(w, r, authorizationURL, http.StatusTemporaryRedirect)
+}
+
+// GitHubCallback handles the OAuth callback from GitHub.
+//
+//	@Summary		Handle GitHub OAuth callback
+//	@Description	Validates OAuth state, exchanges the provider code, and redirects to the appropriate frontend handoff route.
+//	@Tags			auth
+//	@Produce		plain
+//	@Param			state	query	string	true	"OAuth state"
+//	@Param			code	query	string	true	"OAuth code"
+//	@Success		303		"Redirect to frontend handoff"
+//	@Failure		303		"Redirect to frontend handoff error"
+//	@Failure		429		{string}	string	"Too many requests"
+//	@Router			/auth/github/callback [get]
+func (h *authHandler) GitHubCallback(w http.ResponseWriter, r *http.Request) {
+	h.oauthCallback(w, r, string(model.OAuthProviderGitHub), h.githubOAuthConfig, h.fetchGitHubIdentity)
+}
+
+// generateOAuthRandomToken creates a cryptographically secure token for OAuth state or an OIDC nonce.
+func generateOAuthRandomToken() string {
+	bytes := make([]byte, oauthStateBytes)
+
+	_, err := rand.Read(bytes)
+	if err != nil {
+		panic("failed to generate oauth state: " + err.Error())
+	}
+
+	return base64.RawURLEncoding.EncodeToString(bytes)
+}
+
+//nolint:funcorder // OAuth helpers stay beside provider callbacks so the state flow is readable.
+func (h *authHandler) startOAuth(w http.ResponseWriter, r *http.Request, provider model.OAuthProvider, mode, userID, sessionID string) (string, error) {
+	oauthConfig, err := h.oauthConfig(provider)
+	if err != nil {
+		return "", err
+	}
+
+	state := generateOAuthRandomToken()
+	verifier := oauth2.GenerateVerifier()
+	envelope := oauthStateEnvelope{
+		State:        state,
+		Provider:     string(provider),
+		Mode:         mode,
+		CSRFToken:    ctxkeys.Get(r.Context(), ctxkeys.CSRFToken),
+		UserID:       userID,
+		SessionID:    sessionID,
+		PKCEVerifier: verifier,
+		ExpiresAt:    timestamp.Now().Add(oauthStateCookieMaxAge * time.Second),
+	}
+	authOptions := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(verifier)}
+
+	if provider == model.OAuthProviderGoogle {
+		envelope.OIDCNonce = generateOAuthRandomToken()
+		authOptions = append(authOptions, oauth2.SetAuthURLParam("nonce", envelope.OIDCNonce))
+	}
+
+	cookieValue, err := h.encodeOAuthState(envelope)
+	if err != nil {
+		return "", err
+	}
+
+	h.authCookies.SetOAuthState(w, cookieValue, oauthStateCookieMaxAge)
+
+	return oauthConfig.AuthCodeURL(state, authOptions...), nil
+}
+
+//nolint:funcorder // OAuth helpers stay beside provider callbacks so the state flow is readable.
+func (h *authHandler) oauthConfig(provider model.OAuthProvider) (*oauth2.Config, error) {
+	switch provider {
+	case model.OAuthProviderGoogle:
+		return h.googleOAuthConfig, nil
+	case model.OAuthProviderGitHub:
+		return h.githubOAuthConfig, nil
+	default:
+		return nil, service.ErrUnsupportedOAuthProvider
+	}
+}
+
+//nolint:funcorder // OAuth state helpers stay near the callback flow they protect.
+func (h *authHandler) encodeOAuthState(envelope oauthStateEnvelope) (string, error) {
+	data, err := json.Marshal(envelope)
+	if err != nil {
+		return "", fmt.Errorf("encode oauth state: %w", err)
+	}
+
+	block, err := aes.NewCipher(h.oauthStateEncryptionKey)
+	if err != nil {
+		return "", fmt.Errorf("create oauth state cipher: %w", err)
+	}
+
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", fmt.Errorf("create oauth state aead: %w", err)
+	}
+
+	nonce := make([]byte, aead.NonceSize())
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		return "", fmt.Errorf("generate oauth state nonce: %w", err)
+	}
+
+	ciphertext := aead.Seal(nil, nonce, data, []byte(oauthStateAAD))
+
+	return strings.Join([]string{
+		oauthStateCookieVersion,
+		base64.RawURLEncoding.EncodeToString(nonce),
+		base64.RawURLEncoding.EncodeToString(ciphertext),
+	}, "."), nil
+}
+
+//nolint:funcorder // OAuth state helpers stay near the callback flow they protect.
+func (h *authHandler) decodeOAuthState(value string) (oauthStateEnvelope, error) {
+	parts := strings.Split(value, ".")
+	if len(parts) != 3 || parts[0] != oauthStateCookieVersion {
+		return oauthStateEnvelope{}, errInvalidOAuthStateFormat
+	}
+
+	nonce, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return oauthStateEnvelope{}, fmt.Errorf("decode oauth state nonce: %w", err)
+	}
+
+	ciphertext, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		return oauthStateEnvelope{}, fmt.Errorf("decode oauth state ciphertext: %w", err)
+	}
+
+	block, err := aes.NewCipher(h.oauthStateEncryptionKey)
+	if err != nil {
+		return oauthStateEnvelope{}, fmt.Errorf("create oauth state cipher: %w", err)
+	}
+
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return oauthStateEnvelope{}, fmt.Errorf("create oauth state aead: %w", err)
+	}
+
+	if len(nonce) != aead.NonceSize() {
+		return oauthStateEnvelope{}, errInvalidOAuthStateNonceSize
+	}
+
+	data, err := aead.Open(nil, nonce, ciphertext, []byte(oauthStateAAD))
+	if err != nil {
+		return oauthStateEnvelope{}, fmt.Errorf("decrypt oauth state: %w", err)
+	}
+
+	var envelope oauthStateEnvelope
+	if err := json.Unmarshal(data, &envelope); err != nil {
+		return oauthStateEnvelope{}, fmt.Errorf("parse oauth state: %w", err)
+	}
+
+	return envelope, nil
+}
+
+//nolint:funcorder // OAuth helpers stay beside provider callbacks so the state flow is readable.
+func (h *authHandler) oauthCallback(
+	w http.ResponseWriter,
+	r *http.Request,
+	provider string,
+	oauthConfig *oauth2.Config,
+	fetchIdentity func(context.Context, *oauth2.Token, *http.Client, string) (service.OAuthIdentityInput, error),
+) {
+	cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
+
+	callback, envelope, ok := h.validateOAuthCallback(w, r, provider)
+	if !ok {
+		http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorOAuthStateInvalid), http.StatusSeeOther)
+
+		return
+	}
+
+	token, err := oauthConfig.Exchange(r.Context(), callback.Code, oauth2.VerifierOption(envelope.PKCEVerifier))
+	if err != nil {
+		slog.ErrorContext(r.Context(), "oauth token exchange failed", "error", err, "provider", provider)
+		http.Redirect(w, r, oauthCallbackErrorRedirectURL(cfg, envelope, authredirect.ErrorOAuthExchangeFailed), http.StatusSeeOther)
+
+		return
+	}
+
+	input, err := fetchIdentity(r.Context(), token, oauthConfig.Client(r.Context(), token), envelope.OIDCNonce)
+	if err != nil {
+		slog.WarnContext(r.Context(), "oauth provider identity unavailable", "error", err, "provider", provider)
+		http.Redirect(w, r, oauthCallbackErrorRedirectURL(cfg, envelope, oauthIdentityErrorCode(err)), http.StatusSeeOther)
+
+		return
+	}
+
+	switch envelope.Mode {
+	case oauthModeSignIn:
+		h.completeOAuthSignIn(w, r, input)
+	case oauthModeConnect:
+		h.completeOAuthConnect(w, r, envelope, input)
+	case oauthModeRecentAuth:
+		h.completeOAuthRecentAuth(w, r, envelope, input)
+	default:
+		http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorOAuthStateInvalid), http.StatusSeeOther)
+	}
+}
+
+//nolint:funcorder // OAuth helpers stay beside provider callbacks so the state flow is readable.
+func (h *authHandler) validateOAuthCallback(
+	w http.ResponseWriter,
+	r *http.Request,
+	provider string,
+) (oauthCallbackQueryRequest, oauthStateEnvelope, bool) {
+	var callback oauthCallbackQueryRequest
+	if err := api.ParseQuery(r, &callback); err != nil {
+		slog.WarnContext(r.Context(), "oauth callback query parse failed", "error", err, "provider", provider)
+
+		return callback, oauthStateEnvelope{}, false
+	}
+
+	if err := api.Validate(callback); err != nil {
+		slog.WarnContext(r.Context(), "oauth callback validation failed", "error", err, "provider", provider)
+
+		return callback, oauthStateEnvelope{}, false
+	}
+
+	cookieValue, ok := h.authCookies.OAuthState(r)
+	if !ok {
+		slog.WarnContext(r.Context(), "oauth state cookie missing", "provider", provider, "cookie_name", h.authCookies.OAuthStateCookieName())
+
+		return callback, oauthStateEnvelope{}, false
+	}
+
+	h.authCookies.ClearOAuthState(w)
+
+	envelope, err := h.decodeOAuthState(cookieValue)
+	if err != nil {
+		slog.WarnContext(r.Context(), "oauth state validation failed", "error", err, "provider", provider)
+
+		return callback, oauthStateEnvelope{}, false
+	}
+
+	err = api.Validate(oauthCallbackStateValidation{
+		Callback:  callback,
+		Envelope:  envelope,
+		Provider:  provider,
+		UserID:    ctxkeys.Get(r.Context(), ctxkeys.UserID),
+		SessionID: ctxkeys.Get(r.Context(), ctxkeys.SessionID),
+		CSRFToken: ctxkeys.Get(r.Context(), ctxkeys.CSRFToken),
+		Now:       time.Now(),
+	})
+	if err != nil {
+		slog.WarnContext(r.Context(), "oauth state validation failed", "error", err, "provider", provider)
+
+		return callback, oauthStateEnvelope{}, false
+	}
+
+	return callback, envelope, true
+}
+
+//nolint:funcorder // OAuth helpers stay beside provider callbacks so the state flow is readable.
+func (h *authHandler) completeOAuthSignIn(w http.ResponseWriter, r *http.Request, input service.OAuthIdentityInput) {
+	cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
+
+	user, err := h.authService.AuthenticateOAuth(r.Context(), input)
+	if err != nil {
+		slog.WarnContext(r.Context(), "oauth authentication failed", "error", err, "provider", input.Provider)
+		http.Redirect(w, r, authErrorRedirectURL(cfg, oauthErrorCode(err)), http.StatusSeeOther)
+
+		return
+	}
+
+	if !h.startSession(w, r, user.ID, string(input.Provider)+" oauth") {
+		http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorOAuthSessionFailed), http.StatusSeeOther)
+
+		return
+	}
+
+	if user.RequiresOnboarding() {
+		slog.InfoContext(r.Context(), "new user needs onboarding after oauth", "user_id", user.ID, "provider", input.Provider)
+	}
+
+	http.Redirect(w, r, authSuccessRedirectURL(cfg, authredirect.ResultOAuth), http.StatusSeeOther)
+}
+
+//nolint:funcorder // OAuth helpers stay beside provider callbacks so the state flow is readable.
+func (h *authHandler) completeOAuthConnect(w http.ResponseWriter, r *http.Request, envelope oauthStateEnvelope, input service.OAuthIdentityInput) {
+	cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
+	if err := h.authService.ConnectOAuthIdentity(r.Context(), envelope.UserID, envelope.SessionID, input); err != nil {
+		slog.WarnContext(r.Context(), "oauth connect failed", "error", err, "user_id", envelope.UserID, "provider", input.Provider)
+		http.Redirect(w, r, authErrorRedirectURL(cfg, oauthErrorCode(err)), http.StatusSeeOther)
+
+		return
+	}
+
+	http.Redirect(w, r, authSuccessRedirectURL(cfg, authredirect.ResultOAuthConnect), http.StatusSeeOther)
+}
+
+//nolint:funcorder // OAuth helpers stay beside provider callbacks so the state flow is readable.
+func (h *authHandler) completeOAuthRecentAuth(w http.ResponseWriter, r *http.Request, envelope oauthStateEnvelope, input service.OAuthIdentityInput) {
+	cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
+	if err := h.authService.CompleteRecentAuthOAuth(r.Context(), envelope.UserID, envelope.SessionID, input); err != nil {
+		slog.WarnContext(r.Context(), "oauth recent auth failed", "error", err, "user_id", envelope.UserID, "provider", input.Provider)
+		http.Redirect(w, r, recentAuthErrorRedirectURL(cfg, oauthErrorCode(err)), http.StatusSeeOther)
+
+		return
+	}
+
+	http.Redirect(w, r, recentAuthSuccessRedirectURL(cfg, authredirect.ResultOAuth), http.StatusSeeOther)
+}
+
+func authSuccessRedirectURL(cfg *config.Config, value authredirect.AuthResult) string {
+	return authredirect.Success(cfg, value)
+}
+
+func authErrorRedirectURL(cfg *config.Config, code authredirect.ErrorCode) string {
+	return authredirect.Error(cfg, code)
+}
+
+func recentAuthSuccessRedirectURL(cfg *config.Config, value authredirect.AuthResult) string {
+	return authredirect.RecentSuccess(cfg, value)
+}
+
+func recentAuthErrorRedirectURL(cfg *config.Config, code authredirect.ErrorCode) string {
+	return authredirect.RecentError(cfg, code)
+}
+
+func oauthCallbackErrorRedirectURL(cfg *config.Config, envelope oauthStateEnvelope, code authredirect.ErrorCode) string {
+	if envelope.Mode == oauthModeRecentAuth {
+		return recentAuthErrorRedirectURL(cfg, code)
+	}
+
+	return authErrorRedirectURL(cfg, code)
+}
+
+func oauthErrorCode(err error) authredirect.ErrorCode {
+	switch {
+	case errors.Is(err, service.ErrOAuthIdentityNotLinked):
+		return authredirect.ErrorOAuthIdentityNotLinked
+	case errors.Is(err, service.ErrOAuthIdentityAlreadyLinked):
+		return authredirect.ErrorOAuthIdentityAlreadyLinked
+	case errors.Is(err, service.ErrOAuthProviderAlreadyConnected):
+		return authredirect.ErrorOAuthProviderConnected
+	case errors.Is(err, service.ErrRecentAuthRequired):
+		return authredirect.ErrorRecentAuthRequired
+	case errors.Is(err, service.ErrEmailNotVerified):
+		return authredirect.ErrorEmailNotVerified
+	default:
+		return authredirect.ErrorOAuthFailed
+	}
+}
+
+func oauthIdentityErrorCode(err error) authredirect.ErrorCode {
+	if errors.Is(err, ErrProviderVerifiedEmailMissing) {
+		return authredirect.ErrorEmailNotVerified
+	}
+
+	return authredirect.ErrorOAuthIdentityUnavailable
+}
+
+//nolint:funcorder // OAuth helpers stay beside provider callbacks so the state flow is readable.
+func (h *authHandler) fetchGoogleIdentity(ctx context.Context, token *oauth2.Token, _ *http.Client, expectedNonce string) (service.OAuthIdentityInput, error) {
+	rawIDToken, ok := token.Extra("id_token").(string)
+	if !ok || strings.TrimSpace(rawIDToken) == "" {
+		return service.OAuthIdentityInput{}, ErrProviderIdentityUnavailable
+	}
+
+	payload, err := idtoken.Validate(ctx, rawIDToken, h.googleOAuthConfig.ClientID)
+	if err != nil {
+		return service.OAuthIdentityInput{}, fmt.Errorf("validate google id token: %w", err)
+	}
+
+	if err := validateGoogleOIDCNonce(payload, expectedNonce); err != nil {
+		return service.OAuthIdentityInput{}, ErrProviderIdentityUnavailable
+	}
+
+	return googleIdentityFromIDTokenPayload(payload)
+}
+
+func validateGoogleOIDCNonce(payload *idtoken.Payload, expectedNonce string) error {
+	nonce, err := googleIDTokenClaimString(payload, "nonce")
+	if err != nil || nonce == "" || expectedNonce == "" || subtle.ConstantTimeCompare([]byte(nonce), []byte(expectedNonce)) != 1 {
+		return ErrProviderIdentityUnavailable
+	}
+
+	return nil
+}
+
+func googleIdentityFromIDTokenPayload(payload *idtoken.Payload) (service.OAuthIdentityInput, error) {
+	subject := strings.TrimSpace(payload.Subject)
+	if subject == "" {
+		return service.OAuthIdentityInput{}, ErrProviderIdentityUnavailable
+	}
+
+	verified, err := googleIDTokenClaimBool(payload, "email_verified")
+	if err != nil {
+		return service.OAuthIdentityInput{}, err
+	}
+
+	normalizedEmail := ""
+
+	if verified {
+		email, err := googleIDTokenClaimString(payload, "email")
+		if err != nil {
+			return service.OAuthIdentityInput{}, err
+		}
+
+		normalizedEmail = strings.TrimSpace(strings.ToLower(email))
+		if err := validateProviderEmail(normalizedEmail); err != nil {
+			return service.OAuthIdentityInput{}, err
+		}
+	}
+
+	return service.OAuthIdentityInput{
+		Provider:              model.OAuthProviderGoogle,
+		ProviderSubject:       subject,
+		ProviderEmail:         normalizedEmail,
+		ProviderEmailVerified: verified,
+	}, nil
+}
+
+func googleIDTokenClaimString(payload *idtoken.Payload, key string) (string, error) {
+	value, ok := payload.Claims[key]
+	if !ok || value == nil {
+		return "", nil
+	}
+
+	str, ok := value.(string)
+	if !ok {
+		return "", ErrProviderIdentityUnavailable
+	}
+
+	return str, nil
+}
+
+func googleIDTokenClaimBool(payload *idtoken.Payload, key string) (bool, error) {
+	value, ok := payload.Claims[key]
+	if !ok || value == nil {
+		return false, nil
+	}
+
+	verified, ok := value.(bool)
+	if !ok {
+		return false, ErrProviderIdentityUnavailable
+	}
+
+	return verified, nil
+}
+
+//nolint:funcorder // OAuth helpers stay beside provider callbacks so the state flow is readable.
+func (h *authHandler) fetchGitHubIdentity(ctx context.Context, _ *oauth2.Token, client *http.Client, _ string) (service.OAuthIdentityInput, error) {
+	subject, err := fetchGitHubSubject(ctx, client)
+	if err != nil {
+		return service.OAuthIdentityInput{}, err
+	}
+
+	email, err := fetchGitHubPrimaryEmail(ctx, client)
+	if err != nil {
+		if errors.Is(err, ErrProviderVerifiedEmailMissing) {
+			return service.OAuthIdentityInput{
+				Provider:        model.OAuthProviderGitHub,
+				ProviderSubject: subject,
+			}, nil
+		}
+
+		return service.OAuthIdentityInput{}, err
+	}
+
+	return service.OAuthIdentityInput{
+		Provider:              model.OAuthProviderGitHub,
+		ProviderSubject:       subject,
+		ProviderEmail:         email,
+		ProviderEmailVerified: true,
+	}, nil
+}
+
+func fetchGitHubSubject(ctx context.Context, client *http.Client) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/user", nil)
+	if err != nil {
+		return "", fmt.Errorf("build github user request: %w", err)
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("get github user: %w", err)
+	}
+
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			slog.ErrorContext(ctx, "failed to close github user response body", "error", closeErr)
+		}
+	}()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("%w: status %d", ErrProviderEmailRequestFailed, resp.StatusCode)
+	}
+
+	var user struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&user); err != nil {
+		return "", fmt.Errorf("decode github user: %w", err)
+	}
+
+	if user.ID <= 0 {
+		return "", ErrProviderIdentityUnavailable
+	}
+
+	return strconv.FormatInt(user.ID, 10), nil
+}
+
+func fetchGitHubPrimaryEmail(ctx context.Context, client *http.Client) (string, error) {
+	emailReq, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/user/emails", nil)
+	if err != nil {
+		return "", fmt.Errorf("build github user emails request: %w", err)
+	}
+
+	emailResp, err := client.Do(emailReq)
+	if err != nil {
+		return "", fmt.Errorf("get github user emails: %w", err)
+	}
+
+	defer func() {
+		closeErr := emailResp.Body.Close()
+		if closeErr != nil {
+			slog.ErrorContext(ctx, "failed to close email response body", "error", closeErr)
+		}
+	}()
+
+	if emailResp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("%w: status %d", ErrProviderEmailRequestFailed, emailResp.StatusCode)
+	}
+
+	var emails []struct {
+		Email    string `json:"email"`
+		Primary  bool   `json:"primary"`
+		Verified bool   `json:"verified"`
+	}
+
+	err = json.NewDecoder(emailResp.Body).Decode(&emails)
+	if err != nil {
+		return "", fmt.Errorf("decode github emails: %w", err)
+	}
+
+	for _, email := range emails {
+		if email.Primary && email.Verified {
+			normalized := strings.TrimSpace(strings.ToLower(email.Email))
+			if err := validateProviderEmail(normalized); err != nil {
+				return "", err
+			}
+
+			return normalized, nil
+		}
+	}
+
+	return "", ErrProviderVerifiedEmailMissing
+}
+
+func validateProviderEmail(email string) error {
+	if err := validation.Validate(struct {
+		Email string `validate:"required,email,max=254"`
+	}{Email: email}); err != nil {
+		return fmt.Errorf("validate provider email: %w", err)
+	}
+
+	return nil
+}
+
+// APISignInMethods returns the current account's configured sign-in methods.
+//
+//	@Summary		Get sign-in methods
+//	@Description	Returns password, email-code, and connected OAuth sign-in methods for the authenticated account.
+//	@Tags			account
+//	@Produce		json
+//	@Security		SessionCookie
+//	@Success		200	{object}	model.SignInMethods
+//	@Failure		401	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
+//	@Router			/v1/account/sign-in-methods [get]
+func (h *authHandler) APISignInMethods(w http.ResponseWriter, r *http.Request) error {
+	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+
+	methods, err := h.authService.SignInMethods(r.Context(), userID)
+	if err != nil {
+		return fmt.Errorf("load sign-in methods: %w", err)
+	}
+
+	api.WriteJSON(r.Context(), w, http.StatusOK, methods)
+
+	return nil
+}
+
+// APIConfirmRecentAuthPassword confirms recent auth with the current account password.
+//
+//	@Summary		Confirm recent auth with password
+//	@Description	Refreshes the current browser session's recent-auth window after verifying the current account password.
+//	@Tags			auth
+//	@Produce		json
+//	@Param			request	body	apiRecentAuthPasswordRequest	true	"Recent auth password request"
+//	@Security		SessionCookie && CSRFToken
+//	@Success		204
+//	@Failure		400	{object}	api.Problem
+//	@Failure		401	{object}	api.Problem
+//	@Failure		403	{object}	api.Problem
+//	@Failure		429	{object}	api.Problem
+//	@Failure		422	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
+//	@Router			/v1/auth/recent/password [post]
+func (h *authHandler) APIConfirmRecentAuthPassword(w http.ResponseWriter, r *http.Request) error {
+	var body apiRecentAuthPasswordRequest
+	if err := api.DecodeJSON(r, &body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	if err := api.Validate(body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
+
+	if err := h.authService.ConfirmRecentAuthPassword(r.Context(), userID, sessionID, body.Password); err != nil {
+		return mapRecentAuthError(err)
+	}
+
+	api.WriteNoContent(w)
+
+	return nil
+}
+
+// APIStartRecentEmailChallenge sends a browser-bound code for recent-auth confirmation.
+//
+//	@Summary		Start recent-auth email challenge
+//	@Description	Sends a code to the current account email and binds it to this browser and session.
+//	@Tags			auth
+//	@Produce		json
+//	@Security		SessionCookie && CSRFToken
+//	@Success		202	{object}	model.EmailChallengeResponse
+//	@Failure		401	{object}	api.Problem
+//	@Failure		403	{object}	api.Problem
+//	@Failure		429	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
+//	@Router			/v1/auth/recent/email-challenges [post]
+func (h *authHandler) APIStartRecentEmailChallenge(w http.ResponseWriter, r *http.Request) error {
+	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
+
+	start, err := h.authService.StartRecentEmailAuth(r.Context(), userID, sessionID)
+	if err != nil {
+		return mapRecentAuthError(err)
+	}
+
+	h.authCookies.SetRecentEmailChallenge(w, start.BrowserSecret, start.ExpiresAt.Time)
+	api.WriteJSON(r.Context(), w, http.StatusAccepted, model.EmailChallengeResponse{
+		Status:      "accepted",
+		ChallengeID: start.ChallengeID,
+		ExpiresAt:   start.ExpiresAt,
+	})
+
+	return nil
+}
+
+// APIVerifyRecentEmailChallenge verifies a browser- and session-bound recent-auth code.
+//
+//	@Summary	Verify recent-auth email challenge
+//	@Tags		auth
+//	@Accept		json
+//	@Security	SessionCookie && CSRFToken
+//	@Param		id		path	string						true	"Email challenge ID"
+//	@Param		request	body	apiEmailCodeVerifyRequest	true	"Recent-auth email code"
+//	@Success	204
+//	@Failure	401	{object}	api.Problem
+//	@Failure	403	{object}	api.Problem
+//	@Failure	422	{object}	api.Problem
+//	@Failure	429	{object}	api.Problem
+//	@Router		/v1/auth/recent/email-challenges/{id}/verify [post]
+func (h *authHandler) APIVerifyRecentEmailChallenge(w http.ResponseWriter, r *http.Request) error {
+	path := apiEmailChallengePathRequest{ID: r.PathValue("id")}
+	if err := api.Validate(path); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	var body apiEmailCodeVerifyRequest
+	if err := api.DecodeJSON(r, &body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	body.Code = normalizeEmailCode(body.Code)
+	if err := api.Validate(body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	secret, ok := h.authCookies.RecentEmailChallengeSecret(r)
+	if !ok {
+		h.authCookies.ClearRecentEmailChallenge(w)
+
+		return invalidEmailCodeError()
+	}
+
+	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
+
+	if err := h.authService.CompleteRecentEmailAuth(r.Context(), path.ID, secret, body.Code, userID, sessionID); err != nil {
+		if errors.Is(err, service.ErrEmailAuthChallengeInvalid) {
+			h.authCookies.ClearRecentEmailChallenge(w)
+		}
+
+		if errors.Is(err, service.ErrEmailAuthCodeInvalid) || errors.Is(err, service.ErrEmailAuthChallengeInvalid) {
+			return invalidEmailCodeError()
+		}
+
+		return fmt.Errorf("verify recent email challenge: %w", err)
+	}
+
+	h.authCookies.ClearRecentEmailChallenge(w)
+	api.WriteNoContent(w)
+
+	return nil
+}
+
+// APIStartRecentAuthOAuth starts an authenticated OAuth recent-auth flow.
+//
+//	@Summary		Start OAuth recent auth
+//	@Description	Creates a provider authorization URL for refreshing the current browser session's recent-auth window.
+//	@Tags			auth
+//	@Produce		json
+//	@Param			provider	path	string	true	"OAuth provider"	Enums(google, github)
+//	@Security		SessionCookie && CSRFToken
+//	@Success		200	{object}	oauthConnectStartResponse
+//	@Failure		401	{object}	api.Problem
+//	@Failure		403	{object}	api.Problem
+//	@Failure		429	{object}	api.Problem
+//	@Failure		422	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
+//	@Router			/v1/auth/recent/oauth/{provider} [post]
+func (h *authHandler) APIStartRecentAuthOAuth(w http.ResponseWriter, r *http.Request) error {
+	path := oauthProviderPathRequest{Provider: r.PathValue("provider")}
+	if err := api.Validate(path); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
+
+	provider := model.OAuthProvider(path.Provider)
+
+	if err := h.authService.StartRecentAuthOAuth(r.Context(), userID, provider); err != nil {
+		return mapRecentAuthError(err)
+	}
+
+	authorizationURL, err := h.startOAuth(w, r, provider, oauthModeRecentAuth, userID, sessionID)
+	if err != nil {
+		return fmt.Errorf("start recent auth oauth: %w", err)
+	}
+
+	api.WriteJSON(r.Context(), w, http.StatusOK, oauthConnectStartResponse{AuthorizationURL: authorizationURL})
+
+	return nil
+}
+
+// APIStartOAuthConnect starts an authenticated OAuth connection flow.
+//
+//	@Summary		Start OAuth connect
+//	@Description	Creates a provider authorization URL for connecting an OAuth identity to the current account.
+//	@Tags			account
+//	@Produce		json
+//	@Param			provider	path	string	true	"OAuth provider"	Enums(google, github)
+//	@Security		SessionCookie && CSRFToken
+//	@Success		200	{object}	oauthConnectStartResponse
+//	@Failure		401	{object}	api.Problem
+//	@Failure		403	{object}	api.Problem
+//	@Failure		422	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
+//	@Router			/v1/account/oauth/{provider}/connect [post]
+func (h *authHandler) APIStartOAuthConnect(w http.ResponseWriter, r *http.Request) error {
+	path := oauthProviderPathRequest{Provider: r.PathValue("provider")}
+	if err := api.Validate(path); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
+
+	authorizationURL, err := h.startOAuth(w, r, model.OAuthProvider(path.Provider), oauthModeConnect, userID, sessionID)
+	if err != nil {
+		return fmt.Errorf("start oauth connect: %w", err)
+	}
+
+	api.WriteJSON(r.Context(), w, http.StatusOK, oauthConnectStartResponse{AuthorizationURL: authorizationURL})
+
+	return nil
+}
+
+// APIDisconnectOAuth disconnects an OAuth identity from the current account.
+//
+//	@Summary		Disconnect OAuth identity
+//	@Description	Removes the selected OAuth sign-in method from the authenticated account.
+//	@Tags			account
+//	@Produce		json
+//	@Param			provider	path	string	true	"OAuth provider"	Enums(google, github)
+//	@Security		SessionCookie && CSRFToken
+//	@Success		204
+//	@Failure		401	{object}	api.Problem
+//	@Failure		403	{object}	api.Problem
+//	@Failure		422	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
+//	@Router			/v1/account/oauth/{provider} [delete]
+func (h *authHandler) APIDisconnectOAuth(w http.ResponseWriter, r *http.Request) error {
+	path := oauthProviderPathRequest{Provider: r.PathValue("provider")}
+	if err := api.Validate(path); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+
+	if err := h.authService.DisconnectOAuthIdentity(r.Context(), userID, model.OAuthProvider(path.Provider)); err != nil {
+		return mapAuthMethodMutationError(err)
+	}
+
+	api.WriteNoContent(w)
+
+	return nil
+}
+
+// APIStartEmailChallenge sends a browser-bound code for sign-in or sign-up.
+//
+//	@Summary		Start email sign-in challenge
+//	@Description	Sends a code to an email address without revealing whether an account exists.
+//	@Tags			auth
+//	@Produce		json
+//	@Param			request	body	apiEmailRequest	true	"Email challenge request"
+//	@Security		CSRFToken
+//	@Success		202	{object}	model.EmailChallengeResponse
+//	@Failure		400	{object}	api.Problem
+//	@Failure		403	{object}	api.Problem
+//	@Failure		429	{object}	api.Problem
+//	@Failure		422	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
+//	@Router			/v1/auth/email-challenges [post]
+func (h *authHandler) APIStartEmailChallenge(w http.ResponseWriter, r *http.Request) error {
+	var body apiEmailRequest
+	if err := api.DecodeJSON(r, &body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	body.Email = strings.TrimSpace(strings.ToLower(body.Email))
+	if err := api.Validate(body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	start, err := h.authService.StartEmailSignIn(r.Context(), body.Email)
+	if err != nil {
+		slog.WarnContext(r.Context(), "api email challenge send failed", "error", err, "email", body.Email)
+
+		return fmt.Errorf("start email challenge: %w", err)
+	}
+
+	h.authCookies.SetEmailSignInChallenge(w, start.BrowserSecret, start.ExpiresAt.Time)
+	api.WriteJSON(r.Context(), w, http.StatusAccepted, model.EmailChallengeResponse{
+		Status:      "accepted",
+		ChallengeID: start.ChallengeID,
+		ExpiresAt:   start.ExpiresAt,
+	})
+
+	return nil
+}
+
+// APIVerifyEmailChallenge verifies a browser-bound sign-in code.
+//
+//	@Summary		Verify email sign-in challenge
+//	@Description	Consumes the code and browser proof, provisions an unknown account if necessary, and creates a session.
+//	@Tags			auth
+//	@Accept			json
+//	@Produce		json
+//	@Param			id		path	string						true	"Email challenge ID"
+//	@Param			request	body	apiEmailCodeVerifyRequest	true	"Sign-in email code"
+//	@Security		CSRFToken
+//	@Success		200	{object}	model.SessionResponse
+//	@Failure		401	{object}	api.Problem
+//	@Failure		403	{object}	api.Problem
+//	@Failure		429	{object}	api.Problem
+//	@Failure		422	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
+//	@Router			/v1/auth/email-challenges/{id}/verify [post]
+func (h *authHandler) APIVerifyEmailChallenge(w http.ResponseWriter, r *http.Request) error {
+	path := apiEmailChallengePathRequest{ID: r.PathValue("id")}
+	if err := api.Validate(path); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	var body apiEmailCodeVerifyRequest
+	if err := api.DecodeJSON(r, &body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	body.Code = normalizeEmailCode(body.Code)
+	if err := api.Validate(body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	secret, ok := h.authCookies.EmailSignInChallengeSecret(r)
+	if !ok {
+		h.authCookies.ClearEmailSignInChallenge(w)
+
+		return invalidEmailCodeError()
+	}
+
+	completion, err := h.authService.CompleteEmailSignIn(r.Context(), path.ID, secret, body.Code, h.sessionRequestInfo(r))
+	if err != nil {
+		if errors.Is(err, service.ErrEmailAuthChallengeInvalid) {
+			h.authCookies.ClearEmailSignInChallenge(w)
+		}
+
+		if errors.Is(err, service.ErrEmailAuthCodeInvalid) || errors.Is(err, service.ErrEmailAuthChallengeInvalid) {
+			return invalidEmailCodeError()
+		}
+
+		return fmt.Errorf("verify email challenge: %w", err)
+	}
+
+	h.authCookies.ClearEmailSignInChallenge(w)
+	h.authCookies.SetSession(w, completion.SessionStart.Token, completion.SessionStart.Session.ExpiresAt.Time)
+
+	return h.apiSessionForKnownUser(w, r, http.StatusOK, completion.User, completion.SessionStart.Session.ID)
+}
+
+// APIPasswordAuth signs in with email and password.
+//
+//	@Summary		Password login
+//	@Description	Authenticates a verified user with password credentials and sets a server-side session cookie.
+//	@Tags			auth
+//	@Produce		json
+//	@Param			request	body	apiPasswordLoginRequest	true	"Password login request"
+//	@Security		CSRFToken
+//	@Success		200	{object}	model.SessionResponse
+//	@Failure		400	{object}	api.Problem
+//	@Failure		401	{object}	api.Problem
+//	@Failure		429	{object}	api.Problem
+//	@Failure		422	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
+//	@Router			/v1/auth/password [post]
+func (h *authHandler) APIPasswordAuth(w http.ResponseWriter, r *http.Request) error {
+	var body apiPasswordLoginRequest
+	if err := api.DecodeJSON(r, &body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	body.Email = strings.TrimSpace(strings.ToLower(body.Email))
+	if err := api.Validate(body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	user, err := h.authService.Login(r.Context(), body.Email, body.Password)
+	if err != nil {
+		slog.WarnContext(r.Context(), "api password login failed", "error", err, "email", body.Email)
+
+		return mapPasswordLoginError(err)
+	}
+
+	sessionStart, err := h.authService.CreateSession(r.Context(), user.ID, h.sessionRequestInfo(r))
+	if err != nil {
+		slog.ErrorContext(r.Context(), "api session create failed", "error", err, "user_id", user.ID)
+
+		return fmt.Errorf("create password login session: %w", err)
+	}
+
+	h.authCookies.SetSession(w, sessionStart.Token, sessionStart.Session.ExpiresAt.Time)
+
+	return h.apiSessionForKnownUser(w, r, http.StatusOK, user, sessionStart.Session.ID)
+}
+
+func invalidEmailCodeError() error {
+	return api.Error( //nolint:wrapcheck
+		http.StatusUnauthorized,
+		"invalid_email_code",
+		"Invalid email code",
+		"The email code or challenge is invalid or expired.",
+	)
+}
+
+func mapPasswordLoginError(err error) error {
+	switch {
+	case errors.Is(err, service.ErrInvalidCredentials),
+		errors.Is(err, service.ErrEmailNotVerified),
+		errors.Is(err, service.ErrPasswordlessAccount):
+		return api.Error(http.StatusUnauthorized, "invalid_credentials", "Invalid credentials", "Email or password is incorrect.") //nolint:wrapcheck
+	default:
+		return fmt.Errorf("password login: %w", err)
+	}
+}
+
+func mapRecentAuthError(err error) error {
+	switch {
+	case errors.Is(err, service.ErrInvalidCredentials):
+		return api.Error(http.StatusUnauthorized, "invalid_credentials", "Invalid credentials", "Password is incorrect.") //nolint:wrapcheck
+	case errors.Is(err, service.ErrPasswordlessAccount):
+		return api.Error(http.StatusUnprocessableEntity, "password_auth_unavailable", "Password auth unavailable", "This account does not have a password sign-in method.") //nolint:wrapcheck
+	case errors.Is(err, service.ErrOAuthIdentityNotLinked):
+		return api.Error(http.StatusUnprocessableEntity, "oauth_identity_not_linked", "OAuth identity not linked", "This provider is not connected to the current account.") //nolint:wrapcheck
+	case errors.Is(err, service.ErrUnsupportedOAuthProvider):
+		return api.Error(http.StatusUnprocessableEntity, "unsupported_oauth_provider", "Unsupported OAuth provider", "This OAuth provider is not supported.") //nolint:wrapcheck
+	case errors.Is(err, service.ErrRecentAuthRequired):
+		return api.Unauthorized() //nolint:wrapcheck
+	default:
+		return fmt.Errorf("recent auth: %w", err)
+	}
+}
+
+func mapAuthMethodMutationError(err error) error {
+	switch {
+	case errors.Is(err, service.ErrRecentAuthRequired):
+		return api.Error(http.StatusForbidden, "recent_auth_required", "Recent authentication required", "Sign in again before changing sign-in methods.") //nolint:wrapcheck
+	case errors.Is(err, service.ErrOAuthIdentityAlreadyLinked):
+		return api.Error(http.StatusUnprocessableEntity, "oauth_identity_already_linked", "OAuth identity already linked", "This provider account is already connected to another user.") //nolint:wrapcheck
+	case errors.Is(err, service.ErrOAuthProviderAlreadyConnected):
+		return api.Error(http.StatusUnprocessableEntity, "oauth_provider_already_connected", "OAuth provider already connected", "This account already has an identity for that provider.") //nolint:wrapcheck
+	default:
+		return fmt.Errorf("auth method mutation: %w", err)
+	}
+}
+
+// APILogout deletes the current session.
+//
+//	@Summary		Logout
+//	@Description	Deletes the active server-side session and clears the session cookie.
+//	@Tags			auth
+//	@Produce		json
+//	@Security		SessionCookie && CSRFToken
+//	@Success		204
+//	@Failure		401	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
+//	@Router			/v1/auth/logout [post]
+func (h *authHandler) APILogout(w http.ResponseWriter, r *http.Request) error {
+	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
+
+	if err := h.authService.DeleteUserSession(r.Context(), userID, sessionID); err != nil {
+		if !errors.Is(err, repository.ErrSessionNotFound) {
+			return fmt.Errorf("delete logout session: %w", err)
+		}
+	}
+
+	h.authCookies.ClearSession(w)
+	api.WriteNoContent(w)
+
+	return nil
+}
+
+// APICompleteOnboarding completes onboarding for the current user.
+//
+//	@Summary		Complete onboarding
+//	@Description	Sets the current user's display name and onboarding state.
+//	@Tags			auth
+//	@Param			request	body	apiOnboardingRequest	true	"Onboarding request"
+//	@Security		SessionCookie && CSRFToken
+//	@Success		204
+//	@Failure		400	{object}	api.Problem
+//	@Failure		401	{object}	api.Problem
+//	@Failure		422	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
+//	@Router			/v1/auth/onboarding [post]
+func (h *authHandler) APICompleteOnboarding(w http.ResponseWriter, r *http.Request) error {
+	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+
+	var body apiOnboardingRequest
+	if err := api.DecodeJSON(r, &body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	body.Name = strings.TrimSpace(body.Name)
+	if err := api.Validate(body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	if err := h.authService.CompleteOnboarding(r.Context(), userID, body.Name); err != nil {
+		slog.WarnContext(r.Context(), "api onboarding failed", "error", err, "user_id", userID)
+
+		return fmt.Errorf("complete onboarding: %w", err)
+	}
+
+	api.WriteNoContent(w)
+
+	return nil
+}
+
+// APIStartPasswordResetChallenge sends a browser-bound password reset code.
+//
+//	@Summary		Start password reset email challenge
+//	@Description	Sends a browser-bound password reset code without revealing whether the account exists.
+//	@Tags			auth
+//	@Produce		json
+//	@Param			request	body	apiEmailRequest	true	"Password reset challenge request"
+//	@Security		CSRFToken
+//	@Success		202	{object}	model.EmailChallengeResponse
+//	@Failure		400	{object}	api.Problem
+//	@Failure		429	{object}	api.Problem
+//	@Failure		422	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
+//	@Router			/v1/auth/password-reset/email-challenges [post]
+func (h *authHandler) APIStartPasswordResetChallenge(w http.ResponseWriter, r *http.Request) error {
+	var body apiEmailRequest
+	if err := api.DecodeJSON(r, &body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	body.Email = strings.TrimSpace(strings.ToLower(body.Email))
+	if err := api.Validate(body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	startedAt := time.Now()
+	defer paceForgotPasswordResponse(r.Context(), startedAt)
+
+	start, err := h.authService.StartPasswordReset(r.Context(), body.Email)
+	if err != nil && !errors.Is(err, service.ErrForgotPasswordDelivery) {
+		return fmt.Errorf("start password reset challenge: %w", err)
+	}
+
+	if err != nil {
+		slog.WarnContext(r.Context(), "password reset code delivery failed", "error", err)
+	}
+
+	h.authCookies.SetPasswordResetChallenge(w, start.BrowserSecret, start.ExpiresAt.Time)
+	api.WriteJSON(r.Context(), w, http.StatusAccepted, model.EmailChallengeResponse{
+		Status:      "accepted",
+		ChallengeID: start.ChallengeID,
+		ExpiresAt:   start.ExpiresAt,
+	})
+
+	return nil
+}
+
+// APIVerifyPasswordResetChallenge verifies a browser-bound password reset code.
+//
+//	@Summary	Verify password reset email challenge
+//	@Tags		auth
+//	@Accept		json
+//	@Param		id		path	string						true	"Email challenge ID"
+//	@Param		request	body	apiEmailCodeVerifyRequest	true	"Password reset email code"
+//	@Security	CSRFToken
+//	@Success	204
+//	@Failure	401	{object}	api.Problem
+//	@Failure	422	{object}	api.Problem
+//	@Failure	429	{object}	api.Problem
+//	@Failure	500	{object}	api.Problem
+//	@Router		/v1/auth/password-reset/email-challenges/{id}/verify [post]
+func (h *authHandler) APIVerifyPasswordResetChallenge(w http.ResponseWriter, r *http.Request) error {
+	path := apiEmailChallengePathRequest{ID: r.PathValue("id")}
+	if err := api.Validate(path); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	var body apiEmailCodeVerifyRequest
+	if err := api.DecodeJSON(r, &body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	body.Code = normalizeEmailCode(body.Code)
+	if err := api.Validate(body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	secret, ok := h.authCookies.PasswordResetChallengeSecret(r)
+	if !ok {
+		h.authCookies.ClearPasswordResetChallenge(w)
+
+		return invalidEmailCodeError()
+	}
+
+	start, err := h.authService.CompletePasswordResetChallenge(r.Context(), path.ID, secret, body.Code)
+	if err != nil {
+		if errors.Is(err, service.ErrEmailAuthChallengeInvalid) {
+			h.authCookies.ClearPasswordResetChallenge(w)
+		}
+
+		if errors.Is(err, service.ErrEmailAuthCodeInvalid) || errors.Is(err, service.ErrEmailAuthChallengeInvalid) {
+			return invalidEmailCodeError()
+		}
+
+		return fmt.Errorf("verify password reset challenge: %w", err)
+	}
+
+	h.authCookies.ClearPasswordResetChallenge(w)
+	h.authCookies.SetPasswordReset(w, start.GrantSecret, start.ExpiresAt.Time)
+	api.WriteNoContent(w)
+
+	return nil
+}
+
+func paceForgotPasswordResponse(ctx context.Context, startedAt time.Time) {
+	var (
+		randomByte [1]byte
+		jitter     time.Duration
+	)
+
+	if _, err := rand.Read(randomByte[:]); err == nil {
+		jitter = time.Duration(randomByte[0]) * forgotPasswordMaxJitter / maxRandomByte
+	}
+
+	wait := forgotPasswordMinDelay + jitter - time.Since(startedAt)
+	if wait <= 0 {
+		return
+	}
+
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+}
+
+// APIResetPassword completes password recovery.
+//
+//	@Summary		Reset password
+//	@Description	Replaces the password using the HttpOnly reset-grant cookie and creates a new server-side session.
+//	@Tags			auth
+//	@Produce		json
+//	@Param			request	body	apiResetPasswordRequest	true	"Password reset request"
+//	@Security		CSRFToken
+//	@Success		200	{object}	model.SessionResponse
+//	@Failure		400	{object}	api.Problem
+//	@Failure		401	{object}	api.Problem
+//	@Failure		429	{object}	api.Problem
+//	@Failure		422	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
+//	@Router			/v1/auth/reset-password [post]
+func (h *authHandler) APIResetPassword(w http.ResponseWriter, r *http.Request) error {
+	grantSecret, ok := h.authCookies.PasswordResetSecret(r)
+	if !ok {
+		return api.Unauthorized() //nolint:wrapcheck
+	}
+
+	var body apiResetPasswordRequest
+	if err := api.DecodeJSON(r, &body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	if err := api.Validate(body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	completion, err := h.authService.ResetPassword(r.Context(), grantSecret, body.NewPassword, h.sessionRequestInfo(r))
+	if err != nil {
+		if errors.Is(err, service.ErrInvalidVerifyToken) {
+			return api.Unauthorized() //nolint:wrapcheck
+		}
+
+		return fmt.Errorf("reset password: %w", err)
+	}
+
+	h.authCookies.SetSession(w, completion.SessionStart.Token, completion.SessionStart.Session.ExpiresAt.Time)
+	h.authCookies.ClearPasswordReset(w)
+
+	return h.apiSessionForUser(w, r, http.StatusOK, completion.UserID, completion.SessionStart.Session.ID)
+}
+
+func (h *authHandler) startSession(w http.ResponseWriter, r *http.Request, userID string, source string) bool {
+	sessionStart, err := h.authService.CreateSession(r.Context(), userID, h.sessionRequestInfo(r))
+	if err != nil {
+		slog.ErrorContext(r.Context(), "failed to create session", "error", err, "user_id", userID, "source", source)
+
+		return false
+	}
+
+	h.authCookies.SetSession(w, sessionStart.Token, sessionStart.Session.ExpiresAt.Time)
+
+	return true
+}
+
+func (h *authHandler) sessionRequestInfo(r *http.Request) service.SessionRequestInfo {
+	info := service.SessionRequestInfo{UserAgent: r.UserAgent()}
+	info.IPAddress = h.clientIPResolver.Resolve(r)
+
+	return info
+}
+
+func (h *authHandler) apiSessionForUser(w http.ResponseWriter, r *http.Request, status int, userID, sessionID string) error {
+	user, err := h.userService.ByID(r.Context(), userID)
+	if err != nil {
+		return fmt.Errorf("load api session user: %w", err)
+	}
+
+	return h.apiSessionForKnownUser(w, r, status, user, sessionID)
+}
+
+func (h *authHandler) apiSessionForKnownUser(w http.ResponseWriter, r *http.Request, status int, user *model.User, sessionID string) error {
+	profile, err := h.profileService.ByUserID(r.Context(), user.ID)
+	if err != nil {
+		return fmt.Errorf("load api session profile: %w", err)
+	}
+
+	return h.apiSessionForKnownUserAndProfile(w, r, status, user, profile, sessionID)
+}
+
+func (h *authHandler) apiSessionForKnownUserAndProfile(w http.ResponseWriter, r *http.Request, status int, user *model.User, profile *model.Profile, sessionID string) error {
+	subscription, err := h.subscriptionService.Subscription(r.Context(), user.ID)
+	if err != nil {
+		return fmt.Errorf("load api session subscription: %w", err)
+	}
+
+	recentAuth, err := h.authService.RecentAuthState(r.Context(), sessionID)
+	if err != nil {
+		return fmt.Errorf("load api recent auth state: %w", err)
+	}
+
+	writeSessionResponse(r.Context(), w, status, ctxkeys.Get(r.Context(), ctxkeys.Config), user, profile, subscription, ctxkeys.Get(r.Context(), ctxkeys.CSRFToken), recentAuth)
+
+	return nil
+}

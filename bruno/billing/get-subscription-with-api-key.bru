@@ -1,0 +1,26 @@
+meta {
+  name: Get Subscription With API Key
+  type: http
+  seq: 20
+}
+
+get {
+  url: {{base_url}}/v1/billing/subscription
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{api_key}}
+}
+
+assert {
+  res.status: eq 200
+}
+
+docs {
+  # Get Subscription With API Key
+
+  Calls the machine-safe subscription endpoint with bearer API-key
+  authentication.
+}

@@ -1,0 +1,28 @@
+meta {
+  name: Start Recent Auth OAuth
+  type: http
+  seq: 14
+}
+
+post {
+  url: {{base_url}}/v1/auth/recent/oauth/{{provider}}
+  body: none
+  auth: none
+}
+
+headers {
+  X-CSRF-Token: {{csrf_token}}
+}
+
+assert {
+  res.status: eq 200
+  res.body.authorization_url: isString
+}
+
+docs {
+  # Start Recent Auth OAuth
+
+  Starts a recent-auth OAuth challenge for a provider already connected to the
+  current account. Navigate to `authorization_url`; the callback redirects to
+  settings with `recent_auth=oauth` or `recent_auth_error`.
+}

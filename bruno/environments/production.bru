@@ -3,12 +3,14 @@ vars {
   email:
   new_email:
   display_name:
-  password:
-  new_password:
-  csrf_token:
-  magic_link_token:
-  login_attempt_id:
-  forgot_password_token:
+  payment_provider: stripe
+  provider: google
+  api_key_id:
+  account_session_id:
+  email_challenge_id:
+  recent_email_challenge_id:
+  password_reset_challenge_id:
+  email_change_challenge_id:
   goal_id:
   goal_step: 1
   avatar_path:
@@ -18,8 +20,12 @@ vars {
   legal_page: privacy
 }
 vars:secret [
-  csrf_token
-  magic_link_token
-  login_attempt_id
-  forgot_password_token
+  password,
+  new_password,
+  csrf_token,
+  email_code,
+  recent_auth_email_code,
+  password_reset_code,
+  email_change_code,
+  api_key
 ]

@@ -5,7 +5,7 @@ meta {
 }
 
 delete {
-  url: {{base_url}}/api/v1/goals/{{goal_id}}/entries/{{goal_step}}
+  url: {{base_url}}/v1/goals/{{goal_id}}/entries/{{goal_step}}
   body: none
   auth: none
 }
@@ -15,7 +15,7 @@ headers {
 }
 
 assert {
-  res.status: eq 200
+  res.status: eq 204
 }
 
 docs {

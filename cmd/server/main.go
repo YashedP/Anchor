@@ -1,0 +1,130 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/YashedP/go-boilerplate/internal/app"
+	"github.com/YashedP/go-boilerplate/internal/config"
+	"github.com/YashedP/go-boilerplate/internal/logger"
+	"github.com/YashedP/go-boilerplate/internal/routes"
+)
+
+const (
+	// Bound request phases so slow or stalled clients cannot hold connections indefinitely.
+	readHeaderTimeout = 5 * time.Second
+	readTimeout       = 15 * time.Second
+	writeTimeout      = 30 * time.Second
+	idleTimeout       = 60 * time.Second
+	shutdownTimeout   = 10 * time.Second
+)
+
+//	@title						Boilerplate API
+//	@version					1.0.0
+//	@description				Backend-only Go API service for authentication, billing, content, and product data.
+//	@servers.url				http://localhost:8090/
+//	@servers.description		Local development server
+//	@securityDefinitions.apikey	SessionCookie
+//	@in							cookie
+//	@name						session_id
+//	@securityDefinitions.apikey	CSRFToken
+//	@in							header
+//	@name						X-CSRF-Token
+//	@securityDefinitions.apikey	BearerAPIKey
+//	@in							header
+//	@name						Authorization
+
+func main() {
+	if err := runMain(); err != nil {
+		slog.Error("server stopped with error", "error", err)
+		os.Exit(1)
+	}
+}
+
+func runMain() error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	cfg, err := config.Load()
+	if err != nil {
+		return fmt.Errorf("load configuration: %w", err)
+	}
+
+	logger.Init(cfg.IsDevelopment(), cfg.SentryDSN)
+
+	application, err := app.New(ctx, cfg)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return nil
+		}
+
+		return fmt.Errorf("initialize app: %w", err)
+	}
+
+	handler := routes.SetupRoutes(application)
+
+	slog.Info("server starting", "port", cfg.Port, "env", cfg.AppEnv, "url", "http://localhost:"+cfg.Port)
+
+	server := &http.Server{
+		Addr:              ":" + cfg.Port,
+		Handler:           handler,
+		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		WriteTimeout:      writeTimeout,
+		IdleTimeout:       idleTimeout,
+	}
+
+	serveErr := serve(ctx, server, shutdownTimeout)
+	closeErr := application.Close()
+
+	switch {
+	case serveErr != nil && closeErr != nil:
+		return errors.Join(serveErr, fmt.Errorf("close app: %w", closeErr))
+	case serveErr != nil:
+		return serveErr
+	case closeErr != nil:
+		return fmt.Errorf("close app: %w", closeErr)
+	default:
+		return nil
+	}
+}
+
+func serve(ctx context.Context, server *http.Server, timeout time.Duration) error {
+	errCh := make(chan error, 1)
+
+	go func() {
+		errCh <- server.ListenAndServe()
+	}()
+
+	select {
+	case err := <-errCh:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+
+		return fmt.Errorf("listen and serve: %w", err)
+	case <-ctx.Done():
+		// Create a fresh new context with a new timeout to finish outstanding requests within that timeout
+		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+		defer cancel()
+
+		// Shutdown intentionally uses a non-canceled child so in-flight requests get the grace period.
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			return fmt.Errorf("shutdown server: %w", err)
+		}
+
+		err := <-errCh
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return fmt.Errorf("listen and serve after shutdown: %w", err)
+		}
+
+		return nil
+	}
+}

@@ -1,11 +1,11 @@
 meta {
   name: Upload Avatar
   type: http
-  seq: 6
+  seq: 7
 }
 
 post {
-  url: {{base_url}}/api/v1/account/avatar
+  url: {{base_url}}/v1/account/avatar
   body: multipartForm
   auth: none
 }
@@ -18,10 +18,18 @@ body:multipart-form {
   avatar: @file({{avatar_path}})
 }
 
+tests {
+  test("returns 204", function() {
+    expect(res.status).to.equal(204);
+  });
+}
+
 docs {
   # Upload Avatar
 
-  Uploads an avatar image using multipart field `avatar`.
+  Replaces the current profile avatar using multipart field `avatar`.
 
-  Set `avatar_path` to an image path before running this request.
+  Set `avatar_path` to an image path before running this request. A successful
+  upload returns no body; refetch `GET /v1/account/avatar` when the client
+  needs the new image bytes.
 }

@@ -1,0 +1,35 @@
+meta {
+  name: Verify Email Change Challenge
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{base_url}}/v1/account/email-challenges/{{email_change_challenge_id}}/verify
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+  X-CSRF-Token: {{csrf_token}}
+}
+
+body:json {
+  {
+    "code": "{{email_change_code}}"
+  }
+}
+
+assert {
+  res.status: eq 200
+  res.body.email: eq {{new_email}}
+}
+
+docs {
+  # Verify Email Change Challenge
+
+  Requires the code, initiating browser proof, authenticated user, and the
+  session that requested the change. Success promotes the pending email and
+  invalidates recovery credentials delivered to the former address.
+}

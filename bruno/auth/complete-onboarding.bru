@@ -5,7 +5,7 @@ meta {
 }
 
 post {
-  url: {{base_url}}/api/v1/auth/onboarding
+  url: {{base_url}}/v1/auth/onboarding
   body: json
   auth: none
 }
@@ -22,14 +22,12 @@ body:json {
 }
 
 assert {
-  res.status: eq 200
-  res.body.authenticated: eq true
-  res.body.requires_onboarding: eq false
+  res.status: eq 204
 }
 
 docs {
   # Complete Onboarding
 
-  Sets the authenticated user's display name and unlocks onboarding-gated API
-  routes.
+  Sets the authenticated user's display name and marks onboarding complete.
+  Onboarding is frontend routing state and does not gate backend API routes.
 }

@@ -1,0 +1,239 @@
+package httpcookie_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/YashedP/go-boilerplate/internal/config"
+	"github.com/YashedP/go-boilerplate/internal/httpcookie"
+)
+
+func TestAuthCookiesProductionNamesUseHostPrefix(t *testing.T) {
+	t.Parallel()
+
+	cookies := httpcookie.NewAuthCookies(&config.Config{AppEnv: "production"})
+
+	tests := []struct {
+		name string
+		got  string
+		want string
+	}{
+		{name: "session", got: cookies.SessionCookieName(), want: "__Host-session_id"},
+		{name: "csrf", got: cookies.CSRFCookieName(), want: "__Host-csrf_token"},
+		{name: "email sign-in challenge", got: cookies.EmailSignInChallengeCookieName(), want: "__Host-email_sign_in_challenge_secret"},
+		{name: "recent email challenge", got: cookies.RecentEmailChallengeCookieName(), want: "__Host-recent_auth_email_challenge_secret"},
+		{name: "password reset challenge", got: cookies.PasswordResetChallengeCookieName(), want: "__Host-password_reset_email_challenge_secret"},
+		{name: "email change challenge", got: cookies.EmailChangeChallengeCookieName(), want: "__Host-email_change_challenge_secret"},
+		{name: "password reset", got: cookies.PasswordResetCookieName(), want: "__Host-password_reset_grant"},
+		{name: "oauth state", got: cookies.OAuthStateCookieName(), want: "__Host-oauth_state"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			if test.got != test.want {
+				t.Fatalf("cookie name = %q, want %q", test.got, test.want)
+			}
+		})
+	}
+}
+
+func TestAuthCookiesSetDevCookieFlags(t *testing.T) {
+	t.Parallel()
+
+	cookies := httpcookie.NewAuthCookies(&config.Config{AppEnv: "development"})
+	response := httptest.NewRecorder()
+	expires := time.Date(2026, 7, 4, 12, 0, 0, 0, time.UTC)
+
+	cookies.SetSession(response, "session-token", expires)
+
+	cookie := onlyCookie(t, response)
+	if cookie.Name != cookies.SessionCookieName() {
+		t.Fatalf("cookie name = %q, want %q", cookie.Name, cookies.SessionCookieName())
+	}
+
+	if cookie.Value != "session-token" {
+		t.Fatalf("cookie value = %q, want session-token", cookie.Value)
+	}
+
+	if cookie.Path != "/" {
+		t.Fatalf("cookie path = %q, want /", cookie.Path)
+	}
+
+	if cookie.Domain != "" {
+		t.Fatalf("cookie domain = %q, want empty", cookie.Domain)
+	}
+
+	if !cookie.HttpOnly {
+		t.Fatal("cookie HttpOnly = false, want true")
+	}
+
+	if cookie.Secure {
+		t.Fatal("cookie Secure = true, want false in development")
+	}
+
+	if cookie.SameSite != http.SameSiteLaxMode {
+		t.Fatalf("cookie SameSite = %v, want Lax", cookie.SameSite)
+	}
+
+	if !cookie.Expires.Equal(expires) {
+		t.Fatalf("cookie Expires = %v, want %v", cookie.Expires, expires)
+	}
+}
+
+func TestAuthCookiesSetProductionCookieFlags(t *testing.T) {
+	t.Parallel()
+
+	cookies := httpcookie.NewAuthCookies(&config.Config{
+		AppEnv: "production",
+	})
+	response := httptest.NewRecorder()
+
+	cookies.SetCSRF(response, "csrf-token", 3600)
+
+	cookie := onlyCookie(t, response)
+	if cookie.Name != cookies.CSRFCookieName() {
+		t.Fatalf("cookie name = %q, want %q", cookie.Name, cookies.CSRFCookieName())
+	}
+
+	if cookie.Name != "__Host-csrf_token" {
+		t.Fatalf("cookie name = %q, want __Host-csrf_token", cookie.Name)
+	}
+
+	if cookie.Domain != "" {
+		t.Fatalf("cookie domain = %q, want host-only", cookie.Domain)
+	}
+
+	if !cookie.Secure {
+		t.Fatal("cookie Secure = false, want true in production")
+	}
+
+	if !cookie.HttpOnly {
+		t.Fatal("cookie HttpOnly = false, want true")
+	}
+
+	if cookie.MaxAge != 3600 {
+		t.Fatalf("cookie MaxAge = %d, want 3600", cookie.MaxAge)
+	}
+}
+
+func TestAuthCookiesClearMethodsExpireCookies(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		cookieName func(*httpcookie.AuthCookies) string
+		clear      func(*httpcookie.AuthCookies, http.ResponseWriter)
+	}{
+		{name: "session", cookieName: (*httpcookie.AuthCookies).SessionCookieName, clear: func(c *httpcookie.AuthCookies, w http.ResponseWriter) { c.ClearSession(w) }},
+		{name: "email sign-in challenge", cookieName: (*httpcookie.AuthCookies).EmailSignInChallengeCookieName, clear: func(c *httpcookie.AuthCookies, w http.ResponseWriter) { c.ClearEmailSignInChallenge(w) }},
+		{name: "recent email challenge", cookieName: (*httpcookie.AuthCookies).RecentEmailChallengeCookieName, clear: func(c *httpcookie.AuthCookies, w http.ResponseWriter) { c.ClearRecentEmailChallenge(w) }},
+		{name: "password reset challenge", cookieName: (*httpcookie.AuthCookies).PasswordResetChallengeCookieName, clear: func(c *httpcookie.AuthCookies, w http.ResponseWriter) { c.ClearPasswordResetChallenge(w) }},
+		{name: "email change challenge", cookieName: (*httpcookie.AuthCookies).EmailChangeChallengeCookieName, clear: func(c *httpcookie.AuthCookies, w http.ResponseWriter) { c.ClearEmailChangeChallenge(w) }},
+		{name: "password reset", cookieName: (*httpcookie.AuthCookies).PasswordResetCookieName, clear: func(c *httpcookie.AuthCookies, w http.ResponseWriter) { c.ClearPasswordReset(w) }},
+		{name: "oauth state", cookieName: (*httpcookie.AuthCookies).OAuthStateCookieName, clear: func(c *httpcookie.AuthCookies, w http.ResponseWriter) { c.ClearOAuthState(w) }},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			cookies := httpcookie.NewAuthCookies(&config.Config{})
+			response := httptest.NewRecorder()
+
+			test.clear(cookies, response)
+
+			cookie := onlyCookie(t, response)
+			if cookie.Name != test.cookieName(cookies) {
+				t.Fatalf("cookie name = %q, want %q", cookie.Name, test.cookieName(cookies))
+			}
+
+			if cookie.Value != "" {
+				t.Fatalf("cookie value = %q, want empty", cookie.Value)
+			}
+
+			if cookie.MaxAge != -1 {
+				t.Fatalf("cookie MaxAge = %d, want -1", cookie.MaxAge)
+			}
+
+			if !cookie.Expires.Equal(time.Unix(0, 0)) {
+				t.Fatalf("cookie Expires = %v, want Unix epoch", cookie.Expires)
+			}
+		})
+	}
+}
+
+func TestAuthCookiesReadersRejectMissingAndEmptyValues(t *testing.T) {
+	t.Parallel()
+
+	cookies := httpcookie.NewAuthCookies(&config.Config{})
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/session", nil)
+
+	if _, ok := cookies.SessionToken(request); ok {
+		t.Fatal("SessionToken() ok = true for missing cookie")
+	}
+
+	request.AddCookie(&http.Cookie{Name: cookies.SessionCookieName(), Value: ""})
+
+	if _, ok := cookies.SessionToken(request); ok {
+		t.Fatal("SessionToken() ok = true for empty cookie")
+	}
+}
+
+func TestAuthCookiesReadersReturnValues(t *testing.T) {
+	t.Parallel()
+
+	cookies := httpcookie.NewAuthCookies(&config.Config{})
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/session", nil)
+	request.AddCookie(&http.Cookie{Name: cookies.SessionCookieName(), Value: "session-token"})
+	request.AddCookie(&http.Cookie{Name: cookies.CSRFCookieName(), Value: "csrf-token"})
+	request.AddCookie(&http.Cookie{Name: cookies.EmailSignInChallengeCookieName(), Value: "sign-in-secret"})
+	request.AddCookie(&http.Cookie{Name: cookies.RecentEmailChallengeCookieName(), Value: "recent-secret"})
+	request.AddCookie(&http.Cookie{Name: cookies.PasswordResetChallengeCookieName(), Value: "reset-challenge-secret"})
+	request.AddCookie(&http.Cookie{Name: cookies.EmailChangeChallengeCookieName(), Value: "email-change-secret"})
+	request.AddCookie(&http.Cookie{Name: cookies.PasswordResetCookieName(), Value: "reset-secret"})
+	request.AddCookie(&http.Cookie{Name: cookies.OAuthStateCookieName(), Value: "oauth-state"})
+
+	assertCookieValue(t, "SessionToken", cookies.SessionToken, request, "session-token")
+	assertCookieValue(t, "CSRFToken", cookies.CSRFToken, request, "csrf-token")
+	assertCookieValue(t, "EmailSignInChallengeSecret", cookies.EmailSignInChallengeSecret, request, "sign-in-secret")
+	assertCookieValue(t, "RecentEmailChallengeSecret", cookies.RecentEmailChallengeSecret, request, "recent-secret")
+	assertCookieValue(t, "PasswordResetChallengeSecret", cookies.PasswordResetChallengeSecret, request, "reset-challenge-secret")
+	assertCookieValue(t, "EmailChangeChallengeSecret", cookies.EmailChangeChallengeSecret, request, "email-change-secret")
+	assertCookieValue(t, "PasswordResetSecret", cookies.PasswordResetSecret, request, "reset-secret")
+	assertCookieValue(t, "OAuthState", cookies.OAuthState, request, "oauth-state")
+}
+
+func onlyCookie(t *testing.T, response *httptest.ResponseRecorder) *http.Cookie {
+	t.Helper()
+
+	cookies := response.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatalf("response cookies = %d, want 1", len(cookies))
+	}
+
+	return cookies[0]
+}
+
+func assertCookieValue(
+	t *testing.T,
+	name string,
+	reader func(*http.Request) (string, bool),
+	request *http.Request,
+	want string,
+) {
+	t.Helper()
+
+	got, ok := reader(request)
+	if !ok {
+		t.Fatalf("%s() ok = false, want true", name)
+	}
+
+	if got != want {
+		t.Fatalf("%s() = %q, want %q", name, got, want)
+	}
+}
