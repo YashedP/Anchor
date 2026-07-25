@@ -36,12 +36,14 @@ type AnchorDeliveryRepository interface {
 	RetryDelivery(ctx context.Context, deliveryID string, nextAttemptAt, updatedAt timestamp.Time) error
 	FailDelivery(ctx context.Context, deliveryID string, updatedAt timestamp.Time) error
 	CancelOccurrenceDeliveries(ctx context.Context, userID, occurrenceID string, canceledAt timestamp.Time) ([]string, error)
-	ActiveReceipts(ctx context.Context, limit int) ([]*model.NotificationDelivery, error)
+	ExpiredReceipts(ctx context.Context, now timestamp.Time, limit int) ([]*model.NotificationDelivery, error)
+	ActiveReceipts(ctx context.Context, now timestamp.Time, limit int) ([]*model.NotificationDelivery, error)
 	CanceledReceipts(ctx context.Context, limit int) ([]*model.NotificationDelivery, error)
 	MarkProviderCanceled(ctx context.Context, deliveryID string, updatedAt timestamp.Time) error
 	RuleActiveReceipts(ctx context.Context, userID, ruleID string) ([]*model.NotificationDelivery, error)
 	UserActiveReceipts(ctx context.Context, userID string) ([]*model.NotificationDelivery, error)
 	MarkReceiptAcknowledged(ctx context.Context, deliveryID string, acknowledgedAt timestamp.Time) error
+	MarkReceiptExpired(ctx context.Context, deliveryID string, expiredAt timestamp.Time) error
 	CreateResponseToken(ctx context.Context, token *model.OccurrenceResponseToken) error
 	ResponseTokens(ctx context.Context, publicOccurrenceID string) ([]*model.OccurrenceResponseToken, error)
 	RevokeResponseTokens(ctx context.Context, userID, occurrenceID string, revokedAt timestamp.Time) error
@@ -208,13 +210,27 @@ func (r *anchorRepository) CancelOccurrenceDeliveries(ctx context.Context, userI
 	return receipts, nil
 }
 
-func (r *anchorRepository) ActiveReceipts(ctx context.Context, limit int) ([]*model.NotificationDelivery, error) {
+func (r *anchorRepository) ActiveReceipts(ctx context.Context, now timestamp.Time, limit int) ([]*model.NotificationDelivery, error) {
 	var deliveries []*model.NotificationDelivery
 	err := r.db.SelectContext(ctx, &deliveries, `SELECT `+deliveryColumns+`
 		FROM notification_deliveries WHERE state=$1 AND provider_receipt IS NOT NULL
-		ORDER BY updated_at,id LIMIT $2`, model.DeliveryAccepted, limit)
+		  AND acknowledged_at IS NULL AND (expires_at IS NULL OR expires_at > $2)
+		ORDER BY updated_at,id LIMIT $3`, model.DeliveryAccepted, now, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list active receipts: %w", err)
+	}
+
+	return deliveries, nil
+}
+
+func (r *anchorRepository) ExpiredReceipts(ctx context.Context, now timestamp.Time, limit int) ([]*model.NotificationDelivery, error) {
+	var deliveries []*model.NotificationDelivery
+	err := r.db.SelectContext(ctx, &deliveries, `SELECT `+deliveryColumns+`
+		FROM notification_deliveries WHERE state=$1 AND provider_receipt IS NOT NULL
+		  AND acknowledged_at IS NULL AND expires_at IS NOT NULL AND expires_at <= $2
+		ORDER BY expires_at,id LIMIT $3`, model.DeliveryAccepted, now, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list expired provider receipts: %w", err)
 	}
 
 	return deliveries, nil
@@ -273,10 +289,22 @@ func (r *anchorRepository) UserActiveReceipts(ctx context.Context, userID string
 }
 
 func (r *anchorRepository) MarkReceiptAcknowledged(ctx context.Context, deliveryID string, acknowledgedAt timestamp.Time) error {
-	result, err := r.db.ExecContext(ctx, `UPDATE notification_deliveries SET acknowledged_at=$1,updated_at=$1
+	result, err := r.db.ExecContext(ctx, `UPDATE notification_deliveries
+		SET acknowledged_at=$1,provider_receipt=NULL,updated_at=$1
 		WHERE id=$2 AND state=$3`, acknowledgedAt, deliveryID, model.DeliveryAccepted)
 	if err != nil {
 		return fmt.Errorf("mark receipt acknowledged: %w", err)
+	}
+
+	return requireAffectedRows(result, ErrOccurrenceConflict)
+}
+
+func (r *anchorRepository) MarkReceiptExpired(ctx context.Context, deliveryID string, expiredAt timestamp.Time) error {
+	result, err := r.db.ExecContext(ctx, `UPDATE notification_deliveries
+		SET expires_at=$1,provider_receipt=NULL,updated_at=$1
+		WHERE id=$2 AND state=$3`, expiredAt, deliveryID, model.DeliveryAccepted)
+	if err != nil {
+		return fmt.Errorf("mark provider receipt expired: %w", err)
 	}
 
 	return requireAffectedRows(result, ErrOccurrenceConflict)

@@ -57,6 +57,106 @@ func TestClientSendOmitsDeviceAndMapsEmergencyFields(t *testing.T) {
 	}
 }
 
+func TestClientSendMapsHighPriorityWithoutEmergencyFields(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+		if err := r.ParseForm(); err != nil {
+			t.Errorf("ParseForm() error = %v", err)
+		}
+		if got := r.Form.Get("priority"); got != "1" {
+			t.Errorf("priority = %q, want 1", got)
+		}
+		for _, field := range []string{"retry", "expire", "callback", "sound"} {
+			if _, exists := r.Form[field]; exists {
+				t.Errorf("high-priority request unexpectedly included %s", field)
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": 1, "request": "high-priority-request",
+		})
+	}))
+	defer server.Close()
+
+	result, err := NewClient(server.URL, server.Client()).Send(context.Background(), SendRequest{
+		Token: "token", User: "user", Title: "title", Message: "message", Priority: 1,
+	})
+	if err != nil {
+		t.Fatalf("Send() error = %v", err)
+	}
+	if result.RequestID != "high-priority-request" || result.Receipt != "" {
+		t.Fatalf("Send() = %+v, want request ID without receipt", result)
+	}
+}
+
+func TestClientSendRejectsEmergencySuccessWithoutReceipt(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": 1, "request": "ambiguous-emergency-request",
+		})
+	}))
+	defer server.Close()
+
+	result, err := NewClient(server.URL, server.Client()).Send(context.Background(), SendRequest{
+		Token: "token", User: "user", Title: "title", Message: "message",
+		Priority: 2, Retry: 60, Expire: 1800,
+	})
+	if !errors.Is(err, ErrMissingReceipt) {
+		t.Fatalf("Send() error = %v, want ErrMissingReceipt", err)
+	}
+	if result.RequestID != "ambiguous-emergency-request" {
+		t.Fatalf("Send() request ID = %q, want ambiguous request ID", result.RequestID)
+	}
+}
+
+func TestClientReceiptAndCancel(t *testing.T) {
+	t.Parallel()
+
+	var canceled atomic.Bool
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/1/receipts/receipt-id.json":
+			if got := r.URL.Query().Get("token"); got != "token" {
+				t.Errorf("receipt token = %q, want token", got)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": 1, "acknowledged": 1, "expired": 0, "called_back": 1,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/1/receipts/receipt-id/cancel.json":
+			r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+			if err := r.ParseForm(); err != nil {
+				t.Errorf("ParseForm() error = %v", err)
+			}
+			if got := r.Form.Get("token"); got != "token" {
+				t.Errorf("cancel token = %q, want token", got)
+			}
+			canceled.Store(true)
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": 1})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client := NewClient(server.URL, server.Client())
+	receipt, err := client.Receipt(context.Background(), "token", "receipt-id")
+	if err != nil {
+		t.Fatalf("Receipt() error = %v", err)
+	}
+	if !receipt.Acknowledged || receipt.Expired || !receipt.CalledBack {
+		t.Fatalf("Receipt() = %+v", receipt)
+	}
+	if err := client.Cancel(context.Background(), "token", "receipt-id"); err != nil {
+		t.Fatalf("Cancel() error = %v", err)
+	}
+	if !canceled.Load() {
+		t.Fatal("Cancel() did not call the provider cancellation endpoint")
+	}
+}
+
 func TestClientClassifiesFailuresWithoutReturningProviderBodies(t *testing.T) {
 	t.Parallel()
 

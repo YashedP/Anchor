@@ -315,16 +315,10 @@ func (w *Workers) RunDispatcher(ctx context.Context) error {
 		remaining := int(occurrence.DeadlineAt.Sub(now.Time).Seconds())
 		expire = min(expire, max(60, remaining))
 	}
-	sound := ""
-	if delivery.Sound != nil {
-		sound = *delivery.Sound
-	}
-
-	result, sendErr := w.provider.Send(ctx, pushover.SendRequest{
-		Token: token, User: userKey, Title: occurrence.Title, Message: occurrence.Message,
-		URL: responseURL, URLTitle: "Respond in Anchor", Priority: delivery.Priority,
-		Retry: 60, Expire: expire, Sound: sound, CallbackURL: callbackURL,
-	})
+	sendRequest := buildPushoverSendRequest(
+		delivery, occurrence, token, userKey, responseURL, callbackURL, expire,
+	)
+	result, sendErr := w.provider.Send(ctx, sendRequest)
 	finished := timestamp.From(w.clock.Now())
 	attemptNumber, countErr := w.repo.DeliveryAttemptCount(ctx, delivery.ID)
 	if countErr != nil {
@@ -349,7 +343,7 @@ func (w *Workers) RunDispatcher(ctx context.Context) error {
 		if result.RequestID != "" {
 			requestID = &result.RequestID
 		}
-		if result.Receipt != "" {
+		if delivery.Priority == 2 && result.Receipt != "" {
 			receipt = &result.Receipt
 		}
 		var expiresAt *timestamp.Time
@@ -365,27 +359,16 @@ func (w *Workers) RunDispatcher(ctx context.Context) error {
 
 		_ = w.repo.MarkConnectionHealth(ctx, delivery.UserID, model.ConnectionHealthy, finished)
 		if occurrence.ResponseRequirement == model.ResponseInform {
-			if _, err := w.repo.UpdateOccurrenceState(ctx, occurrence.UserID, occurrence.ID,
-				[]model.OccurrenceState{model.OccurrenceActive, model.OccurrenceQueued},
-				model.OccurrenceSent, finished, nil, nil); err != nil {
-				return err
-			}
-			return w.cleanupOccurrence(ctx, occurrence, finished)
+			return w.finishInformDelivery(ctx, occurrence, delivery, receipt, finished)
 		}
 
 		return nil
 	}
 
 	attempt.Outcome = "failed"
-	safeCode := "provider_temporary"
-	switch {
-	case errors.Is(sendErr, pushover.ErrInvalidCredentials):
-		safeCode = "invalid_credentials"
+	safeCode := deliveryFailureCode(sendErr)
+	if errors.Is(sendErr, pushover.ErrInvalidCredentials) {
 		_ = w.repo.MarkConnectionHealth(ctx, delivery.UserID, model.ConnectionUnhealthy, finished)
-	case errors.Is(sendErr, pushover.ErrInvalidContent):
-		safeCode = "invalid_content"
-	default:
-		safeCode = "provider_temporary"
 	}
 	attempt.SafeErrorCode = &safeCode
 	if err := w.repo.RecordAttempt(ctx, attempt); err != nil {
@@ -433,6 +416,69 @@ func (w *Workers) RunDispatcher(ctx context.Context) error {
 	return w.repo.RetryDelivery(ctx, delivery.ID, nextAttempt, finished)
 }
 
+func buildPushoverSendRequest(
+	delivery *model.NotificationDelivery,
+	occurrence *model.NotificationOccurrence,
+	token, userKey, responseURL, callbackURL string,
+	expire int,
+) pushover.SendRequest {
+	sound := ""
+	if delivery.Sound != nil {
+		sound = *delivery.Sound
+	}
+	request := pushover.SendRequest{
+		Token: token, User: userKey, Title: occurrence.Title, Message: occurrence.Message,
+		URL: responseURL, URLTitle: "Respond in Anchor", Priority: delivery.Priority,
+		Sound: sound,
+	}
+	if delivery.Priority == 2 {
+		request.Retry = 60
+		request.Expire = expire
+		request.CallbackURL = callbackURL
+	}
+
+	return request
+}
+
+func (w *Workers) finishInformDelivery(
+	ctx context.Context,
+	occurrence *model.NotificationOccurrence,
+	delivery *model.NotificationDelivery,
+	receipt *string,
+	finished timestamp.Time,
+) error {
+	if _, err := w.repo.UpdateOccurrenceState(ctx, occurrence.UserID, occurrence.ID,
+		[]model.OccurrenceState{model.OccurrenceActive, model.OccurrenceQueued},
+		model.OccurrenceSent, finished, nil, nil); err != nil {
+		return err
+	}
+	if delivery.Priority == 2 && receipt != nil {
+		if err := w.repo.RevokeResponseTokens(ctx, occurrence.UserID, occurrence.ID, finished); err != nil {
+			return err
+		}
+		slog.InfoContext(ctx, "Anchor emergency receipt retained",
+			"rule_id", occurrence.RuleID, "occurrence_id", occurrence.ID,
+			"delivery_id", delivery.ID)
+
+		return nil
+	}
+
+	return w.cleanupOccurrence(ctx, occurrence, finished)
+}
+
+func deliveryFailureCode(err error) string {
+	switch {
+	case errors.Is(err, pushover.ErrInvalidCredentials):
+		return "invalid_credentials"
+	case errors.Is(err, pushover.ErrInvalidContent):
+		return "invalid_content"
+	case errors.Is(err, pushover.ErrMissingReceipt):
+		return "provider_missing_receipt"
+	default:
+		return "provider_temporary"
+	}
+}
+
 func (w *Workers) RunReceiptReconciler(ctx context.Context) error {
 	canceled, err := w.repo.CanceledReceipts(ctx, 100)
 	if err != nil {
@@ -455,9 +501,24 @@ func (w *Workers) RunReceiptReconciler(ctx context.Context) error {
 		if markErr := w.repo.MarkProviderCanceled(ctx, delivery.ID, timestamp.From(w.clock.Now())); markErr != nil {
 			return markErr
 		}
+		slog.InfoContext(ctx, "Anchor emergency receipt canceled",
+			"occurrence_id", delivery.OccurrenceID, "delivery_id", delivery.ID)
 	}
 
-	deliveries, err := w.repo.ActiveReceipts(ctx, 100)
+	reconcileAt := timestamp.From(w.clock.Now())
+	expired, err := w.repo.ExpiredReceipts(ctx, reconcileAt, 100)
+	if err != nil {
+		return err
+	}
+	for _, delivery := range expired {
+		if markErr := w.repo.MarkReceiptExpired(ctx, delivery.ID, reconcileAt); markErr != nil {
+			return markErr
+		}
+		slog.InfoContext(ctx, "Anchor emergency receipt expired",
+			"occurrence_id", delivery.OccurrenceID, "delivery_id", delivery.ID)
+	}
+
+	deliveries, err := w.repo.ActiveReceipts(ctx, reconcileAt, 100)
 	if err != nil {
 		return err
 	}
@@ -476,6 +537,15 @@ func (w *Workers) RunReceiptReconciler(ctx context.Context) error {
 			if errors.Is(receiptErr, pushover.ErrTemporary) {
 				continue
 			}
+			if errors.Is(receiptErr, pushover.ErrReceiptNotFound) {
+				if markErr := w.repo.MarkReceiptExpired(ctx, delivery.ID, timestamp.From(w.clock.Now())); markErr != nil {
+					return markErr
+				}
+				slog.WarnContext(ctx, "Anchor emergency receipt no longer available",
+					"occurrence_id", delivery.OccurrenceID, "delivery_id", delivery.ID,
+					"safe_error", "provider_receipt_not_found")
+				continue
+			}
 			return receiptErr
 		}
 		if !result.Acknowledged && !result.Expired {
@@ -488,13 +558,25 @@ func (w *Workers) RunReceiptReconciler(ctx context.Context) error {
 			return occurrenceErr
 		}
 		if result.Acknowledged {
-			_ = w.repo.MarkReceiptAcknowledged(ctx, delivery.ID, now)
+			if occurrence.ResponseRequirement == model.ResponseInform {
+				if markErr := w.repo.MarkReceiptAcknowledged(ctx, delivery.ID, now); markErr != nil {
+					return markErr
+				}
+				slog.InfoContext(ctx, "Anchor emergency receipt acknowledged",
+					"occurrence_id", occurrence.ID, "delivery_id", delivery.ID)
+				continue
+			}
 			terminal := occurrence.ResponseRequirement == model.ResponseAcknowledge
 			next := now.Add(time.Duration(occurrence.CompletionGraceSeconds) * time.Second)
 			updated, updateErr := w.repo.RecordProviderAcknowledgment(ctx, occurrence.UserID, occurrence.ID, terminal, now, next)
 			if updateErr != nil {
 				return updateErr
 			}
+			if markErr := w.repo.MarkReceiptAcknowledged(ctx, delivery.ID, now); markErr != nil {
+				return markErr
+			}
+			slog.InfoContext(ctx, "Anchor emergency receipt acknowledged",
+				"occurrence_id", occurrence.ID, "delivery_id", delivery.ID)
 			if terminal {
 				return w.cleanupOccurrence(ctx, updated, now)
 			}
@@ -502,7 +584,15 @@ func (w *Workers) RunReceiptReconciler(ctx context.Context) error {
 				return cancelErr
 			}
 		}
-		if result.Expired && occurrence.PromptCount >= occurrence.MaximumPrompts {
+		if result.Expired {
+			if markErr := w.repo.MarkReceiptExpired(ctx, delivery.ID, now); markErr != nil {
+				return markErr
+			}
+			slog.InfoContext(ctx, "Anchor emergency receipt expired",
+				"occurrence_id", occurrence.ID, "delivery_id", delivery.ID)
+		}
+		if result.Expired && occurrence.PromptCount >= occurrence.MaximumPrompts &&
+			occurrence.ResponseRequirement != model.ResponseInform {
 			if _, updateErr := w.repo.UpdateOccurrenceState(ctx, occurrence.UserID, occurrence.ID,
 				[]model.OccurrenceState{model.OccurrenceActive}, model.OccurrenceMissed, now, nil, nil); updateErr != nil {
 				return updateErr
@@ -553,11 +643,19 @@ func (w *Workers) cancelOccurrenceReceipts(ctx context.Context, occurrence *mode
 	if err != nil {
 		return nil //nolint:nilerr // Local cancellation is durable; absent credentials only prevent best-effort remote cancellation.
 	}
+	confirmed := 0
 	for _, receipt := range receipts {
 		if cancelErr := w.provider.Cancel(ctx, token, receipt); cancelErr != nil &&
 			!errors.Is(cancelErr, pushover.ErrTemporary) {
-			slog.Warn("Pushover receipt cancellation failed", "occurrence_id", occurrence.ID, "safe_error", "provider_cancel_failed")
+			slog.WarnContext(ctx, "Pushover receipt cancellation failed",
+				"occurrence_id", occurrence.ID, "safe_error", "provider_cancel_failed")
+		} else if cancelErr == nil {
+			confirmed++
 		}
+	}
+	if confirmed > 0 {
+		slog.InfoContext(ctx, "Anchor emergency receipt cancellation accepted",
+			"occurrence_id", occurrence.ID, "receipt_count", confirmed)
 	}
 
 	return nil

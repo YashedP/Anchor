@@ -140,6 +140,12 @@ reconciler remains authoritative when callbacks are absent or spoofed. Terminal,
 suspended, superseded, deleted, skipped, completed, and missed work must have
 provider retries canceled before records disappear.
 
+Emergency always uses Pushover-managed repetition, including when the response
+requirement is Inform. An Emergency Inform occurrence becomes Sent after
+provider acceptance while its receipt remains active; acknowledging it in
+Pushover stops repetition without changing the occurrence from Sent. Receipts
+are polled only until acknowledgment or expiration.
+
 ### Failed migration
 
 Stop rollout, preserve the failed database, and inspect the exact Goose version.

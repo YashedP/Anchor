@@ -17,7 +17,8 @@ var (
 	ErrInvalidCredentials = errors.New("Pushover credentials are invalid")       //nolint:staticcheck // Pushover is a proper noun.
 	ErrInvalidContent     = errors.New("Pushover rejected notification content") //nolint:staticcheck // Pushover is a proper noun.
 	ErrTemporary          = errors.New("temporary Pushover failure")
-	ErrReceiptNotFound    = errors.New("Pushover receipt not found") //nolint:staticcheck // Pushover is a proper noun.
+	ErrReceiptNotFound    = errors.New("Pushover receipt not found")                      //nolint:staticcheck // Pushover is a proper noun.
+	ErrMissingReceipt     = errors.New("Pushover emergency response omitted its receipt") //nolint:staticcheck // Pushover is a proper noun.
 )
 
 type SendRequest struct {
@@ -98,7 +99,12 @@ func (c *Client) Send(ctx context.Context, request SendRequest) (SendResult, err
 		return SendResult{}, classify(status, response.Errors)
 	}
 
-	return SendResult{RequestID: response.Request, Receipt: response.Receipt}, nil
+	result := SendResult{RequestID: response.Request, Receipt: response.Receipt}
+	if request.Priority == 2 && result.Receipt == "" {
+		return result, ErrMissingReceipt
+	}
+
+	return result, nil
 }
 
 func (c *Client) Receipt(ctx context.Context, token, receipt string) (ReceiptResult, error) {
