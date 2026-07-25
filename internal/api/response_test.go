@@ -142,7 +142,11 @@ func TestWriteErrorContract(t *testing.T) {
 func TestProblemConstructors(t *testing.T) {
 	t.Parallel()
 
-	validation := ValidationProblem(map[string]string{"email": "Enter a valid email address."})
+	validation := ValidationProblem(map[string]string{
+		"email":    "Enter a valid email address.",
+		"password": " password is too common ",
+		"empty":    "",
+	})
 	if validation.Status != http.StatusUnprocessableEntity {
 		t.Fatalf("validation status = %d, want %d", validation.Status, http.StatusUnprocessableEntity)
 	}
@@ -152,6 +156,12 @@ func TestProblemConstructors(t *testing.T) {
 	}
 	if validation.Fields["email"] != "Enter a valid email address." {
 		t.Fatalf("validation email field = %q", validation.Fields["email"])
+	}
+	if validation.Fields["password"] != "Password is too common." {
+		t.Fatalf("validation password field = %q", validation.Fields["password"])
+	}
+	if validation.Fields["empty"] != "Invalid value." {
+		t.Fatalf("validation empty field = %q", validation.Fields["empty"])
 	}
 
 	unauthorized := Unauthorized()
