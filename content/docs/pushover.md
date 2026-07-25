@@ -1,6 +1,6 @@
 ---
 title: Pushover connection
-description: Connect Pushover and understand provider behavior.
+description: Connect Pushover, configure audible alerts, and choose an urgency.
 order: 50
 ---
 
@@ -9,6 +9,47 @@ order: 50
 Anchor requires a Pushover application API token and the user or group key that should receive notifications. Credentials are owner-specific and encrypted at rest.
 
 You can replace credentials from Settings. Anchor never returns the stored secrets through its API.
+
+## Configure sounds on iPhone
+
+Pushover cannot bypass an iPhone's Ring/Silent switch until you grant its optional Critical Alerts permission. If you normally leave your iPhone silenced, complete this setup before relying on Important or Emergency notifications:
+
+1. Open the Pushover app and open its settings.
+2. Enable **Critical Alerts for High Priority** if Important notifications should make one audible alert while the iPhone is silenced.
+3. Enable **Critical Alerts for Emergency Priority** so Emergency notifications can make an audible repeating alarm while the iPhone is silenced.
+4. Approve the iOS Critical Alerts permission when prompted.
+5. Set the Critical Alert volume in Pushover. This volume is separate from the iPhone's current alert volume.
+6. Open iPhone **Settings → Apps → Pushover → Notifications** and confirm that **Allow Notifications**, **Sounds**, and **Critical Alerts** are enabled.
+
+These options are not enabled by default. Pushover documents how its [iOS Critical Alerts](https://blog.pushover.net/posts/2020/2/ios-critical-alerts) bypass the mute switch and Focus modes. If you use an Apple Watch, remember that iOS may deliver a notification to the watch instead of the iPhone.
+
+Routine notifications still follow the device's ordinary sound settings. Critical Alerts only change the behavior of the Pushover priorities you enable.
+
+## Choose an urgency
+
+Urgency controls how forcefully the device presents a notification. It is separate from whether Anchor asks you to acknowledge or complete it.
+
+| Urgency | Device behavior | Good examples |
+| --- | --- | --- |
+| **Routine** | An ordinary notification that follows device settings and Pushover quiet hours. | Take vitamins, review tomorrow's calendar, log a habit, or complete a flexible household task. |
+| **Important** | Each delivery is one high-priority interruption. It bypasses Pushover quiet hours and can make sound through iPhone silent mode when Critical Alerts for High Priority is enabled. Pushover does not continuously alarm, although Anchor may send a later follow-up when the rule requires acknowledgment or completion. | Leave for an appointment, take time-sensitive medication, check food in the oven, or respond to a deadline that is useful only if noticed promptly. |
+| **Emergency** | A persistent alarm that Pushover repeats until acknowledged or until its retry window expires. Critical Alerts for Emergency Priority allows it to sound through iPhone silent mode. | A security alarm, water leak, server outage, or another situation that must keep demanding attention. |
+
+Use Routine when responding 30–60 minutes later would still be acceptable. Use Important when the notification loses value if it is not noticed immediately. Use Emergency only when repeated alarms are appropriate.
+
+Important and Emergency still depend on the device being online, permitted to receive Pushover notifications, and configured for audible alerts. A successful provider response cannot prove that a person heard the sound.
+
+## Verify the setup
+
+Use **Send test notification** in Anchor Settings first. This confirms the credentials and delivery path, but it does not verify Important or Emergency sound behavior.
+
+To verify sound behavior, create temporary Important and Emergency rules and use **Trigger now**:
+
+1. Silence the iPhone as you normally would.
+2. Trigger the Important rule and confirm that it makes one sound.
+3. Trigger the Emergency rule and confirm that it repeats with sound.
+4. Acknowledge the Emergency notification in Pushover and confirm that repetition stops.
+5. Delete the temporary rules after testing.
 
 ## Delivery behavior
 

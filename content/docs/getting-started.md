@@ -10,6 +10,8 @@ Sign in, choose your display name and home timezone, set your quiet-hours window
 
 Use **Send test notification** in Settings to verify the connection. A successful test proves that Pushover accepted the credentials; it does not create a tracked notification.
 
+Before relying on audible Important or Emergency alerts, follow the [Pushover sound setup](/docs/pushover). iPhone Critical Alerts and their volume are configured separately and are not enabled by default.
+
 ## Create a rule
 
 Open **Rules**, select **New rule**, then provide:
