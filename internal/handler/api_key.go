@@ -34,8 +34,8 @@ func NewAPIKeyHandler(apiKeyService apiKeyService) *APIKeyHandler {
 }
 
 type apiKeyCreateRequest struct {
-	Name        string          `json:"name"                                                        validate:"required"`
-	Actions     []string        `enums:"account:read,anchor:read,anchor:manage,automations:trigger" json:"actions"      validate:"required,min=1,dive,oneof=account:read anchor:read anchor:manage automations:trigger"`
+	Name        string          `json:"name"                                                         validate:"required"`
+	Actions     []string        `enums:"account:read,anchor:read,anchor:manage,notifications:create" json:"actions"      validate:"required,min=1,dive,oneof=account:read anchor:read anchor:manage notifications:create"`
 	NotBefore   *timestamp.Time `json:"not_before,omitempty"`
 	ExpiresAt   *timestamp.Time `json:"expires_at,omitempty"`
 	IPAllowlist []string        `json:"ip_allowlist,omitempty"`

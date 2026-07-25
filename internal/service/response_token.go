@@ -33,22 +33,22 @@ func NewResponseTokenService(repo repository.AnchorDeliveryRepository, anchor *A
 	return &ResponseTokenService{repo: repo, anchor: anchor, clock: clock}
 }
 
-func (s *ResponseTokenService) Issue(ctx context.Context, occurrence *model.NotificationOccurrence) (string, error) {
+func (s *ResponseTokenService) Issue(ctx context.Context, notification *model.Notification) (string, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return "", fmt.Errorf("generate response token: %w", err)
 	}
 
 	now := timestamp.From(s.clock.Now())
-	expiresAt := occurrence.DeadlineAt
+	expiresAt := notification.DeadlineAt
 	if expiresAt == nil {
 		// Maximum prompts is mandatory, so this remains a bounded capability.
-		expiresAt = timestamp.Ptr(now.Add(time.Duration(occurrence.MaximumPrompts*occurrence.RepeatSeconds)*time.Second + 24*time.Hour).Time)
+		expiresAt = timestamp.Ptr(now.Add(time.Duration(notification.MaximumPrompts*notification.RepeatSeconds)*time.Second + 24*time.Hour).Time)
 	}
 
 	token := base64.RawURLEncoding.EncodeToString(raw)
-	record := &model.OccurrenceResponseToken{
-		ID: uuid.NewString(), OccurrenceID: occurrence.ID, UserID: occurrence.UserID,
+	record := &model.NotificationResponseToken{
+		ID: uuid.NewString(), NotificationID: notification.ID, UserID: notification.UserID,
 		TokenHash: hashResponseToken(token), CreatedAt: now, ExpiresAt: *expiresAt,
 	}
 	if err := s.repo.CreateResponseToken(ctx, record); err != nil {
@@ -58,13 +58,13 @@ func (s *ResponseTokenService) Issue(ctx context.Context, occurrence *model.Noti
 	return token, nil
 }
 
-func (s *ResponseTokenService) View(ctx context.Context, publicID, rawToken string) (*model.NotificationOccurrence, error) {
-	occurrence, err := s.authorize(ctx, publicID, rawToken)
+func (s *ResponseTokenService) View(ctx context.Context, publicID, rawToken string) (*model.Notification, error) {
+	notification, err := s.authorize(ctx, publicID, rawToken)
 	if err != nil {
 		return nil, err
 	}
 
-	return occurrence, nil
+	return notification, nil
 }
 
 func (s *ResponseTokenService) Respond(
@@ -72,13 +72,13 @@ func (s *ResponseTokenService) Respond(
 	publicID, rawToken, action string,
 	snoozedUntil *timestamp.Time,
 	note *string,
-) (*model.NotificationOccurrence, error) {
-	occurrence, err := s.authorize(ctx, publicID, rawToken)
+) (*model.Notification, error) {
+	notification, err := s.authorize(ctx, publicID, rawToken)
 	if err != nil {
 		return nil, err
 	}
 
-	updated, err := s.anchor.Respond(ctx, occurrence.UserID, occurrence.ID, action, snoozedUntil, note)
+	updated, err := s.anchor.Respond(ctx, notification.UserID, notification.ID, action, snoozedUntil, note)
 	if err != nil {
 		return nil, err
 	}
@@ -93,12 +93,12 @@ func (s *ResponseTokenService) Respond(
 	return updated, nil
 }
 
-func (s *ResponseTokenService) authorize(ctx context.Context, publicID, rawToken string) (*model.NotificationOccurrence, error) {
+func (s *ResponseTokenService) authorize(ctx context.Context, publicID, rawToken string) (*model.Notification, error) {
 	if rawToken == "" {
 		return nil, ErrResponseTokenInvalid
 	}
 
-	occurrence, err := s.anchor.repo.OccurrenceByPublicID(ctx, publicID)
+	notification, err := s.anchor.repo.NotificationByPublicID(ctx, publicID)
 	if err != nil {
 		return nil, ErrResponseTokenInvalid
 	}
@@ -115,15 +115,15 @@ func (s *ResponseTokenService) authorize(ctx context.Context, publicID, rawToken
 		if subtle.ConstantTimeCompare([]byte(candidate), []byte(token.TokenHash)) != 1 {
 			continue
 		}
-		if occurrence.Terminal() {
-			return occurrence, nil
+		if notification.Terminal() {
+			return notification, nil
 		}
 		if token.RevokedAt != nil || !token.ExpiresAt.After(now) {
 			matchedExpired = true
 			continue
 		}
 
-		return occurrence, nil
+		return notification, nil
 	}
 
 	if matchedExpired {

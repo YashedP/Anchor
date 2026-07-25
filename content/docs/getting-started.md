@@ -14,9 +14,9 @@ Use **Send test notification** in Settings to verify the connection. A successfu
 
 Before relying on audible Important or Emergency alerts, follow the [Pushover sound setup](/docs/pushover). iPhone Critical Alerts and their volume are configured separately and are not enabled by default.
 
-## Create a reminder
+## Create an automation
 
-Open **Automations**, select **New reminder**, then provide:
+Open **Automations**, select **New automation**, then provide:
 
 - a title and notification message;
 - an optional source URL;
@@ -25,13 +25,12 @@ Open **Automations**, select **New reminder**, then provide:
 - delivery timing and escalation behavior;
 - allowed response actions.
 
-Save the reminder, then use **Trigger now** when you want to test the complete
+Save the automation, then use **Trigger now** when you want to test the complete
 notification flow without waiting for the schedule.
 
-Choose **New API trigger** instead when another authenticated system should
-supply the notification content and decide when to create it. The saved API
-trigger remains authoritative for response, urgency, retry, and escalation
-behavior.
+When another authenticated system decides when to notify, give it a key with
+`notifications:create` and have it send a complete notification to
+`POST /v1/notifications`.
 
 ## Follow the notification
 

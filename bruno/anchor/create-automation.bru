@@ -1,5 +1,5 @@
 meta {
-  name: Create API Trigger
+  name: Create Automation
   type: http
   seq: 5
 }
@@ -14,17 +14,23 @@ headers {
 }
 body:json {
   {
-    "name": "Life Tracker attention",
+    "name": "Morning review",
     "state": "active",
-    "automation_type": "api_trigger",
     "response_requirement": "acknowledge",
     "initial_urgency": "routine",
     "maximum_urgency": "important",
     "emergency_escalation_enabled": false,
     "skip_enabled": true,
     "snooze_enabled": true,
-    "cooldown_seconds": 0,
-    "overlap_enabled": false
+    "overlap_enabled": false,
+    "title": "Review today",
+    "message": "Review the dashboard and acknowledge this notification.",
+    "schedule": {
+      "version": 1,
+      "kind": "daily",
+      "times": ["09:00"],
+      "active_start": "2026-01-01"
+    }
   }
 }
 assert {

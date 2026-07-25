@@ -137,15 +137,15 @@ Run `make test`, `make build`, `make docs`, and `make lint` before handing off c
 | Config | `internal/config/config.go`, `.env.example` |
 | API helpers | `internal/api/` |
 | Auth/session/CSRF | `internal/service/auth.go`, `internal/repository/session.go`, `internal/middleware/` |
-| Anchor automations and occurrences | `internal/service/anchor.go`, `internal/repository/anchor.go` |
+| Anchor automations and notifications | `internal/service/anchor.go`, `internal/repository/anchor.go` |
 | Durable workers | `internal/service/workers.go`, `internal/repository/anchor_delivery.go` |
 | Pushover | `internal/pushover/`, `internal/service/pushover_connection.go` |
-| Response capabilities | `internal/service/response_token.go`, `internal/handler/occurrence_response.go` |
+| Response capabilities | `internal/service/response_token.go`, `internal/handler/notification_response.go` |
 | Migrations | `internal/db/migrations/` |
 
 ## Existing Backend Surface
 
 The repo includes auth and account/profile APIs, scoped API keys, Anchor settings,
-automations, schedules, occurrences, durable delivery workers, Pushover receipts and
+automations, schedules, notifications, durable delivery workers, Pushover receipts and
 callbacks, secure mobile response capabilities, Swagger docs, structured
 logging, health checks, and optional Sentry error tracking.

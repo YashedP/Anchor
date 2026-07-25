@@ -13,8 +13,8 @@ import (
 
 const responseTokenHeader = "X-Anchor-Response-Token" //nolint:gosec // This is a header name, not a credential.
 
-type OccurrenceResponseHandler struct {
-	service occurrenceResponseService
+type NotificationResponseHandler struct {
+	service notificationResponseService
 }
 
 type PushoverCallbackHandler struct {
@@ -23,15 +23,15 @@ type PushoverCallbackHandler struct {
 	}
 }
 
-type occurrenceResponseService interface {
-	View(ctx context.Context, publicID, rawToken string) (*model.NotificationOccurrence, error)
-	Respond(ctx context.Context, publicID, rawToken, action string, snoozedUntil *timestamp.Time, note *string) (*model.NotificationOccurrence, error)
+type notificationResponseService interface {
+	View(ctx context.Context, publicID, rawToken string) (*model.Notification, error)
+	Respond(ctx context.Context, publicID, rawToken, action string, snoozedUntil *timestamp.Time, note *string) (*model.Notification, error)
 }
 
-var _ occurrenceResponseService = (*service.ResponseTokenService)(nil)
+var _ notificationResponseService = (*service.ResponseTokenService)(nil)
 
-func NewOccurrenceResponseHandler(responseService occurrenceResponseService) *OccurrenceResponseHandler {
-	return &OccurrenceResponseHandler{service: responseService}
+func NewNotificationResponseHandler(responseService notificationResponseService) *NotificationResponseHandler {
+	return &NotificationResponseHandler{service: responseService}
 }
 
 func NewPushoverCallbackHandler(reconciler interface {
@@ -46,18 +46,18 @@ func NewPushoverCallbackHandler(reconciler interface {
 //	@Summary	View response-capable notification
 //	@Tags		notification-responses
 //	@Produce	json
-//	@Param		occurrence_public_id	path		string	true	"Public occurrence ID"
+//	@Param		notification_public_id	path		string	true	"Public notification ID"
 //	@Param		X-Anchor-Response-Token	header		string	true	"Opaque response token"
-//	@Success	200						{object}	model.NotificationOccurrence
+//	@Success	200						{object}	model.Notification
 //	@Failure	404						{object}	api.Problem
 //	@Failure	410						{object}	api.Problem
-//	@Router		/v1/occurrence-responses/{occurrence_public_id} [get]
-func (h *OccurrenceResponseHandler) APIView(w http.ResponseWriter, r *http.Request) error {
-	occurrence, err := h.service.View(r.Context(), r.PathValue("occurrence_public_id"), r.Header.Get(responseTokenHeader))
+//	@Router		/v1/notification-responses/{notification_public_id} [get]
+func (h *NotificationResponseHandler) APIView(w http.ResponseWriter, r *http.Request) error {
+	notification, err := h.service.View(r.Context(), r.PathValue("notification_public_id"), r.Header.Get(responseTokenHeader))
 	if err != nil {
 		return mapResponseTokenError(err)
 	}
-	api.WriteJSON(r.Context(), w, http.StatusOK, occurrence)
+	api.WriteJSON(r.Context(), w, http.StatusOK, notification)
 
 	return nil
 }
@@ -68,19 +68,19 @@ func (h *OccurrenceResponseHandler) APIView(w http.ResponseWriter, r *http.Reque
 //	@Tags		notification-responses
 //	@Accept		json
 //	@Produce	json
-//	@Param		occurrence_public_id	path		string			true	"Public occurrence ID"
+//	@Param		notification_public_id	path		string			true	"Public notification ID"
 //	@Param		X-Anchor-Response-Token	header		string			true	"Opaque response token"
 //	@Param		request					body		responseRequest	false	"Action parameters"
-//	@Success	200						{object}	model.NotificationOccurrence
+//	@Success	200						{object}	model.Notification
 //	@Failure	409						{object}	api.Problem
 //	@Failure	404						{object}	api.Problem
 //	@Failure	410						{object}	api.Problem
 //	@Failure	422						{object}	api.Problem
-//	@Router		/v1/occurrence-responses/{occurrence_public_id}/acknowledge [post]
-//	@Router		/v1/occurrence-responses/{occurrence_public_id}/complete [post]
-//	@Router		/v1/occurrence-responses/{occurrence_public_id}/snooze [post]
-//	@Router		/v1/occurrence-responses/{occurrence_public_id}/skip [post]
-func (h *OccurrenceResponseHandler) APIRespond(w http.ResponseWriter, r *http.Request) error {
+//	@Router		/v1/notification-responses/{notification_public_id}/acknowledge [post]
+//	@Router		/v1/notification-responses/{notification_public_id}/complete [post]
+//	@Router		/v1/notification-responses/{notification_public_id}/snooze [post]
+//	@Router		/v1/notification-responses/{notification_public_id}/skip [post]
+func (h *NotificationResponseHandler) APIRespond(w http.ResponseWriter, r *http.Request) error {
 	var body responseRequest
 	if r.Body != nil && r.ContentLength != 0 {
 		if err := api.DecodeJSON(r, &body); err != nil {
@@ -88,9 +88,9 @@ func (h *OccurrenceResponseHandler) APIRespond(w http.ResponseWriter, r *http.Re
 		}
 	}
 
-	occurrence, err := h.service.Respond(
+	notification, err := h.service.Respond(
 		r.Context(),
-		r.PathValue("occurrence_public_id"),
+		r.PathValue("notification_public_id"),
 		r.Header.Get(responseTokenHeader),
 		r.PathValue("action"),
 		body.SnoozedUntil,
@@ -103,30 +103,30 @@ func (h *OccurrenceResponseHandler) APIRespond(w http.ResponseWriter, r *http.Re
 
 		return mapAnchorAPIError(err)
 	}
-	api.WriteJSON(r.Context(), w, http.StatusOK, occurrence)
+	api.WriteJSON(r.Context(), w, http.StatusOK, notification)
 
 	return nil
 }
 
-func (h *OccurrenceResponseHandler) APIAcknowledge(w http.ResponseWriter, r *http.Request) error {
+func (h *NotificationResponseHandler) APIAcknowledge(w http.ResponseWriter, r *http.Request) error {
 	r.SetPathValue("action", "acknowledge")
 
 	return h.APIRespond(w, r)
 }
 
-func (h *OccurrenceResponseHandler) APIComplete(w http.ResponseWriter, r *http.Request) error {
+func (h *NotificationResponseHandler) APIComplete(w http.ResponseWriter, r *http.Request) error {
 	r.SetPathValue("action", "complete")
 
 	return h.APIRespond(w, r)
 }
 
-func (h *OccurrenceResponseHandler) APISnooze(w http.ResponseWriter, r *http.Request) error {
+func (h *NotificationResponseHandler) APISnooze(w http.ResponseWriter, r *http.Request) error {
 	r.SetPathValue("action", "snooze")
 
 	return h.APIRespond(w, r)
 }
 
-func (h *OccurrenceResponseHandler) APISkip(w http.ResponseWriter, r *http.Request) error {
+func (h *NotificationResponseHandler) APISkip(w http.ResponseWriter, r *http.Request) error {
 	r.SetPathValue("action", "skip")
 
 	return h.APIRespond(w, r)

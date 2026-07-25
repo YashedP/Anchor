@@ -94,7 +94,7 @@ func TestCORSAllowedPreflightReturnsHeaders(t *testing.T) {
 	request := httptest.NewRequestWithContext(
 		context.Background(),
 		http.MethodOptions,
-		"/v1/occurrence-responses/public-1",
+		"/v1/notification-responses/public-1",
 		nil,
 	)
 	request.Header.Set("Origin", "https://app.example.com")

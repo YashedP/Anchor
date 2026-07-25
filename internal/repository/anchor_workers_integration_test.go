@@ -39,9 +39,9 @@ func TestAccountDeletionCancelsProviderReceiptsBeforeCascade(t *testing.T) {
 	workers := service.NewWorkers(repo, anchor, tokens, provider, clock,
 		"https://anchor.example", "https://anchor-api.example")
 	configureAnchorOwner(t, anchor, "owner-delete")
-	automation := createEmergencyAPIAutomation(t, anchor, "owner-delete", model.ResponseAcknowledge)
+	automation := createEmergencyAutomation(t, anchor, "owner-delete", model.ResponseAcknowledge)
 	if _, _, err := anchor.Trigger(context.Background(), "owner-delete", automation.ID, service.TriggerInput{
-		IdempotencyKey: "delete-e2e", Title: "Delete test", Message: "Pending receipt.",
+		IdempotencyKey: "delete-e2e",
 	}); err != nil {
 		t.Fatalf("Trigger() error = %v", err)
 	}
@@ -101,8 +101,8 @@ func TestSchedulerDuplicateTicksCatchUpAndExceptions(t *testing.T) {
 	if err := workers.RunScheduler(context.Background()); err != nil {
 		t.Fatalf("RunScheduler() duplicate error = %v", err)
 	}
-	if got := mustCount(t, database, "SELECT COUNT(*) FROM notification_occurrences WHERE automation_id='"+current.ID+"'"); got != 1 {
-		t.Fatalf("duplicate scheduler occurrence count = %d, want 1", got)
+	if got := mustCount(t, database, "SELECT COUNT(*) FROM notifications WHERE automation_id='"+current.ID+"'"); got != 1 {
+		t.Fatalf("duplicate scheduler notification count = %d, want 1", got)
 	}
 
 	late := createScheduledAutomation(t, anchor, "owner-scheduler", "Late")
@@ -114,11 +114,11 @@ func TestSchedulerDuplicateTicksCatchUpAndExceptions(t *testing.T) {
 		t.Fatalf("RunScheduler() late error = %v", err)
 	}
 	var lateState string
-	if err := database.Get(&lateState, "SELECT state FROM notification_occurrences WHERE automation_id=$1", late.ID); err != nil {
-		t.Fatalf("read late occurrence: %v", err)
+	if err := database.Get(&lateState, "SELECT state FROM notifications WHERE automation_id=$1", late.ID); err != nil {
+		t.Fatalf("read late notification: %v", err)
 	}
-	if lateState != string(model.OccurrenceMissed) {
-		t.Fatalf("late occurrence state = %s, want missed", lateState)
+	if lateState != string(model.NotificationMissed) {
+		t.Fatalf("late notification state = %s, want missed", lateState)
 	}
 
 	excepted := createScheduledAutomation(t, anchor, "owner-scheduler", "Excepted")
@@ -132,8 +132,8 @@ func TestSchedulerDuplicateTicksCatchUpAndExceptions(t *testing.T) {
 	if err := workers.RunScheduler(context.Background()); err != nil {
 		t.Fatalf("RunScheduler() exception error = %v", err)
 	}
-	if got := mustCount(t, database, "SELECT COUNT(*) FROM notification_occurrences WHERE automation_id='"+excepted.ID+"'"); got != 0 {
-		t.Fatalf("excepted occurrence count = %d, want 0", got)
+	if got := mustCount(t, database, "SELECT COUNT(*) FROM notifications WHERE automation_id='"+excepted.ID+"'"); got != 0 {
+		t.Fatalf("excepted notification count = %d, want 0", got)
 	}
 }
 
@@ -153,9 +153,9 @@ func TestDispatcherAmbiguousTimeoutAndInvalidCredentials(t *testing.T) {
 	workers := service.NewWorkers(repo, anchor, tokens, provider, clock,
 		"https://anchor.example", "https://anchor-api.example")
 	configureAnchorOwner(t, anchor, "owner-retry")
-	automation := createAPIAutomation(t, anchor, "owner-retry", model.ResponseAcknowledge)
+	automation := createTestAutomation(t, anchor, "owner-retry", model.ResponseAcknowledge)
 	if _, _, err := anchor.Trigger(context.Background(), "owner-retry", automation.ID, service.TriggerInput{
-		IdempotencyKey: "ambiguous-timeout", Title: "Retry", Message: "Retry safely.",
+		IdempotencyKey: "ambiguous-timeout",
 	}); err != nil {
 		t.Fatalf("Trigger() error = %v", err)
 	}
@@ -176,7 +176,7 @@ func TestDispatcherAmbiguousTimeoutAndInvalidCredentials(t *testing.T) {
 	}
 
 	if _, _, err := anchor.Trigger(context.Background(), "owner-retry", automation.ID, service.TriggerInput{
-		IdempotencyKey: "invalid-credentials", Title: "Credentials", Message: "Suspend delivery.",
+		IdempotencyKey: "invalid-credentials",
 	}); err != nil {
 		t.Fatalf("second Trigger() error = %v", err)
 	}
@@ -278,9 +278,9 @@ func TestAnchorWorkersInformPriorityLifecycle(t *testing.T) {
 				"https://anchor-api.example",
 			)
 			configureAnchorOwner(t, anchor, userID)
-			automation := createUrgencyAPIAutomation(t, anchor, userID, model.ResponseInform, test.urgency)
-			occurrence, _, err := anchor.Trigger(context.Background(), userID, automation.ID, service.TriggerInput{
-				IdempotencyKey: "priority-" + test.name, Title: "Priority", Message: "Verify delivery policy.",
+			automation := createUrgencyAutomation(t, anchor, userID, model.ResponseInform, test.urgency)
+			notification, _, err := anchor.Trigger(context.Background(), userID, automation.ID, service.TriggerInput{
+				IdempotencyKey: "priority-" + test.name,
 			})
 			if err != nil {
 				t.Fatalf("Trigger() error = %v", err)
@@ -304,16 +304,16 @@ func TestAnchorWorkersInformPriorityLifecycle(t *testing.T) {
 				}
 			}
 
-			storedOccurrence, err := repo.Occurrence(context.Background(), userID, occurrence.ID)
+			storedNotification, err := repo.Notification(context.Background(), userID, notification.ID)
 			if err != nil {
-				t.Fatalf("Occurrence() error = %v", err)
+				t.Fatalf("Notification() error = %v", err)
 			}
-			if storedOccurrence.State != model.OccurrenceSent {
-				t.Fatalf("occurrence state = %s, want sent", storedOccurrence.State)
+			if storedNotification.State != model.NotificationSent {
+				t.Fatalf("notification state = %s, want sent", storedNotification.State)
 			}
 			deliveryID := ""
 			if err := database.Get(&deliveryID,
-				"SELECT id FROM notification_deliveries WHERE occurrence_id=$1", occurrence.ID); err != nil {
+				"SELECT id FROM notification_deliveries WHERE notification_id=$1", notification.ID); err != nil {
 				t.Fatalf("read delivery ID: %v", err)
 			}
 			delivery, err := repo.Delivery(context.Background(), deliveryID)
@@ -335,11 +335,11 @@ func TestAnchorWorkersInformPriorityLifecycle(t *testing.T) {
 				if err := workers.RunReceiptReconciler(context.Background()); err != nil {
 					t.Fatalf("RunReceiptReconciler() error = %v", err)
 				}
-				afterAck, err := repo.Occurrence(context.Background(), userID, occurrence.ID)
+				afterAck, err := repo.Notification(context.Background(), userID, notification.ID)
 				if err != nil {
-					t.Fatalf("Occurrence(after acknowledgment) error = %v", err)
+					t.Fatalf("Notification(after acknowledgment) error = %v", err)
 				}
-				if afterAck.State != model.OccurrenceSent {
+				if afterAck.State != model.NotificationSent {
 					t.Fatalf("Emergency Inform state after acknowledgment = %s, want sent", afterAck.State)
 				}
 				acknowledgedDelivery, err := repo.Delivery(context.Background(), deliveryID)
@@ -382,9 +382,9 @@ func TestAnchorWorkersEmergencyInformExpirationStopsReceiptTracking(t *testing.T
 	workers := service.NewWorkers(repo, anchor, service.NewResponseTokenService(repo, anchor, clock), provider, clock,
 		"https://anchor.example", "https://anchor-api.example")
 	configureAnchorOwner(t, anchor, "owner-expired-inform")
-	automation := createUrgencyAPIAutomation(t, anchor, "owner-expired-inform", model.ResponseInform, model.UrgencyEmergency)
-	occurrence, _, err := anchor.Trigger(context.Background(), "owner-expired-inform", automation.ID, service.TriggerInput{
-		IdempotencyKey: "expired-inform", Title: "Expiry", Message: "Verify receipt expiry.",
+	automation := createUrgencyAutomation(t, anchor, "owner-expired-inform", model.ResponseInform, model.UrgencyEmergency)
+	notification, _, err := anchor.Trigger(context.Background(), "owner-expired-inform", automation.ID, service.TriggerInput{
+		IdempotencyKey: "expired-inform",
 	})
 	if err != nil {
 		t.Fatalf("Trigger() error = %v", err)
@@ -400,11 +400,11 @@ func TestAnchorWorkersEmergencyInformExpirationStopsReceiptTracking(t *testing.T
 		t.Fatalf("RunReceiptReconciler() error = %v", err)
 	}
 
-	stored, err := repo.Occurrence(context.Background(), "owner-expired-inform", occurrence.ID)
+	stored, err := repo.Notification(context.Background(), "owner-expired-inform", notification.ID)
 	if err != nil {
-		t.Fatalf("Occurrence() error = %v", err)
+		t.Fatalf("Notification() error = %v", err)
 	}
-	if stored.State != model.OccurrenceSent {
+	if stored.State != model.NotificationSent {
 		t.Fatalf("expired Emergency Inform state = %s, want sent", stored.State)
 	}
 	active, err := repo.ActiveReceipts(context.Background(), timestamp.From(clock.now), 10)
@@ -433,11 +433,11 @@ func TestAnchorWorkersImportantAcknowledgeRepeatsThroughAnchor(t *testing.T) {
 	workers := service.NewWorkers(repo, anchor, service.NewResponseTokenService(repo, anchor, clock), provider, clock,
 		"https://anchor.example", "https://anchor-api.example")
 	configureAnchorOwner(t, anchor, "owner-important-repeat")
-	automation := createUrgencyAPIAutomation(
+	automation := createUrgencyAutomation(
 		t, anchor, "owner-important-repeat", model.ResponseAcknowledge, model.UrgencyImportant,
 	)
 	if _, _, err := anchor.Trigger(context.Background(), "owner-important-repeat", automation.ID, service.TriggerInput{
-		IdempotencyKey: "important-repeat", Title: "Important", Message: "Repeat through Anchor.",
+		IdempotencyKey: "important-repeat",
 	}); err != nil {
 		t.Fatalf("Trigger() error = %v", err)
 	}
@@ -486,11 +486,11 @@ func TestAnchorWorkersRetriesEmergencyResponseMissingReceipt(t *testing.T) {
 	workers := service.NewWorkers(repo, anchor, service.NewResponseTokenService(repo, anchor, clock), provider, clock,
 		"https://anchor.example", "https://anchor-api.example")
 	configureAnchorOwner(t, anchor, "owner-missing-receipt")
-	automation := createUrgencyAPIAutomation(
+	automation := createUrgencyAutomation(
 		t, anchor, "owner-missing-receipt", model.ResponseInform, model.UrgencyEmergency,
 	)
-	occurrence, _, err := anchor.Trigger(context.Background(), "owner-missing-receipt", automation.ID, service.TriggerInput{
-		IdempotencyKey: "missing-receipt", Title: "Emergency", Message: "Missing receipt.",
+	notification, _, err := anchor.Trigger(context.Background(), "owner-missing-receipt", automation.ID, service.TriggerInput{
+		IdempotencyKey: "missing-receipt",
 	})
 	if err != nil {
 		t.Fatalf("Trigger() error = %v", err)
@@ -502,9 +502,9 @@ func TestAnchorWorkersRetriesEmergencyResponseMissingReceipt(t *testing.T) {
 		t.Fatalf("RunDispatcher() error = %v", err)
 	}
 
-	detailed, err := anchor.Occurrence(context.Background(), "owner-missing-receipt", occurrence.ID)
+	detailed, err := anchor.Notification(context.Background(), "owner-missing-receipt", notification.ID)
 	if err != nil {
-		t.Fatalf("Occurrence() error = %v", err)
+		t.Fatalf("Notification() error = %v", err)
 	}
 	if len(detailed.DeliveryAttempts) != 1 || detailed.DeliveryAttempts[0].SafeErrorCode == nil ||
 		*detailed.DeliveryAttempts[0].SafeErrorCode != "provider_missing_receipt" {
@@ -517,12 +517,12 @@ func TestAnchorWorkersRetriesEmergencyResponseMissingReceipt(t *testing.T) {
 	if err := workers.RunDispatcher(context.Background()); err != nil {
 		t.Fatalf("retry RunDispatcher() error = %v", err)
 	}
-	recovered, err := repo.Occurrence(context.Background(), "owner-missing-receipt", occurrence.ID)
+	recovered, err := repo.Notification(context.Background(), "owner-missing-receipt", notification.ID)
 	if err != nil {
-		t.Fatalf("Occurrence(after retry) error = %v", err)
+		t.Fatalf("Notification(after retry) error = %v", err)
 	}
-	if recovered.State != model.OccurrenceSent || provider.sendCount != 2 {
-		t.Fatalf("recovered occurrence/send count = %s/%d, want sent/2", recovered.State, provider.sendCount)
+	if recovered.State != model.NotificationSent || provider.sendCount != 2 {
+		t.Fatalf("recovered notification/send count = %s/%d, want sent/2", recovered.State, provider.sendCount)
 	}
 }
 
@@ -544,11 +544,11 @@ func TestAnchorWorkersRetriesTemporaryReceiptCancellation(t *testing.T) {
 	workers := service.NewWorkers(repo, anchor, service.NewResponseTokenService(repo, anchor, clock), provider, clock,
 		"https://anchor.example", "https://anchor-api.example")
 	configureAnchorOwner(t, anchor, "owner-cancel-retry")
-	automation := createUrgencyAPIAutomation(
+	automation := createUrgencyAutomation(
 		t, anchor, "owner-cancel-retry", model.ResponseAcknowledge, model.UrgencyEmergency,
 	)
-	occurrence, _, err := anchor.Trigger(context.Background(), "owner-cancel-retry", automation.ID, service.TriggerInput{
-		IdempotencyKey: "cancel-retry", Title: "Emergency", Message: "Cancel retry.",
+	notification, _, err := anchor.Trigger(context.Background(), "owner-cancel-retry", automation.ID, service.TriggerInput{
+		IdempotencyKey: "cancel-retry",
 	})
 	if err != nil {
 		t.Fatalf("Trigger() error = %v", err)
@@ -560,7 +560,7 @@ func TestAnchorWorkersRetriesTemporaryReceiptCancellation(t *testing.T) {
 		t.Fatalf("RunDispatcher() error = %v", err)
 	}
 	if _, err := anchor.Respond(
-		context.Background(), "owner-cancel-retry", occurrence.ID, "skip", nil, nil,
+		context.Background(), "owner-cancel-retry", notification.ID, "skip", nil, nil,
 	); err != nil {
 		t.Fatalf("Respond(skip) error = %v", err)
 	}
@@ -580,7 +580,7 @@ func TestAnchorWorkersRetriesTemporaryReceiptCancellation(t *testing.T) {
 	}
 	deliveryID := ""
 	if err := database.Get(&deliveryID,
-		"SELECT id FROM notification_deliveries WHERE occurrence_id=$1", occurrence.ID); err != nil {
+		"SELECT id FROM notification_deliveries WHERE notification_id=$1", notification.ID); err != nil {
 		t.Fatalf("read delivery ID: %v", err)
 	}
 	delivery, err := repo.Delivery(context.Background(), deliveryID)
@@ -611,9 +611,9 @@ func TestAnchorWorkersCompleteLifecycleAndReceiptCancellation(t *testing.T) {
 		"https://anchor.example", "https://anchor-api.example")
 
 	configureAnchorOwner(t, anchor, "owner-a")
-	automation := createEmergencyAPIAutomation(t, anchor, "owner-a", model.ResponseComplete)
-	occurrence, replay, err := anchor.Trigger(context.Background(), "owner-a", automation.ID, service.TriggerInput{
-		IdempotencyKey: "worker-e2e-1", Title: "Hydrate", Message: "Drink water.",
+	automation := createEmergencyAutomation(t, anchor, "owner-a", model.ResponseComplete)
+	notification, replay, err := anchor.Trigger(context.Background(), "owner-a", automation.ID, service.TriggerInput{
+		IdempotencyKey: "worker-e2e-1",
 	})
 	if err != nil || replay {
 		t.Fatalf("Trigger() replay/error = %v/%v", replay, err)
@@ -637,9 +637,9 @@ func TestAnchorWorkersCompleteLifecycleAndReceiptCancellation(t *testing.T) {
 	if err := workers.RunDispatcher(context.Background()); err != nil {
 		t.Fatalf("second RunDispatcher() error = %v", err)
 	}
-	detailed, err := anchor.Occurrence(context.Background(), "owner-a", occurrence.ID)
+	detailed, err := anchor.Notification(context.Background(), "owner-a", notification.ID)
 	if err != nil {
-		t.Fatalf("Occurrence(detail) error = %v", err)
+		t.Fatalf("Notification(detail) error = %v", err)
 	}
 	if len(detailed.DeliveryAttempts) != 2 {
 		t.Fatalf("delivery attempt count = %d, want 2", len(detailed.DeliveryAttempts))
@@ -658,11 +658,11 @@ func TestAnchorWorkersCompleteLifecycleAndReceiptCancellation(t *testing.T) {
 	}
 
 	rawToken := responseTokenFromURL(t, provider.lastRequest.URL)
-	if _, err := tokens.View(context.Background(), occurrence.PublicID, rawToken); err != nil {
+	if _, err := tokens.View(context.Background(), notification.PublicID, rawToken); err != nil {
 		t.Fatalf("View() error = %v", err)
 	}
 	storedToken := ""
-	if err := database.Get(&storedToken, "SELECT token_hash FROM occurrence_response_tokens LIMIT 1"); err != nil {
+	if err := database.Get(&storedToken, "SELECT token_hash FROM notification_response_tokens LIMIT 1"); err != nil {
 		t.Fatalf("read stored token: %v", err)
 	}
 	if storedToken == rawToken || strings.Contains(storedToken, rawToken) {
@@ -673,16 +673,16 @@ func TestAnchorWorkersCompleteLifecycleAndReceiptCancellation(t *testing.T) {
 	if err := workers.RunReceiptReconciler(context.Background()); err != nil {
 		t.Fatalf("RunReceiptReconciler() error = %v", err)
 	}
-	afterAck, err := repo.Occurrence(context.Background(), "owner-a", occurrence.ID)
+	afterAck, err := repo.Notification(context.Background(), "owner-a", notification.ID)
 	if err != nil {
-		t.Fatalf("Occurrence() error = %v", err)
+		t.Fatalf("Notification() error = %v", err)
 	}
-	if afterAck.State != model.OccurrenceActive || afterAck.AcknowledgedAt == nil {
+	if afterAck.State != model.NotificationActive || afterAck.AcknowledgedAt == nil {
 		t.Fatalf("provider acknowledgment state = %s/%v, want active/non-nil", afterAck.State, afterAck.AcknowledgedAt)
 	}
 
-	completed, err := tokens.Respond(context.Background(), occurrence.PublicID, rawToken, "complete", nil, nil)
-	if err != nil || completed.State != model.OccurrenceCompleted {
+	completed, err := tokens.Respond(context.Background(), notification.PublicID, rawToken, "complete", nil, nil)
+	if err != nil || completed.State != model.NotificationCompleted {
 		t.Fatalf("Respond(complete) = %s/%v", completed.State, err)
 	}
 	if err := workers.RunReceiptReconciler(context.Background()); err != nil {
@@ -696,16 +696,16 @@ func TestAnchorWorkersCompleteLifecycleAndReceiptCancellation(t *testing.T) {
 		t.Fatalf("active receipts after completion = %d, want 0", len(activeReceipts))
 	}
 
-	replayed, err := tokens.View(context.Background(), occurrence.PublicID, rawToken)
-	if err != nil || replayed.State != model.OccurrenceCompleted {
+	replayed, err := tokens.View(context.Background(), notification.PublicID, rawToken)
+	if err != nil || replayed.State != model.NotificationCompleted {
 		t.Fatalf("terminal replay = %s/%v", replayed.State, err)
 	}
-	if _, err := tokens.View(context.Background(), occurrence.PublicID, "wrong-owner-capability"); !errors.Is(err, service.ErrResponseTokenInvalid) {
+	if _, err := tokens.View(context.Background(), notification.PublicID, "wrong-owner-capability"); !errors.Is(err, service.ErrResponseTokenInvalid) {
 		t.Fatalf("wrong capability error = %v", err)
 	}
 
 	expiring, _, err := anchor.Trigger(context.Background(), "owner-a", automation.ID, service.TriggerInput{
-		IdempotencyKey: "worker-e2e-expiry", Title: "Expiry", Message: "Token expiry.",
+		IdempotencyKey: "worker-e2e-expiry",
 	})
 	if err != nil {
 		t.Fatalf("expiry Trigger() error = %v", err)
@@ -715,9 +715,9 @@ func TestAnchorWorkersCompleteLifecycleAndReceiptCancellation(t *testing.T) {
 		t.Fatalf("Issue(expiring) error = %v", err)
 	}
 	if _, err := tokens.View(context.Background(), expiring.PublicID, rawToken); !errors.Is(err, service.ErrResponseTokenInvalid) {
-		t.Fatalf("cross-occurrence capability error = %v, want invalid", err)
+		t.Fatalf("cross-notification capability error = %v, want invalid", err)
 	}
-	if _, err := database.Exec(`UPDATE occurrence_response_tokens SET expires_at=$1 WHERE occurrence_id=$2`,
+	if _, err := database.Exec(`UPDATE notification_response_tokens SET expires_at=$1 WHERE notification_id=$2`,
 		timestamp.From(clock.now.Add(-time.Second)), expiring.ID); err != nil {
 		t.Fatalf("expire response token: %v", err)
 	}
@@ -743,14 +743,14 @@ func configureAnchorOwner(t *testing.T, anchor *service.AnchorService, userID st
 	}
 }
 
-func createAPIAutomation(t *testing.T, anchor *service.AnchorService, userID string, requirement model.ResponseRequirement) *model.Automation {
+func createTestAutomation(t *testing.T, anchor *service.AnchorService, userID string, requirement model.ResponseRequirement) *model.Automation {
 	t.Helper()
+	title, message := "Worker notification", "Exercise the delivery lifecycle."
 	automation, err := anchor.CreateAutomation(context.Background(), userID, &model.Automation{
-		Name: "Worker E2E", State: model.AutomationStateActive, AutomationType: model.AutomationTypeAPITrigger,
-		ResponseRequirement: requirement, InitialUrgency: model.UrgencyRoutine,
+		Name: "Worker E2E", State: model.AutomationStateActive, ResponseRequirement: requirement, InitialUrgency: model.UrgencyRoutine,
 		MaximumUrgency: model.UrgencyImportant, SkipEnabled: true, SnoozeEnabled: true,
 		RepeatSeconds: 60, CompletionGraceSeconds: 60, EscalationThreshold: 2,
-		MaximumPrompts: 3,
+		MaximumPrompts: 3, Title: &title, Message: &message, Schedule: testSchedule(),
 	})
 	if err != nil {
 		t.Fatalf("CreateAutomation() error = %v", err)
@@ -759,19 +759,19 @@ func createAPIAutomation(t *testing.T, anchor *service.AnchorService, userID str
 	return automation
 }
 
-func createEmergencyAPIAutomation(
+func createEmergencyAutomation(
 	t *testing.T,
 	anchor *service.AnchorService,
 	userID string,
 	requirement model.ResponseRequirement,
 ) *model.Automation {
 	t.Helper()
+	title, message := "Emergency notification", "Exercise emergency delivery."
 	automation, err := anchor.CreateAutomation(context.Background(), userID, &model.Automation{
-		Name: "Emergency Worker E2E", State: model.AutomationStateActive, AutomationType: model.AutomationTypeAPITrigger,
-		ResponseRequirement: requirement, InitialUrgency: model.UrgencyEmergency,
+		Name: "Emergency Worker E2E", State: model.AutomationStateActive, ResponseRequirement: requirement, InitialUrgency: model.UrgencyEmergency,
 		MaximumUrgency: model.UrgencyEmergency, SkipEnabled: true, SnoozeEnabled: true,
 		RepeatSeconds: 60, CompletionGraceSeconds: 60, EscalationThreshold: 2,
-		MaximumPrompts: 3,
+		MaximumPrompts: 3, Title: &title, Message: &message, Schedule: testSchedule(),
 	})
 	if err != nil {
 		t.Fatalf("CreateAutomation(emergency) error = %v", err)
@@ -780,7 +780,7 @@ func createEmergencyAPIAutomation(
 	return automation
 }
 
-func createUrgencyAPIAutomation(
+func createUrgencyAutomation(
 	t *testing.T,
 	anchor *service.AnchorService,
 	userID string,
@@ -788,11 +788,12 @@ func createUrgencyAPIAutomation(
 	urgency model.Urgency,
 ) *model.Automation {
 	t.Helper()
+	title, message := "Priority notification", "Exercise priority delivery."
 	automation, err := anchor.CreateAutomation(context.Background(), userID, &model.Automation{
-		Name: "Priority Worker E2E", State: model.AutomationStateActive, AutomationType: model.AutomationTypeAPITrigger,
-		ResponseRequirement: requirement, InitialUrgency: urgency, MaximumUrgency: urgency,
+		Name: "Priority Worker E2E", State: model.AutomationStateActive, ResponseRequirement: requirement, InitialUrgency: urgency, MaximumUrgency: urgency,
 		SkipEnabled: true, SnoozeEnabled: true, RepeatSeconds: 60,
 		CompletionGraceSeconds: 60, EscalationThreshold: 2, MaximumPrompts: 3,
+		Title: &title, Message: &message, Schedule: testSchedule(),
 	})
 	if err != nil {
 		t.Fatalf("CreateAutomation(%s) error = %v", urgency, err)
@@ -805,8 +806,7 @@ func createScheduledAutomation(t *testing.T, anchor *service.AnchorService, user
 	t.Helper()
 	title, message := name, "Scheduled notification."
 	automation, err := anchor.CreateAutomation(context.Background(), userID, &model.Automation{
-		Name: name, State: model.AutomationStateActive, AutomationType: model.AutomationTypeReminder,
-		ResponseRequirement: model.ResponseAcknowledge, InitialUrgency: model.UrgencyRoutine,
+		Name: name, State: model.AutomationStateActive, ResponseRequirement: model.ResponseAcknowledge, InitialUrgency: model.UrgencyRoutine,
 		MaximumUrgency: model.UrgencyImportant, SkipEnabled: true, SnoozeEnabled: true,
 		RepeatSeconds: 60, CompletionGraceSeconds: 60, EscalationThreshold: 2,
 		MaximumPrompts: 3, Title: &title, Message: &message,

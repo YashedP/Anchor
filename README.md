@@ -1,7 +1,7 @@
 # Anchor backend
 
 Anchor is a private notification orchestration and accountability service. This
-Go API owns automations, schedules, notification occurrences, durable Pushover delivery, response
+Go API owns automations, schedules, notifications, durable Pushover delivery, response
 capabilities, browser authentication, and scoped API keys. The companion UI is
 in `Anchor-Frontend`.
 

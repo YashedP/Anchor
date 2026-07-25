@@ -62,7 +62,7 @@ func TestAPIKeyAuthMiddlewareRejectsBearerOnKnownNonAPIKeyRoute(t *testing.T) {
 		{name: "google oauth callback", method: http.MethodGet, path: "/auth/google/callback"},
 		{name: "github oauth start", method: http.MethodGet, path: "/auth/github"},
 		{name: "github oauth callback", method: http.MethodGet, path: "/auth/github/callback"},
-		{name: "mobile response", method: http.MethodGet, path: "/v1/occurrence-responses/public-1"},
+		{name: "mobile response", method: http.MethodGet, path: "/v1/notification-responses/public-1"},
 	}
 
 	for _, route := range routes {
@@ -189,13 +189,14 @@ func TestAPIKeyAuthMiddlewareAllowsBearerOnAPIKeyCapableRoutes(t *testing.T) {
 		{name: "automation delete", method: http.MethodDelete, path: "/v1/automations/automation-1"},
 		{name: "automation duplicate", method: http.MethodPost, path: "/v1/automations/automation-1/duplicate"},
 		{name: "automation trigger", method: http.MethodPost, path: "/v1/automations/automation-1/trigger"},
-		{name: "occurrences list", method: http.MethodGet, path: "/v1/occurrences"},
-		{name: "occurrence detail", method: http.MethodGet, path: "/v1/occurrences/occurrence-1"},
-		{name: "occurrence acknowledge", method: http.MethodPost, path: "/v1/occurrences/occurrence-1/acknowledge"},
-		{name: "occurrence complete", method: http.MethodPost, path: "/v1/occurrences/occurrence-1/complete"},
-		{name: "occurrence snooze", method: http.MethodPost, path: "/v1/occurrences/occurrence-1/snooze"},
-		{name: "occurrence skip", method: http.MethodPost, path: "/v1/occurrences/occurrence-1/skip"},
-		{name: "occurrence cancel", method: http.MethodPost, path: "/v1/occurrences/occurrence-1/cancel"},
+		{name: "notifications list", method: http.MethodGet, path: "/v1/notifications"},
+		{name: "notification create", method: http.MethodPost, path: "/v1/notifications"},
+		{name: "notification detail", method: http.MethodGet, path: "/v1/notifications/notification-1"},
+		{name: "notification acknowledge", method: http.MethodPost, path: "/v1/notifications/notification-1/acknowledge"},
+		{name: "notification complete", method: http.MethodPost, path: "/v1/notifications/notification-1/complete"},
+		{name: "notification snooze", method: http.MethodPost, path: "/v1/notifications/notification-1/snooze"},
+		{name: "notification skip", method: http.MethodPost, path: "/v1/notifications/notification-1/skip"},
+		{name: "notification cancel", method: http.MethodPost, path: "/v1/notifications/notification-1/cancel"},
 	}
 
 	for _, route := range routes {
@@ -213,7 +214,7 @@ func TestAPIKeyAuthMiddlewareAllowsBearerOnAPIKeyCapableRoutes(t *testing.T) {
 							model.APIActionAccountRead,
 							model.APIActionAnchorRead,
 							model.APIActionAnchorManage,
-							model.APIActionAutomationsTrigger,
+							model.APIActionNotificationsCreate,
 						},
 					},
 					calls: &authenticateCalls,
@@ -624,7 +625,7 @@ func TestAPIKeyAuthMiddlewareAuthenticatedRateLimitOrderAndHeaders(t *testing.T)
 func TestAPIKeyAuthMiddlewareCSRFBypassRequiresVerifiedAPIKey(t *testing.T) {
 	t.Parallel()
 
-	validKey := &model.APIKey{ID: "key-1", UserID: middlewareTestUserID, Actions: model.APIKeyActions{model.APIActionAutomationsTrigger}}
+	validKey := &model.APIKey{ID: "key-1", UserID: middlewareTestUserID, Actions: model.APIKeyActions{model.APIActionNotificationsCreate}}
 	tests := []struct {
 		name          string
 		verifier      fakeAPIKeyAuthenticator
@@ -731,7 +732,7 @@ func TestAPIKeyAuthMiddlewareCSRFBypassRequiresVerifiedAPIKey(t *testing.T) {
 func TestRequireAPIAccessRejectsInsufficientAPIKeyScope(t *testing.T) {
 	t.Parallel()
 
-	handler := middleware.RequireAPIAccess(model.APIActionAutomationsTrigger, func(w http.ResponseWriter, _ *http.Request) error {
+	handler := middleware.RequireAPIAccess(model.APIActionNotificationsCreate, func(w http.ResponseWriter, _ *http.Request) error {
 		w.WriteHeader(http.StatusNoContent)
 
 		return nil
@@ -762,14 +763,14 @@ func TestRequireAPIAccessActionBoundaries(t *testing.T) {
 		wantAllowed    bool
 	}{
 		{
-			name:           "automations trigger cannot read account",
-			actions:        model.APIKeyActions{model.APIActionAutomationsTrigger},
+			name:           "notification creation cannot read account",
+			actions:        model.APIKeyActions{model.APIActionNotificationsCreate},
 			requiredAction: model.APIActionAccountRead,
 		},
 		{
-			name:           "account read cannot trigger automations",
+			name:           "account read cannot create notifications",
 			actions:        model.APIKeyActions{model.APIActionAccountRead},
-			requiredAction: model.APIActionAutomationsTrigger,
+			requiredAction: model.APIActionNotificationsCreate,
 		},
 		{
 			name:           "account read can read account",
@@ -778,9 +779,9 @@ func TestRequireAPIAccessActionBoundaries(t *testing.T) {
 			wantAllowed:    true,
 		},
 		{
-			name:           "automations trigger can trigger automations",
-			actions:        model.APIKeyActions{model.APIActionAutomationsTrigger},
-			requiredAction: model.APIActionAutomationsTrigger,
+			name:           "notification creation can create notifications",
+			actions:        model.APIKeyActions{model.APIActionNotificationsCreate},
+			requiredAction: model.APIActionNotificationsCreate,
 			wantAllowed:    true,
 		},
 		{
@@ -971,7 +972,7 @@ func testAPIKeyRoutePolicy() *routes.Router {
 	router.HandleFunc("GET /auth/google/callback", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("GET /auth/github", func(http.ResponseWriter, *http.Request) {})
 	router.HandleFunc("GET /auth/github/callback", func(http.ResponseWriter, *http.Request) {})
-	router.HandleFunc("GET /v1/occurrence-responses/{occurrence_public_id}", func(http.ResponseWriter, *http.Request) {})
+	router.HandleFunc("GET /v1/notification-responses/{notification_public_id}", func(http.ResponseWriter, *http.Request) {})
 	router.HandleAPIKey("GET /v1/me", model.APIActionAccountRead, handler, middleware.RequireAPIAuth)
 	router.HandleAPIKey("GET /v1/anchor-settings", model.APIActionAnchorRead, handler, middleware.RequireAPIAuth)
 	router.HandleAPIKey("PATCH /v1/anchor-settings", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
@@ -982,14 +983,15 @@ func testAPIKeyRoutePolicy() *routes.Router {
 	router.HandleAPIKey("PATCH /v1/automations/{automation_id}", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
 	router.HandleAPIKey("DELETE /v1/automations/{automation_id}", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
 	router.HandleAPIKey("POST /v1/automations/{automation_id}/duplicate", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("POST /v1/automations/{automation_id}/trigger", model.APIActionAutomationsTrigger, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("GET /v1/occurrences", model.APIActionAnchorRead, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("GET /v1/occurrences/{occurrence_id}", model.APIActionAnchorRead, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("POST /v1/occurrences/{occurrence_id}/acknowledge", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("POST /v1/occurrences/{occurrence_id}/complete", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("POST /v1/occurrences/{occurrence_id}/snooze", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("POST /v1/occurrences/{occurrence_id}/skip", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("POST /v1/occurrences/{occurrence_id}/cancel", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/automations/{automation_id}/trigger", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("GET /v1/notifications", model.APIActionAnchorRead, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/notifications", model.APIActionNotificationsCreate, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("GET /v1/notifications/{notification_id}", model.APIActionAnchorRead, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/notifications/{notification_id}/acknowledge", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/notifications/{notification_id}/complete", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/notifications/{notification_id}/snooze", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/notifications/{notification_id}/skip", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/notifications/{notification_id}/cancel", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
 
 	return router
 }

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/YashedP/Anchor/internal/api"
+	"github.com/YashedP/Anchor/internal/model"
 	"github.com/YashedP/Anchor/internal/service"
 	"github.com/YashedP/Anchor/internal/validation"
 )
@@ -58,6 +59,9 @@ func TestSettingsAndAutomationRequestsAllowBackendDeliveryDefaults(t *testing.T)
 	t.Parallel()
 
 	zero := 0
+	title, message := "Backend defaults", "Use account defaults."
+	schedule := model.ScheduleSpec{Version: 1, Kind: model.ScheduleDaily}
+
 	if err := api.Validate(settingsRequest{
 		HomeTimezone:               "UTC",
 		QuietStart:                 "22:00",
@@ -70,10 +74,12 @@ func TestSettingsAndAutomationRequestsAllowBackendDeliveryDefaults(t *testing.T)
 	if err := api.Validate(automationRequest{
 		Name:                "Backend defaults",
 		State:               "paused",
-		AutomationType:      "api_trigger",
 		ResponseRequirement: "acknowledge",
 		InitialUrgency:      "routine",
 		MaximumUrgency:      "important",
+		Title:               &title,
+		Message:             &message,
+		Schedule:            &schedule,
 	}); err != nil {
 		t.Fatalf("Validate(automationRequest) error = %v, want omitted backend defaults", err)
 	}

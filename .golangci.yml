@@ -44,7 +44,7 @@ linters:
     rules:
       # Anchor records intentionally align db/json tags, while transactional
       # orchestration keeps related state transitions together.
-      - path: 'internal/(handler/(anchor|occurrence_response)|model/anchor|repository/anchor.*|service/(anchor|workers|schedule|delivery_policy|response_token|pushover_connection|credential_cipher)|pushover/.*)\.go'
+      - path: 'internal/(handler/(anchor|notification_response)|model/anchor|repository/anchor.*|service/(anchor|workers|schedule|delivery_policy|response_token|pushover_connection|credential_cipher)|pushover/.*)\.go'
         linters:
           - funcorder
           - gocognit

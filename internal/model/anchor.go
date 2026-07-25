@@ -16,10 +16,10 @@ var (
 
 type (
 	AutomationState     string
-	AutomationType      string
+	NotificationOrigin  string
 	ResponseRequirement string
 	Urgency             string
-	OccurrenceState     string
+	NotificationState   string
 	DeliveryState       string
 	ConnectionHealth    string
 )
@@ -28,8 +28,8 @@ const (
 	AutomationStateActive AutomationState = "active"
 	AutomationStatePaused AutomationState = "paused"
 
-	AutomationTypeReminder   AutomationType = "reminder"
-	AutomationTypeAPITrigger AutomationType = "api_trigger"
+	NotificationOriginAutomation NotificationOrigin = "automation"
+	NotificationOriginAPI        NotificationOrigin = "api"
 
 	ResponseInform      ResponseRequirement = "inform"
 	ResponseAcknowledge ResponseRequirement = "acknowledge"
@@ -39,17 +39,17 @@ const (
 	UrgencyImportant Urgency = "important"
 	UrgencyEmergency Urgency = "emergency"
 
-	OccurrenceQueued         OccurrenceState = "queued"
-	OccurrenceActive         OccurrenceState = "active"
-	OccurrenceSnoozed        OccurrenceState = "snoozed"
-	OccurrenceSent           OccurrenceState = "sent"
-	OccurrenceAcknowledged   OccurrenceState = "acknowledged"
-	OccurrenceCompleted      OccurrenceState = "completed"
-	OccurrenceSkipped        OccurrenceState = "skipped"
-	OccurrenceMissed         OccurrenceState = "missed"
-	OccurrenceSuppressed     OccurrenceState = "suppressed"
-	OccurrenceDeliveryFailed OccurrenceState = "delivery_failed"
-	OccurrenceCanceled       OccurrenceState = "canceled"
+	NotificationQueued         NotificationState = "queued"
+	NotificationActive         NotificationState = "active"
+	NotificationSnoozed        NotificationState = "snoozed"
+	NotificationSent           NotificationState = "sent"
+	NotificationAcknowledged   NotificationState = "acknowledged"
+	NotificationCompleted      NotificationState = "completed"
+	NotificationSkipped        NotificationState = "skipped"
+	NotificationMissed         NotificationState = "missed"
+	NotificationSuppressed     NotificationState = "suppressed"
+	NotificationDeliveryFailed NotificationState = "delivery_failed"
+	NotificationCanceled       NotificationState = "canceled"
 
 	DeliveryQueued   DeliveryState = "queued"
 	DeliveryClaimed  DeliveryState = "claimed"
@@ -209,7 +209,6 @@ type Automation struct {
 	UserID                     string              `db:"user_id"                      json:"-"`
 	Name                       string              `db:"name"                         json:"name"`
 	State                      AutomationState     `db:"state"                        json:"state"`
-	AutomationType             AutomationType      `db:"automation_type"               json:"automation_type"`
 	ResponseRequirement        ResponseRequirement `db:"response_requirement"         json:"response_requirement"`
 	InitialUrgency             Urgency             `db:"initial_urgency"              json:"initial_urgency"`
 	MaximumUrgency             Urgency             `db:"maximum_urgency"              json:"maximum_urgency"`
@@ -223,25 +222,24 @@ type Automation struct {
 	DeadlineSeconds            *int                `db:"deadline_seconds"              json:"deadline_seconds,omitempty"`
 	DeliveryWindowStart        *string             `db:"delivery_window_start"         json:"delivery_window_start,omitempty"`
 	DeliveryWindowEnd          *string             `db:"delivery_window_end"           json:"delivery_window_end,omitempty"`
-	CooldownSeconds            int                 `db:"cooldown_seconds"              json:"cooldown_seconds"`
 	OverlapEnabled             bool                `db:"overlap_enabled"               json:"overlap_enabled"`
 	Title                      *string             `db:"title"                         json:"title,omitempty"`
 	Message                    *string             `db:"message"                       json:"message,omitempty"`
 	SourceURL                  *string             `db:"source_url"                    json:"source_url,omitempty"`
 	SourceLabel                *string             `db:"source_label"                  json:"source_label,omitempty"`
-	Schedule                   ScheduleSpec        `db:"schedule_spec"                 json:"schedule,omitzero"`
+	Schedule                   ScheduleSpec        `db:"schedule_spec"                 json:"schedule"`
 	ExceptionDates             []string            `db:"-"                             json:"exception_dates,omitempty"`
 	NextDueAt                  *timestamp.Time     `db:"next_due_at"                   json:"next_due_at,omitempty"`
 	CreatedAt                  timestamp.Time      `db:"created_at"                    json:"created_at"`
 	UpdatedAt                  timestamp.Time      `db:"updated_at"                    json:"updated_at"`
 }
 
-type NotificationOccurrence struct {
+type Notification struct {
 	ID                     string                   `db:"id"                      json:"id"`
 	PublicID               string                   `db:"public_id"               json:"public_id"`
 	UserID                 string                   `db:"user_id"                 json:"-"`
-	AutomationID           string                   `db:"automation_id"                 json:"automation_id"`
-	AutomationType         AutomationType           `db:"automation_type"          json:"automation_type"`
+	Origin                 NotificationOrigin       `db:"origin"                  json:"origin"`
+	AutomationID           *string                  `db:"automation_id"           json:"automation_id,omitempty"`
 	IsTest                 bool                     `db:"is_test"                 json:"is_test"`
 	IdempotencyKey         *string                  `db:"idempotency_key"         json:"-"`
 	CanonicalRequestHash   *string                  `db:"canonical_request_hash"  json:"-"`
@@ -262,7 +260,7 @@ type NotificationOccurrence struct {
 	CompletionGraceSeconds int                      `db:"completion_grace_seconds" json:"completion_grace_seconds"`
 	EscalationThreshold    int                      `db:"escalation_threshold"     json:"escalation_threshold"`
 	MaximumPrompts         int                      `db:"maximum_prompts"          json:"maximum_prompts"`
-	State                  OccurrenceState          `db:"state"                    json:"state"`
+	State                  NotificationState        `db:"state"                    json:"state"`
 	ConfiguredTimezone     string                   `db:"configured_timezone"      json:"configured_timezone"`
 	DueAt                  timestamp.Time           `db:"due_at"                  json:"due_at"`
 	DeadlineAt             *timestamp.Time          `db:"deadline_at"             json:"deadline_at,omitempty"`
@@ -284,7 +282,7 @@ type NotificationOccurrence struct {
 type NotificationDelivery struct {
 	ID                     string          `db:"id"                       json:"id"`
 	PublicID               string          `db:"public_id"                json:"public_id"`
-	OccurrenceID           string          `db:"occurrence_id"            json:"occurrence_id"`
+	NotificationID         string          `db:"notification_id"            json:"notification_id"`
 	UserID                 string          `db:"user_id"                  json:"-"`
 	Cycle                  int             `db:"cycle"                    json:"cycle"`
 	Provider               string          `db:"provider"                 json:"provider"`
@@ -329,21 +327,21 @@ type DeliveryAttemptSummary struct {
 	SafeErrorCode *string         `json:"safe_error_code,omitempty"`
 }
 
-type OccurrenceResponseToken struct {
-	ID           string          `db:"id"`
-	OccurrenceID string          `db:"occurrence_id"`
-	UserID       string          `db:"user_id"`
-	TokenHash    string          `db:"token_hash"`
-	CreatedAt    timestamp.Time  `db:"created_at"`
-	ExpiresAt    timestamp.Time  `db:"expires_at"`
-	UsedAt       *timestamp.Time `db:"used_at"`
-	RevokedAt    *timestamp.Time `db:"revoked_at"`
+type NotificationResponseToken struct {
+	ID             string          `db:"id"`
+	NotificationID string          `db:"notification_id"`
+	UserID         string          `db:"user_id"`
+	TokenHash      string          `db:"token_hash"`
+	CreatedAt      timestamp.Time  `db:"created_at"`
+	ExpiresAt      timestamp.Time  `db:"expires_at"`
+	UsedAt         *timestamp.Time `db:"used_at"`
+	RevokedAt      *timestamp.Time `db:"revoked_at"`
 }
 
-func (o NotificationOccurrence) Terminal() bool {
+func (o Notification) Terminal() bool {
 	switch o.State {
-	case OccurrenceSent, OccurrenceAcknowledged, OccurrenceCompleted, OccurrenceSkipped,
-		OccurrenceMissed, OccurrenceSuppressed, OccurrenceDeliveryFailed, OccurrenceCanceled:
+	case NotificationSent, NotificationAcknowledged, NotificationCompleted, NotificationSkipped,
+		NotificationMissed, NotificationSuppressed, NotificationDeliveryFailed, NotificationCanceled:
 		return true
 	default:
 		return false

@@ -16,10 +16,10 @@ import (
 var (
 	ErrAnchorSettingsNotFound = errors.New("anchor settings not found")
 	ErrAutomationNotFound     = errors.New("automation not found")
-	ErrOccurrenceNotFound     = errors.New("notification occurrence not found")
+	ErrNotificationNotFound   = errors.New("notification not found")
 	ErrIdempotencyConflict    = errors.New("idempotency key payload conflict")
 	ErrAutomationConflict     = errors.New("automation state conflict")
-	ErrOccurrenceConflict     = errors.New("notification occurrence state conflict")
+	ErrNotificationConflict   = errors.New("notification state conflict")
 )
 
 const settingsColumns = `user_id, home_timezone, quiet_enabled, quiet_start, quiet_end,
@@ -29,14 +29,14 @@ const settingsColumns = `user_id, home_timezone, quiet_enabled, quiet_start, qui
 	default_completion_grace_seconds, default_escalation_threshold,
 	default_maximum_prompts, default_catch_up_grace_seconds, created_at, updated_at`
 
-const automationColumns = `id, user_id, name, state, automation_type, response_requirement,
+const automationColumns = `id, user_id, name, state, response_requirement,
 	initial_urgency, maximum_urgency, emergency_escalation_enabled, skip_enabled,
 	snooze_enabled, repeat_seconds, completion_grace_seconds, escalation_threshold,
 	maximum_prompts, deadline_seconds, delivery_window_start, delivery_window_end,
-	cooldown_seconds, overlap_enabled, title, message, source_url, source_label,
+	overlap_enabled, title, message, source_url, source_label,
 	schedule_spec, next_due_at, created_at, updated_at`
 
-const occurrenceColumns = `id, public_id, user_id, automation_id, automation_type, is_test,
+const notificationColumns = `id, public_id, user_id, origin, automation_id, is_test,
 	idempotency_key, canonical_request_hash, title, message, source_url, source_label,
 	external_reference, response_requirement, initial_urgency, current_urgency,
 	maximum_urgency, delivery_window_start, delivery_window_end, skip_enabled, snooze_enabled, repeat_seconds,
@@ -52,7 +52,7 @@ type AnchorRepository interface {
 	UpsertSettings(ctx context.Context, settings *model.AnchorSettings) (*model.AnchorSettings, error)
 	CreateAutomation(ctx context.Context, automation *model.Automation) error
 	Automation(ctx context.Context, userID, automationID string) (*model.Automation, error)
-	Automations(ctx context.Context, userID, state, automationType string, limit, offset int) ([]*model.Automation, error)
+	Automations(ctx context.Context, userID, state string, limit, offset int) ([]*model.Automation, error)
 	UpdateAutomation(ctx context.Context, automation *model.Automation) (*model.Automation, error)
 	DeleteAutomation(ctx context.Context, userID, automationID string) error
 	DueAutomations(ctx context.Context, now timestamp.Time, limit int) ([]*model.Automation, error)
@@ -60,18 +60,19 @@ type AnchorRepository interface {
 	ReplaceAutomationExceptions(ctx context.Context, userID, automationID string, dates []string, createdAt timestamp.Time) error
 	AutomationExceptions(ctx context.Context, userID, automationID string) ([]string, error)
 	IsAutomationException(ctx context.Context, userID, automationID, localDate string) (bool, error)
-	CreateOccurrence(ctx context.Context, occurrence *model.NotificationOccurrence) error
-	Occurrence(ctx context.Context, userID, occurrenceID string) (*model.NotificationOccurrence, error)
-	OccurrenceByPublicID(ctx context.Context, publicID string) (*model.NotificationOccurrence, error)
-	OccurrenceByIdempotency(ctx context.Context, userID, automationID, key string) (*model.NotificationOccurrence, error)
-	Occurrences(ctx context.Context, userID, state, automationID string, limit, offset int) ([]*model.NotificationOccurrence, error)
-	LatestOccurrenceForAutomation(ctx context.Context, userID, automationID string) (*model.NotificationOccurrence, error)
-	UpdateOccurrenceState(ctx context.Context, userID, occurrenceID string, from []model.OccurrenceState, to model.OccurrenceState, at timestamp.Time, snoozedUntil *timestamp.Time, note *string) (*model.NotificationOccurrence, error)
-	SweepableOccurrences(ctx context.Context, now timestamp.Time, limit int) ([]*model.NotificationOccurrence, error)
-	AdvanceOccurrencePrompt(ctx context.Context, userID, occurrenceID string, urgency model.Urgency, nextPromptAt timestamp.Time, updatedAt timestamp.Time) (*model.NotificationOccurrence, error)
+	CreateNotification(ctx context.Context, notification *model.Notification) error
+	Notification(ctx context.Context, userID, notificationID string) (*model.Notification, error)
+	NotificationByPublicID(ctx context.Context, publicID string) (*model.Notification, error)
+	AutomationNotificationByIdempotency(ctx context.Context, userID, automationID, key string) (*model.Notification, error)
+	DirectNotificationByIdempotency(ctx context.Context, userID, key string) (*model.Notification, error)
+	Notifications(ctx context.Context, userID, state, origin, automationID string, limit, offset int) ([]*model.Notification, error)
+	LatestNotificationForAutomation(ctx context.Context, userID, automationID string) (*model.Notification, error)
+	UpdateNotificationState(ctx context.Context, userID, notificationID string, from []model.NotificationState, to model.NotificationState, at timestamp.Time, snoozedUntil *timestamp.Time, note *string) (*model.Notification, error)
+	SweepableNotifications(ctx context.Context, now timestamp.Time, limit int) ([]*model.Notification, error)
+	AdvanceNotificationPrompt(ctx context.Context, userID, notificationID string, urgency model.Urgency, nextPromptAt timestamp.Time, updatedAt timestamp.Time) (*model.Notification, error)
 	MarkConnectionHealth(ctx context.Context, userID string, health model.ConnectionHealth, testedAt timestamp.Time) error
-	RecordProviderAcknowledgment(ctx context.Context, userID, occurrenceID string, terminal bool, acknowledgedAt, nextPromptAt timestamp.Time) (*model.NotificationOccurrence, error)
-	DeferOccurrence(ctx context.Context, userID, occurrenceID string, nextPromptAt, updatedAt timestamp.Time) error
+	RecordProviderAcknowledgment(ctx context.Context, userID, notificationID string, terminal bool, acknowledgedAt, nextPromptAt timestamp.Time) (*model.Notification, error)
+	DeferNotification(ctx context.Context, userID, notificationID string, nextPromptAt, updatedAt timestamp.Time) error
 	SuppressActiveForPause(ctx context.Context, userID string, pausedAt timestamp.Time) ([]string, error)
 }
 
@@ -143,7 +144,7 @@ func (r *anchorRepository) UpsertSettings(ctx context.Context, settings *model.A
 
 func (r *anchorRepository) CreateAutomation(ctx context.Context, automation *model.Automation) error {
 	query := `INSERT INTO automations (` + automationColumns + `)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)`
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)`
 	_, err := r.db.ExecContext(ctx, query, automationArgs(automation)...)
 	if err != nil {
 		return fmt.Errorf("create automation: %w", err)
@@ -165,11 +166,11 @@ func (r *anchorRepository) Automation(ctx context.Context, userID, automationID 
 	return automation, nil
 }
 
-func (r *anchorRepository) Automations(ctx context.Context, userID, state, automationType string, limit, offset int) ([]*model.Automation, error) {
+func (r *anchorRepository) Automations(ctx context.Context, userID, state string, limit, offset int) ([]*model.Automation, error) {
 	var automations []*model.Automation
 	err := r.db.SelectContext(ctx, &automations, `SELECT `+automationColumns+` FROM automations
-		WHERE user_id=$1 AND ($2='' OR state=$2) AND ($3='' OR automation_type=$3)
-		ORDER BY updated_at DESC, id ASC LIMIT $4 OFFSET $5`, userID, state, automationType, limit, offset)
+		WHERE user_id=$1 AND ($2='' OR state=$2)
+		ORDER BY updated_at DESC, id ASC LIMIT $3 OFFSET $4`, userID, state, limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("list automations: %w", err)
 	}
@@ -182,16 +183,16 @@ func (r *anchorRepository) UpdateAutomation(ctx context.Context, automation *mod
 		initial_urgency=$4,maximum_urgency=$5,emergency_escalation_enabled=$6,
 		skip_enabled=$7,snooze_enabled=$8,repeat_seconds=$9,completion_grace_seconds=$10,
 		escalation_threshold=$11,maximum_prompts=$12,deadline_seconds=$13,
-		delivery_window_start=$14,delivery_window_end=$15,cooldown_seconds=$16,
-		overlap_enabled=$17,title=$18,message=$19,source_url=$20,source_label=$21,
-		schedule_spec=$22,next_due_at=$23,updated_at=$24
-		WHERE id=$25 AND user_id=$26 RETURNING ` + automationColumns
+		delivery_window_start=$14,delivery_window_end=$15,overlap_enabled=$16,
+		title=$17,message=$18,source_url=$19,source_label=$20,
+		schedule_spec=$21,next_due_at=$22,updated_at=$23
+		WHERE id=$24 AND user_id=$25 RETURNING ` + automationColumns
 	updated := &model.Automation{}
 	err := r.db.GetContext(ctx, updated, query,
 		automation.Name, automation.State, automation.ResponseRequirement, automation.InitialUrgency, automation.MaximumUrgency,
 		automation.EmergencyEscalationEnabled, automation.SkipEnabled, automation.SnoozeEnabled, automation.RepeatSeconds,
 		automation.CompletionGraceSeconds, automation.EscalationThreshold, automation.MaximumPrompts,
-		automation.DeadlineSeconds, automation.DeliveryWindowStart, automation.DeliveryWindowEnd, automation.CooldownSeconds,
+		automation.DeadlineSeconds, automation.DeliveryWindowStart, automation.DeliveryWindowEnd,
 		automation.OverlapEnabled, automation.Title, automation.Message, automation.SourceURL, automation.SourceLabel,
 		automation.Schedule, automation.NextDueAt, automation.UpdatedAt, automation.ID, automation.UserID,
 	)
@@ -217,8 +218,8 @@ func (r *anchorRepository) DeleteAutomation(ctx context.Context, userID, automat
 func (r *anchorRepository) DueAutomations(ctx context.Context, now timestamp.Time, limit int) ([]*model.Automation, error) {
 	var automations []*model.Automation
 	err := r.db.SelectContext(ctx, &automations, `SELECT `+automationColumns+` FROM automations
-		WHERE state=$1 AND automation_type=$2 AND next_due_at IS NOT NULL AND next_due_at <= $3
-		ORDER BY next_due_at, id LIMIT $4`, model.AutomationStateActive, model.AutomationTypeReminder, now, limit)
+		WHERE state=$1 AND next_due_at IS NOT NULL AND next_due_at <= $2
+		ORDER BY next_due_at, id LIMIT $3`, model.AutomationStateActive, now, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list due reminders: %w", err)
 	}
@@ -297,67 +298,75 @@ func (r *anchorRepository) IsAutomationException(ctx context.Context, userID, au
 	return exists, nil
 }
 
-func (r *anchorRepository) CreateOccurrence(ctx context.Context, occurrence *model.NotificationOccurrence) error {
-	query := `INSERT INTO notification_occurrences (` + occurrenceColumns + `)
+func (r *anchorRepository) CreateNotification(ctx context.Context, notification *model.Notification) error {
+	query := `INSERT INTO notifications (` + notificationColumns + `)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41)`
-	_, err := r.db.ExecContext(ctx, query, occurrenceArgs(occurrence)...)
+	_, err := r.db.ExecContext(ctx, query, notificationArgs(notification)...)
 	if err != nil {
-		return fmt.Errorf("create notification occurrence: %w", err)
+		return fmt.Errorf("create notification: %w", err)
 	}
 
 	return nil
 }
 
-func (r *anchorRepository) Occurrence(ctx context.Context, userID, occurrenceID string) (*model.NotificationOccurrence, error) {
-	return r.occurrence(ctx, `id=$1 AND user_id=$2`, occurrenceID, userID)
+func (r *anchorRepository) Notification(ctx context.Context, userID, notificationID string) (*model.Notification, error) {
+	return r.notification(ctx, `id=$1 AND user_id=$2`, notificationID, userID)
 }
 
-func (r *anchorRepository) OccurrenceByPublicID(ctx context.Context, publicID string) (*model.NotificationOccurrence, error) {
-	return r.occurrence(ctx, `public_id=$1`, publicID)
+func (r *anchorRepository) NotificationByPublicID(ctx context.Context, publicID string) (*model.Notification, error) {
+	return r.notification(ctx, `public_id=$1`, publicID)
 }
 
-func (r *anchorRepository) OccurrenceByIdempotency(ctx context.Context, userID, automationID, key string) (*model.NotificationOccurrence, error) {
-	return r.occurrence(ctx, `user_id=$1 AND automation_id=$2 AND idempotency_key=$3`, userID, automationID, key)
+func (r *anchorRepository) AutomationNotificationByIdempotency(ctx context.Context, userID, automationID, key string) (*model.Notification, error) {
+	return r.notification(ctx, `user_id=$1 AND origin=$2 AND automation_id=$3 AND idempotency_key=$4`,
+		userID, model.NotificationOriginAutomation, automationID, key)
 }
 
-func (r *anchorRepository) occurrence(ctx context.Context, where string, args ...any) (*model.NotificationOccurrence, error) {
-	occurrence := &model.NotificationOccurrence{}
-	err := r.db.GetContext(ctx, occurrence, `SELECT `+occurrenceColumns+` FROM notification_occurrences WHERE `+where, args...)
+func (r *anchorRepository) DirectNotificationByIdempotency(ctx context.Context, userID, key string) (*model.Notification, error) {
+	return r.notification(ctx, `user_id=$1 AND origin=$2 AND idempotency_key=$3`,
+		userID, model.NotificationOriginAPI, key)
+}
+
+func (r *anchorRepository) notification(ctx context.Context, where string, args ...any) (*model.Notification, error) {
+	notification := &model.Notification{}
+	err := r.db.GetContext(ctx, notification, `SELECT `+notificationColumns+` FROM notifications WHERE `+where, args...)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		return nil, ErrOccurrenceNotFound
+		return nil, ErrNotificationNotFound
 	case err != nil:
-		return nil, fmt.Errorf("get notification occurrence: %w", err)
+		return nil, fmt.Errorf("get notification: %w", err)
 	}
 
-	return occurrence, nil
+	return notification, nil
 }
 
-func (r *anchorRepository) Occurrences(ctx context.Context, userID, state, automationID string, limit, offset int) ([]*model.NotificationOccurrence, error) {
-	var occurrences []*model.NotificationOccurrence
-	err := r.db.SelectContext(ctx, &occurrences, `SELECT `+occurrenceColumns+` FROM notification_occurrences
-		WHERE user_id=$1 AND ($2='' OR state=$2) AND ($3='' OR automation_id=$3)
-		ORDER BY created_at DESC, id ASC LIMIT $4 OFFSET $5`, userID, state, automationID, limit, offset)
+func (r *anchorRepository) Notifications(ctx context.Context, userID, state, origin, automationID string, limit, offset int) ([]*model.Notification, error) {
+	var notifications []*model.Notification
+	err := r.db.SelectContext(ctx, &notifications, `SELECT `+notificationColumns+` FROM notifications
+		WHERE user_id=$1 AND ($2='' OR state=$2) AND ($3='' OR origin=$3)
+		  AND ($4='' OR automation_id=$4)
+		ORDER BY created_at DESC, id ASC LIMIT $5 OFFSET $6`,
+		userID, state, origin, automationID, limit, offset)
 	if err != nil {
-		return nil, fmt.Errorf("list notification occurrences: %w", err)
+		return nil, fmt.Errorf("list notifications: %w", err)
 	}
 
-	return occurrences, nil
+	return notifications, nil
 }
 
-func (r *anchorRepository) LatestOccurrenceForAutomation(ctx context.Context, userID, automationID string) (*model.NotificationOccurrence, error) {
-	return r.occurrence(ctx, `user_id=$1 AND automation_id=$2 ORDER BY created_at DESC LIMIT 1`, userID, automationID)
+func (r *anchorRepository) LatestNotificationForAutomation(ctx context.Context, userID, automationID string) (*model.Notification, error) {
+	return r.notification(ctx, `user_id=$1 AND automation_id=$2 ORDER BY created_at DESC LIMIT 1`, userID, automationID)
 }
 
-func (r *anchorRepository) UpdateOccurrenceState(
+func (r *anchorRepository) UpdateNotificationState(
 	ctx context.Context,
-	userID, occurrenceID string,
-	from []model.OccurrenceState,
-	to model.OccurrenceState,
+	userID, notificationID string,
+	from []model.NotificationState,
+	to model.NotificationState,
 	at timestamp.Time,
 	snoozedUntil *timestamp.Time,
 	note *string,
-) (*model.NotificationOccurrence, error) {
+) (*model.Notification, error) {
 	fromValues := make([]string, len(from))
 	for index, state := range from {
 		fromValues[index] = string(state)
@@ -367,7 +376,7 @@ func (r *anchorRepository) UpdateOccurrenceState(
 		snoozedValue = *snoozedUntil
 	}
 
-	query, args, err := sqlx.In(`UPDATE notification_occurrences SET state=?,
+	query, args, err := sqlx.In(`UPDATE notifications SET state=?,
 		snoozed_until=?, skip_note=?,
 		acknowledged_at=CASE WHEN ?='acknowledged' THEN ? ELSE acknowledged_at END,
 		completed_at=CASE WHEN ?='completed' THEN ? ELSE completed_at END,
@@ -376,20 +385,20 @@ func (r *anchorRepository) UpdateOccurrenceState(
 		suppressed_at=CASE WHEN ?='suppressed' THEN ? ELSE suppressed_at END,
 		updated_at=?
 		WHERE id=? AND user_id=? AND state IN (?)
-		RETURNING `+occurrenceColumns,
+		RETURNING `+notificationColumns,
 		to, snoozedValue, note,
 		to, at, to, at, to, at, to, at, to, at, at,
-		occurrenceID, userID, fromValues,
+		notificationID, userID, fromValues,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("build occurrence state update: %w", err)
+		return nil, fmt.Errorf("build notification state update: %w", err)
 	}
 
-	updated := &model.NotificationOccurrence{}
+	updated := &model.Notification{}
 	err = r.db.GetContext(ctx, updated, r.db.Rebind(query), args...)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		existing, lookupErr := r.Occurrence(ctx, userID, occurrenceID)
+		existing, lookupErr := r.Notification(ctx, userID, notificationID)
 		if lookupErr != nil {
 			return nil, lookupErr
 		}
@@ -398,52 +407,52 @@ func (r *anchorRepository) UpdateOccurrenceState(
 			return existing, nil
 		}
 
-		return nil, ErrOccurrenceConflict
+		return nil, ErrNotificationConflict
 	case err != nil:
-		return nil, fmt.Errorf("update notification occurrence state: %w", err)
+		return nil, fmt.Errorf("update notification state: %w", err)
 	}
 
 	return updated, nil
 }
 
-func (r *anchorRepository) SweepableOccurrences(ctx context.Context, now timestamp.Time, limit int) ([]*model.NotificationOccurrence, error) {
-	var occurrences []*model.NotificationOccurrence
-	err := r.db.SelectContext(ctx, &occurrences, `SELECT `+occurrenceColumns+` FROM notification_occurrences
+func (r *anchorRepository) SweepableNotifications(ctx context.Context, now timestamp.Time, limit int) ([]*model.Notification, error) {
+	var notifications []*model.Notification
+	err := r.db.SelectContext(ctx, &notifications, `SELECT `+notificationColumns+` FROM notifications
 		WHERE (state IN ($1,$2) AND next_prompt_at IS NOT NULL AND next_prompt_at <= $4)
 		   OR (state=$3 AND snoozed_until IS NOT NULL AND snoozed_until <= $4)
 		   OR (state IN ($1,$2,$3) AND deadline_at IS NOT NULL AND deadline_at <= $4)
 		ORDER BY COALESCE(next_prompt_at,snoozed_until,deadline_at),id LIMIT $5`,
-		model.OccurrenceQueued, model.OccurrenceActive, model.OccurrenceSnoozed, now, limit)
+		model.NotificationQueued, model.NotificationActive, model.NotificationSnoozed, now, limit)
 	if err != nil {
-		return nil, fmt.Errorf("list sweepable occurrences: %w", err)
+		return nil, fmt.Errorf("list sweepable notifications: %w", err)
 	}
 
-	return occurrences, nil
+	return notifications, nil
 }
 
-func (r *anchorRepository) AdvanceOccurrencePrompt(
+func (r *anchorRepository) AdvanceNotificationPrompt(
 	ctx context.Context,
-	userID, occurrenceID string,
+	userID, notificationID string,
 	urgency model.Urgency,
 	nextPromptAt timestamp.Time,
 	updatedAt timestamp.Time,
-) (*model.NotificationOccurrence, error) {
-	occurrence := &model.NotificationOccurrence{}
-	err := r.db.GetContext(ctx, occurrence, `UPDATE notification_occurrences
+) (*model.Notification, error) {
+	notification := &model.Notification{}
+	err := r.db.GetContext(ctx, notification, `UPDATE notifications
 		SET state=$1,current_urgency=$2,prompt_count=prompt_count+1,
 			next_prompt_at=$3,snoozed_until=NULL,updated_at=$4
 		WHERE id=$5 AND user_id=$6 AND state IN ($7,$8,$9)
-		RETURNING `+occurrenceColumns,
-		model.OccurrenceActive, urgency, nextPromptAt, updatedAt, occurrenceID, userID,
-		model.OccurrenceQueued, model.OccurrenceActive, model.OccurrenceSnoozed)
+		RETURNING `+notificationColumns,
+		model.NotificationActive, urgency, nextPromptAt, updatedAt, notificationID, userID,
+		model.NotificationQueued, model.NotificationActive, model.NotificationSnoozed)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		return nil, ErrOccurrenceConflict
+		return nil, ErrNotificationConflict
 	case err != nil:
-		return nil, fmt.Errorf("advance occurrence prompt: %w", err)
+		return nil, fmt.Errorf("advance notification prompt: %w", err)
 	}
 
-	return occurrence, nil
+	return notification, nil
 }
 
 func (r *anchorRepository) MarkConnectionHealth(ctx context.Context, userID string, health model.ConnectionHealth, testedAt timestamp.Time) error {
@@ -458,54 +467,54 @@ func (r *anchorRepository) MarkConnectionHealth(ctx context.Context, userID stri
 
 func (r *anchorRepository) RecordProviderAcknowledgment(
 	ctx context.Context,
-	userID, occurrenceID string,
+	userID, notificationID string,
 	terminal bool,
 	acknowledgedAt, nextPromptAt timestamp.Time,
-) (*model.NotificationOccurrence, error) {
-	state := model.OccurrenceActive
+) (*model.Notification, error) {
+	state := model.NotificationActive
 	next := &nextPromptAt
 	if terminal {
-		state = model.OccurrenceAcknowledged
+		state = model.NotificationAcknowledged
 		next = nil
 	}
 
-	occurrence := &model.NotificationOccurrence{}
-	err := r.db.GetContext(ctx, occurrence, `UPDATE notification_occurrences
+	notification := &model.Notification{}
+	err := r.db.GetContext(ctx, notification, `UPDATE notifications
 		SET state=$1,acknowledged_at=COALESCE(acknowledged_at,$2),next_prompt_at=$3,updated_at=$2
 		WHERE id=$4 AND user_id=$5 AND state IN ($6,$7)
-		RETURNING `+occurrenceColumns, state, acknowledgedAt, next, occurrenceID, userID,
-		model.OccurrenceActive, model.OccurrenceQueued)
+		RETURNING `+notificationColumns, state, acknowledgedAt, next, notificationID, userID,
+		model.NotificationActive, model.NotificationQueued)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		return r.Occurrence(ctx, userID, occurrenceID)
+		return r.Notification(ctx, userID, notificationID)
 	case err != nil:
 		return nil, fmt.Errorf("record provider acknowledgment: %w", err)
 	}
 
-	return occurrence, nil
+	return notification, nil
 }
 
-func (r *anchorRepository) DeferOccurrence(ctx context.Context, userID, occurrenceID string, nextPromptAt, updatedAt timestamp.Time) error {
-	result, err := r.db.ExecContext(ctx, `UPDATE notification_occurrences SET next_prompt_at=$1,
+func (r *anchorRepository) DeferNotification(ctx context.Context, userID, notificationID string, nextPromptAt, updatedAt timestamp.Time) error {
+	result, err := r.db.ExecContext(ctx, `UPDATE notifications SET next_prompt_at=$1,
 		updated_at=$2 WHERE id=$3 AND user_id=$4 AND state IN ($5,$6,$7)`,
-		nextPromptAt, updatedAt, occurrenceID, userID, model.OccurrenceQueued,
-		model.OccurrenceActive, model.OccurrenceSnoozed)
+		nextPromptAt, updatedAt, notificationID, userID, model.NotificationQueued,
+		model.NotificationActive, model.NotificationSnoozed)
 	if err != nil {
-		return fmt.Errorf("defer notification occurrence: %w", err)
+		return fmt.Errorf("defer notification: %w", err)
 	}
 
-	return requireAffectedRows(result, ErrOccurrenceConflict)
+	return requireAffectedRows(result, ErrNotificationConflict)
 }
 
 func (r *anchorRepository) SuppressActiveForPause(ctx context.Context, userID string, pausedAt timestamp.Time) ([]string, error) {
 	var ids []string
-	err := r.db.SelectContext(ctx, &ids, `UPDATE notification_occurrences SET state=$1,
+	err := r.db.SelectContext(ctx, &ids, `UPDATE notifications SET state=$1,
 		suppressed_at=$2,next_prompt_at=NULL,updated_at=$2
 		WHERE user_id=$3 AND current_urgency<>$4 AND state IN ($5,$6,$7)
-		RETURNING id`, model.OccurrenceSuppressed, pausedAt, userID, model.UrgencyEmergency,
-		model.OccurrenceQueued, model.OccurrenceActive, model.OccurrenceSnoozed)
+		RETURNING id`, model.NotificationSuppressed, pausedAt, userID, model.UrgencyEmergency,
+		model.NotificationQueued, model.NotificationActive, model.NotificationSnoozed)
 	if err != nil {
-		return nil, fmt.Errorf("suppress active occurrences for pause: %w", err)
+		return nil, fmt.Errorf("suppress active notifications for pause: %w", err)
 	}
 
 	return ids, nil
@@ -513,36 +522,36 @@ func (r *anchorRepository) SuppressActiveForPause(ctx context.Context, userID st
 
 func automationArgs(automation *model.Automation) []any {
 	return []any{
-		automation.ID, automation.UserID, automation.Name, automation.State, automation.AutomationType, automation.ResponseRequirement,
+		automation.ID, automation.UserID, automation.Name, automation.State, automation.ResponseRequirement,
 		automation.InitialUrgency, automation.MaximumUrgency, automation.EmergencyEscalationEnabled, automation.SkipEnabled,
 		automation.SnoozeEnabled, automation.RepeatSeconds, automation.CompletionGraceSeconds, automation.EscalationThreshold,
 		automation.MaximumPrompts, automation.DeadlineSeconds, automation.DeliveryWindowStart, automation.DeliveryWindowEnd,
-		automation.CooldownSeconds, automation.OverlapEnabled, automation.Title, automation.Message, automation.SourceURL,
+		automation.OverlapEnabled, automation.Title, automation.Message, automation.SourceURL,
 		automation.SourceLabel, automation.Schedule, automation.NextDueAt, automation.CreatedAt, automation.UpdatedAt,
 	}
 }
 
-func occurrenceArgs(occurrence *model.NotificationOccurrence) []any {
-	externalReference, _ := occurrence.ExternalReference.ValueForDB()
+func notificationArgs(notification *model.Notification) []any {
+	externalReference, _ := notification.ExternalReference.ValueForDB()
 
 	return []any{
-		occurrence.ID, occurrence.PublicID, occurrence.UserID, occurrence.AutomationID,
-		occurrence.AutomationType, occurrence.IsTest, occurrence.IdempotencyKey,
-		occurrence.CanonicalRequestHash, occurrence.Title, occurrence.Message,
-		occurrence.SourceURL, occurrence.SourceLabel, externalReference,
-		occurrence.ResponseRequirement, occurrence.InitialUrgency, occurrence.CurrentUrgency,
-		occurrence.MaximumUrgency, occurrence.DeliveryWindowStart, occurrence.DeliveryWindowEnd,
-		occurrence.SkipEnabled, occurrence.SnoozeEnabled,
-		occurrence.RepeatSeconds, occurrence.CompletionGraceSeconds, occurrence.EscalationThreshold,
-		occurrence.MaximumPrompts, occurrence.State, occurrence.ConfiguredTimezone,
-		occurrence.DueAt, occurrence.DeadlineAt, occurrence.SnoozedUntil,
-		occurrence.AcknowledgedAt, occurrence.CompletedAt, occurrence.SkippedAt,
-		occurrence.SkipNote, occurrence.MissedAt, occurrence.SuppressedAt,
-		occurrence.PromptCount, occurrence.AttemptCount, occurrence.NextPromptAt,
-		occurrence.CreatedAt, occurrence.UpdatedAt,
+		notification.ID, notification.PublicID, notification.UserID, notification.Origin,
+		notification.AutomationID, notification.IsTest, notification.IdempotencyKey,
+		notification.CanonicalRequestHash, notification.Title, notification.Message,
+		notification.SourceURL, notification.SourceLabel, externalReference,
+		notification.ResponseRequirement, notification.InitialUrgency, notification.CurrentUrgency,
+		notification.MaximumUrgency, notification.DeliveryWindowStart, notification.DeliveryWindowEnd,
+		notification.SkipEnabled, notification.SnoozeEnabled,
+		notification.RepeatSeconds, notification.CompletionGraceSeconds, notification.EscalationThreshold,
+		notification.MaximumPrompts, notification.State, notification.ConfiguredTimezone,
+		notification.DueAt, notification.DeadlineAt, notification.SnoozedUntil,
+		notification.AcknowledgedAt, notification.CompletedAt, notification.SkippedAt,
+		notification.SkipNote, notification.MissedAt, notification.SuppressedAt,
+		notification.PromptCount, notification.AttemptCount, notification.NextPromptAt,
+		notification.CreatedAt, notification.UpdatedAt,
 	}
 }
 
-func NewOccurrenceID() (string, string) {
+func NewNotificationID() (string, string) {
 	return uuid.NewString(), uuid.NewString()
 }

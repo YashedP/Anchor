@@ -11,12 +11,12 @@ import (
 	"github.com/YashedP/Anchor/internal/timestamp"
 )
 
-const deliveryColumns = `id, public_id, occurrence_id, user_id, cycle, provider,
+const deliveryColumns = `id, public_id, notification_id, user_id, cycle, provider,
 	priority, sound, state, lease_owner, lease_expires_at, next_attempt_at,
 	provider_request_id, provider_receipt, callback_credential_hash, accepted_at,
 	expires_at, acknowledged_at, canceled_at, created_at, updated_at`
 
-const joinedDeliveryColumns = `d.id, d.public_id, d.occurrence_id, d.user_id, d.cycle, d.provider,
+const joinedDeliveryColumns = `d.id, d.public_id, d.notification_id, d.user_id, d.cycle, d.provider,
 	d.priority, d.sound, d.state, d.lease_owner, d.lease_expires_at, d.next_attempt_at,
 	d.provider_request_id, d.provider_receipt, d.callback_credential_hash, d.accepted_at,
 	d.expires_at, d.acknowledged_at, d.canceled_at, d.created_at, d.updated_at`
@@ -35,7 +35,7 @@ type AnchorDeliveryRepository interface {
 	AcceptDelivery(ctx context.Context, deliveryID string, requestID, receipt *string, acceptedAt timestamp.Time, expiresAt *timestamp.Time) error
 	RetryDelivery(ctx context.Context, deliveryID string, nextAttemptAt, updatedAt timestamp.Time) error
 	FailDelivery(ctx context.Context, deliveryID string, updatedAt timestamp.Time) error
-	CancelOccurrenceDeliveries(ctx context.Context, userID, occurrenceID string, canceledAt timestamp.Time) ([]string, error)
+	CancelNotificationDeliveries(ctx context.Context, userID, notificationID string, canceledAt timestamp.Time) ([]string, error)
 	ExpiredReceipts(ctx context.Context, now timestamp.Time, limit int) ([]*model.NotificationDelivery, error)
 	ActiveReceipts(ctx context.Context, now timestamp.Time, limit int) ([]*model.NotificationDelivery, error)
 	CanceledReceipts(ctx context.Context, limit int) ([]*model.NotificationDelivery, error)
@@ -44,10 +44,10 @@ type AnchorDeliveryRepository interface {
 	UserActiveReceipts(ctx context.Context, userID string) ([]*model.NotificationDelivery, error)
 	MarkReceiptAcknowledged(ctx context.Context, deliveryID string, acknowledgedAt timestamp.Time) error
 	MarkReceiptExpired(ctx context.Context, deliveryID string, expiredAt timestamp.Time) error
-	CreateResponseToken(ctx context.Context, token *model.OccurrenceResponseToken) error
-	ResponseTokens(ctx context.Context, publicOccurrenceID string) ([]*model.OccurrenceResponseToken, error)
-	RevokeResponseTokens(ctx context.Context, userID, occurrenceID string, revokedAt timestamp.Time) error
-	DeliveryAttempts(ctx context.Context, userID, occurrenceID string) ([]*model.NotificationDeliveryAttempt, error)
+	CreateResponseToken(ctx context.Context, token *model.NotificationResponseToken) error
+	ResponseTokens(ctx context.Context, publicNotificationID string) ([]*model.NotificationResponseToken, error)
+	RevokeResponseTokens(ctx context.Context, userID, notificationID string, revokedAt timestamp.Time) error
+	DeliveryAttempts(ctx context.Context, userID, notificationID string) ([]*model.NotificationDeliveryAttempt, error)
 	DeliveryAttemptCount(ctx context.Context, deliveryID string) (int, error)
 }
 
@@ -56,7 +56,7 @@ func (r *anchorRepository) Delivery(ctx context.Context, deliveryID string) (*mo
 	err := r.db.GetContext(ctx, delivery, `SELECT `+deliveryColumns+` FROM notification_deliveries WHERE id=$1`, deliveryID)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		return nil, ErrOccurrenceNotFound
+		return nil, ErrNotificationNotFound
 	case err != nil:
 		return nil, fmt.Errorf("get notification delivery: %w", err)
 	}
@@ -69,7 +69,7 @@ func (r *anchorRepository) DeliveryByPublicID(ctx context.Context, publicID stri
 	err := r.db.GetContext(ctx, delivery, `SELECT `+deliveryColumns+` FROM notification_deliveries WHERE public_id=$1`, publicID)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		return nil, ErrOccurrenceNotFound
+		return nil, ErrNotificationNotFound
 	case err != nil:
 		return nil, fmt.Errorf("get notification delivery by public id: %w", err)
 	}
@@ -80,8 +80,8 @@ func (r *anchorRepository) DeliveryByPublicID(ctx context.Context, publicID stri
 func (r *anchorRepository) CreateDelivery(ctx context.Context, delivery *model.NotificationDelivery) error {
 	_, err := r.db.ExecContext(ctx, `INSERT INTO notification_deliveries (`+deliveryColumns+`)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
-		ON CONFLICT(occurrence_id,cycle) DO NOTHING`,
-		delivery.ID, delivery.PublicID, delivery.OccurrenceID, delivery.UserID, delivery.Cycle,
+		ON CONFLICT(notification_id,cycle) DO NOTHING`,
+		delivery.ID, delivery.PublicID, delivery.NotificationID, delivery.UserID, delivery.Cycle,
 		delivery.Provider, delivery.Priority, delivery.Sound, delivery.State, delivery.LeaseOwner,
 		delivery.LeaseExpiresAt, delivery.NextAttemptAt, delivery.ProviderRequestID,
 		delivery.ProviderReceipt, delivery.CallbackCredentialHash, delivery.AcceptedAt,
@@ -113,7 +113,7 @@ func (r *anchorRepository) ClaimDelivery(ctx context.Context, workerID string, n
 		ORDER BY next_attempt_at,id LIMIT 1`,
 		model.DeliveryQueued, model.DeliveryClaimed, now)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrOccurrenceNotFound
+		return nil, ErrNotificationNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("select delivery claim: %w", err)
@@ -126,7 +126,7 @@ func (r *anchorRepository) ClaimDelivery(ctx context.Context, workerID string, n
 		RETURNING `+deliveryColumns,
 		model.DeliveryClaimed, workerID, leaseUntil, now, candidate.ID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrOccurrenceConflict
+		return nil, ErrNotificationConflict
 	}
 	if err != nil {
 		return nil, fmt.Errorf("claim delivery: %w", err)
@@ -165,7 +165,7 @@ func (r *anchorRepository) AcceptDelivery(ctx context.Context, deliveryID string
 		return fmt.Errorf("accept notification delivery: %w", err)
 	}
 
-	return requireAffectedRows(result, ErrOccurrenceConflict)
+	return requireAffectedRows(result, ErrNotificationConflict)
 }
 
 func (r *anchorRepository) RetryDelivery(ctx context.Context, deliveryID string, nextAttemptAt, updatedAt timestamp.Time) error {
@@ -176,7 +176,7 @@ func (r *anchorRepository) RetryDelivery(ctx context.Context, deliveryID string,
 		return fmt.Errorf("retry notification delivery: %w", err)
 	}
 
-	return requireAffectedRows(result, ErrOccurrenceConflict)
+	return requireAffectedRows(result, ErrNotificationConflict)
 }
 
 func (r *anchorRepository) FailDelivery(ctx context.Context, deliveryID string, updatedAt timestamp.Time) error {
@@ -187,24 +187,24 @@ func (r *anchorRepository) FailDelivery(ctx context.Context, deliveryID string, 
 		return fmt.Errorf("fail notification delivery: %w", err)
 	}
 
-	return requireAffectedRows(result, ErrOccurrenceConflict)
+	return requireAffectedRows(result, ErrNotificationConflict)
 }
 
-func (r *anchorRepository) CancelOccurrenceDeliveries(ctx context.Context, userID, occurrenceID string, canceledAt timestamp.Time) ([]string, error) {
+func (r *anchorRepository) CancelNotificationDeliveries(ctx context.Context, userID, notificationID string, canceledAt timestamp.Time) ([]string, error) {
 	var receipts []string
 	if err := r.db.SelectContext(ctx, &receipts, `SELECT provider_receipt FROM notification_deliveries
-		WHERE user_id=$1 AND occurrence_id=$2 AND provider_receipt IS NOT NULL
-		  AND state IN ($3,$4)`, userID, occurrenceID, model.DeliveryQueued, model.DeliveryAccepted); err != nil {
+		WHERE user_id=$1 AND notification_id=$2 AND provider_receipt IS NOT NULL
+		  AND state IN ($3,$4)`, userID, notificationID, model.DeliveryQueued, model.DeliveryAccepted); err != nil {
 		return nil, fmt.Errorf("list active provider receipts: %w", err)
 	}
 
 	_, err := r.db.ExecContext(ctx, `UPDATE notification_deliveries SET state=$1,canceled_at=$2,
 		lease_owner=NULL,lease_expires_at=NULL,updated_at=$2
-		WHERE user_id=$3 AND occurrence_id=$4 AND state IN ($5,$6,$7)`,
-		model.DeliveryCanceled, canceledAt, userID, occurrenceID,
+		WHERE user_id=$3 AND notification_id=$4 AND state IN ($5,$6,$7)`,
+		model.DeliveryCanceled, canceledAt, userID, notificationID,
 		model.DeliveryQueued, model.DeliveryClaimed, model.DeliveryAccepted)
 	if err != nil {
-		return nil, fmt.Errorf("cancel occurrence deliveries: %w", err)
+		return nil, fmt.Errorf("cancel notification deliveries: %w", err)
 	}
 
 	return receipts, nil
@@ -256,14 +256,14 @@ func (r *anchorRepository) MarkProviderCanceled(ctx context.Context, deliveryID 
 		return fmt.Errorf("mark provider receipt canceled: %w", err)
 	}
 
-	return requireAffectedRows(result, ErrOccurrenceConflict)
+	return requireAffectedRows(result, ErrNotificationConflict)
 }
 
 func (r *anchorRepository) AutomationActiveReceipts(ctx context.Context, userID, automationID string) ([]*model.NotificationDelivery, error) {
 	var deliveries []*model.NotificationDelivery
 	err := r.db.SelectContext(ctx, &deliveries, `SELECT `+joinedDeliveryColumns+`
 		FROM notification_deliveries d
-		INNER JOIN notification_occurrences o ON o.id=d.occurrence_id AND o.user_id=d.user_id
+		INNER JOIN notifications o ON o.id=d.notification_id AND o.user_id=d.user_id
 		WHERE d.user_id=$1 AND o.automation_id=$2 AND d.provider_receipt IS NOT NULL
 		  AND d.state IN ($3,$4) ORDER BY d.created_at,d.id`,
 		userID, automationID, model.DeliveryAccepted, model.DeliveryCanceled)
@@ -296,7 +296,7 @@ func (r *anchorRepository) MarkReceiptAcknowledged(ctx context.Context, delivery
 		return fmt.Errorf("mark receipt acknowledged: %w", err)
 	}
 
-	return requireAffectedRows(result, ErrOccurrenceConflict)
+	return requireAffectedRows(result, ErrNotificationConflict)
 }
 
 func (r *anchorRepository) MarkReceiptExpired(ctx context.Context, deliveryID string, expiredAt timestamp.Time) error {
@@ -307,53 +307,53 @@ func (r *anchorRepository) MarkReceiptExpired(ctx context.Context, deliveryID st
 		return fmt.Errorf("mark provider receipt expired: %w", err)
 	}
 
-	return requireAffectedRows(result, ErrOccurrenceConflict)
+	return requireAffectedRows(result, ErrNotificationConflict)
 }
 
-func (r *anchorRepository) CreateResponseToken(ctx context.Context, token *model.OccurrenceResponseToken) error {
-	_, err := r.db.ExecContext(ctx, `INSERT INTO occurrence_response_tokens
-		(id,occurrence_id,user_id,token_hash,created_at,expires_at,used_at,revoked_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, token.ID, token.OccurrenceID, token.UserID,
+func (r *anchorRepository) CreateResponseToken(ctx context.Context, token *model.NotificationResponseToken) error {
+	_, err := r.db.ExecContext(ctx, `INSERT INTO notification_response_tokens
+		(id,notification_id,user_id,token_hash,created_at,expires_at,used_at,revoked_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, token.ID, token.NotificationID, token.UserID,
 		token.TokenHash, token.CreatedAt, token.ExpiresAt, token.UsedAt, token.RevokedAt)
 	if err != nil {
-		return fmt.Errorf("create occurrence response token: %w", err)
+		return fmt.Errorf("create notification response token: %w", err)
 	}
 
 	return nil
 }
 
-func (r *anchorRepository) ResponseTokens(ctx context.Context, publicOccurrenceID string) ([]*model.OccurrenceResponseToken, error) {
-	var tokens []*model.OccurrenceResponseToken
-	err := r.db.SelectContext(ctx, &tokens, `SELECT t.id,t.occurrence_id,t.user_id,t.token_hash,
-		t.created_at,t.expires_at,t.used_at,t.revoked_at FROM occurrence_response_tokens t
-		INNER JOIN notification_occurrences o ON o.id=t.occurrence_id
-		WHERE o.public_id=$1`, publicOccurrenceID)
+func (r *anchorRepository) ResponseTokens(ctx context.Context, publicNotificationID string) ([]*model.NotificationResponseToken, error) {
+	var tokens []*model.NotificationResponseToken
+	err := r.db.SelectContext(ctx, &tokens, `SELECT t.id,t.notification_id,t.user_id,t.token_hash,
+		t.created_at,t.expires_at,t.used_at,t.revoked_at FROM notification_response_tokens t
+		INNER JOIN notifications o ON o.id=t.notification_id
+		WHERE o.public_id=$1`, publicNotificationID)
 	if err != nil {
-		return nil, fmt.Errorf("list occurrence response tokens: %w", err)
+		return nil, fmt.Errorf("list notification response tokens: %w", err)
 	}
 
 	return tokens, nil
 }
 
-func (r *anchorRepository) RevokeResponseTokens(ctx context.Context, userID, occurrenceID string, revokedAt timestamp.Time) error {
-	_, err := r.db.ExecContext(ctx, `UPDATE occurrence_response_tokens SET revoked_at=$1
-		WHERE user_id=$2 AND occurrence_id=$3 AND revoked_at IS NULL`, revokedAt, userID, occurrenceID)
+func (r *anchorRepository) RevokeResponseTokens(ctx context.Context, userID, notificationID string, revokedAt timestamp.Time) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE notification_response_tokens SET revoked_at=$1
+		WHERE user_id=$2 AND notification_id=$3 AND revoked_at IS NULL`, revokedAt, userID, notificationID)
 	if err != nil {
-		return fmt.Errorf("revoke occurrence response tokens: %w", err)
+		return fmt.Errorf("revoke notification response tokens: %w", err)
 	}
 
 	return nil
 }
 
-func (r *anchorRepository) DeliveryAttempts(ctx context.Context, userID, occurrenceID string) ([]*model.NotificationDeliveryAttempt, error) {
+func (r *anchorRepository) DeliveryAttempts(ctx context.Context, userID, notificationID string) ([]*model.NotificationDeliveryAttempt, error) {
 	var attempts []*model.NotificationDeliveryAttempt
 	query := `SELECT a.id,a.delivery_id,d.cycle AS delivery_cycle,a.user_id,a.attempt_number,
 		a.started_at,a.finished_at,a.outcome,a.http_status,a.provider_request_id,a.safe_error_code
 		FROM notification_delivery_attempts a
 		JOIN notification_deliveries d ON d.id=a.delivery_id AND d.user_id=a.user_id
-		WHERE a.user_id=$1 AND d.occurrence_id=$2
+		WHERE a.user_id=$1 AND d.notification_id=$2
 		ORDER BY a.started_at,a.id`
-	if err := r.db.SelectContext(ctx, &attempts, query, userID, occurrenceID); err != nil {
+	if err := r.db.SelectContext(ctx, &attempts, query, userID, notificationID); err != nil {
 		return nil, fmt.Errorf("list delivery attempts: %w", err)
 	}
 

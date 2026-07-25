@@ -26,7 +26,7 @@ func TestAPIKeyServiceCreateAuthenticateAndRevoke(t *testing.T) {
 	result, err := svc.Create(context.Background(), service.APIKeyCreateInput{
 		UserID:      "user-1",
 		Name:        "Worker",
-		Actions:     []string{string(model.APIActionAutomationsTrigger)},
+		Actions:     []string{string(model.APIActionNotificationsCreate)},
 		IPAllowlist: []string{"127.0.0.1/32"},
 	})
 	if err != nil {
@@ -240,7 +240,7 @@ func TestAPIKeyServiceUpdatePreservesActions(t *testing.T) {
 	result, err := svc.Create(context.Background(), service.APIKeyCreateInput{
 		UserID:      "user-1",
 		Name:        "Worker",
-		Actions:     []string{string(model.APIActionAutomationsTrigger)},
+		Actions:     []string{string(model.APIActionNotificationsCreate)},
 		IPAllowlist: []string{"127.0.0.1/32"},
 	})
 	if err != nil {
@@ -261,8 +261,8 @@ func TestAPIKeyServiceUpdatePreservesActions(t *testing.T) {
 		t.Fatalf("Update() error = %v", err)
 	}
 
-	if !model.APIActionAllows(updated.Actions, model.APIActionAutomationsTrigger) {
-		t.Fatalf("Update() actions = %#v, want preserved automations:trigger", updated.Actions)
+	if !model.APIActionAllows(updated.Actions, model.APIActionNotificationsCreate) {
+		t.Fatalf("Update() actions = %#v, want preserved notifications:create", updated.Actions)
 	}
 
 	if updated.Name != "Renamed worker" ||

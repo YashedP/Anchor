@@ -42,9 +42,9 @@ func CSRFProtection(resolver clientIPResolver, authCookies *httpcookie.AuthCooki
 				return
 			}
 
-			// Occurrence response routes authenticate a narrow capability in a
+			// Notification response routes authenticate a narrow capability in a
 			// dedicated header and intentionally do not require a browser session.
-			if strings.HasPrefix(r.URL.Path, "/v1/occurrence-responses/") {
+			if strings.HasPrefix(r.URL.Path, "/v1/notification-responses/") {
 				next.ServeHTTP(w, r)
 
 				return

@@ -4,9 +4,18 @@ description: Understand delivery state and respond safely.
 order: 40
 ---
 
-A notification is one concrete execution of an automation. It owns its delivery
-attempts, provider receipts, response capability, and terminal state. The API
-and database call this resource an `occurrence`.
+A **notification** is one actionable execution. It can be created by an
+automation or directly through the API, and it owns its delivery attempts,
+provider receipts, response capability, and terminal state.
+
+Direct callers send `idempotency_key`, `title`, and `message` to
+`POST /v1/notifications`. They may also send source context and delivery-policy
+overrides. Omitted policy fields use Anchor and account defaults. The first
+request returns `201`, an identical replay returns `200`, and conflicting reuse
+of the idempotency key returns `409`.
+
+The `origin` field is `automation` or `api`. `automation_id` is present only for
+notifications created by an automation.
 
 ## Available actions
 

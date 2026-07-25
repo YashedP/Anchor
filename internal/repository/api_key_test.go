@@ -73,7 +73,7 @@ func updateAPIKeyRepositoryKey(t *testing.T, repo repository.APIKeyRepository, k
 	t.Helper()
 
 	key.Name = "Updated"
-	key.Actions = model.APIKeyActions{model.APIActionAutomationsTrigger}
+	key.Actions = model.APIKeyActions{model.APIActionNotificationsCreate}
 	notBefore := now.Add(time.Hour)
 	expiresAt := now.Add(24 * time.Hour)
 	key.NotBefore = &notBefore
@@ -85,7 +85,7 @@ func updateAPIKeyRepositoryKey(t *testing.T, repo repository.APIKeyRepository, k
 		t.Fatalf("Update() error = %v", err)
 	}
 
-	if updated.Name != "Updated" || !model.APIActionAllows(updated.Actions, model.APIActionAccountRead) || model.APIActionAllows(updated.Actions, model.APIActionAutomationsTrigger) ||
+	if updated.Name != "Updated" || !model.APIActionAllows(updated.Actions, model.APIActionAccountRead) || model.APIActionAllows(updated.Actions, model.APIActionNotificationsCreate) ||
 		updated.NotBefore == nil || !updated.NotBefore.Equal(notBefore.Time) ||
 		updated.ExpiresAt == nil || !updated.ExpiresAt.Equal(expiresAt.Time) ||
 		strings.Join(updated.IPAllowlist.Strings(), ",") != "203.0.113.0/24" {

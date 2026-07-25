@@ -157,7 +157,7 @@ func TestRouterHandleAPIKeyRequiresAccessBeforeRouteWrappers(t *testing.T) {
 	}
 	router.HandleAPIKey(
 		"GET /v1/automations",
-		model.APIActionAutomationsTrigger,
+		model.APIActionNotificationsCreate,
 		func(w http.ResponseWriter, _ *http.Request) error {
 			handlerCalled = true
 
@@ -197,7 +197,7 @@ func TestRouterHandleAPIKeyAllowsAuthorizedAPIKeyThroughAuthWrapper(t *testing.T
 
 	router.HandleAPIKey(
 		"GET /v1/automations",
-		model.APIActionAutomationsTrigger,
+		model.APIActionNotificationsCreate,
 		func(w http.ResponseWriter, _ *http.Request) error {
 			handlerCalled = true
 
@@ -210,7 +210,7 @@ func TestRouterHandleAPIKeyAllowsAuthorizedAPIKeyThroughAuthWrapper(t *testing.T
 
 	ctx := ctxkeys.Set(context.Background(), ctxkeys.AuthKind, model.AuthKindAPIKey)
 	ctx = ctxkeys.Set(ctx, ctxkeys.UserID, "user-1")
-	ctx = ctxkeys.Set(ctx, ctxkeys.APIKeyActions, model.APIKeyActions{model.APIActionAutomationsTrigger})
+	ctx = ctxkeys.Set(ctx, ctxkeys.APIKeyActions, model.APIKeyActions{model.APIActionNotificationsCreate})
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/automations", nil)
 	response := httptest.NewRecorder()
 
@@ -233,7 +233,7 @@ func TestRouterHandleAPIKeyRequiresBrowserAuthWithoutOnboardingGate(t *testing.T
 
 	router.HandleAPIKey(
 		"GET /v1/automations",
-		model.APIActionAutomationsTrigger,
+		model.APIActionNotificationsCreate,
 		func(w http.ResponseWriter, _ *http.Request) error {
 			handlerCalled = true
 

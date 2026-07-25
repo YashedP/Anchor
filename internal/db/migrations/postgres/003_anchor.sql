@@ -27,7 +27,6 @@ CREATE TABLE automations (
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
     state TEXT NOT NULL,
-    automation_type TEXT NOT NULL,
     response_requirement TEXT NOT NULL,
     initial_urgency TEXT NOT NULL,
     maximum_urgency TEXT NOT NULL,
@@ -41,19 +40,18 @@ CREATE TABLE automations (
     deadline_seconds INTEGER NULL,
     delivery_window_start TEXT NULL,
     delivery_window_end TEXT NULL,
-    cooldown_seconds INTEGER NOT NULL DEFAULT 0,
     overlap_enabled BOOLEAN NOT NULL DEFAULT FALSE,
-    title TEXT NULL,
-    message TEXT NULL,
+    title TEXT NOT NULL,
+    message TEXT NOT NULL,
     source_url TEXT NULL,
     source_label TEXT NULL,
-    schedule_spec JSONB NULL,
+    schedule_spec JSONB NOT NULL,
     next_due_at TIMESTAMPTZ(0) NULL,
     created_at TIMESTAMPTZ(0) NOT NULL,
     updated_at TIMESTAMPTZ(0) NOT NULL
 );
 CREATE INDEX idx_automations_due
-ON automations(state, automation_type, next_due_at);
+ON automations(state, next_due_at);
 CREATE INDEX idx_automations_owner
 ON automations(user_id, state, updated_at);
 
@@ -67,12 +65,12 @@ CREATE TABLE automation_exceptions (
     UNIQUE(automation_id, local_date)
 );
 
-CREATE TABLE notification_occurrences (
+CREATE TABLE notifications (
     id TEXT PRIMARY KEY,
     public_id TEXT UNIQUE NOT NULL,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    automation_id TEXT NOT NULL REFERENCES automations(id) ON DELETE CASCADE,
-    automation_type TEXT NOT NULL,
+    origin TEXT NOT NULL,
+    automation_id TEXT NULL REFERENCES automations(id) ON DELETE CASCADE,
     is_test BOOLEAN NOT NULL DEFAULT FALSE,
     idempotency_key TEXT NULL,
     canonical_request_hash TEXT NULL,
@@ -109,17 +107,30 @@ CREATE TABLE notification_occurrences (
     next_prompt_at TIMESTAMPTZ(0) NULL,
     created_at TIMESTAMPTZ(0) NOT NULL,
     updated_at TIMESTAMPTZ(0) NOT NULL,
-    UNIQUE(user_id, automation_id, idempotency_key)
+    CHECK (
+        (origin = 'automation' AND automation_id IS NOT NULL) OR
+        (origin = 'api' AND automation_id IS NULL)
+    ),
+    CHECK (
+        origin != 'api' OR
+        (idempotency_key IS NOT NULL AND canonical_request_hash IS NOT NULL)
+    )
 );
-CREATE INDEX idx_notification_occurrences_owner_state
-ON notification_occurrences(user_id, state, created_at);
-CREATE INDEX idx_notification_occurrences_sweep
-ON notification_occurrences(state, next_prompt_at, snoozed_until, deadline_at);
+CREATE UNIQUE INDEX idx_notifications_api_idempotency
+ON notifications(user_id, idempotency_key)
+WHERE origin = 'api' AND idempotency_key IS NOT NULL;
+CREATE UNIQUE INDEX idx_notifications_automation_idempotency
+ON notifications(automation_id, idempotency_key)
+WHERE origin = 'automation' AND automation_id IS NOT NULL AND idempotency_key IS NOT NULL;
+CREATE INDEX idx_notifications_owner_state
+ON notifications(user_id, state, created_at);
+CREATE INDEX idx_notifications_sweep
+ON notifications(state, next_prompt_at, snoozed_until, deadline_at);
 
 CREATE TABLE notification_deliveries (
     id TEXT PRIMARY KEY,
     public_id TEXT UNIQUE NOT NULL,
-    occurrence_id TEXT NOT NULL REFERENCES notification_occurrences(id) ON DELETE CASCADE,
+    notification_id TEXT NOT NULL REFERENCES notifications(id) ON DELETE CASCADE,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     cycle INTEGER NOT NULL,
     provider TEXT NOT NULL DEFAULT 'pushover',
@@ -138,7 +149,7 @@ CREATE TABLE notification_deliveries (
     canceled_at TIMESTAMPTZ(0) NULL,
     created_at TIMESTAMPTZ(0) NOT NULL,
     updated_at TIMESTAMPTZ(0) NOT NULL,
-    UNIQUE(occurrence_id, cycle)
+    UNIQUE(notification_id, cycle)
 );
 CREATE INDEX idx_notification_deliveries_claim
 ON notification_deliveries(state, next_attempt_at, lease_expires_at);
@@ -159,9 +170,9 @@ CREATE TABLE notification_delivery_attempts (
     UNIQUE(delivery_id, attempt_number)
 );
 
-CREATE TABLE occurrence_response_tokens (
+CREATE TABLE notification_response_tokens (
     id TEXT PRIMARY KEY,
-    occurrence_id TEXT NOT NULL REFERENCES notification_occurrences(id) ON DELETE CASCADE,
+    notification_id TEXT NOT NULL REFERENCES notifications(id) ON DELETE CASCADE,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     token_hash TEXT UNIQUE NOT NULL,
     created_at TIMESTAMPTZ(0) NOT NULL,
@@ -169,14 +180,14 @@ CREATE TABLE occurrence_response_tokens (
     used_at TIMESTAMPTZ(0) NULL,
     revoked_at TIMESTAMPTZ(0) NULL
 );
-CREATE INDEX idx_occurrence_response_tokens_lookup
-ON occurrence_response_tokens(occurrence_id, expires_at, revoked_at);
+CREATE INDEX idx_notification_response_tokens_lookup
+ON notification_response_tokens(notification_id, expires_at, revoked_at);
 
 -- +goose Down
-DROP TABLE occurrence_response_tokens;
+DROP TABLE notification_response_tokens;
 DROP TABLE notification_delivery_attempts;
 DROP TABLE notification_deliveries;
-DROP TABLE notification_occurrences;
+DROP TABLE notifications;
 DROP TABLE automation_exceptions;
 DROP TABLE automations;
 DROP TABLE anchor_settings;

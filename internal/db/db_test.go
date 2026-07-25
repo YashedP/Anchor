@@ -167,10 +167,10 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 		"api_keys",
 		"anchor_settings",
 		"automations",
-		"notification_occurrences",
+		"notifications",
 		"notification_deliveries",
 		"notification_delivery_attempts",
-		"occurrence_response_tokens",
+		"notification_response_tokens",
 	} {
 		assertSQLiteObjectExists(t, database, "table", table)
 	}
@@ -350,7 +350,7 @@ func TestRunMigrationsPostgresCompatibility(t *testing.T) {
 	assertPostgresTimestampColumn(t, database, schema, "api_keys", "created_at")
 	assertPostgresTableExists(t, database, schema, "anchor_settings")
 	assertPostgresTableExists(t, database, schema, "automations")
-	assertPostgresTableExists(t, database, schema, "notification_occurrences")
+	assertPostgresTableExists(t, database, schema, "notifications")
 }
 
 func openSQLiteMigrationDB(t *testing.T) *sql.DB {

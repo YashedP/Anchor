@@ -22,11 +22,11 @@ Keys can have a not-before time, expiry, and IP allowlist. Revoke a key immediat
 - `account:read` reads the current account identity.
 - `anchor:read` reads Anchor settings, automations, and notifications.
 - `anchor:manage` manages settings, automations, and notification actions.
-- `automations:trigger` invokes API triggers and creates notifications.
+- `notifications:create` creates complete notifications directly.
 
-The automation API uses `automation_type` to distinguish a `reminder` from an
-`api_trigger`. Notifications refer back to their reusable definition with
-`automation_id`.
+Use `anchor:manage` when an external application needs Anchor to own a schedule.
+Use `notifications:create` when the application already owns timing and can
+send the notification content and optional delivery policy itself.
 
 ## API reference
 

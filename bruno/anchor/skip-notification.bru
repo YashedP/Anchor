@@ -1,10 +1,10 @@
 meta {
   name: Skip Notification
   type: http
-  seq: 16
+  seq: 17
 }
 post {
-  url: {{base_url}}/v1/occurrences/{{occurrence_id}}/skip
+  url: {{base_url}}/v1/notifications/{{notification_id}}/skip
   body: json
   auth: none
 }

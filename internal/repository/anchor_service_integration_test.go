@@ -21,7 +21,7 @@ func (c fixedClock) Now() time.Time {
 	return c.now
 }
 
-func TestAnchorServiceCredentialsIdempotencyConflictAndCooldown(t *testing.T) {
+func TestAnchorServiceCredentialsAndDirectNotificationIdempotency(t *testing.T) {
 	database := newRepositoryTestDB(t)
 	seedUser(t, database, "owner-a")
 	seedUser(t, database, "owner-b")
@@ -57,42 +57,60 @@ func TestAnchorServiceCredentialsIdempotencyConflictAndCooldown(t *testing.T) {
 	if err != nil || decryptedToken != token || decryptedUser != userKey {
 		t.Fatalf("PushoverCredentials() = %q/%q, %v", decryptedToken, decryptedUser, err)
 	}
+	if _, _, err := anchor.CreateDirectNotification(
+		context.Background(),
+		"owner-a",
+		service.DirectNotificationInput{Title: "Missing key", Message: "Rejected."},
+	); !errors.Is(err, service.ErrInvalidNotification) {
+		t.Fatalf("CreateDirectNotification(missing idempotency key) error = %v, want ErrInvalidNotification", err)
+	}
 
-	automation, err := anchor.CreateAutomation(context.Background(), "owner-a", &model.Automation{
-		Name: "Life Tracker trigger", State: model.AutomationStateActive,
-		AutomationType: model.AutomationTypeAPITrigger, ResponseRequirement: model.ResponseAcknowledge,
-		InitialUrgency: model.UrgencyRoutine, MaximumUrgency: model.UrgencyImportant,
-		SkipEnabled: true, SnoozeEnabled: true, RepeatSeconds: 300,
-		CompletionGraceSeconds: 300, EscalationThreshold: 10, MaximumPrompts: 20,
-		CooldownSeconds: 600,
-	})
-	if err != nil {
-		t.Fatalf("CreateAutomation() error = %v", err)
+	input := service.DirectNotificationInput{
+		IdempotencyKey: "stable-1",
+		Title:          "Exercise",
+		Message:        "No exercise recorded.",
 	}
-	input := service.TriggerInput{IdempotencyKey: "stable-1", Title: "Exercise", Message: "No exercise recorded."}
-	first, replay, err := anchor.Trigger(context.Background(), "owner-a", automation.ID, input)
+	first, replay, err := anchor.CreateDirectNotification(context.Background(), "owner-a", input)
 	if err != nil || replay {
-		t.Fatalf("first Trigger() replay/error = %v/%v", replay, err)
+		t.Fatalf("first CreateDirectNotification() replay/error = %v/%v", replay, err)
 	}
-	second, replay, err := anchor.Trigger(context.Background(), "owner-a", automation.ID, input)
+	if first.Origin != model.NotificationOriginAPI || first.AutomationID != nil || first.IsTest {
+		t.Fatalf("direct notification origin/automation/test = %s/%v/%v", first.Origin, first.AutomationID, first.IsTest)
+	}
+	if first.ResponseRequirement != model.ResponseInform ||
+		first.InitialUrgency != model.UrgencyRoutine ||
+		first.MaximumUrgency != model.UrgencyRoutine ||
+		!first.SkipEnabled || !first.SnoozeEnabled ||
+		first.RepeatSeconds != 300 ||
+		first.CompletionGraceSeconds != 300 ||
+		first.EscalationThreshold != 10 ||
+		first.MaximumPrompts != 20 ||
+		first.DeadlineAt != nil ||
+		first.DeliveryWindowStart != nil ||
+		first.DeliveryWindowEnd != nil {
+		t.Fatalf("direct notification defaults = %#v", first)
+	}
+	second, replay, err := anchor.CreateDirectNotification(context.Background(), "owner-a", input)
 	if err != nil || !replay || second.ID != first.ID {
-		t.Fatalf("replay Trigger() = %s, replay=%v, err=%v; want %s/true/nil", second.ID, replay, err, first.ID)
+		t.Fatalf("replay CreateDirectNotification() = %s, replay=%v, err=%v; want %s/true/nil", second.ID, replay, err, first.ID)
 	}
 
 	conflicting := input
 	conflicting.Message = "Different payload"
-	if _, _, err := anchor.Trigger(context.Background(), "owner-a", automation.ID, conflicting); !errors.Is(err, repository.ErrIdempotencyConflict) {
-		t.Fatalf("conflicting Trigger() error = %v, want ErrIdempotencyConflict", err)
+	if _, _, err := anchor.CreateDirectNotification(context.Background(), "owner-a", conflicting); !errors.Is(err, repository.ErrIdempotencyConflict) {
+		t.Fatalf("conflicting CreateDirectNotification() error = %v, want ErrIdempotencyConflict", err)
 	}
-
-	suppressed, replay, err := anchor.Trigger(context.Background(), "owner-a", automation.ID, service.TriggerInput{
-		IdempotencyKey: "stable-2", Title: input.Title, Message: input.Message,
-	})
-	if err != nil || replay || suppressed.State != model.OccurrenceSuppressed {
-		t.Fatalf("cooldown Trigger() state/replay/error = %s/%v/%v", suppressed.State, replay, err)
+	if _, err := anchor.UpdateSettings(context.Background(), "owner-b", service.SettingsUpdate{
+		HomeTimezone: "UTC", QuietStart: "22:00", QuietEnd: "07:00",
+	}); err != nil {
+		t.Fatalf("owner-b UpdateSettings() error = %v", err)
 	}
-	if _, _, err := anchor.Trigger(context.Background(), "owner-b", automation.ID, input); !errors.Is(err, repository.ErrAutomationNotFound) {
-		t.Fatalf("cross-owner Trigger() error = %v, want ErrAutomationNotFound", err)
+	otherOwner, replay, err := anchor.CreateDirectNotification(context.Background(), "owner-b", input)
+	if err != nil {
+		t.Fatalf("owner-scoped CreateDirectNotification() error = %v", err)
+	}
+	if replay || otherOwner.ID == first.ID {
+		t.Fatalf("owner-scoped CreateDirectNotification() = %s, replay=%v", otherOwner.ID, replay)
 	}
 
 	pauseUntil := timestamp.From(clock.now.Add(time.Hour))
@@ -107,36 +125,91 @@ func TestAnchorServiceCredentialsIdempotencyConflictAndCooldown(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("pause UpdateSettings() error = %v", err)
 	}
-	paused, _, err := anchor.Trigger(context.Background(), "owner-a", automation.ID, service.TriggerInput{
-		IdempotencyKey: "stable-paused", Title: input.Title, Message: input.Message,
-	})
-	if err != nil || paused.State != model.OccurrenceSuppressed {
-		t.Fatalf("global-pause trigger state/error = %s/%v, want suppressed/nil", paused.State, err)
+	pausedInput := input
+	pausedInput.IdempotencyKey = "stable-paused"
+	paused, _, err := anchor.CreateDirectNotification(context.Background(), "owner-a", pausedInput)
+	if err != nil || paused.State != model.NotificationSuppressed {
+		t.Fatalf("global-pause direct notification state/error = %s/%v, want suppressed/nil", paused.State, err)
 	}
 
-	emergency, err := anchor.CreateAutomation(context.Background(), "owner-a", &model.Automation{
-		Name: "Emergency API", State: model.AutomationStateActive, AutomationType: model.AutomationTypeAPITrigger,
-		ResponseRequirement: model.ResponseAcknowledge, InitialUrgency: model.UrgencyEmergency,
-		MaximumUrgency: model.UrgencyEmergency, SkipEnabled: true, SnoozeEnabled: true,
-		RepeatSeconds: 300, CompletionGraceSeconds: 300, EscalationThreshold: 10,
-		MaximumPrompts: 20,
-	})
+	emergencyUrgency := model.UrgencyEmergency
+	emergencyNotification, _, err := anchor.CreateDirectNotification(
+		context.Background(),
+		"owner-a",
+		service.DirectNotificationInput{
+			IdempotencyKey: "emergency-paused",
+			Title:          "Emergency",
+			Message:        "Explicit emergency.",
+			InitialUrgency: &emergencyUrgency,
+		},
+	)
+	if err != nil || emergencyNotification.State != model.NotificationQueued {
+		t.Fatalf("emergency pause bypass state/error = %s/%v, want queued/nil", emergencyNotification.State, err)
+	}
+}
+
+func TestAnchorServiceDirectNotificationPolicyOverrides(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	seedUser(t, database, "policy-owner")
+	repo := repository.NewAnchorRepository(database)
+	clock := fixedClock{now: repositoryTestNow()}
+	cipher, err := service.NewCredentialCipher(bytes.Repeat([]byte{5}, 32), 1)
 	if err != nil {
-		t.Fatalf("CreateAutomation(emergency) error = %v", err)
+		t.Fatalf("NewCredentialCipher() error = %v", err)
 	}
-	emergencyOccurrence, _, err := anchor.Trigger(context.Background(), "owner-a", emergency.ID, service.TriggerInput{
-		IdempotencyKey: "emergency-paused", Title: "Emergency", Message: "Explicit emergency.",
-	})
-	if err != nil || emergencyOccurrence.State != model.OccurrenceQueued {
-		t.Fatalf("emergency pause bypass state/error = %s/%v, want queued/nil", emergencyOccurrence.State, err)
+	anchor := service.NewAnchorService(repo, cipher, clock)
+	if _, err := anchor.UpdateSettings(context.Background(), "policy-owner", service.SettingsUpdate{
+		HomeTimezone: "UTC", QuietStart: "22:00", QuietEnd: "07:00",
+	}); err != nil {
+		t.Fatalf("UpdateSettings() error = %v", err)
 	}
-	emergency.State = model.AutomationStatePaused
-	if _, err := anchor.UpdateAutomation(context.Background(), "owner-a", emergency); err != nil {
-		t.Fatalf("UpdateAutomation(paused) error = %v", err)
+
+	response := model.ResponseComplete
+	initial, maximum := model.UrgencyImportant, model.UrgencyEmergency
+	disabled := false
+	repeat, grace, threshold, prompts, deadline := 600, 700, 2, 4, 900
+	windowStart, windowEnd := "08:00", "18:00"
+	notification, replay, err := anchor.CreateDirectNotification(
+		context.Background(),
+		"policy-owner",
+		service.DirectNotificationInput{
+			IdempotencyKey: "policy-full", Title: "Review", Message: "Complete the review.",
+			ResponseRequirement: &response, InitialUrgency: &initial, MaximumUrgency: &maximum,
+			EmergencyEscalationEnabled: true,
+			SkipEnabled:                &disabled, SnoozeEnabled: &disabled,
+			RepeatSeconds: &repeat, CompletionGraceSeconds: &grace,
+			EscalationThreshold: &threshold, MaximumPrompts: &prompts,
+			DeadlineSeconds:     &deadline,
+			DeliveryWindowStart: &windowStart, DeliveryWindowEnd: &windowEnd,
+		},
+	)
+	if err != nil || replay {
+		t.Fatalf("CreateDirectNotification() replay/error = %v/%v", replay, err)
 	}
-	continued, err := repo.Occurrence(context.Background(), "owner-a", emergencyOccurrence.ID)
-	if err != nil || continued.State != model.OccurrenceQueued {
-		t.Fatalf("active occurrence after automation pause = %s/%v, want queued/nil", continued.State, err)
+	if notification.ResponseRequirement != response ||
+		notification.InitialUrgency != initial ||
+		notification.MaximumUrgency != maximum ||
+		notification.SkipEnabled || notification.SnoozeEnabled ||
+		notification.RepeatSeconds != repeat ||
+		notification.CompletionGraceSeconds != grace ||
+		notification.EscalationThreshold != threshold ||
+		notification.MaximumPrompts != prompts ||
+		notification.DeadlineAt == nil ||
+		notification.DeliveryWindowStart == nil ||
+		notification.DeliveryWindowEnd == nil {
+		t.Fatalf("direct notification policy = %#v", notification)
+	}
+
+	invalid := model.UrgencyEmergency
+	if _, _, err := anchor.CreateDirectNotification(
+		context.Background(),
+		"policy-owner",
+		service.DirectNotificationInput{
+			IdempotencyKey: "policy-invalid", Title: "Invalid", Message: "No opt in.",
+			MaximumUrgency: &invalid,
+		},
+	); !errors.Is(err, service.ErrInvalidNotification) {
+		t.Fatalf("CreateDirectNotification(invalid escalation) error = %v, want ErrInvalidNotification", err)
 	}
 }
 
@@ -158,18 +231,20 @@ func TestAnchorServiceValidatesSnoozeTimeSeparatelyFromActionConflicts(t *testin
 		t.Fatalf("UpdateSettings() error = %v", err)
 	}
 
+	title, message := "Take a break", "Step away from the screen."
 	automation, err := anchor.CreateAutomation(context.Background(), "snooze-owner", &model.Automation{
 		Name: "Snooze validation", State: model.AutomationStateActive,
-		AutomationType: model.AutomationTypeAPITrigger, ResponseRequirement: model.ResponseAcknowledge,
-		InitialUrgency: model.UrgencyRoutine, MaximumUrgency: model.UrgencyRoutine,
+		ResponseRequirement: model.ResponseAcknowledge,
+		InitialUrgency:      model.UrgencyRoutine, MaximumUrgency: model.UrgencyRoutine,
 		SkipEnabled: true, SnoozeEnabled: true, RepeatSeconds: 300,
 		CompletionGraceSeconds: 300, EscalationThreshold: 3, MaximumPrompts: 10,
+		Title: &title, Message: &message, Schedule: testSchedule(),
 	})
 	if err != nil {
 		t.Fatalf("CreateAutomation() error = %v", err)
 	}
-	occurrence, _, err := anchor.Trigger(context.Background(), "snooze-owner", automation.ID, service.TriggerInput{
-		IdempotencyKey: "snooze-validation", Title: "Take a break", Message: "Step away from the screen.",
+	notification, _, err := anchor.Trigger(context.Background(), "snooze-owner", automation.ID, service.TriggerInput{
+		IdempotencyKey: "snooze-validation",
 	})
 	if err != nil {
 		t.Fatalf("Trigger() error = %v", err)
@@ -186,7 +261,7 @@ func TestAnchorServiceValidatesSnoozeTimeSeparatelyFromActionConflicts(t *testin
 			_, respondErr := anchor.Respond(
 				context.Background(),
 				"snooze-owner",
-				occurrence.ID,
+				notification.ID,
 				"snooze",
 				snoozedUntil,
 				nil,
@@ -201,12 +276,12 @@ func TestAnchorServiceValidatesSnoozeTimeSeparatelyFromActionConflicts(t *testin
 	snoozed, err := anchor.Respond(
 		context.Background(),
 		"snooze-owner",
-		occurrence.ID,
+		notification.ID,
 		"snooze",
 		&future,
 		nil,
 	)
-	if err != nil || snoozed.State != model.OccurrenceSnoozed {
+	if err != nil || snoozed.State != model.NotificationSnoozed {
 		t.Fatalf("Respond(future snooze) state/error = %s/%v, want snoozed/nil", snoozed.State, err)
 	}
 
@@ -216,12 +291,12 @@ func TestAnchorServiceValidatesSnoozeTimeSeparatelyFromActionConflicts(t *testin
 	if err != nil {
 		t.Fatalf("CreateAutomation(disabled snooze) error = %v", err)
 	}
-	disabledOccurrence, _, err := anchor.Trigger(
+	disabledNotification, _, err := anchor.Trigger(
 		context.Background(),
 		"snooze-owner",
 		disabledAutomation.ID,
 		service.TriggerInput{
-			IdempotencyKey: "snooze-disabled", Title: "No snooze", Message: "Respond now.",
+			IdempotencyKey: "snooze-disabled",
 		},
 	)
 	if err != nil {
@@ -230,12 +305,12 @@ func TestAnchorServiceValidatesSnoozeTimeSeparatelyFromActionConflicts(t *testin
 	if _, err := anchor.Respond(
 		context.Background(),
 		"snooze-owner",
-		disabledOccurrence.ID,
+		disabledNotification.ID,
 		"snooze",
 		&future,
 		nil,
-	); !errors.Is(err, service.ErrInvalidOccurrenceAction) {
-		t.Fatalf("Respond(disabled snooze) error = %v, want ErrInvalidOccurrenceAction", err)
+	); !errors.Is(err, service.ErrInvalidNotificationAction) {
+		t.Fatalf("Respond(disabled snooze) error = %v, want ErrInvalidNotificationAction", err)
 	}
 }
 
@@ -295,10 +370,12 @@ func createAutomationWithBackendDefaults(
 ) *model.Automation {
 	t.Helper()
 
+	title, message := "Backend-owned defaults", "Use saved delivery defaults."
 	automation, err := anchor.CreateAutomation(context.Background(), userID, &model.Automation{
 		Name: "Backend-owned defaults", State: model.AutomationStatePaused,
-		AutomationType: model.AutomationTypeAPITrigger, ResponseRequirement: model.ResponseAcknowledge,
-		InitialUrgency: model.UrgencyRoutine, MaximumUrgency: model.UrgencyImportant,
+		ResponseRequirement: model.ResponseAcknowledge,
+		InitialUrgency:      model.UrgencyRoutine, MaximumUrgency: model.UrgencyImportant,
+		Title: &title, Message: &message, Schedule: testSchedule(),
 	})
 	if err != nil {
 		t.Fatalf("CreateAutomation(defaults) error = %v", err)
@@ -324,4 +401,11 @@ func assertAutomationDeliveryDefaults(
 
 func intPointer(value int) *int {
 	return &value
+}
+
+func testSchedule() model.ScheduleSpec {
+	return model.ScheduleSpec{
+		Version: 1, Kind: model.ScheduleDaily, ActiveStart: "2026-01-01",
+		Times: []string{"09:00"},
+	}
 }

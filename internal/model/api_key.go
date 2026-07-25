@@ -29,10 +29,10 @@ const (
 )
 
 const (
-	APIActionAccountRead        APIAction = "account:read"
-	APIActionAnchorRead         APIAction = "anchor:read"
-	APIActionAnchorManage       APIAction = "anchor:manage"
-	APIActionAutomationsTrigger APIAction = "automations:trigger"
+	APIActionAccountRead         APIAction = "account:read"
+	APIActionAnchorRead          APIAction = "anchor:read"
+	APIActionAnchorManage        APIAction = "anchor:manage"
+	APIActionNotificationsCreate APIAction = "notifications:create"
 )
 
 const APIKeyHashVersionHMACSHA256 = 1
@@ -219,7 +219,7 @@ func NormalizeAPIKeyActions(actions []string) (APIKeyActions, error) {
 
 func IsAPIKeyAction(value string) bool {
 	switch APIAction(value) {
-	case APIActionAccountRead, APIActionAnchorRead, APIActionAnchorManage, APIActionAutomationsTrigger:
+	case APIActionAccountRead, APIActionAnchorRead, APIActionAnchorManage, APIActionNotificationsCreate:
 		return true
 	default:
 		return false

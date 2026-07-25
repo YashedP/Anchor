@@ -20,13 +20,13 @@ import (
 )
 
 var (
-	ErrAnchorSettingsRequired  = errors.New("anchor settings are required")
-	ErrAutomationInactive      = errors.New("automation is not active")
-	ErrWrongAutomationType     = errors.New("automation has the wrong type")
-	ErrInvalidAutomation       = errors.New("invalid automation")
-	ErrInvalidOccurrenceAction = errors.New("invalid occurrence action")
-	ErrInvalidSnoozeTime       = errors.New("invalid snooze time")
-	ErrPushoverUnavailable     = errors.New("Pushover provider is unavailable") //nolint:staticcheck // Pushover is a proper noun.
+	ErrAnchorSettingsRequired    = errors.New("anchor settings are required")
+	ErrAutomationInactive        = errors.New("automation is not active")
+	ErrInvalidAutomation         = errors.New("invalid automation")
+	ErrInvalidNotification       = errors.New("invalid notification")
+	ErrInvalidNotificationAction = errors.New("invalid notification action")
+	ErrInvalidSnoozeTime         = errors.New("invalid snooze time")
+	ErrPushoverUnavailable       = errors.New("Pushover provider is unavailable") //nolint:staticcheck // Pushover is a proper noun.
 )
 
 const (
@@ -204,13 +204,13 @@ func (s *AnchorService) UpdateSettings(ctx context.Context, userID string, input
 	}
 
 	if updated.GlobalPauseUntil != nil && updated.GlobalPauseUntil.After(now.Time) {
-		occurrenceIDs, suppressErr := s.repo.SuppressActiveForPause(ctx, userID, now)
+		notificationIDs, suppressErr := s.repo.SuppressActiveForPause(ctx, userID, now)
 		if suppressErr != nil {
 			return nil, fmt.Errorf("apply global pause: %w", suppressErr)
 		}
-		for _, occurrenceID := range occurrenceIDs {
-			if _, cancelErr := s.repo.CancelOccurrenceDeliveries(ctx, userID, occurrenceID, now); cancelErr != nil {
-				return nil, fmt.Errorf("cancel paused occurrence deliveries: %w", cancelErr)
+		for _, notificationID := range notificationIDs {
+			if _, cancelErr := s.repo.CancelNotificationDeliveries(ctx, userID, notificationID, now); cancelErr != nil {
+				return nil, fmt.Errorf("cancel paused notification deliveries: %w", cancelErr)
 			}
 		}
 	}
@@ -245,13 +245,13 @@ func (s *AnchorService) cancelOwnerReceiptsForCredentialChange(
 	if err != nil {
 		return fmt.Errorf("load prior credentials for receipt cancellation: %w", err)
 	}
-	occurrences := make(map[string]struct{}, len(deliveries))
+	notifications := make(map[string]struct{}, len(deliveries))
 	for _, delivery := range deliveries {
-		if _, seen := occurrences[delivery.OccurrenceID]; seen {
+		if _, seen := notifications[delivery.NotificationID]; seen {
 			continue
 		}
-		occurrences[delivery.OccurrenceID] = struct{}{}
-		receipts, cancelErr := s.repo.CancelOccurrenceDeliveries(ctx, userID, delivery.OccurrenceID, now)
+		notifications[delivery.NotificationID] = struct{}{}
+		receipts, cancelErr := s.repo.CancelNotificationDeliveries(ctx, userID, delivery.NotificationID, now)
 		if cancelErr != nil {
 			return fmt.Errorf("durably cancel receipt before credential change: %w", cancelErr)
 		}
@@ -271,7 +271,7 @@ func (s *AnchorService) recomputeScheduledAutomations(
 	now timestamp.Time,
 ) error {
 	for offset := 0; ; offset += 100 {
-		automations, err := s.repo.Automations(ctx, userID, "", string(model.AutomationTypeReminder), 100, offset)
+		automations, err := s.repo.Automations(ctx, userID, "", 100, offset)
 		if err != nil {
 			return fmt.Errorf("list reminders for timezone change: %w", err)
 		}
@@ -337,15 +337,12 @@ func (s *AnchorService) CreateAutomation(ctx context.Context, userID string, aut
 		automation.State = model.AutomationStatePaused
 	}
 
-	if automation.AutomationType == model.AutomationTypeReminder {
-		next, nextErr := NextScheduleInstant(automation.Schedule, settings.HomeTimezone, now.Add(-time.Second))
-		if nextErr != nil {
-			return nil, nextErr
-		}
-
-		if !next.IsZero() {
-			automation.NextDueAt = timestamp.Ptr(next)
-		}
+	next, nextErr := NextScheduleInstant(automation.Schedule, settings.HomeTimezone, now.Add(-time.Second))
+	if nextErr != nil {
+		return nil, nextErr
+	}
+	if !next.IsZero() {
+		automation.NextDueAt = timestamp.Ptr(next)
 	}
 
 	if err := s.repo.CreateAutomation(ctx, automation); err != nil {
@@ -372,8 +369,8 @@ func (s *AnchorService) Automation(ctx context.Context, userID, automationID str
 	return automation, nil
 }
 
-func (s *AnchorService) Automations(ctx context.Context, userID, state, automationType string, limit, offset int) ([]*model.Automation, error) {
-	automations, err := s.repo.Automations(ctx, userID, state, automationType, limit, offset)
+func (s *AnchorService) Automations(ctx context.Context, userID, state string, limit, offset int) ([]*model.Automation, error) {
+	automations, err := s.repo.Automations(ctx, userID, state, limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("list automations: %w", err)
 	}
@@ -393,26 +390,21 @@ func (s *AnchorService) UpdateAutomation(ctx context.Context, userID string, aut
 	}
 
 	automation.UserID = userID
-	automation.AutomationType = existing.AutomationType
 	automation.CreatedAt = existing.CreatedAt
 	automation.UpdatedAt = timestamp.From(s.clock.Now())
 	if err := validateAutomation(automation); err != nil {
 		return nil, err
 	}
 
-	if automation.AutomationType == model.AutomationTypeReminder {
-		settings, settingsErr := s.Settings(ctx, userID)
-		if settingsErr != nil {
-			return nil, settingsErr
-		}
-
-		next, nextErr := NextScheduleInstant(automation.Schedule, settings.HomeTimezone, s.clock.Now())
-		if nextErr != nil {
-			return nil, nextErr
-		}
-
-		automation.NextDueAt = timestamp.PtrFrom(timePointer(next))
+	settings, settingsErr := s.Settings(ctx, userID)
+	if settingsErr != nil {
+		return nil, settingsErr
 	}
+	next, nextErr := NextScheduleInstant(automation.Schedule, settings.HomeTimezone, s.clock.Now())
+	if nextErr != nil {
+		return nil, nextErr
+	}
+	automation.NextDueAt = timestamp.PtrFrom(timePointer(next))
 
 	updated, err := s.repo.UpdateAutomation(ctx, automation)
 	if err != nil {
@@ -497,18 +489,13 @@ func (s *AnchorService) PrepareAccountDeletion(ctx context.Context, userID strin
 }
 
 type TriggerInput struct {
-	IdempotencyKey    string
-	Title             string
-	Message           string
-	SourceURL         *string
-	SourceLabel       *string
-	ExternalReference *model.ExternalReference
-	IsTest            bool
-	Scheduled         bool
-	DueAt             *timestamp.Time
+	IdempotencyKey string
+	IsTest         bool
+	Scheduled      bool
+	DueAt          *timestamp.Time
 }
 
-func (s *AnchorService) Trigger(ctx context.Context, userID, automationID string, input TriggerInput) (*model.NotificationOccurrence, bool, error) {
+func (s *AnchorService) Trigger(ctx context.Context, userID, automationID string, input TriggerInput) (*model.Notification, bool, error) {
 	automation, err := s.repo.Automation(ctx, userID, automationID)
 	if err != nil {
 		return nil, false, fmt.Errorf("load automation for trigger: %w", err)
@@ -518,28 +505,21 @@ func (s *AnchorService) Trigger(ctx context.Context, userID, automationID string
 		return nil, false, ErrAutomationInactive
 	}
 
-	if !input.IsTest && !input.Scheduled && automation.AutomationType != model.AutomationTypeAPITrigger {
-		return nil, false, ErrWrongAutomationType
+	if automation.Title == nil || automation.Message == nil {
+		return nil, false, ErrInvalidAutomation
 	}
 
-	if input.IsTest && input.Title == "" && automation.Title != nil {
-		input.Title = *automation.Title
-		input.Message = *automation.Message
-		input.SourceURL = automation.SourceURL
-		input.SourceLabel = automation.SourceLabel
-	}
-
-	if err := validateContent(input.Title, input.Message, input.SourceURL); err != nil {
+	if err := validateContent(*automation.Title, *automation.Message, automation.SourceURL); err != nil {
 		return nil, false, err
 	}
 
-	hash, err := canonicalTriggerHash(input)
+	hash, err := canonicalAutomationTriggerHash(automation, input)
 	if err != nil {
 		return nil, false, fmt.Errorf("hash trigger request: %w", err)
 	}
 
 	if input.IdempotencyKey != "" {
-		existing, lookupErr := s.repo.OccurrenceByIdempotency(ctx, userID, automationID, input.IdempotencyKey)
+		existing, lookupErr := s.repo.AutomationNotificationByIdempotency(ctx, userID, automationID, input.IdempotencyKey)
 		switch {
 		case lookupErr == nil:
 			if existing.CanonicalRequestHash == nil || *existing.CanonicalRequestHash != hash {
@@ -547,7 +527,7 @@ func (s *AnchorService) Trigger(ctx context.Context, userID, automationID string
 			}
 
 			return existing, true, nil
-		case !errors.Is(lookupErr, repository.ErrOccurrenceNotFound):
+		case !errors.Is(lookupErr, repository.ErrNotificationNotFound):
 			return nil, false, fmt.Errorf("check trigger idempotency: %w", lookupErr)
 		}
 	}
@@ -559,18 +539,18 @@ func (s *AnchorService) Trigger(ctx context.Context, userID, automationID string
 
 	now := timestamp.From(s.clock.Now())
 	if input.Scheduled && !automation.OverlapEnabled {
-		previous, previousErr := s.repo.LatestOccurrenceForAutomation(ctx, userID, automationID)
+		previous, previousErr := s.repo.LatestNotificationForAutomation(ctx, userID, automationID)
 		if previousErr == nil && !previous.Terminal() {
-			if _, updateErr := s.repo.UpdateOccurrenceState(ctx, userID, previous.ID,
-				[]model.OccurrenceState{model.OccurrenceQueued, model.OccurrenceActive, model.OccurrenceSnoozed},
-				model.OccurrenceMissed, now, nil, nil); updateErr != nil {
-				return nil, false, fmt.Errorf("supersede prior occurrence: %w", updateErr)
+			if _, updateErr := s.repo.UpdateNotificationState(ctx, userID, previous.ID,
+				[]model.NotificationState{model.NotificationQueued, model.NotificationActive, model.NotificationSnoozed},
+				model.NotificationMissed, now, nil, nil); updateErr != nil {
+				return nil, false, fmt.Errorf("supersede prior notification: %w", updateErr)
 			}
-			if _, cancelErr := s.repo.CancelOccurrenceDeliveries(ctx, userID, previous.ID, now); cancelErr != nil {
-				return nil, false, fmt.Errorf("cancel superseded occurrence deliveries: %w", cancelErr)
+			if _, cancelErr := s.repo.CancelNotificationDeliveries(ctx, userID, previous.ID, now); cancelErr != nil {
+				return nil, false, fmt.Errorf("cancel superseded notification deliveries: %w", cancelErr)
 			}
-		} else if previousErr != nil && !errors.Is(previousErr, repository.ErrOccurrenceNotFound) {
-			return nil, false, fmt.Errorf("load prior occurrence for supersession: %w", previousErr)
+		} else if previousErr != nil && !errors.Is(previousErr, repository.ErrNotificationNotFound) {
+			return nil, false, fmt.Errorf("load prior notification for supersession: %w", previousErr)
 		}
 	}
 
@@ -578,27 +558,18 @@ func (s *AnchorService) Trigger(ctx context.Context, userID, automationID string
 	if input.DueAt != nil {
 		dueAt = *input.DueAt
 	}
-	state := model.OccurrenceQueued
-	if !input.IsTest && automation.CooldownSeconds > 0 {
-		latest, latestErr := s.repo.LatestOccurrenceForAutomation(ctx, userID, automationID)
-		if latestErr == nil && now.Before(latest.CreatedAt.Add(time.Duration(automation.CooldownSeconds)*time.Second).Time) {
-			state = model.OccurrenceSuppressed
-		} else if latestErr != nil && !errors.Is(latestErr, repository.ErrOccurrenceNotFound) {
-			return nil, false, fmt.Errorf("check trigger cooldown: %w", latestErr)
-		}
-	}
-
+	state := model.NotificationQueued
 	if settings.GlobalPauseUntil != nil && settings.GlobalPauseUntil.After(now.Time) && automation.InitialUrgency != model.UrgencyEmergency {
-		state = model.OccurrenceSuppressed
+		state = model.NotificationSuppressed
 	}
 
-	id, publicID := repository.NewOccurrenceID()
-	occurrence := &model.NotificationOccurrence{
-		ID: id, PublicID: publicID, UserID: userID, AutomationID: automationID,
-		AutomationType: automation.AutomationType, IsTest: input.IsTest,
-		Title: input.Title, Message: input.Message, SourceURL: input.SourceURL,
-		SourceLabel:         input.SourceLabel,
-		ExternalReference:   model.JSONExternalReference{Reference: input.ExternalReference},
+	id, publicID := repository.NewNotificationID()
+	automationIDValue := automationID
+	notification := &model.Notification{
+		ID: id, PublicID: publicID, UserID: userID, Origin: model.NotificationOriginAutomation,
+		AutomationID: &automationIDValue, IsTest: input.IsTest,
+		Title: *automation.Title, Message: *automation.Message, SourceURL: automation.SourceURL,
+		SourceLabel:         automation.SourceLabel,
 		ResponseRequirement: automation.ResponseRequirement, InitialUrgency: automation.InitialUrgency,
 		CurrentUrgency: automation.InitialUrgency, MaximumUrgency: automation.MaximumUrgency,
 		DeliveryWindowStart: automation.DeliveryWindowStart, DeliveryWindowEnd: automation.DeliveryWindowEnd,
@@ -610,46 +581,215 @@ func (s *AnchorService) Trigger(ctx context.Context, userID, automationID string
 	}
 
 	if input.IdempotencyKey != "" {
-		occurrence.IdempotencyKey = &input.IdempotencyKey
-		occurrence.CanonicalRequestHash = &hash
+		notification.IdempotencyKey = &input.IdempotencyKey
+		notification.CanonicalRequestHash = &hash
 	}
 
 	if automation.DeadlineSeconds != nil {
-		occurrence.DeadlineAt = timestamp.Ptr(now.Add(time.Duration(*automation.DeadlineSeconds) * time.Second).Time)
+		notification.DeadlineAt = timestamp.Ptr(now.Add(time.Duration(*automation.DeadlineSeconds) * time.Second).Time)
 	}
 
-	if state == model.OccurrenceSuppressed {
-		occurrence.SuppressedAt = &now
+	if state == model.NotificationSuppressed {
+		notification.SuppressedAt = &now
 	} else {
-		occurrence.NextPromptAt = &now
+		notification.NextPromptAt = &now
 	}
 
-	if err := s.repo.CreateOccurrence(ctx, occurrence); err != nil {
+	if err := s.repo.CreateNotification(ctx, notification); err != nil {
 		if input.IdempotencyKey != "" {
-			existing, lookupErr := s.repo.OccurrenceByIdempotency(ctx, userID, automationID, input.IdempotencyKey)
+			existing, lookupErr := s.repo.AutomationNotificationByIdempotency(ctx, userID, automationID, input.IdempotencyKey)
 			if lookupErr == nil && existing.CanonicalRequestHash != nil && *existing.CanonicalRequestHash == hash {
 				return existing, true, nil
 			}
 		}
 
-		return nil, false, fmt.Errorf("persist triggered occurrence: %w", err)
+		return nil, false, fmt.Errorf("persist triggered notification: %w", err)
 	}
 
-	return occurrence, false, nil
+	return notification, false, nil
 }
 
-func (s *AnchorService) Occurrence(ctx context.Context, userID, occurrenceID string) (*model.NotificationOccurrence, error) {
-	occurrence, err := s.repo.Occurrence(ctx, userID, occurrenceID)
-	if err != nil {
-		return nil, fmt.Errorf("get occurrence: %w", err)
+type DirectNotificationInput struct {
+	IdempotencyKey             string
+	Title                      string
+	Message                    string
+	SourceURL                  *string
+	SourceLabel                *string
+	ExternalReference          *model.ExternalReference
+	ResponseRequirement        *model.ResponseRequirement
+	InitialUrgency             *model.Urgency
+	MaximumUrgency             *model.Urgency
+	EmergencyEscalationEnabled bool
+	SkipEnabled                *bool
+	SnoozeEnabled              *bool
+	RepeatSeconds              *int
+	CompletionGraceSeconds     *int
+	EscalationThreshold        *int
+	MaximumPrompts             *int
+	DeadlineSeconds            *int
+	DeliveryWindowStart        *string
+	DeliveryWindowEnd          *string
+}
+
+func (s *AnchorService) CreateDirectNotification(
+	ctx context.Context,
+	userID string,
+	input DirectNotificationInput,
+) (*model.Notification, bool, error) {
+	input.IdempotencyKey = strings.TrimSpace(input.IdempotencyKey)
+	input.Title = strings.TrimSpace(input.Title)
+	input.Message = strings.TrimSpace(input.Message)
+	if input.IdempotencyKey == "" || len(input.IdempotencyKey) > 255 {
+		return nil, false, fmt.Errorf("%w: idempotency key is required and must not exceed 255 characters", ErrInvalidNotification)
 	}
-	attempts, err := s.repo.DeliveryAttempts(ctx, userID, occurrenceID)
-	if err != nil {
-		return nil, fmt.Errorf("get occurrence delivery attempts: %w", err)
+	if err := validateContent(input.Title, input.Message, input.SourceURL); err != nil {
+		return nil, false, fmt.Errorf("%w: %w", ErrInvalidNotification, err)
 	}
-	occurrence.DeliveryAttempts = make([]model.DeliveryAttemptSummary, 0, len(attempts))
+	hash, err := canonicalDirectNotificationHash(input)
+	if err != nil {
+		return nil, false, fmt.Errorf("hash direct notification request: %w", err)
+	}
+	existing, lookupErr := s.repo.DirectNotificationByIdempotency(ctx, userID, input.IdempotencyKey)
+	switch {
+	case lookupErr == nil:
+		if existing.CanonicalRequestHash == nil || *existing.CanonicalRequestHash != hash {
+			return nil, false, repository.ErrIdempotencyConflict
+		}
+
+		return existing, true, nil
+	case !errors.Is(lookupErr, repository.ErrNotificationNotFound):
+		return nil, false, fmt.Errorf("check direct notification idempotency: %w", lookupErr)
+	}
+
+	settings, err := s.Settings(ctx, userID)
+	if err != nil {
+		return nil, false, err
+	}
+	policy := directNotificationPolicy(input, settings)
+	if err := validateNotificationPolicy(policy, input.EmergencyEscalationEnabled); err != nil {
+		return nil, false, err
+	}
+
+	now := timestamp.From(s.clock.Now())
+	state := model.NotificationQueued
+	if settings.GlobalPauseUntil != nil && settings.GlobalPauseUntil.After(now.Time) &&
+		policy.InitialUrgency != model.UrgencyEmergency {
+		state = model.NotificationSuppressed
+	}
+	id, publicID := repository.NewNotificationID()
+	idempotencyKey := input.IdempotencyKey
+	notification := &model.Notification{
+		ID: id, PublicID: publicID, UserID: userID, Origin: model.NotificationOriginAPI,
+		IsTest: false, IdempotencyKey: &idempotencyKey, CanonicalRequestHash: &hash,
+		Title: input.Title, Message: input.Message, SourceURL: input.SourceURL,
+		SourceLabel:         input.SourceLabel,
+		ExternalReference:   model.JSONExternalReference{Reference: input.ExternalReference},
+		ResponseRequirement: policy.ResponseRequirement, InitialUrgency: policy.InitialUrgency,
+		CurrentUrgency: policy.InitialUrgency, MaximumUrgency: policy.MaximumUrgency,
+		DeliveryWindowStart: policy.DeliveryWindowStart, DeliveryWindowEnd: policy.DeliveryWindowEnd,
+		SkipEnabled: policy.SkipEnabled, SnoozeEnabled: policy.SnoozeEnabled,
+		RepeatSeconds: policy.RepeatSeconds, CompletionGraceSeconds: policy.CompletionGraceSeconds,
+		EscalationThreshold: policy.EscalationThreshold, MaximumPrompts: policy.MaximumPrompts,
+		State: state, ConfiguredTimezone: settings.HomeTimezone, DueAt: now,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	if policy.DeadlineSeconds != nil {
+		notification.DeadlineAt = timestamp.Ptr(
+			now.Add(time.Duration(*policy.DeadlineSeconds) * time.Second).Time,
+		)
+	}
+	if state == model.NotificationSuppressed {
+		notification.SuppressedAt = &now
+	} else {
+		notification.NextPromptAt = &now
+	}
+
+	if err := s.repo.CreateNotification(ctx, notification); err != nil {
+		existing, lookupErr := s.repo.DirectNotificationByIdempotency(ctx, userID, input.IdempotencyKey)
+		if lookupErr == nil && existing.CanonicalRequestHash != nil &&
+			*existing.CanonicalRequestHash == hash {
+			return existing, true, nil
+		}
+
+		return nil, false, fmt.Errorf("persist direct notification: %w", err)
+	}
+
+	return notification, false, nil
+}
+
+type notificationPolicy struct {
+	ResponseRequirement    model.ResponseRequirement
+	InitialUrgency         model.Urgency
+	MaximumUrgency         model.Urgency
+	SkipEnabled            bool
+	SnoozeEnabled          bool
+	RepeatSeconds          int
+	CompletionGraceSeconds int
+	EscalationThreshold    int
+	MaximumPrompts         int
+	DeadlineSeconds        *int
+	DeliveryWindowStart    *string
+	DeliveryWindowEnd      *string
+}
+
+func directNotificationPolicy(input DirectNotificationInput, settings *model.AnchorSettings) notificationPolicy {
+	policy := notificationPolicy{
+		ResponseRequirement:    model.ResponseInform,
+		InitialUrgency:         model.UrgencyRoutine,
+		SkipEnabled:            true,
+		SnoozeEnabled:          true,
+		RepeatSeconds:          settings.DefaultRepeatSeconds,
+		CompletionGraceSeconds: settings.DefaultCompletionGrace,
+		EscalationThreshold:    settings.DefaultEscalationThreshold,
+		MaximumPrompts:         settings.DefaultMaximumPrompts,
+		DeadlineSeconds:        input.DeadlineSeconds,
+		DeliveryWindowStart:    input.DeliveryWindowStart,
+		DeliveryWindowEnd:      input.DeliveryWindowEnd,
+	}
+	if input.ResponseRequirement != nil {
+		policy.ResponseRequirement = *input.ResponseRequirement
+	}
+	if input.InitialUrgency != nil {
+		policy.InitialUrgency = *input.InitialUrgency
+	}
+	policy.MaximumUrgency = policy.InitialUrgency
+	if input.MaximumUrgency != nil {
+		policy.MaximumUrgency = *input.MaximumUrgency
+	}
+	if input.SkipEnabled != nil {
+		policy.SkipEnabled = *input.SkipEnabled
+	}
+	if input.SnoozeEnabled != nil {
+		policy.SnoozeEnabled = *input.SnoozeEnabled
+	}
+	if input.RepeatSeconds != nil {
+		policy.RepeatSeconds = *input.RepeatSeconds
+	}
+	if input.CompletionGraceSeconds != nil {
+		policy.CompletionGraceSeconds = *input.CompletionGraceSeconds
+	}
+	if input.EscalationThreshold != nil {
+		policy.EscalationThreshold = *input.EscalationThreshold
+	}
+	if input.MaximumPrompts != nil {
+		policy.MaximumPrompts = *input.MaximumPrompts
+	}
+
+	return policy
+}
+
+func (s *AnchorService) Notification(ctx context.Context, userID, notificationID string) (*model.Notification, error) {
+	notification, err := s.repo.Notification(ctx, userID, notificationID)
+	if err != nil {
+		return nil, fmt.Errorf("get notification: %w", err)
+	}
+	attempts, err := s.repo.DeliveryAttempts(ctx, userID, notificationID)
+	if err != nil {
+		return nil, fmt.Errorf("get notification delivery attempts: %w", err)
+	}
+	notification.DeliveryAttempts = make([]model.DeliveryAttemptSummary, 0, len(attempts))
 	for _, attempt := range attempts {
-		occurrence.DeliveryAttempts = append(occurrence.DeliveryAttempts, model.DeliveryAttemptSummary{
+		notification.DeliveryAttempts = append(notification.DeliveryAttempts, model.DeliveryAttemptSummary{
 			DeliveryCycle: attempt.DeliveryCycle,
 			AttemptNumber: attempt.AttemptNumber,
 			StartedAt:     attempt.StartedAt,
@@ -660,77 +800,77 @@ func (s *AnchorService) Occurrence(ctx context.Context, userID, occurrenceID str
 		})
 	}
 
-	return occurrence, nil
+	return notification, nil
 }
 
-func (s *AnchorService) Occurrences(ctx context.Context, userID, state, automationID string, limit, offset int) ([]*model.NotificationOccurrence, error) {
-	occurrences, err := s.repo.Occurrences(ctx, userID, state, automationID, limit, offset)
+func (s *AnchorService) Notifications(ctx context.Context, userID, state, origin, automationID string, limit, offset int) ([]*model.Notification, error) {
+	notifications, err := s.repo.Notifications(ctx, userID, state, origin, automationID, limit, offset)
 	if err != nil {
-		return nil, fmt.Errorf("list occurrences: %w", err)
+		return nil, fmt.Errorf("list notifications: %w", err)
 	}
 
-	return occurrences, nil
+	return notifications, nil
 }
 
-func (s *AnchorService) Respond(ctx context.Context, userID, occurrenceID, action string, snoozedUntil *timestamp.Time, note *string) (*model.NotificationOccurrence, error) {
-	occurrence, err := s.repo.Occurrence(ctx, userID, occurrenceID)
+func (s *AnchorService) Respond(ctx context.Context, userID, notificationID, action string, snoozedUntil *timestamp.Time, note *string) (*model.Notification, error) {
+	notification, err := s.repo.Notification(ctx, userID, notificationID)
 	if err != nil {
-		return nil, fmt.Errorf("load occurrence for response: %w", err)
+		return nil, fmt.Errorf("load notification for response: %w", err)
 	}
 
 	now := timestamp.From(s.clock.Now())
-	from := []model.OccurrenceState{model.OccurrenceQueued, model.OccurrenceActive, model.OccurrenceSnoozed}
-	var target model.OccurrenceState
+	from := []model.NotificationState{model.NotificationQueued, model.NotificationActive, model.NotificationSnoozed}
+	var target model.NotificationState
 	switch action {
 	case "acknowledge":
-		if occurrence.ResponseRequirement == model.ResponseInform {
-			return nil, ErrInvalidOccurrenceAction
+		if notification.ResponseRequirement == model.ResponseInform {
+			return nil, ErrInvalidNotificationAction
 		}
-		if occurrence.ResponseRequirement == model.ResponseComplete {
-			nextPrompt := now.Add(time.Duration(occurrence.CompletionGraceSeconds) * time.Second)
+		if notification.ResponseRequirement == model.ResponseComplete {
+			nextPrompt := now.Add(time.Duration(notification.CompletionGraceSeconds) * time.Second)
 			updated, updateErr := s.repo.RecordProviderAcknowledgment(
-				ctx, userID, occurrenceID, false, now, nextPrompt,
+				ctx, userID, notificationID, false, now, nextPrompt,
 			)
 			if updateErr != nil {
 				return nil, fmt.Errorf("record completion acknowledgment: %w", updateErr)
 			}
-			if _, cancelErr := s.repo.CancelOccurrenceDeliveries(ctx, userID, occurrenceID, now); cancelErr != nil {
+			if _, cancelErr := s.repo.CancelNotificationDeliveries(ctx, userID, notificationID, now); cancelErr != nil {
 				return nil, fmt.Errorf("cancel acknowledged delivery cycle: %w", cancelErr)
 			}
 
 			return updated, nil
 		} else {
-			target = model.OccurrenceAcknowledged
+			target = model.NotificationAcknowledged
 		}
 	case "complete":
-		if occurrence.ResponseRequirement != model.ResponseComplete {
-			return nil, ErrInvalidOccurrenceAction
+		if notification.ResponseRequirement != model.ResponseComplete {
+			return nil, ErrInvalidNotificationAction
 		}
-		target = model.OccurrenceCompleted
+		target = model.NotificationCompleted
 	case "snooze":
-		if occurrence.ResponseRequirement == model.ResponseInform || !occurrence.SnoozeEnabled {
-			return nil, ErrInvalidOccurrenceAction
+		if notification.ResponseRequirement == model.ResponseInform || !notification.SnoozeEnabled {
+			return nil, ErrInvalidNotificationAction
 		}
 		if snoozedUntil == nil || !snoozedUntil.After(now.Time) {
 			return nil, ErrInvalidSnoozeTime
 		}
-		target = model.OccurrenceSnoozed
+		target = model.NotificationSnoozed
 	case "skip":
-		if !occurrence.SkipEnabled {
-			return nil, ErrInvalidOccurrenceAction
+		if !notification.SkipEnabled {
+			return nil, ErrInvalidNotificationAction
 		}
-		target = model.OccurrenceSkipped
+		target = model.NotificationSkipped
 	case "cancel":
-		target = model.OccurrenceCanceled
+		target = model.NotificationCanceled
 	default:
-		return nil, ErrInvalidOccurrenceAction
+		return nil, ErrInvalidNotificationAction
 	}
 
-	updated, err := s.repo.UpdateOccurrenceState(ctx, userID, occurrenceID, from, target, now, snoozedUntil, note)
+	updated, err := s.repo.UpdateNotificationState(ctx, userID, notificationID, from, target, now, snoozedUntil, note)
 	if err != nil {
-		return nil, fmt.Errorf("apply occurrence response: %w", err)
+		return nil, fmt.Errorf("apply notification response: %w", err)
 	}
-	if _, cancelErr := s.repo.CancelOccurrenceDeliveries(ctx, userID, occurrenceID, now); cancelErr != nil {
+	if _, cancelErr := s.repo.CancelNotificationDeliveries(ctx, userID, notificationID, now); cancelErr != nil {
 		return nil, fmt.Errorf("cancel responded delivery cycle: %w", cancelErr)
 	}
 
@@ -786,23 +926,49 @@ func validateAutomation(automation *model.Automation) error {
 		}
 	}
 
-	switch automation.AutomationType {
-	case model.AutomationTypeReminder:
-		if automation.Title == nil || automation.Message == nil {
-			return fmt.Errorf("%w: reminder content is required", ErrInvalidAutomation)
+	if automation.Title == nil || automation.Message == nil {
+		return fmt.Errorf("%w: notification content is required", ErrInvalidAutomation)
+	}
+	if err := validateContent(*automation.Title, *automation.Message, automation.SourceURL); err != nil {
+		return err
+	}
+	if err := ValidateSchedule(automation.Schedule); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func validateNotificationPolicy(policy notificationPolicy, emergencyEscalationEnabled bool) error {
+	if !containsResponse(policy.ResponseRequirement) ||
+		!containsUrgency(policy.InitialUrgency) ||
+		!containsUrgency(policy.MaximumUrgency) {
+		return fmt.Errorf("%w: unsupported policy value", ErrInvalidNotification)
+	}
+	if urgencyRank(policy.MaximumUrgency) < urgencyRank(policy.InitialUrgency) {
+		return fmt.Errorf("%w: maximum urgency is below initial urgency", ErrInvalidNotification)
+	}
+	if policy.MaximumUrgency == model.UrgencyEmergency &&
+		policy.InitialUrgency != model.UrgencyEmergency &&
+		!emergencyEscalationEnabled {
+		return fmt.Errorf("%w: emergency escalation requires explicit opt-in", ErrInvalidNotification)
+	}
+	if policy.RepeatSeconds < 60 || policy.RepeatSeconds > 86400 ||
+		policy.CompletionGraceSeconds < 60 || policy.CompletionGraceSeconds > 86400 ||
+		policy.EscalationThreshold < 1 || policy.EscalationThreshold > 100 ||
+		policy.MaximumPrompts < policy.EscalationThreshold || policy.MaximumPrompts > 100 {
+		return fmt.Errorf("%w: invalid repetition bounds", ErrInvalidNotification)
+	}
+	if policy.DeadlineSeconds != nil && *policy.DeadlineSeconds <= 0 {
+		return fmt.Errorf("%w: deadline must be positive", ErrInvalidNotification)
+	}
+	if (policy.DeliveryWindowStart == nil) != (policy.DeliveryWindowEnd == nil) {
+		return fmt.Errorf("%w: complete delivery window is required", ErrInvalidNotification)
+	}
+	if policy.DeliveryWindowStart != nil {
+		if err := validateClockPair(*policy.DeliveryWindowStart, *policy.DeliveryWindowEnd); err != nil {
+			return fmt.Errorf("%w: %w", ErrInvalidNotification, err)
 		}
-		if err := validateContent(*automation.Title, *automation.Message, automation.SourceURL); err != nil {
-			return err
-		}
-		if err := ValidateSchedule(automation.Schedule); err != nil {
-			return err
-		}
-	case model.AutomationTypeAPITrigger:
-		if automation.Title != nil || automation.Message != nil || automation.Schedule.Kind != "" {
-			return fmt.Errorf("%w: API triggers cannot store content or schedules", ErrInvalidAutomation)
-		}
-	default:
-		return fmt.Errorf("%w: unsupported automation type", ErrInvalidAutomation)
 	}
 
 	return nil
@@ -864,17 +1030,24 @@ func validPushoverCredential(value string) bool {
 	return true
 }
 
-func canonicalTriggerHash(input TriggerInput) (string, error) {
+func canonicalAutomationTriggerHash(automation *model.Automation, input TriggerInput) (string, error) {
 	payload := struct {
-		Title             string                   `json:"title"`
-		Message           string                   `json:"message"`
-		SourceURL         *string                  `json:"source_url,omitempty"`
-		SourceLabel       *string                  `json:"source_label,omitempty"`
-		ExternalReference *model.ExternalReference `json:"external_reference,omitempty"`
+		AutomationID string          `json:"automation_id"`
+		IsTest       bool            `json:"is_test"`
+		DueAt        *timestamp.Time `json:"due_at,omitempty"`
 	}{
-		Title: input.Title, Message: input.Message, SourceURL: input.SourceURL,
-		SourceLabel: input.SourceLabel, ExternalReference: input.ExternalReference,
+		AutomationID: automation.ID,
+		IsTest:       input.IsTest,
+		DueAt:        input.DueAt,
 	}
+	return canonicalHash(payload)
+}
+
+func canonicalDirectNotificationHash(input DirectNotificationInput) (string, error) {
+	return canonicalHash(input)
+}
+
+func canonicalHash(payload any) (string, error) {
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return "", err

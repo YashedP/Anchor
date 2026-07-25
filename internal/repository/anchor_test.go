@@ -37,8 +37,7 @@ func TestAnchorRepositoryOwnerScopingAndHardDeleteCascade(t *testing.T) {
 	title, message := "Daily check", "Respond when complete."
 	automation := &model.Automation{
 		ID: uuid.NewString(), UserID: "owner-a", Name: "Owner A automation",
-		State: model.AutomationStateActive, AutomationType: model.AutomationTypeReminder,
-		ResponseRequirement: model.ResponseComplete, InitialUrgency: model.UrgencyRoutine,
+		State: model.AutomationStateActive, ResponseRequirement: model.ResponseComplete, InitialUrgency: model.UrgencyRoutine,
 		MaximumUrgency: model.UrgencyImportant, SkipEnabled: true, SnoozeEnabled: true,
 		RepeatSeconds: 300, CompletionGraceSeconds: 300, EscalationThreshold: 10,
 		MaximumPrompts: 20, Title: &title, Message: &message,
@@ -57,27 +56,29 @@ func TestAnchorRepositoryOwnerScopingAndHardDeleteCascade(t *testing.T) {
 
 	idempotencyKey := "stable-key"
 	requestHash := "canonical-hash"
-	occurrenceID, publicID := repository.NewOccurrenceID()
-	occurrence := &model.NotificationOccurrence{
-		ID: occurrenceID, PublicID: publicID, UserID: "owner-a", AutomationID: automation.ID,
-		AutomationType: model.AutomationTypeReminder, IdempotencyKey: &idempotencyKey,
+	notificationID, publicID := repository.NewNotificationID()
+	automationID := automation.ID
+	notification := &model.Notification{
+		ID: notificationID, PublicID: publicID, UserID: "owner-a",
+		Origin: model.NotificationOriginAutomation, AutomationID: &automationID,
+		IdempotencyKey:       &idempotencyKey,
 		CanonicalRequestHash: &requestHash, Title: title, Message: message,
 		ResponseRequirement: model.ResponseComplete, InitialUrgency: model.UrgencyRoutine,
 		CurrentUrgency: model.UrgencyRoutine, MaximumUrgency: model.UrgencyImportant,
 		SkipEnabled: true, SnoozeEnabled: true, RepeatSeconds: 300,
 		CompletionGraceSeconds: 300, EscalationThreshold: 10, MaximumPrompts: 20,
-		State: model.OccurrenceQueued, ConfiguredTimezone: "UTC", DueAt: now,
+		State: model.NotificationQueued, ConfiguredTimezone: "UTC", DueAt: now,
 		NextPromptAt: &now, CreatedAt: now, UpdatedAt: now,
 	}
-	if err := repo.CreateOccurrence(context.Background(), occurrence); err != nil {
-		t.Fatalf("CreateOccurrence() error = %v", err)
+	if err := repo.CreateNotification(context.Background(), notification); err != nil {
+		t.Fatalf("CreateNotification() error = %v", err)
 	}
-	if _, err := repo.Occurrence(context.Background(), "owner-b", occurrence.ID); !errors.Is(err, repository.ErrOccurrenceNotFound) {
-		t.Fatalf("cross-owner Occurrence() error = %v, want ErrOccurrenceNotFound", err)
+	if _, err := repo.Notification(context.Background(), "owner-b", notification.ID); !errors.Is(err, repository.ErrNotificationNotFound) {
+		t.Fatalf("cross-owner Notification() error = %v, want ErrNotificationNotFound", err)
 	}
 
 	delivery := &model.NotificationDelivery{
-		ID: uuid.NewString(), PublicID: uuid.NewString(), OccurrenceID: occurrence.ID,
+		ID: uuid.NewString(), PublicID: uuid.NewString(), NotificationID: notification.ID,
 		UserID: "owner-a", Cycle: 1, Provider: "pushover", Priority: 0,
 		State: model.DeliveryQueued, NextAttemptAt: now, CreatedAt: now, UpdatedAt: now,
 	}
@@ -88,7 +89,7 @@ func TestAnchorRepositoryOwnerScopingAndHardDeleteCascade(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ClaimDelivery() first error = %v", err)
 	}
-	if _, err := repo.ClaimDelivery(context.Background(), "worker-b", now, now.Add(30*time.Second)); !errors.Is(err, repository.ErrOccurrenceNotFound) {
+	if _, err := repo.ClaimDelivery(context.Background(), "worker-b", now, now.Add(30*time.Second)); !errors.Is(err, repository.ErrNotificationNotFound) {
 		t.Fatalf("overlapping ClaimDelivery() error = %v, want no available work", err)
 	}
 	recoveredAt := now.Add(31 * time.Second)
@@ -115,20 +116,33 @@ func TestAnchorRepositoryOwnerScopingAndHardDeleteCascade(t *testing.T) {
 	if len(activeReceipts) != 1 || activeReceipts[0].ID != delivery.ID {
 		t.Fatalf("AutomationActiveReceipts() = %#v, want delivery %s", activeReceipts, delivery.ID)
 	}
-	token := &model.OccurrenceResponseToken{
-		ID: uuid.NewString(), OccurrenceID: occurrence.ID, UserID: "owner-a",
+	token := &model.NotificationResponseToken{
+		ID: uuid.NewString(), NotificationID: notification.ID, UserID: "owner-a",
 		TokenHash: "hashed-token", CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute),
 	}
 	if err := repo.CreateResponseToken(context.Background(), token); err != nil {
 		t.Fatalf("CreateResponseToken() error = %v", err)
 	}
 
+	directID, directPublicID := repository.NewNotificationID()
+	directKey, directHash := "direct-key", "direct-hash"
+	direct := *notification
+	direct.ID = directID
+	direct.PublicID = directPublicID
+	direct.Origin = model.NotificationOriginAPI
+	direct.AutomationID = nil
+	direct.IdempotencyKey = &directKey
+	direct.CanonicalRequestHash = &directHash
+	if err := repo.CreateNotification(context.Background(), &direct); err != nil {
+		t.Fatalf("CreateNotification(direct) error = %v", err)
+	}
+
 	if err := repo.DeleteAutomation(context.Background(), "owner-a", automation.ID); err != nil {
 		t.Fatalf("DeleteAutomation() error = %v", err)
 	}
 	for table, count := range map[string]int{
-		"automations": 0, "notification_occurrences": 0,
-		"notification_deliveries": 0, "occurrence_response_tokens": 0,
+		"automations": 0, "notifications": 1,
+		"notification_deliveries": 0, "notification_response_tokens": 0,
 	} {
 		if got := mustCount(t, database, "SELECT COUNT(*) FROM "+table); got != count {
 			t.Fatalf("%s count = %d, want %d", table, got, count)

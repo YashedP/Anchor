@@ -1,10 +1,10 @@
 meta {
   name: Snooze Notification
   type: http
-  seq: 15
+  seq: 16
 }
 post {
-  url: {{base_url}}/v1/occurrences/{{occurrence_id}}/snooze
+  url: {{base_url}}/v1/notifications/{{notification_id}}/snooze
   body: json
   auth: none
 }

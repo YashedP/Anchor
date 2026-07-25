@@ -8,27 +8,27 @@ import (
 )
 
 func NextAllowedDelivery(
-	occurrence *model.NotificationOccurrence,
+	notification *model.Notification,
 	settings *model.AnchorSettings,
 	desired time.Time,
 ) (time.Time, error) {
-	if occurrence.CurrentUrgency == model.UrgencyEmergency {
+	if notification.CurrentUrgency == model.UrgencyEmergency {
 		return desired, nil
 	}
 
-	location, err := time.LoadLocation(occurrence.ConfiguredTimezone)
+	location, err := time.LoadLocation(notification.ConfiguredTimezone)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("load occurrence timezone: %w", err)
+		return time.Time{}, fmt.Errorf("load notification timezone: %w", err)
 	}
 
-	if allowedDeliveryMinute(occurrence, settings, desired.In(location)) {
+	if allowedDeliveryMinute(notification, settings, desired.In(location)) {
 		return desired, nil
 	}
 
 	candidate := desired.Truncate(time.Minute).Add(time.Minute)
 	for range 3 * 24 * 60 {
-		if allowedDeliveryMinute(occurrence, settings, candidate.In(location)) {
-			if occurrence.DeadlineAt != nil && candidate.After(occurrence.DeadlineAt.Time) {
+		if allowedDeliveryMinute(notification, settings, candidate.In(location)) {
+			if notification.DeadlineAt != nil && candidate.After(notification.DeadlineAt.Time) {
 				return time.Time{}, nil
 			}
 
@@ -41,7 +41,7 @@ func NextAllowedDelivery(
 }
 
 func allowedDeliveryMinute(
-	occurrence *model.NotificationOccurrence,
+	notification *model.Notification,
 	settings *model.AnchorSettings,
 	local time.Time,
 ) bool {
@@ -50,8 +50,8 @@ func allowedDeliveryMinute(
 		return false
 	}
 
-	if occurrence.DeliveryWindowStart != nil &&
-		!insideClockRange(minute, mustClockMinute(*occurrence.DeliveryWindowStart), mustClockMinute(*occurrence.DeliveryWindowEnd)) {
+	if notification.DeliveryWindowStart != nil &&
+		!insideClockRange(minute, mustClockMinute(*notification.DeliveryWindowStart), mustClockMinute(*notification.DeliveryWindowEnd)) {
 		return false
 	}
 

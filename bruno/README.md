@@ -8,13 +8,14 @@ For development sign-in, start and verify an email challenge using the code
 printed by the development email service, then complete onboarding. Save Anchor
 settings before creating automations. The Anchor product requests use
 `Authorization: Bearer {{api_key}}`; create a key with `anchor:read`,
-`anchor:manage`, and `automations:trigger`, then copy the returned secret into the
-secret environment. Copy created `automation_id`, notification `occurrence_id`, and
-the public occurrence ID into the environment as requests require.
+`anchor:manage`, and `notifications:create`, then copy the returned secret into the
+secret environment. Copy created `automation_id`, notification `notification_id`, and
+the public notification ID into the environment as requests require.
 
-`POST /v1/automations/{automation_id}/trigger` is the machine notification-creation
-contract. Browser sessions still use CSRF for product mutations, while verified
-API keys do not.
+`POST /v1/notifications` is the direct machine notification-creation contract.
+`POST /v1/automations/{automation_id}/trigger` creates a test from stored
+automation content. Browser sessions still use CSRF for product mutations,
+while verified API keys do not.
 
 The raw `api_key` and `response_token` values are secrets. Never commit either
 value. API-key docs are at `/docs/api/`; the full session contract is available

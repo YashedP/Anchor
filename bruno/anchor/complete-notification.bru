@@ -1,10 +1,10 @@
 meta {
-  name: Cancel Notification
+  name: Complete Notification
   type: http
-  seq: 17
+  seq: 15
 }
 post {
-  url: {{base_url}}/v1/occurrences/{{occurrence_id}}/cancel
+  url: {{base_url}}/v1/notifications/{{notification_id}}/complete
   body: none
   auth: none
 }

@@ -98,7 +98,7 @@ components:
             - account:read
             - anchor:read
             - anchor:manage
-            - automations:trigger
+            - notifications:create
             type: string
           minItems: 1
           type: array
@@ -190,18 +190,9 @@ components:
       type: object
     handler.automationRequest:
       properties:
-        automation_type:
-          enum:
-          - reminder
-          - api_trigger
-          type: string
         completion_grace_seconds:
           maximum: 86400
           minimum: 60
-          type: integer
-        cooldown_seconds:
-          maximum: 2592000
-          minimum: 0
           type: integer
         deadline_seconds:
           type: integer
@@ -270,12 +261,14 @@ components:
         title:
           type: string
       required:
-      - automation_type
       - initial_urgency
       - maximum_urgency
+      - message
       - name
       - response_requirement
+      - schedule
       - state
+      - title
       type: object
     handler.automationsListResponse:
       properties:
@@ -300,21 +293,89 @@ components:
         tree:
           $ref: '#/components/schemas/model.DocPage'
       type: object
-    handler.oauthConnectStartResponse:
+    handler.notificationRequest:
       properties:
-        authorization_url:
+        completion_grace_seconds:
+          maximum: 86400
+          minimum: 60
+          type: integer
+        deadline_seconds:
+          maximum: 2592000
+          minimum: 1
+          type: integer
+        delivery_window_end:
           type: string
+        delivery_window_start:
+          type: string
+        emergency_escalation_enabled:
+          type: boolean
+        escalation_threshold:
+          maximum: 100
+          minimum: 1
+          type: integer
+        external_reference:
+          $ref: '#/components/schemas/model.ExternalReference'
+        idempotency_key:
+          maxLength: 255
+          type: string
+        initial_urgency:
+          enum:
+          - routine
+          - important
+          - emergency
+          type: string
+        maximum_prompts:
+          maximum: 100
+          minimum: 1
+          type: integer
+        maximum_urgency:
+          enum:
+          - routine
+          - important
+          - emergency
+          type: string
+        message:
+          type: string
+        repeat_seconds:
+          maximum: 86400
+          minimum: 60
+          type: integer
+        response_requirement:
+          enum:
+          - inform
+          - acknowledge
+          - complete
+          type: string
+        skip_enabled:
+          type: boolean
+        snooze_enabled:
+          type: boolean
+        source_label:
+          type: string
+        source_url:
+          type: string
+        title:
+          type: string
+      required:
+      - idempotency_key
+      - message
+      - title
       type: object
-    handler.occurrencesListResponse:
+    handler.notificationsListResponse:
       properties:
         items:
           items:
-            $ref: '#/components/schemas/model.NotificationOccurrence'
+            $ref: '#/components/schemas/model.Notification'
           type: array
           uniqueItems: false
         limit:
           type: integer
         next_cursor:
+          type: string
+      type: object
+    handler.oauthConnectStartResponse:
+      properties:
+        authorization_url:
           type: string
       type: object
     handler.responseRequest:
@@ -367,38 +428,18 @@ components:
       - quiet_end
       - quiet_start
       type: object
-    handler.triggerRequest:
-      properties:
-        external_reference:
-          $ref: '#/components/schemas/model.ExternalReference'
-        idempotency_key:
-          maxLength: 255
-          type: string
-        message:
-          type: string
-        source_label:
-          type: string
-        source_url:
-          type: string
-        title:
-          type: string
-      required:
-      - idempotency_key
-      - message
-      - title
-      type: object
     model.APIAction:
       enum:
       - account:read
       - anchor:read
       - anchor:manage
-      - automations:trigger
+      - notifications:create
       type: string
       x-enum-varnames:
       - APIActionAccountRead
       - APIActionAnchorRead
       - APIActionAnchorManage
-      - APIActionAutomationsTrigger
+      - APIActionNotificationsCreate
     model.APIKey:
       properties:
         actions:
@@ -519,11 +560,7 @@ components:
       type: object
     model.Automation:
       properties:
-        automation_type:
-          $ref: '#/components/schemas/model.AutomationType'
         completion_grace_seconds:
-          type: integer
-        cooldown_seconds:
           type: integer
         created_at:
           type: string
@@ -587,14 +624,6 @@ components:
       x-enum-varnames:
       - AutomationStateActive
       - AutomationStatePaused
-    model.AutomationType:
-      enum:
-      - reminder
-      - api_trigger
-      type: string
-      x-enum-varnames:
-      - AutomationTypeReminder
-      - AutomationTypeAPITrigger
     model.ConnectionHealth:
       enum:
       - untested
@@ -704,7 +733,7 @@ components:
         user:
           $ref: '#/components/schemas/model.UserResponse'
       type: object
-    model.NotificationOccurrence:
+    model.Notification:
       properties:
         acknowledged_at:
           type: string
@@ -712,8 +741,6 @@ components:
           type: integer
         automation_id:
           type: string
-        automation_type:
-          $ref: '#/components/schemas/model.AutomationType'
         completed_at:
           type: string
         completion_grace_seconds:
@@ -757,6 +784,8 @@ components:
           type: string
         next_prompt_at:
           type: string
+        origin:
+          $ref: '#/components/schemas/model.NotificationOrigin'
         prompt_count:
           type: integer
         public_id:
@@ -780,7 +809,7 @@ components:
         source_url:
           type: string
         state:
-          $ref: '#/components/schemas/model.OccurrenceState'
+          $ref: '#/components/schemas/model.NotificationState'
         suppressed_at:
           type: string
         title:
@@ -788,15 +817,15 @@ components:
         updated_at:
           type: string
       type: object
-    model.OAuthProvider:
+    model.NotificationOrigin:
       enum:
-      - google
-      - github
+      - automation
+      - api
       type: string
       x-enum-varnames:
-      - OAuthProviderGoogle
-      - OAuthProviderGitHub
-    model.OccurrenceState:
+      - NotificationOriginAutomation
+      - NotificationOriginAPI
+    model.NotificationState:
       enum:
       - queued
       - active
@@ -811,17 +840,25 @@ components:
       - canceled
       type: string
       x-enum-varnames:
-      - OccurrenceQueued
-      - OccurrenceActive
-      - OccurrenceSnoozed
-      - OccurrenceSent
-      - OccurrenceAcknowledged
-      - OccurrenceCompleted
-      - OccurrenceSkipped
-      - OccurrenceMissed
-      - OccurrenceSuppressed
-      - OccurrenceDeliveryFailed
-      - OccurrenceCanceled
+      - NotificationQueued
+      - NotificationActive
+      - NotificationSnoozed
+      - NotificationSent
+      - NotificationAcknowledged
+      - NotificationCompleted
+      - NotificationSkipped
+      - NotificationMissed
+      - NotificationSuppressed
+      - NotificationDeliveryFailed
+      - NotificationCanceled
+    model.OAuthProvider:
+      enum:
+      - google
+      - github
+      type: string
+      x-enum-varnames:
+      - OAuthProviderGoogle
+      - OAuthProviderGitHub
     model.PasswordSignInMethod:
       properties:
         enabled:
@@ -2552,11 +2589,6 @@ paths:
         name: state
         schema:
           type: string
-      - description: Automation type
-        in: query
-        name: automation_type
-        schema:
-          type: string
       responses:
         "200":
           content:
@@ -2571,7 +2603,7 @@ paths:
       tags:
       - automations
     post:
-      description: Creates an owner-scoped Reminder or API trigger. Omitted delivery
+      description: Creates an owner-scoped scheduled automation. Omitted delivery
         controls inherit the owner's current backend settings. API keys require the
         anchor:manage action.
       requestBody:
@@ -2729,9 +2761,8 @@ paths:
       - automations
   /v1/automations/{automation_id}/trigger:
     post:
-      description: Durably creates a notification from an API trigger. The response
-        resource is a notification occurrence. API keys require the automations:trigger
-        action.
+      description: Creates an immediate test notification from the stored automation.
+        API keys require the anchor:manage action.
       parameters:
       - description: Automation ID
         in: path
@@ -2739,39 +2770,18 @@ paths:
         required: true
         schema:
           type: string
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/handler.triggerRequest'
-              description: Complete notification content
-              summary: request
-        description: Complete notification content
-        required: true
       responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/model.NotificationOccurrence'
-          description: OK
         "201":
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/model.NotificationOccurrence'
+                $ref: '#/components/schemas/model.Notification'
           description: Created
-        "409":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/api.Problem'
-          description: Conflict
       security:
       - CSRFToken: []
         SessionCookie: []
       - BearerAPIKey: []
-      summary: Invoke API trigger
+      summary: Trigger automation now
       tags:
       - automations
   /v1/content/docs:
@@ -2911,12 +2921,12 @@ paths:
       summary: Get current account
       tags:
       - account
-  /v1/occurrence-responses/{occurrence_public_id}:
+  /v1/notification-responses/{notification_public_id}:
     get:
       parameters:
-      - description: Public occurrence ID
+      - description: Public notification ID
         in: path
-        name: occurrence_public_id
+        name: notification_public_id
         required: true
         schema:
           type: string
@@ -2931,7 +2941,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/model.NotificationOccurrence'
+                $ref: '#/components/schemas/model.Notification'
           description: OK
         "404":
           content:
@@ -2948,12 +2958,12 @@ paths:
       summary: View response-capable notification
       tags:
       - notification-responses
-  /v1/occurrence-responses/{occurrence_public_id}/acknowledge:
+  /v1/notification-responses/{notification_public_id}/acknowledge:
     post:
       parameters:
-      - description: Public occurrence ID
+      - description: Public notification ID
         in: path
-        name: occurrence_public_id
+        name: notification_public_id
         required: true
         schema:
           type: string
@@ -2976,7 +2986,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/model.NotificationOccurrence'
+                $ref: '#/components/schemas/model.Notification'
           description: OK
         "404":
           content:
@@ -3005,12 +3015,12 @@ paths:
       summary: Respond through a notification capability
       tags:
       - notification-responses
-  /v1/occurrence-responses/{occurrence_public_id}/complete:
+  /v1/notification-responses/{notification_public_id}/complete:
     post:
       parameters:
-      - description: Public occurrence ID
+      - description: Public notification ID
         in: path
-        name: occurrence_public_id
+        name: notification_public_id
         required: true
         schema:
           type: string
@@ -3033,7 +3043,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/model.NotificationOccurrence'
+                $ref: '#/components/schemas/model.Notification'
           description: OK
         "404":
           content:
@@ -3062,12 +3072,12 @@ paths:
       summary: Respond through a notification capability
       tags:
       - notification-responses
-  /v1/occurrence-responses/{occurrence_public_id}/skip:
+  /v1/notification-responses/{notification_public_id}/skip:
     post:
       parameters:
-      - description: Public occurrence ID
+      - description: Public notification ID
         in: path
-        name: occurrence_public_id
+        name: notification_public_id
         required: true
         schema:
           type: string
@@ -3090,7 +3100,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/model.NotificationOccurrence'
+                $ref: '#/components/schemas/model.Notification'
           description: OK
         "404":
           content:
@@ -3119,12 +3129,12 @@ paths:
       summary: Respond through a notification capability
       tags:
       - notification-responses
-  /v1/occurrence-responses/{occurrence_public_id}/snooze:
+  /v1/notification-responses/{notification_public_id}/snooze:
     post:
       parameters:
-      - description: Public occurrence ID
+      - description: Public notification ID
         in: path
-        name: occurrence_public_id
+        name: notification_public_id
         required: true
         schema:
           type: string
@@ -3147,7 +3157,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/model.NotificationOccurrence'
+                $ref: '#/components/schemas/model.Notification'
           description: OK
         "404":
           content:
@@ -3176,10 +3186,10 @@ paths:
       summary: Respond through a notification capability
       tags:
       - notification-responses
-  /v1/occurrences:
+  /v1/notifications:
     get:
       description: Lists owner-scoped notifications. Each response item is represented
-        by a notification occurrence resource. API keys require the anchor:read action.
+        by a notification resource. API keys require the anchor:read action.
       parameters:
       - description: Page size
         in: query
@@ -3196,6 +3206,11 @@ paths:
         name: state
         schema:
           type: string
+      - description: Notification origin
+        in: query
+        name: origin
+        schema:
+          type: string
       - description: Automation ID
         in: query
         name: automation_id
@@ -3206,7 +3221,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/handler.occurrencesListResponse'
+                $ref: '#/components/schemas/handler.notificationsListResponse'
           description: OK
       security:
       - SessionCookie: []
@@ -3214,14 +3229,58 @@ paths:
       summary: List notifications
       tags:
       - notifications
-  /v1/occurrences/{occurrence_id}:
+    post:
+      description: Creates an immediate notification. Omitted policy fields inherit
+        product and account defaults. API keys require the notifications:create action.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/handler.notificationRequest'
+              description: Notification
+              summary: request
+        description: Notification
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.Notification'
+          description: OK
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.Notification'
+          description: Created
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Conflict
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      - BearerAPIKey: []
+      summary: Create notification
+      tags:
+      - notifications
+  /v1/notifications/{notification_id}:
     get:
-      description: Returns one owner-scoped notification occurrence. API keys require
-        the anchor:read action.
+      description: Returns one owner-scoped notification. API keys require the anchor:read
+        action.
       parameters:
-      - description: Occurrence ID
+      - description: Notification ID
         in: path
-        name: occurrence_id
+        name: notification_id
         required: true
         schema:
           type: string
@@ -3230,7 +3289,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/model.NotificationOccurrence'
+                $ref: '#/components/schemas/model.Notification'
           description: OK
         "404":
           content:
@@ -3244,14 +3303,14 @@ paths:
       summary: Get notification
       tags:
       - notifications
-  /v1/occurrences/{occurrence_id}/acknowledge:
+  /v1/notifications/{notification_id}/acknowledge:
     post:
-      description: Applies an action to an owner-scoped notification occurrence. API
-        keys require the anchor:manage action.
+      description: Applies an action to an owner-scoped notification. API keys require
+        the anchor:manage action.
       parameters:
-      - description: Occurrence ID
+      - description: Notification ID
         in: path
-        name: occurrence_id
+        name: notification_id
         required: true
         schema:
           type: string
@@ -3268,7 +3327,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/model.NotificationOccurrence'
+                $ref: '#/components/schemas/model.Notification'
           description: OK
         "409":
           content:
@@ -3283,14 +3342,14 @@ paths:
       summary: Respond to notification
       tags:
       - notifications
-  /v1/occurrences/{occurrence_id}/cancel:
+  /v1/notifications/{notification_id}/cancel:
     post:
-      description: Applies an action to an owner-scoped notification occurrence. API
-        keys require the anchor:manage action.
+      description: Applies an action to an owner-scoped notification. API keys require
+        the anchor:manage action.
       parameters:
-      - description: Occurrence ID
+      - description: Notification ID
         in: path
-        name: occurrence_id
+        name: notification_id
         required: true
         schema:
           type: string
@@ -3307,7 +3366,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/model.NotificationOccurrence'
+                $ref: '#/components/schemas/model.Notification'
           description: OK
         "409":
           content:
@@ -3322,14 +3381,14 @@ paths:
       summary: Respond to notification
       tags:
       - notifications
-  /v1/occurrences/{occurrence_id}/complete:
+  /v1/notifications/{notification_id}/complete:
     post:
-      description: Applies an action to an owner-scoped notification occurrence. API
-        keys require the anchor:manage action.
+      description: Applies an action to an owner-scoped notification. API keys require
+        the anchor:manage action.
       parameters:
-      - description: Occurrence ID
+      - description: Notification ID
         in: path
-        name: occurrence_id
+        name: notification_id
         required: true
         schema:
           type: string
@@ -3346,7 +3405,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/model.NotificationOccurrence'
+                $ref: '#/components/schemas/model.Notification'
           description: OK
         "409":
           content:
@@ -3361,14 +3420,14 @@ paths:
       summary: Respond to notification
       tags:
       - notifications
-  /v1/occurrences/{occurrence_id}/skip:
+  /v1/notifications/{notification_id}/skip:
     post:
-      description: Applies an action to an owner-scoped notification occurrence. API
-        keys require the anchor:manage action.
+      description: Applies an action to an owner-scoped notification. API keys require
+        the anchor:manage action.
       parameters:
-      - description: Occurrence ID
+      - description: Notification ID
         in: path
-        name: occurrence_id
+        name: notification_id
         required: true
         schema:
           type: string
@@ -3385,7 +3444,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/model.NotificationOccurrence'
+                $ref: '#/components/schemas/model.Notification'
           description: OK
         "409":
           content:
@@ -3400,14 +3459,14 @@ paths:
       summary: Respond to notification
       tags:
       - notifications
-  /v1/occurrences/{occurrence_id}/snooze:
+  /v1/notifications/{notification_id}/snooze:
     post:
-      description: Applies an action to an owner-scoped notification occurrence. API
-        keys require the anchor:manage action.
+      description: Applies an action to an owner-scoped notification. API keys require
+        the anchor:manage action.
       parameters:
-      - description: Occurrence ID
+      - description: Notification ID
         in: path
-        name: occurrence_id
+        name: notification_id
         required: true
         schema:
           type: string
@@ -3424,7 +3483,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/model.NotificationOccurrence'
+                $ref: '#/components/schemas/model.Notification'
           description: OK
         "409":
           content:

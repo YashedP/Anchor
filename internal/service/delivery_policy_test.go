@@ -15,12 +15,12 @@ func TestNextAllowedDeliveryQuietWindowDeadlineAndEmergency(t *testing.T) {
 	settings := &model.AnchorSettings{
 		QuietEnabled: true, QuietStart: "22:00", QuietEnd: "07:00",
 	}
-	occurrence := &model.NotificationOccurrence{
+	notification := &model.Notification{
 		ConfiguredTimezone: "America/New_York", CurrentUrgency: model.UrgencyRoutine,
 		DeliveryWindowStart: &windowStart, DeliveryWindowEnd: &windowEnd,
 	}
 	desired := mustParseTime(t, "2026-07-24T03:30:00Z") // 23:30 local.
-	got, err := NextAllowedDelivery(occurrence, settings, desired)
+	got, err := NextAllowedDelivery(notification, settings, desired)
 	if err != nil {
 		t.Fatalf("NextAllowedDelivery() error = %v", err)
 	}
@@ -29,8 +29,8 @@ func TestNextAllowedDeliveryQuietWindowDeadlineAndEmergency(t *testing.T) {
 	}
 
 	deadline := timestamp.From(mustParseTime(t, "2026-07-24T11:00:00Z"))
-	occurrence.DeadlineAt = &deadline
-	got, err = NextAllowedDelivery(occurrence, settings, desired)
+	notification.DeadlineAt = &deadline
+	got, err = NextAllowedDelivery(notification, settings, desired)
 	if err != nil {
 		t.Fatalf("deadline NextAllowedDelivery() error = %v", err)
 	}
@@ -38,8 +38,8 @@ func TestNextAllowedDeliveryQuietWindowDeadlineAndEmergency(t *testing.T) {
 		t.Fatalf("deadline NextAllowedDelivery() = %s, want zero/missed", got)
 	}
 
-	occurrence.CurrentUrgency = model.UrgencyEmergency
-	got, err = NextAllowedDelivery(occurrence, settings, desired)
+	notification.CurrentUrgency = model.UrgencyEmergency
+	got, err = NextAllowedDelivery(notification, settings, desired)
 	if err != nil || !got.Equal(desired) {
 		t.Fatalf("emergency NextAllowedDelivery() = %s/%v, want desired/nil", got, err)
 	}

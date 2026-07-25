@@ -4,18 +4,18 @@
 
 The public frontend uses cookie sessions and CSRF protection for owner actions.
 Machine callers use one-time-visible, hashed API keys. `anchor:read` covers
-settings, automations, and occurrence reads; `anchor:manage` covers settings,
-Pushover credentials and tests, automation management, and occurrence actions; and
-`automations:trigger` invokes API triggers. The actions are independent.
-Mobile response links carry an expiring, single-occurrence capability in the
+settings, automations, and notification reads; `anchor:manage` covers settings,
+Pushover credentials and tests, automation management, and notification actions; and
+`notifications:create` creates complete notifications directly. The actions are independent.
+Mobile response links carry an expiring, single-notification capability in the
 URL fragment; the frontend moves it to an `X-Anchor-Response-Token` header and
 removes the fragment without writing browser storage.
 
 The backend runs four durable database-backed loops: scheduler, dispatcher,
-occurrence sweeper, and Pushover receipt reconciler. Worker leases make claimed
+notification sweeper, and Pushover receipt reconciler. Worker leases make claimed
 delivery work recoverable after restart. Provider callbacks are only hints:
 Anchor validates the delivery callback capability and confirms status through
-Pushover's receipt API before changing occurrence state.
+Pushover's receipt API before changing notification state.
 
 Owner Pushover application tokens and user keys are encrypted with AES-256-GCM.
 `ANCHOR_DATA_ENCRYPTION_KEY` is not stored in the database and must be protected
@@ -48,7 +48,7 @@ Post-deploy smoke:
 1. verify `/health`, sign-in, CSRF-protected settings reads, and API docs;
 2. confirm scheduler/dispatcher logs have no repeated errors or excessive lag;
 3. send a Pushover test notification;
-4. trigger one Routine reminder and complete its expected response;
+4. trigger one Routine automation and complete its expected response;
 5. restart the backend and confirm active work resumes without duplication.
 
 ## Scheduled authentication cleanup
@@ -62,7 +62,7 @@ does not start HTTP workers or contact Pushover.
 Alert on repeated failures or `*_limit_reached=true`. A limit reached on one run
 is safe—the next run continues—but repeated limits indicate that the schedule or
 batch bounds are not keeping pace. Active authentication records and all Anchor
-automation, occurrence, delivery, API-key, and response-token history are outside this
+automation, notification, delivery, API-key, and response-token history are outside this
 maintenance command.
 
 ## PostgreSQL backup and tested restore
@@ -80,12 +80,12 @@ Test restoration regularly into an isolated empty database:
 createdb anchor_restore_test
 pg_restore --exit-on-error --no-owner --dbname=anchor_restore_test anchor-2026-07-24.dump
 psql anchor_restore_test -c 'select count(*) from automations'
-psql anchor_restore_test -c 'select count(*) from notification_occurrences'
+psql anchor_restore_test -c 'select count(*) from notifications'
 dropdb anchor_restore_test
 ```
 
 The restore is accepted only when migrations, owner/settings counts, automations,
-occurrences, deliveries, attempts, and response-token rows are readable and a
+notifications, deliveries, attempts, and response-token rows are readable and a
 test backend can start against the restored database. Never run the restore
 test against production. Separately back up the exact data-encryption key and
 its version in a secret manager; a database backup alone cannot decrypt
@@ -94,7 +94,7 @@ Pushover credentials.
 Restore verification record: on 2026-07-24, migrations 001–004 were applied to
 PostgreSQL 17, a custom-format dump was listed and restored into an empty
 database with `--exit-on-error`, the seeded owner survived, and all five Anchor
-automation/occurrence/delivery tables were present.
+automation/notification/delivery tables were present.
 
 For SQLite development, stop the process and use SQLite's online backup command:
 
@@ -121,17 +121,17 @@ existing credentials unreadable.
 
 ### Stuck delivery and lease recovery
 
-Inspect structured logs by `occurrence_id` or `delivery_id`, not message text.
+Inspect structured logs by `notification_id` or `delivery_id`, not message text.
 Expired leases are reclaimed automatically. Confirm connection health and
 Pushover availability before restarting a worker. Do not edit attempt history;
 at-least-once submission means an ambiguous timeout can create a duplicate.
 
 ### Global pause
 
-Use the Settings or Dashboard control. Routine and Important occurrences are
+Use the Settings or Dashboard control. Routine and Important notifications are
 suppressed while paused; explicitly configured Emergency automations bypass it.
-Resuming affects future work and does not resurrect suppressed occurrences.
-Automation pause stops new occurrences but active occurrences continue.
+Resuming affects future work and does not resurrect suppressed notifications.
+Automation pause stops new notifications but active notifications continue.
 
 ### Receipt reconciliation
 
@@ -141,9 +141,9 @@ suspended, superseded, deleted, skipped, completed, and missed work must have
 provider retries canceled before records disappear.
 
 Emergency always uses Pushover-managed repetition, including when the response
-requirement is Inform. An Emergency Inform occurrence becomes Sent after
+requirement is Inform. An Emergency Inform notification becomes Sent after
 provider acceptance while its receipt remains active; acknowledging it in
-Pushover stops repetition without changing the occurrence from Sent. Receipts
+Pushover stops repetition without changing the notification from Sent. Receipts
 are polled only until acknowledgment or expiration.
 
 ### Failed migration
@@ -155,9 +155,9 @@ the prior image, diagnose in an isolated copy, and only then retry.
 
 ### Incident-safe diagnostics
 
-Use bounded counts grouped by worker/state and narrow by automation, occurrence, or
+Use bounded counts grouped by worker/state and narrow by automation, notification, or
 delivery ID. Never dump request headers, arbitrary trigger bodies, response
 tokens, callback credentials, provider responses, or encrypted credential
-columns. Monitor due-automation count, scheduler lag, active occurrences, accepted and
+columns. Monitor due-automation count, scheduler lag, active notifications, accepted and
 failed deliveries, retries, callback verification failures, and recovered
 leases.

@@ -1,0 +1,34 @@
+meta {
+  name: Create Notification
+  type: http
+  seq: 11
+}
+post {
+  url: {{base_url}}/v1/notifications
+  body: json
+  auth: none
+}
+headers {
+  Authorization: Bearer {{api_key}}
+  Content-Type: application/json
+}
+body:json {
+  {
+    "idempotency_key": "bruno-direct-notification-1",
+    "title": "Exercise needs attention",
+    "message": "No exercise was recorded by the configured cutoff.",
+    "source_url": "https://life-tracker.example/app/pursuits/123",
+    "source_label": "Open in Life Tracker",
+    "external_reference": {
+      "system": "life_tracker",
+      "resource_type": "pursuit",
+      "resource_id": "123"
+    },
+    "response_requirement": "acknowledge",
+    "initial_urgency": "important"
+  }
+}
+assert {
+  res.status: eq 201
+  res.body.origin: eq api
+}

@@ -33,7 +33,7 @@ func (l *AnchorRateLimiter) LimitResponse(next api.HandlerFunc) api.HandlerFunc 
 		tokenHash := sha256.Sum256([]byte(r.Header.Get("X-Anchor-Response-Token")))
 		allowed, _ := l.response.Reserve(
 			"ip:"+l.resolver.Resolve(r),
-			"occurrence:"+r.PathValue("occurrence_public_id"),
+			"notification:"+r.PathValue("notification_public_id"),
 			"token_hash:"+hex.EncodeToString(tokenHash[:]),
 		)
 		if !allowed {

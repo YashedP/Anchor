@@ -1060,7 +1060,7 @@ func baseSpec() map[string]any {
 									"account:read",
 									"account:read",
 									"account:read",
-									"automations:trigger",
+									"notifications:create",
 								},
 							},
 						},
