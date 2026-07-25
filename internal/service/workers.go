@@ -225,7 +225,11 @@ func (w *Workers) RunSweeper(ctx context.Context) error {
 			continue
 		}
 
-		delivery := newDelivery(notification, nextPromptNumber, urgency, now)
+		integration, integrationErr := w.repo.DefaultDeliveryIntegration(ctx, notification.UserID, "pushover")
+		if integrationErr != nil {
+			return integrationErr
+		}
+		delivery := newDelivery(notification, integration.ID, nextPromptNumber, urgency, now)
 		if err := w.repo.CreateDelivery(ctx, delivery); err != nil {
 			return err
 		}
@@ -246,7 +250,7 @@ func (w *Workers) RunSweeper(ctx context.Context) error {
 	return nil
 }
 
-func newDelivery(notification *model.Notification, cycle int, urgency model.Urgency, now timestamp.Time) *model.NotificationDelivery {
+func newDelivery(notification *model.Notification, integrationID string, cycle int, urgency model.Urgency, now timestamp.Time) *model.NotificationDelivery {
 	priority := 0
 	var sound *string
 	switch urgency {
@@ -265,7 +269,7 @@ func newDelivery(notification *model.Notification, cycle int, urgency model.Urge
 
 	return &model.NotificationDelivery{
 		ID: uuid.NewString(), PublicID: publicID, NotificationID: notification.ID,
-		UserID: notification.UserID, Cycle: cycle, Provider: "pushover",
+		UserID: notification.UserID, IntegrationID: integrationID, Cycle: cycle, Provider: "pushover",
 		Priority: priority, Sound: sound, State: model.DeliveryQueued,
 		NextAttemptAt: now, CallbackCredentialHash: &callbackCredentialHash,
 		CreatedAt: now, UpdatedAt: now,

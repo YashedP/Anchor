@@ -11,13 +11,13 @@ import (
 	"github.com/YashedP/Anchor/internal/timestamp"
 )
 
-const deliveryColumns = `id, public_id, notification_id, user_id, cycle, provider,
-	priority, sound, state, lease_owner, lease_expires_at, next_attempt_at,
+const deliveryColumns = `id, public_id, notification_id, user_id, integration_id, cycle, provider,
+	provider_options, provider_state, state, lease_owner, lease_expires_at, next_attempt_at,
 	provider_request_id, provider_receipt, callback_credential_hash, accepted_at,
 	expires_at, acknowledged_at, canceled_at, created_at, updated_at`
 
-const joinedDeliveryColumns = `d.id, d.public_id, d.notification_id, d.user_id, d.cycle, d.provider,
-	d.priority, d.sound, d.state, d.lease_owner, d.lease_expires_at, d.next_attempt_at,
+const joinedDeliveryColumns = `d.id, d.public_id, d.notification_id, d.user_id, d.integration_id, d.cycle, d.provider,
+	d.provider_options, d.provider_state, d.state, d.lease_owner, d.lease_expires_at, d.next_attempt_at,
 	d.provider_request_id, d.provider_receipt, d.callback_credential_hash, d.accepted_at,
 	d.expires_at, d.acknowledged_at, d.canceled_at, d.created_at, d.updated_at`
 
@@ -60,6 +60,7 @@ func (r *anchorRepository) Delivery(ctx context.Context, deliveryID string) (*mo
 	case err != nil:
 		return nil, fmt.Errorf("get notification delivery: %w", err)
 	}
+	delivery.HydrateDocuments()
 
 	return delivery, nil
 }
@@ -73,16 +74,18 @@ func (r *anchorRepository) DeliveryByPublicID(ctx context.Context, publicID stri
 	case err != nil:
 		return nil, fmt.Errorf("get notification delivery by public id: %w", err)
 	}
+	delivery.HydrateDocuments()
 
 	return delivery, nil
 }
 
 func (r *anchorRepository) CreateDelivery(ctx context.Context, delivery *model.NotificationDelivery) error {
+	delivery.PrepareDocuments()
 	_, err := r.db.ExecContext(ctx, `INSERT INTO notification_deliveries (`+deliveryColumns+`)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
 		ON CONFLICT(notification_id,cycle) DO NOTHING`,
-		delivery.ID, delivery.PublicID, delivery.NotificationID, delivery.UserID, delivery.Cycle,
-		delivery.Provider, delivery.Priority, delivery.Sound, delivery.State, delivery.LeaseOwner,
+		delivery.ID, delivery.PublicID, delivery.NotificationID, delivery.UserID, delivery.IntegrationID,
+		delivery.Cycle, delivery.Provider, delivery.ProviderOptions, delivery.ProviderState, delivery.State, delivery.LeaseOwner,
 		delivery.LeaseExpiresAt, delivery.NextAttemptAt, delivery.ProviderRequestID,
 		delivery.ProviderReceipt, delivery.CallbackCredentialHash, delivery.AcceptedAt,
 		delivery.ExpiresAt, delivery.AcknowledgedAt, delivery.CanceledAt, delivery.CreatedAt,
@@ -139,6 +142,7 @@ func (r *anchorRepository) ClaimDelivery(ctx context.Context, workerID string, n
 		slog.InfoContext(ctx, "Anchor delivery lease recovered",
 			"delivery_id", candidate.ID, "previous_worker_present", candidate.LeaseOwner != nil)
 	}
+	delivery.HydrateDocuments()
 
 	return delivery, nil
 }
@@ -152,7 +156,6 @@ func (r *anchorRepository) RecordAttempt(ctx context.Context, attempt *model.Not
 	if err != nil {
 		return fmt.Errorf("record delivery attempt: %w", err)
 	}
-
 	return nil
 }
 
@@ -164,7 +167,6 @@ func (r *anchorRepository) AcceptDelivery(ctx context.Context, deliveryID string
 	if err != nil {
 		return fmt.Errorf("accept notification delivery: %w", err)
 	}
-
 	return requireAffectedRows(result, ErrNotificationConflict)
 }
 
@@ -175,7 +177,6 @@ func (r *anchorRepository) RetryDelivery(ctx context.Context, deliveryID string,
 	if err != nil {
 		return fmt.Errorf("retry notification delivery: %w", err)
 	}
-
 	return requireAffectedRows(result, ErrNotificationConflict)
 }
 
@@ -186,7 +187,6 @@ func (r *anchorRepository) FailDelivery(ctx context.Context, deliveryID string, 
 	if err != nil {
 		return fmt.Errorf("fail notification delivery: %w", err)
 	}
-
 	return requireAffectedRows(result, ErrNotificationConflict)
 }
 
@@ -206,7 +206,6 @@ func (r *anchorRepository) CancelNotificationDeliveries(ctx context.Context, use
 	if err != nil {
 		return nil, fmt.Errorf("cancel notification deliveries: %w", err)
 	}
-
 	return receipts, nil
 }
 
@@ -219,6 +218,7 @@ func (r *anchorRepository) ActiveReceipts(ctx context.Context, now timestamp.Tim
 	if err != nil {
 		return nil, fmt.Errorf("list active receipts: %w", err)
 	}
+	hydrateDeliveries(deliveries)
 
 	return deliveries, nil
 }
@@ -232,6 +232,7 @@ func (r *anchorRepository) ExpiredReceipts(ctx context.Context, now timestamp.Ti
 	if err != nil {
 		return nil, fmt.Errorf("list expired provider receipts: %w", err)
 	}
+	hydrateDeliveries(deliveries)
 
 	return deliveries, nil
 }
@@ -244,6 +245,7 @@ func (r *anchorRepository) CanceledReceipts(ctx context.Context, limit int) ([]*
 	if err != nil {
 		return nil, fmt.Errorf("list canceled provider receipts: %w", err)
 	}
+	hydrateDeliveries(deliveries)
 
 	return deliveries, nil
 }
@@ -270,6 +272,7 @@ func (r *anchorRepository) AutomationActiveReceipts(ctx context.Context, userID,
 	if err != nil {
 		return nil, fmt.Errorf("list automation active receipts: %w", err)
 	}
+	hydrateDeliveries(deliveries)
 
 	return deliveries, nil
 }
@@ -284,6 +287,7 @@ func (r *anchorRepository) UserActiveReceipts(ctx context.Context, userID string
 	if err != nil {
 		return nil, fmt.Errorf("list user active receipts: %w", err)
 	}
+	hydrateDeliveries(deliveries)
 
 	return deliveries, nil
 }
@@ -370,3 +374,9 @@ func (r *anchorRepository) DeliveryAttemptCount(ctx context.Context, deliveryID 
 }
 
 var _ AnchorDeliveryRepository = (*anchorRepository)(nil)
+
+func hydrateDeliveries(deliveries []*model.NotificationDelivery) {
+	for _, delivery := range deliveries {
+		delivery.HydrateDocuments()
+	}
+}

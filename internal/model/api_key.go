@@ -146,6 +146,10 @@ func (actions *APIKeyActions) scanJSON(raw []byte) error {
 
 func (allowlist APIKeyIPAllowlist) Value() (driver.Value, error) {
 	// database/sql calls Value when writing APIKeyIPAllowlist to the single ip_allowlist column.
+	if allowlist == nil {
+		allowlist = APIKeyIPAllowlist{}
+	}
+
 	encoded, err := json.Marshal(allowlist)
 	if err != nil {
 		return nil, fmt.Errorf("marshal api key ip allowlist: %w", err)

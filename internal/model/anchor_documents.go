@@ -1,0 +1,439 @@
+package model
+
+import (
+	"bytes"
+	"database/sql/driver"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+)
+
+const (
+	AnchorDocumentVersion     = 1
+	pushoverEmergencyPriority = 2
+)
+
+var (
+	ErrInvalidAnchorDocument     = errors.New("invalid Anchor document")
+	ErrUnsupportedAnchorDocument = errors.New("unsupported Anchor document version")
+)
+
+type DeliveryDefaults struct { //nolint:recvcheck // database/sql requires Valuer and Scanner on the same document type.
+	Version                int `json:"version"`
+	RepeatSeconds          int `json:"repeat_seconds"`
+	CompletionGraceSeconds int `json:"completion_grace_seconds"`
+	EscalationThreshold    int `json:"escalation_threshold"`
+	MaximumPrompts         int `json:"maximum_prompts"`
+	CatchUpGraceSeconds    int `json:"catch_up_grace_seconds"`
+}
+
+type DeliveryPolicy struct { //nolint:recvcheck // database/sql requires Valuer and Scanner on the same document type.
+	Version                    int                 `json:"version"`
+	ResponseRequirement        ResponseRequirement `json:"response_requirement"`
+	InitialUrgency             Urgency             `json:"initial_urgency"`
+	MaximumUrgency             Urgency             `json:"maximum_urgency"`
+	EmergencyEscalationEnabled bool                `json:"emergency_escalation_enabled"`
+	SkipEnabled                bool                `json:"skip_enabled"`
+	SnoozeEnabled              bool                `json:"snooze_enabled"`
+	RepeatSeconds              int                 `json:"repeat_seconds"`
+	CompletionGraceSeconds     int                 `json:"completion_grace_seconds"`
+	EscalationThreshold        int                 `json:"escalation_threshold"`
+	MaximumPrompts             int                 `json:"maximum_prompts"`
+	DeadlineSeconds            *int                `json:"deadline_seconds,omitempty"`
+	DeliveryWindowStart        *string             `json:"delivery_window_start,omitempty"`
+	DeliveryWindowEnd          *string             `json:"delivery_window_end,omitempty"`
+	OverlapEnabled             bool                `json:"overlap_enabled"`
+}
+
+type SourceMetadata struct { //nolint:recvcheck // database/sql requires Valuer and Scanner on the same document type.
+	Version           int                `json:"version"`
+	URL               *string            `json:"url,omitempty"`
+	Label             *string            `json:"label,omitempty"`
+	ExternalReference *ExternalReference `json:"external_reference,omitempty"`
+	Attributes        map[string]any     `json:"attributes,omitempty"`
+}
+
+type AutomationExceptionDetails struct { //nolint:recvcheck // database/sql requires Valuer and Scanner on the same document type.
+	Version    int            `json:"version"`
+	Attributes map[string]any `json:"attributes,omitempty"`
+}
+
+type NotificationEventDetails struct { //nolint:recvcheck // database/sql requires Valuer and Scanner on the same document type.
+	Version      int            `json:"version"`
+	Note         *string        `json:"note,omitempty"`
+	SnoozedUntil *string        `json:"snoozed_until,omitempty"`
+	Attributes   map[string]any `json:"attributes,omitempty"`
+}
+
+type ProviderOptions struct { //nolint:recvcheck // database/sql requires Valuer and Scanner on the same document type.
+	Version       int     `json:"version"`
+	Priority      int     `json:"priority"`
+	Sound         *string `json:"sound,omitempty"`
+	RetrySeconds  *int    `json:"retry_seconds,omitempty"`
+	ExpireSeconds *int    `json:"expire_seconds,omitempty"`
+}
+
+type ProviderState struct { //nolint:recvcheck // database/sql requires Valuer and Scanner on the same document type.
+	Version    int            `json:"version"`
+	Attributes map[string]any `json:"attributes,omitempty"`
+}
+
+type IntegrationConfiguration struct { //nolint:recvcheck // database/sql requires Valuer and Scanner on the same document type.
+	Version          int    `json:"version"`
+	ApplicationToken string `json:"application_token"`
+	UserKey          string `json:"user_key"`
+}
+
+func documentValue[T any](document T, validate func(T) error) (driver.Value, error) {
+	if err := validate(document); err != nil {
+		return nil, err
+	}
+
+	value, err := json.Marshal(document)
+	if err != nil {
+		return nil, fmt.Errorf("marshal Anchor document: %w", err)
+	}
+
+	return string(value), nil
+}
+
+func scanDocument[T any](value any, destination *T, validate func(T) error) error {
+	var raw []byte
+
+	switch typed := value.(type) {
+	case string:
+		raw = []byte(typed)
+	case []byte:
+		raw = typed
+	default:
+		return fmt.Errorf("%w: unsupported scan type %T", ErrInvalidAnchorDocument, value)
+	}
+
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+
+	var decoded T
+	if err := decoder.Decode(&decoded); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidAnchorDocument, err)
+	}
+
+	if err := ensureDocumentEOF(decoder); err != nil {
+		return err
+	}
+
+	if err := validate(decoded); err != nil {
+		return err
+	}
+
+	*destination = decoded
+
+	return nil
+}
+
+func ensureDocumentEOF(decoder *json.Decoder) error {
+	var extra any
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return fmt.Errorf("%w: multiple JSON values", ErrInvalidAnchorDocument)
+		}
+
+		return fmt.Errorf("%w: %w", ErrInvalidAnchorDocument, err)
+	}
+
+	return nil
+}
+
+func validateVersion(version int) error {
+	if version != AnchorDocumentVersion {
+		return ErrUnsupportedAnchorDocument
+	}
+
+	return nil
+}
+
+func validateDeliveryDefaults(document DeliveryDefaults) error {
+	if err := validateVersion(document.Version); err != nil {
+		return err
+	}
+
+	if document.RepeatSeconds <= 0 || document.CompletionGraceSeconds <= 0 ||
+		document.EscalationThreshold <= 0 || document.MaximumPrompts <= 0 ||
+		document.CatchUpGraceSeconds < 0 {
+		return ErrInvalidAnchorDocument
+	}
+
+	return nil
+}
+
+func validateDeliveryPolicy(document DeliveryPolicy) error {
+	if err := validateVersion(document.Version); err != nil {
+		return err
+	}
+
+	if !validResponseRequirement(document.ResponseRequirement) ||
+		!validUrgency(document.InitialUrgency) ||
+		!validUrgency(document.MaximumUrgency) ||
+		document.RepeatSeconds <= 0 ||
+		document.CompletionGraceSeconds <= 0 ||
+		document.EscalationThreshold <= 0 ||
+		document.MaximumPrompts <= 0 {
+		return ErrInvalidAnchorDocument
+	}
+
+	if document.DeadlineSeconds != nil && *document.DeadlineSeconds <= 0 {
+		return ErrInvalidAnchorDocument
+	}
+
+	if (document.DeliveryWindowStart == nil) != (document.DeliveryWindowEnd == nil) {
+		return ErrInvalidAnchorDocument
+	}
+
+	return nil
+}
+
+func validResponseRequirement(value ResponseRequirement) bool {
+	return value == ResponseInform || value == ResponseAcknowledge || value == ResponseComplete
+}
+
+func validUrgency(value Urgency) bool {
+	return value == UrgencyRoutine || value == UrgencyImportant || value == UrgencyEmergency
+}
+
+func validateSourceMetadata(document SourceMetadata) error {
+	return validateVersion(document.Version)
+}
+
+func validateExceptionDetails(document AutomationExceptionDetails) error {
+	return validateVersion(document.Version)
+}
+
+func validateEventDetails(document NotificationEventDetails) error {
+	return validateVersion(document.Version)
+}
+
+func validateProviderOptions(document ProviderOptions) error {
+	if err := validateVersion(document.Version); err != nil {
+		return err
+	}
+
+	if document.Priority < 0 || document.Priority > pushoverEmergencyPriority {
+		return ErrInvalidAnchorDocument
+	}
+
+	return nil
+}
+
+func validateProviderState(document ProviderState) error {
+	return validateVersion(document.Version)
+}
+
+func validateIntegrationConfiguration(document IntegrationConfiguration) error {
+	if err := validateVersion(document.Version); err != nil {
+		return err
+	}
+
+	if document.ApplicationToken == "" || document.UserKey == "" {
+		return ErrInvalidAnchorDocument
+	}
+
+	return nil
+}
+
+func (d DeliveryDefaults) Value() (driver.Value, error) {
+	return documentValue(d, validateDeliveryDefaults)
+}
+
+func (d *DeliveryDefaults) Scan(value any) error {
+	return scanDocument(value, d, validateDeliveryDefaults)
+}
+
+func (d DeliveryPolicy) Value() (driver.Value, error) {
+	return documentValue(d, validateDeliveryPolicy)
+}
+
+func (d *DeliveryPolicy) Scan(value any) error {
+	return scanDocument(value, d, validateDeliveryPolicy)
+}
+
+func (d SourceMetadata) Value() (driver.Value, error) {
+	return documentValue(d, validateSourceMetadata)
+}
+
+func (d *SourceMetadata) Scan(value any) error {
+	return scanDocument(value, d, validateSourceMetadata)
+}
+
+func (d AutomationExceptionDetails) Value() (driver.Value, error) {
+	return documentValue(d, validateExceptionDetails)
+}
+
+func (d *AutomationExceptionDetails) Scan(value any) error {
+	return scanDocument(value, d, validateExceptionDetails)
+}
+
+func (d NotificationEventDetails) Value() (driver.Value, error) {
+	return documentValue(d, validateEventDetails)
+}
+
+func (d *NotificationEventDetails) Scan(value any) error {
+	return scanDocument(value, d, validateEventDetails)
+}
+
+func (d ProviderOptions) Value() (driver.Value, error) {
+	return documentValue(d, validateProviderOptions)
+}
+
+func (d *ProviderOptions) Scan(value any) error {
+	return scanDocument(value, d, validateProviderOptions)
+}
+
+func (d ProviderState) Value() (driver.Value, error) {
+	return documentValue(d, validateProviderState)
+}
+
+func (d *ProviderState) Scan(value any) error {
+	return scanDocument(value, d, validateProviderState)
+}
+
+func (d IntegrationConfiguration) Value() (driver.Value, error) {
+	return documentValue(d, validateIntegrationConfiguration)
+}
+
+func (d *IntegrationConfiguration) Scan(value any) error {
+	return scanDocument(value, d, validateIntegrationConfiguration)
+}
+
+func (s *AnchorSettings) PrepareDocuments() {
+	s.DefaultDeliveryPolicy = DeliveryDefaults{
+		Version:                AnchorDocumentVersion,
+		RepeatSeconds:          s.DefaultRepeatSeconds,
+		CompletionGraceSeconds: s.DefaultCompletionGrace,
+		EscalationThreshold:    s.DefaultEscalationThreshold,
+		MaximumPrompts:         s.DefaultMaximumPrompts,
+		CatchUpGraceSeconds:    s.DefaultCatchUpGraceSeconds,
+	}
+}
+
+func (s *AnchorSettings) HydrateDocuments() {
+	s.DefaultRepeatSeconds = s.DefaultDeliveryPolicy.RepeatSeconds
+	s.DefaultCompletionGrace = s.DefaultDeliveryPolicy.CompletionGraceSeconds
+	s.DefaultEscalationThreshold = s.DefaultDeliveryPolicy.EscalationThreshold
+	s.DefaultMaximumPrompts = s.DefaultDeliveryPolicy.MaximumPrompts
+	s.DefaultCatchUpGraceSeconds = s.DefaultDeliveryPolicy.CatchUpGraceSeconds
+}
+
+func (a *Automation) PrepareDocuments() {
+	a.DeliveryPolicy = DeliveryPolicy{
+		Version:                    AnchorDocumentVersion,
+		ResponseRequirement:        a.ResponseRequirement,
+		InitialUrgency:             a.InitialUrgency,
+		MaximumUrgency:             a.MaximumUrgency,
+		EmergencyEscalationEnabled: a.EmergencyEscalationEnabled,
+		SkipEnabled:                a.SkipEnabled,
+		SnoozeEnabled:              a.SnoozeEnabled,
+		RepeatSeconds:              a.RepeatSeconds,
+		CompletionGraceSeconds:     a.CompletionGraceSeconds,
+		EscalationThreshold:        a.EscalationThreshold,
+		MaximumPrompts:             a.MaximumPrompts,
+		DeadlineSeconds:            a.DeadlineSeconds,
+		DeliveryWindowStart:        a.DeliveryWindowStart,
+		DeliveryWindowEnd:          a.DeliveryWindowEnd,
+		OverlapEnabled:             a.OverlapEnabled,
+	}
+	a.SourceMetadata = SourceMetadata{
+		Version: AnchorDocumentVersion,
+		URL:     a.SourceURL,
+		Label:   a.SourceLabel,
+	}
+}
+
+func (a *Automation) HydrateDocuments() {
+	a.ResponseRequirement = a.DeliveryPolicy.ResponseRequirement
+	a.InitialUrgency = a.DeliveryPolicy.InitialUrgency
+	a.MaximumUrgency = a.DeliveryPolicy.MaximumUrgency
+	a.EmergencyEscalationEnabled = a.DeliveryPolicy.EmergencyEscalationEnabled
+	a.SkipEnabled = a.DeliveryPolicy.SkipEnabled
+	a.SnoozeEnabled = a.DeliveryPolicy.SnoozeEnabled
+	a.RepeatSeconds = a.DeliveryPolicy.RepeatSeconds
+	a.CompletionGraceSeconds = a.DeliveryPolicy.CompletionGraceSeconds
+	a.EscalationThreshold = a.DeliveryPolicy.EscalationThreshold
+	a.MaximumPrompts = a.DeliveryPolicy.MaximumPrompts
+	a.DeadlineSeconds = a.DeliveryPolicy.DeadlineSeconds
+	a.DeliveryWindowStart = a.DeliveryPolicy.DeliveryWindowStart
+	a.DeliveryWindowEnd = a.DeliveryPolicy.DeliveryWindowEnd
+	a.OverlapEnabled = a.DeliveryPolicy.OverlapEnabled
+	a.SourceURL = a.SourceMetadata.URL
+	a.SourceLabel = a.SourceMetadata.Label
+}
+
+func (n *Notification) PrepareDocuments() {
+	n.PolicySnapshot = DeliveryPolicy{
+		Version:                    AnchorDocumentVersion,
+		ResponseRequirement:        n.ResponseRequirement,
+		InitialUrgency:             n.InitialUrgency,
+		MaximumUrgency:             n.MaximumUrgency,
+		EmergencyEscalationEnabled: n.EmergencyEscalationEnabled,
+		SkipEnabled:                n.SkipEnabled,
+		SnoozeEnabled:              n.SnoozeEnabled,
+		RepeatSeconds:              n.RepeatSeconds,
+		CompletionGraceSeconds:     n.CompletionGraceSeconds,
+		EscalationThreshold:        n.EscalationThreshold,
+		MaximumPrompts:             n.MaximumPrompts,
+		DeadlineSeconds:            n.DeadlineSeconds,
+		DeliveryWindowStart:        n.DeliveryWindowStart,
+		DeliveryWindowEnd:          n.DeliveryWindowEnd,
+		OverlapEnabled:             n.OverlapEnabled,
+	}
+	n.SourceMetadata = SourceMetadata{
+		Version:           AnchorDocumentVersion,
+		URL:               n.SourceURL,
+		Label:             n.SourceLabel,
+		ExternalReference: n.ExternalReference.Reference,
+	}
+}
+
+func (n *Notification) HydrateDocuments() {
+	n.ResponseRequirement = n.PolicySnapshot.ResponseRequirement
+	n.InitialUrgency = n.PolicySnapshot.InitialUrgency
+	n.MaximumUrgency = n.PolicySnapshot.MaximumUrgency
+	n.EmergencyEscalationEnabled = n.PolicySnapshot.EmergencyEscalationEnabled
+	n.SkipEnabled = n.PolicySnapshot.SkipEnabled
+	n.SnoozeEnabled = n.PolicySnapshot.SnoozeEnabled
+	n.RepeatSeconds = n.PolicySnapshot.RepeatSeconds
+	n.CompletionGraceSeconds = n.PolicySnapshot.CompletionGraceSeconds
+	n.EscalationThreshold = n.PolicySnapshot.EscalationThreshold
+	n.MaximumPrompts = n.PolicySnapshot.MaximumPrompts
+	n.DeadlineSeconds = n.PolicySnapshot.DeadlineSeconds
+	n.DeliveryWindowStart = n.PolicySnapshot.DeliveryWindowStart
+	n.DeliveryWindowEnd = n.PolicySnapshot.DeliveryWindowEnd
+	n.OverlapEnabled = n.PolicySnapshot.OverlapEnabled
+	n.SourceURL = n.SourceMetadata.URL
+	n.SourceLabel = n.SourceMetadata.Label
+	n.ExternalReference = JSONExternalReference{Reference: n.SourceMetadata.ExternalReference}
+}
+
+func (d *NotificationDelivery) PrepareDocuments() {
+	var retrySeconds, expireSeconds *int
+
+	if d.Priority == pushoverEmergencyPriority {
+		retry := 60
+		expire := 1800
+		retrySeconds = &retry
+		expireSeconds = &expire
+	}
+
+	d.ProviderOptions = ProviderOptions{
+		Version:       AnchorDocumentVersion,
+		Priority:      d.Priority,
+		Sound:         d.Sound,
+		RetrySeconds:  retrySeconds,
+		ExpireSeconds: expireSeconds,
+	}
+	d.ProviderState = ProviderState{Version: AnchorDocumentVersion}
+}
+
+func (d *NotificationDelivery) HydrateDocuments() {
+	d.Priority = d.ProviderOptions.Priority
+	d.Sound = d.ProviderOptions.Sound
+}

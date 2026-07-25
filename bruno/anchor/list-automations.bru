@@ -3,15 +3,24 @@ meta {
   type: http
   seq: 4
 }
+
 get {
-  url: {{base_url}}/v1/automations?limit=25
+  url: {{base_url}}/v1/automations?limit=25&search={{automation_search}}&state=active&response_requirement=complete&urgency=important&schedule_kind=daily&sort=next_notification&direction=asc
   body: none
   auth: none
 }
+
 headers {
   Authorization: Bearer {{api_key}}
 }
+
+vars:pre-request {
+  automation_search: all
+}
+
 assert {
   res.status: eq 200
   res.body.items: isArray
+  res.body.total_count: isNumber
+  res.body.page_start: eq 0
 }

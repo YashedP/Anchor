@@ -166,8 +166,10 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 		"email_auth_challenges",
 		"api_keys",
 		"anchor_settings",
+		"delivery_integrations",
 		"automations",
 		"notifications",
+		"notification_events",
 		"notification_deliveries",
 		"notification_delivery_attempts",
 		"notification_response_tokens",
@@ -180,6 +182,10 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 		"idx_auth_grants_user_type",
 		"idx_api_keys_user_status",
 		"idx_email_auth_challenges_expires_at",
+		"idx_delivery_integrations_default",
+		"idx_automations_owner_schedule",
+		"idx_notification_events_timeline",
+		"idx_notification_events_type",
 	} {
 		assertSQLiteObjectExists(t, database, "index", index)
 	}
@@ -195,7 +201,7 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 	assertSQLiteForeignKeysCascadeOwnedRows(t, database)
 }
 
-func TestMigrateDownSQLiteLatestMigrationAndBackUp(t *testing.T) {
+func TestMigrateDownSQLiteBaselineAndBackUp(t *testing.T) {
 	database := openSQLiteMigrationDB(t)
 
 	if err := RunMigrations(database, "sqlite"); err != nil {
@@ -207,13 +213,8 @@ func TestMigrateDownSQLiteLatestMigrationAndBackUp(t *testing.T) {
 	if err := MigrateDown(database, "sqlite"); err != nil {
 		t.Fatalf("MigrateDown() error = %v", err)
 	}
-	assertSQLiteObjectExists(t, database, "table", "anchor_settings")
-	assertSQLiteObjectExists(t, database, "table", "api_keys")
-
-	if err := MigrateDown(database, "sqlite"); err != nil {
-		t.Fatalf("MigrateDown() Anchor schema error = %v", err)
-	}
 	assertSQLiteTableMissing(t, database, "anchor_settings")
+	assertSQLiteTableMissing(t, database, "api_keys")
 
 	if err := RunMigrations(database, "sqlite"); err != nil {
 		t.Fatalf("RunMigrations() after down error = %v", err)
@@ -268,44 +269,6 @@ func TestInitialSchemaEnforcesCanonicalEmailAndAuthArtifactConstraints(t *testin
 	`); err == nil {
 		t.Fatal("second auth grant of one type succeeded, want unique constraint error")
 	}
-}
-
-func TestMigrateDownSQLiteAnchorSchemaPreservesAuthState(t *testing.T) {
-	database := openSQLiteMigrationDB(t)
-
-	if err := RunMigrations(database, "sqlite"); err != nil {
-		t.Fatalf("RunMigrations() error = %v", err)
-	}
-	_, err := database.ExecContext(context.Background(), `
-		INSERT INTO users (id, email, created_at) VALUES ('down-user', 'down@example.com', '2026-07-05T15:19:23Z');
-		INSERT INTO sessions (
-			id, user_id, token_hash, expires_at, created_at, last_seen_at, recent_auth_verified_at
-		) VALUES (
-			'down-session', 'down-user', 'down-session-hash',
-			'2026-07-06T15:19:23Z', '2026-07-05T15:19:23Z',
-			'2026-07-05T15:19:23Z', '2026-07-05T15:19:23Z'
-		);
-		INSERT INTO email_auth_challenges (
-			id, user_id, email, purpose, browser_secret_hash, code_hash, expires_at, created_at
-		) VALUES (
-			'down-challenge', 'down-user', 'down@example.com', 'password_reset',
-			'down-browser-hash', 'down-code-hash', '2026-07-06T15:19:23Z', '2026-07-05T15:19:23Z'
-		);
-	`)
-	if err != nil {
-		t.Fatalf("seed challenge and session: %v", err)
-	}
-
-	for _, version := range []int{4, 3} {
-		if err := MigrateDown(database, "sqlite"); err != nil {
-			t.Fatalf("MigrateDown() version %d error = %v", version, err)
-		}
-	}
-
-	assertSQLiteObjectExists(t, database, "table", "users")
-	assertSQLiteObjectExists(t, database, "table", "sessions")
-	assertSQLiteObjectExists(t, database, "table", "email_auth_challenges")
-	assertSQLiteTableMissing(t, database, "anchor_settings")
 }
 
 func TestRunMigrationsPostgresCompatibility(t *testing.T) {

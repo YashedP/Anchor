@@ -39,9 +39,11 @@ Required production values are listed in `.env.example`. In particular:
   Anchor data encryption;
 - `RESEND_API_KEY` and `EMAIL_FROM`.
 
-Keep PostgreSQL private to the application network. Run migrations by starting
-one backend instance first, verify `/health`, then scale normally. `/health`
-does not call Pushover; delivery health is shown separately in Anchor settings.
+Keep PostgreSQL private to the application network. Start one backend instance
+first so it can apply embedded Goose migrations, verify `/health`, and then
+scale normally. A migration failure prevents that instance from serving
+traffic. `/health` does not call Pushover; delivery health is shown separately
+in Anchor settings.
 
 Post-deploy smoke:
 
@@ -91,10 +93,19 @@ test against production. Separately back up the exact data-encryption key and
 its version in a secret manager; a database backup alone cannot decrypt
 Pushover credentials.
 
-Restore verification record: on 2026-07-24, migrations 001–004 were applied to
-PostgreSQL 17, a custom-format dump was listed and restored into an empty
-database with `--exit-on-error`, the seeded owner survived, and all five Anchor
-automation/notification/delivery tables were present.
+The Anchor v1 persistence reset requires one final database wipe. Back up the
+pre-reset database and encryption key, stop both applications, wipe the
+database, start one backend instance so it creates the schema, verify health,
+then start the frontend and reconfigure the owner and Pushover integration.
+After this reset, database wipes are not part of routine deployment.
+
+### Forward-only migration policy
+
+Add a new forward migration for every later structural change. Use
+expand/backfill/switch/contract releases: first add a compatible structure,
+backfill in bounded batches, switch reads and writes, and remove the old
+structure only in a later release. Server startup applies pending migrations
+before repositories or workers are initialized.
 
 For SQLite development, stop the process and use SQLite's online backup command:
 
@@ -149,9 +160,8 @@ are polled only until acknowledgment or expiration.
 ### Failed migration
 
 Stop rollout, preserve the failed database, and inspect the exact Goose version.
-Do not blindly run down migrations: specialization migration 004 intentionally
-does not recreate removed product tables. Restore the pre-deploy backup, deploy
-the prior image, diagnose in an isolated copy, and only then retry.
+Do not blindly run down migrations. Restore the pre-deploy backup, deploy the
+prior image, diagnose in an isolated copy, and only then retry.
 
 ### Incident-safe diagnostics
 

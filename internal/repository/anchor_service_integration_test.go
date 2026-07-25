@@ -46,11 +46,11 @@ func TestAnchorServiceCredentialsAndDirectNotificationIdempotency(t *testing.T) 
 	if err != nil {
 		t.Fatalf("UpdateSettings() error = %v", err)
 	}
-	stored, err := repo.Settings(context.Background(), "owner-a")
+	stored, err := repo.DefaultDeliveryIntegration(context.Background(), "owner-a", "pushover")
 	if err != nil {
-		t.Fatalf("Settings() error = %v", err)
+		t.Fatalf("DefaultDeliveryIntegration() error = %v", err)
 	}
-	if bytes.Contains(stored.PushoverTokenCiphertext, []byte(token)) || bytes.Contains(stored.PushoverUserCiphertext, []byte(userKey)) {
+	if bytes.Contains(stored.ConfigurationCiphertext, []byte(token)) || bytes.Contains(stored.ConfigurationCiphertext, []byte(userKey)) {
 		t.Fatal("stored credential ciphertext contains plaintext")
 	}
 	decryptedToken, decryptedUser, err := anchor.PushoverCredentials(context.Background(), "owner-a")

@@ -153,8 +153,43 @@
                     },
                     "next_cursor": {
                         "type": "string"
+                    },
+                    "page_start": {
+                        "type": "integer"
+                    },
+                    "previous_cursor": {
+                        "type": "string"
+                    },
+                    "total_count": {
+                        "type": "integer"
                     }
                 },
+                "type": "object"
+            },
+            "handler.bulkAutomationRequest": {
+                "properties": {
+                    "action": {
+                        "enum": [
+                            "pause",
+                            "resume",
+                            "delete"
+                        ],
+                        "type": "string"
+                    },
+                    "automation_ids": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "maxItems": 100,
+                        "minItems": 1,
+                        "type": "array",
+                        "uniqueItems": false
+                    }
+                },
+                "required": [
+                    "action",
+                    "automation_ids"
+                ],
                 "type": "object"
             },
             "handler.notificationRequest": {
@@ -485,6 +520,41 @@
                     "AutomationStateActive",
                     "AutomationStatePaused"
                 ]
+            },
+            "model.BulkAutomationResponse": {
+                "properties": {
+                    "failed_count": {
+                        "type": "integer"
+                    },
+                    "results": {
+                        "items": {
+                            "$ref": "#/components/schemas/model.BulkAutomationResult"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "succeeded_count": {
+                        "type": "integer"
+                    }
+                },
+                "type": "object"
+            },
+            "model.BulkAutomationResult": {
+                "properties": {
+                    "automation_id": {
+                        "type": "string"
+                    },
+                    "error_code": {
+                        "type": "string"
+                    },
+                    "message": {
+                        "type": "string"
+                    },
+                    "status": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
             },
             "model.ConnectionHealth": {
                 "enum": [
@@ -1054,7 +1124,7 @@
                 "description": "Lists owner-scoped automations. API keys require the anchor:read action.",
                 "parameters": [
                     {
-                        "description": "Page size",
+                        "description": "Page size: 25, 50, or 100",
                         "in": "query",
                         "name": "limit",
                         "schema": {
@@ -1062,17 +1132,65 @@
                         }
                     },
                     {
-                        "description": "Offset cursor",
+                        "description": "Opaque pagination cursor",
                         "in": "query",
                         "name": "cursor",
                         "schema": {
-                            "type": "integer"
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Case-insensitive name or notification-title search",
+                        "in": "query",
+                        "name": "search",
+                        "schema": {
+                            "type": "string"
                         }
                     },
                     {
                         "description": "Automation state",
                         "in": "query",
                         "name": "state",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Response requirement",
+                        "in": "query",
+                        "name": "response_requirement",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Initial urgency",
+                        "in": "query",
+                        "name": "urgency",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Schedule kind",
+                        "in": "query",
+                        "name": "schedule_kind",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Sort field: next_notification, name, or state",
+                        "in": "query",
+                        "name": "sort",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Sort direction: asc or desc",
+                        "in": "query",
+                        "name": "direction",
                         "schema": {
                             "type": "string"
                         }
@@ -1150,6 +1268,59 @@
                     }
                 ],
                 "summary": "Create automation",
+                "tags": [
+                    "automations"
+                ]
+            }
+        },
+        "/v1/automations/bulk-actions": {
+            "post": {
+                "description": "Pauses, resumes, or deletes up to 100 owner-scoped automations. Valid batches return per-item results. API keys require anchor:manage.",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/handler.bulkAutomationRequest",
+                                "description": "Bulk action",
+                                "summary": "request"
+                            }
+                        }
+                    },
+                    "description": "Bulk action",
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/model.BulkAutomationResponse"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    }
+                },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    },
+                    {
+                        "BearerAPIKey": []
+                    }
+                ],
+                "summary": "Bulk automation action",
                 "tags": [
                     "automations"
                 ]

@@ -93,3 +93,39 @@ func TestMapAnchorAPIErrorIdentifiesInvalidSnoozeTime(t *testing.T) {
 		t.Fatalf("mapAnchorAPIError() = %v, want invalid_snooze_time problem", err)
 	}
 }
+
+func TestAutomationListAndBulkRequestValidation(t *testing.T) {
+	t.Parallel()
+
+	if err := api.Validate(automationListRequest{
+		Limit: 25, Sort: "next_notification", Direction: "asc",
+		State: "active", ResponseRequirement: "complete",
+		Urgency: "important", ScheduleKind: "weekly",
+	}); err != nil {
+		t.Fatalf("Validate(automationListRequest) error = %v", err)
+	}
+
+	if err := api.Validate(automationListRequest{
+		Limit: 30, Sort: "updated_at", Direction: "sideways",
+	}); err == nil {
+		t.Fatal("Validate(invalid automationListRequest) error = nil")
+	}
+
+	ids := uniqueNonemptyStrings([]string{" automation-1 ", "automation-1", "automation-2"})
+	if len(ids) != 2 || ids[0] != "automation-1" || ids[1] != "automation-2" {
+		t.Fatalf("uniqueNonemptyStrings() = %#v", ids)
+	}
+
+	if err := api.Validate(bulkAutomationRequest{Action: "pause", AutomationIDs: ids}); err != nil {
+		t.Fatalf("Validate(bulkAutomationRequest) error = %v", err)
+	}
+}
+
+func TestMapAnchorAPIErrorIdentifiesInvalidAutomationCursor(t *testing.T) {
+	t.Parallel()
+
+	err := mapAnchorAPIError(service.ErrInvalidAutomationCursor)
+	if !api.IsProblem(err, http.StatusBadRequest, "invalid_cursor") {
+		t.Fatalf("mapAnchorAPIError() = %v, want invalid_cursor problem", err)
+	}
+}

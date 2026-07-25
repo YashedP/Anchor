@@ -50,6 +50,7 @@ func runMain() error {
 	if err != nil {
 		return fmt.Errorf("initialize database: %w", err)
 	}
+
 	cleanupService := service.NewDatabaseCleanupService(repository.NewDatabaseCleanupRepository(database))
 	startedAt := time.Now()
 	result, cleanupErr := cleanupService.Run(ctx, timestamp.Now(), *batchSize, *maxBatches)

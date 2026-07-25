@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
@@ -22,43 +24,50 @@ var (
 	ErrNotificationConflict   = errors.New("notification state conflict")
 )
 
+const (
+	sortAscending  = "ASC"
+	sortDescending = "DESC"
+	directionAsc   = "asc"
+)
+
 const settingsColumns = `user_id, home_timezone, quiet_enabled, quiet_start, quiet_end,
-	global_pause_until, pushover_token_ciphertext, pushover_token_nonce,
-	pushover_user_ciphertext, pushover_user_nonce, encryption_key_version,
-	connection_health, connection_last_tested_at, default_repeat_seconds,
-	default_completion_grace_seconds, default_escalation_threshold,
-	default_maximum_prompts, default_catch_up_grace_seconds, created_at, updated_at`
+	global_pause_until, default_delivery_policy, created_at, updated_at`
 
 const automationColumns = `id, user_id, name, state, response_requirement,
-	initial_urgency, maximum_urgency, emergency_escalation_enabled, skip_enabled,
-	snooze_enabled, repeat_seconds, completion_grace_seconds, escalation_threshold,
-	maximum_prompts, deadline_seconds, delivery_window_start, delivery_window_end,
-	overlap_enabled, title, message, source_url, source_label,
-	schedule_spec, next_due_at, created_at, updated_at`
+	initial_urgency, delivery_policy, title, message, source_metadata,
+	schedule_kind, schedule_spec, next_due_at, created_at, updated_at`
 
 const notificationColumns = `id, public_id, user_id, origin, automation_id, is_test,
-	idempotency_key, canonical_request_hash, title, message, source_url, source_label,
-	external_reference, response_requirement, initial_urgency, current_urgency,
-	maximum_urgency, delivery_window_start, delivery_window_end, skip_enabled, snooze_enabled, repeat_seconds,
-	completion_grace_seconds, escalation_threshold, maximum_prompts, state,
-	configured_timezone, due_at, deadline_at, snoozed_until, acknowledged_at,
-	completed_at, skipped_at, skip_note, missed_at, suppressed_at, prompt_count,
-	attempt_count, next_prompt_at, created_at, updated_at`
+	idempotency_key, canonical_request_hash, title, message, source_metadata,
+	policy_snapshot, current_urgency, state, state_changed_at, configured_timezone,
+	due_at, deadline_at, snoozed_until, prompt_count, attempt_count, next_prompt_at,
+	created_at, updated_at`
+
+const integrationColumns = `id, user_id, provider, name, state, is_default,
+	configuration_ciphertext, configuration_nonce, encryption_key_version,
+	configuration_version, connection_health, connection_last_tested_at,
+	disabled_at, created_at, updated_at`
 
 // AnchorRepository is the owner-scoped persistence boundary for Anchor.
 // consumeriface:ignore
 type AnchorRepository interface {
 	Settings(ctx context.Context, userID string) (*model.AnchorSettings, error)
 	UpsertSettings(ctx context.Context, settings *model.AnchorSettings) (*model.AnchorSettings, error)
+	UpsertSettingsAndIntegration(ctx context.Context, settings *model.AnchorSettings, integration *model.DeliveryIntegration, clearCredentials bool) (*model.AnchorSettings, error)
+	DefaultDeliveryIntegration(ctx context.Context, userID, provider string) (*model.DeliveryIntegration, error)
+	UpsertDeliveryIntegration(ctx context.Context, integration *model.DeliveryIntegration) error
+	DisableDeliveryIntegration(ctx context.Context, userID, provider string, at timestamp.Time) error
 	CreateAutomation(ctx context.Context, automation *model.Automation) error
 	Automation(ctx context.Context, userID, automationID string) (*model.Automation, error)
-	Automations(ctx context.Context, userID, state string, limit, offset int) ([]*model.Automation, error)
+	Automations(ctx context.Context, query AutomationListQuery) (*AutomationListResult, error)
+	AutomationsForRecompute(ctx context.Context, userID string, limit, offset int) ([]*model.Automation, error)
 	UpdateAutomation(ctx context.Context, automation *model.Automation) (*model.Automation, error)
 	DeleteAutomation(ctx context.Context, userID, automationID string) error
 	DueAutomations(ctx context.Context, now timestamp.Time, limit int) ([]*model.Automation, error)
 	UpdateAutomationNextDue(ctx context.Context, userID, automationID string, nextDueAt *timestamp.Time, updatedAt timestamp.Time) error
 	ReplaceAutomationExceptions(ctx context.Context, userID, automationID string, dates []string, createdAt timestamp.Time) error
 	AutomationExceptions(ctx context.Context, userID, automationID string) ([]string, error)
+	AutomationExceptionsForIDs(ctx context.Context, userID string, automationIDs []string) (map[string][]string, error)
 	IsAutomationException(ctx context.Context, userID, automationID, localDate string) (bool, error)
 	CreateNotification(ctx context.Context, notification *model.Notification) error
 	Notification(ctx context.Context, userID, notificationID string) (*model.Notification, error)
@@ -74,6 +83,33 @@ type AnchorRepository interface {
 	RecordProviderAcknowledgment(ctx context.Context, userID, notificationID string, terminal bool, acknowledgedAt, nextPromptAt timestamp.Time) (*model.Notification, error)
 	DeferNotification(ctx context.Context, userID, notificationID string, nextPromptAt, updatedAt timestamp.Time) error
 	SuppressActiveForPause(ctx context.Context, userID string, pausedAt timestamp.Time) ([]string, error)
+}
+
+type AutomationListQuery struct {
+	UserID              string
+	Search              string
+	State               model.AutomationState
+	ResponseRequirement model.ResponseRequirement
+	Urgency             model.Urgency
+	ScheduleKind        model.ScheduleKind
+	Sort                string
+	Direction           string
+	Limit               int
+	Backward            bool
+	Boundary            *AutomationListBoundary
+}
+
+type AutomationListBoundary struct {
+	Tier      int
+	Name      string
+	ID        string
+	StateRank int
+	NextDueAt *timestamp.Time
+}
+
+type AutomationListResult struct {
+	Items []*model.Automation
+	Total int
 }
 
 type anchorRepository struct {
@@ -96,55 +132,169 @@ func (r *anchorRepository) Settings(ctx context.Context, userID string) (*model.
 		return nil, fmt.Errorf("get Anchor settings: %w", err)
 	}
 
-	settings.HasPushoverCredentials = len(settings.PushoverTokenCiphertext) != 0 && len(settings.PushoverUserCiphertext) != 0
+	settings.HydrateDocuments()
+	integration, integrationErr := r.DefaultDeliveryIntegration(ctx, userID, "pushover")
+	if integrationErr == nil {
+		settings.HasPushoverCredentials = len(integration.ConfigurationCiphertext) != 0
+		settings.ConnectionHealth = integration.ConnectionHealth
+		settings.ConnectionLastTestedAt = integration.ConnectionLastTestedAt
+	} else if !errors.Is(integrationErr, ErrAnchorSettingsNotFound) {
+		return nil, integrationErr
+	} else {
+		settings.ConnectionHealth = model.ConnectionUntested
+	}
 
 	return settings, nil
 }
 
 func (r *anchorRepository) UpsertSettings(ctx context.Context, settings *model.AnchorSettings) (*model.AnchorSettings, error) {
+	settings.PrepareDocuments()
 	query := `INSERT INTO anchor_settings (` + settingsColumns + `)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
 		ON CONFLICT(user_id) DO UPDATE SET
 			home_timezone=excluded.home_timezone, quiet_enabled=excluded.quiet_enabled,
 			quiet_start=excluded.quiet_start, quiet_end=excluded.quiet_end,
 			global_pause_until=excluded.global_pause_until,
-			pushover_token_ciphertext=excluded.pushover_token_ciphertext,
-			pushover_token_nonce=excluded.pushover_token_nonce,
-			pushover_user_ciphertext=excluded.pushover_user_ciphertext,
-			pushover_user_nonce=excluded.pushover_user_nonce,
-			encryption_key_version=excluded.encryption_key_version,
-			connection_health=excluded.connection_health,
-			connection_last_tested_at=excluded.connection_last_tested_at,
-			default_repeat_seconds=excluded.default_repeat_seconds,
-			default_completion_grace_seconds=excluded.default_completion_grace_seconds,
-			default_escalation_threshold=excluded.default_escalation_threshold,
-			default_maximum_prompts=excluded.default_maximum_prompts,
-			default_catch_up_grace_seconds=excluded.default_catch_up_grace_seconds,
+			default_delivery_policy=excluded.default_delivery_policy,
 			updated_at=excluded.updated_at
 		RETURNING ` + settingsColumns
 
 	updated := &model.AnchorSettings{}
 	err := r.db.GetContext(ctx, updated, query,
 		settings.UserID, settings.HomeTimezone, settings.QuietEnabled, settings.QuietStart,
-		settings.QuietEnd, settings.GlobalPauseUntil, settings.PushoverTokenCiphertext,
-		settings.PushoverTokenNonce, settings.PushoverUserCiphertext, settings.PushoverUserNonce,
-		settings.EncryptionKeyVersion, settings.ConnectionHealth, settings.ConnectionLastTestedAt,
-		settings.DefaultRepeatSeconds, settings.DefaultCompletionGrace,
-		settings.DefaultEscalationThreshold, settings.DefaultMaximumPrompts,
-		settings.DefaultCatchUpGraceSeconds, settings.CreatedAt, settings.UpdatedAt,
+		settings.QuietEnd, settings.GlobalPauseUntil, settings.DefaultDeliveryPolicy,
+		settings.CreatedAt, settings.UpdatedAt,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("upsert Anchor settings: %w", err)
 	}
 
-	updated.HasPushoverCredentials = len(updated.PushoverTokenCiphertext) != 0 && len(updated.PushoverUserCiphertext) != 0
+	updated.HydrateDocuments()
+	updated.HasPushoverCredentials = settings.HasPushoverCredentials
+	updated.ConnectionHealth = settings.ConnectionHealth
+	updated.ConnectionLastTestedAt = settings.ConnectionLastTestedAt
 
 	return updated, nil
 }
 
+func (r *anchorRepository) DefaultDeliveryIntegration(ctx context.Context, userID, provider string) (*model.DeliveryIntegration, error) {
+	integration := &model.DeliveryIntegration{}
+	err := r.db.GetContext(ctx, integration, `SELECT `+integrationColumns+` FROM delivery_integrations
+		WHERE user_id=$1 AND provider=$2 AND is_default=TRUE AND disabled_at IS NULL`, userID, provider)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, ErrAnchorSettingsNotFound
+	case err != nil:
+		return nil, fmt.Errorf("get default delivery integration: %w", err)
+	default:
+		return integration, nil
+	}
+}
+
+func (r *anchorRepository) UpsertDeliveryIntegration(ctx context.Context, integration *model.DeliveryIntegration) error {
+	result, err := r.db.ExecContext(ctx, `INSERT INTO delivery_integrations (`+integrationColumns+`)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+		ON CONFLICT(id) DO UPDATE SET name=excluded.name,state=excluded.state,
+		is_default=excluded.is_default,configuration_ciphertext=excluded.configuration_ciphertext,
+		configuration_nonce=excluded.configuration_nonce,encryption_key_version=excluded.encryption_key_version,
+		configuration_version=excluded.configuration_version,connection_health=excluded.connection_health,
+		connection_last_tested_at=excluded.connection_last_tested_at,disabled_at=excluded.disabled_at,
+		updated_at=excluded.updated_at WHERE delivery_integrations.user_id=excluded.user_id`,
+		integration.ID, integration.UserID, integration.Provider, integration.Name, integration.State,
+		integration.IsDefault, integration.ConfigurationCiphertext, integration.ConfigurationNonce,
+		integration.EncryptionKeyVersion, integration.ConfigurationVersion, integration.ConnectionHealth,
+		integration.ConnectionLastTestedAt, integration.DisabledAt, integration.CreatedAt, integration.UpdatedAt)
+	if err != nil {
+		return fmt.Errorf("upsert delivery integration: %w", err)
+	}
+	return requireAffectedRows(result, ErrAnchorSettingsNotFound)
+}
+
+func (r *anchorRepository) DisableDeliveryIntegration(ctx context.Context, userID, provider string, at timestamp.Time) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE delivery_integrations SET state='disabled',
+		configuration_ciphertext=NULL,configuration_nonce=NULL,is_default=FALSE,
+		disabled_at=$1,updated_at=$1 WHERE user_id=$2 AND provider=$3 AND is_default=TRUE`,
+		at, userID, provider)
+	if err != nil {
+		return fmt.Errorf("disable delivery integration: %w", err)
+	}
+	return nil
+}
+
+func (r *anchorRepository) UpsertSettingsAndIntegration(
+	ctx context.Context,
+	settings *model.AnchorSettings,
+	integration *model.DeliveryIntegration,
+	clearCredentials bool,
+) (*model.AnchorSettings, error) {
+	settings.PrepareDocuments()
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin settings and integration update: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	query := `INSERT INTO anchor_settings (` + settingsColumns + `)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+		ON CONFLICT(user_id) DO UPDATE SET home_timezone=excluded.home_timezone,
+		quiet_enabled=excluded.quiet_enabled,quiet_start=excluded.quiet_start,
+		quiet_end=excluded.quiet_end,global_pause_until=excluded.global_pause_until,
+		default_delivery_policy=excluded.default_delivery_policy,updated_at=excluded.updated_at
+		RETURNING ` + settingsColumns
+	updated := &model.AnchorSettings{}
+	if err := tx.GetContext(ctx, updated, query,
+		settings.UserID, settings.HomeTimezone, settings.QuietEnabled, settings.QuietStart,
+		settings.QuietEnd, settings.GlobalPauseUntil, settings.DefaultDeliveryPolicy,
+		settings.CreatedAt, settings.UpdatedAt); err != nil {
+		return nil, fmt.Errorf("upsert Anchor settings: %w", err)
+	}
+	if clearCredentials {
+		if _, err := tx.ExecContext(ctx, `UPDATE delivery_integrations SET state='disabled',
+			configuration_ciphertext=NULL,configuration_nonce=NULL,is_default=FALSE,
+			disabled_at=$1,updated_at=$1 WHERE user_id=$2 AND provider='pushover'
+			AND is_default=TRUE`, settings.UpdatedAt, settings.UserID); err != nil {
+			return nil, fmt.Errorf("disable delivery integration: %w", err)
+		}
+	}
+	if integration != nil {
+		result, err := tx.ExecContext(ctx, `INSERT INTO delivery_integrations (`+integrationColumns+`)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+			ON CONFLICT(id) DO UPDATE SET name=excluded.name,state=excluded.state,
+			is_default=excluded.is_default,configuration_ciphertext=excluded.configuration_ciphertext,
+			configuration_nonce=excluded.configuration_nonce,encryption_key_version=excluded.encryption_key_version,
+			configuration_version=excluded.configuration_version,connection_health=excluded.connection_health,
+			connection_last_tested_at=excluded.connection_last_tested_at,disabled_at=excluded.disabled_at,
+			updated_at=excluded.updated_at WHERE delivery_integrations.user_id=excluded.user_id`,
+			integration.ID, integration.UserID, integration.Provider, integration.Name, integration.State,
+			integration.IsDefault, integration.ConfigurationCiphertext, integration.ConfigurationNonce,
+			integration.EncryptionKeyVersion, integration.ConfigurationVersion, integration.ConnectionHealth,
+			integration.ConnectionLastTestedAt, integration.DisabledAt, integration.CreatedAt,
+			integration.UpdatedAt)
+		if err != nil {
+			return nil, fmt.Errorf("upsert delivery integration: %w", err)
+		}
+		if err := requireAffectedRows(result, ErrAnchorSettingsNotFound); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit settings and integration update: %w", err)
+	}
+	updated.HydrateDocuments()
+	updated.HasPushoverCredentials = integration != nil && len(integration.ConfigurationCiphertext) != 0
+	if integration != nil {
+		updated.ConnectionHealth = integration.ConnectionHealth
+		updated.ConnectionLastTestedAt = integration.ConnectionLastTestedAt
+	} else {
+		updated.ConnectionHealth = model.ConnectionUntested
+	}
+	return updated, nil
+}
+
 func (r *anchorRepository) CreateAutomation(ctx context.Context, automation *model.Automation) error {
-	query := `INSERT INTO automations (` + automationColumns + `)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)`
+	automation.PrepareDocuments()
+	query := `INSERT INTO automations (id,user_id,name,state,delivery_policy,title,message,
+		source_metadata,schedule_spec,next_due_at,created_at,updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`
 	_, err := r.db.ExecContext(ctx, query, automationArgs(automation)...)
 	if err != nil {
 		return fmt.Errorf("create automation: %w", err)
@@ -162,39 +312,67 @@ func (r *anchorRepository) Automation(ctx context.Context, userID, automationID 
 	case err != nil:
 		return nil, fmt.Errorf("get automation: %w", err)
 	}
+	automation.HydrateDocuments()
 
 	return automation, nil
 }
 
-func (r *anchorRepository) Automations(ctx context.Context, userID, state string, limit, offset int) ([]*model.Automation, error) {
+func (r *anchorRepository) Automations(ctx context.Context, input AutomationListQuery) (*AutomationListResult, error) {
+	where, args := automationListWhere(input)
+
+	var total int
+	if err := r.db.GetContext(ctx, &total, r.db.Rebind(`SELECT COUNT(*) FROM automations WHERE `+where), args...); err != nil {
+		return nil, fmt.Errorf("count automations: %w", err)
+	}
+
+	boundary, boundaryArgs := automationListBoundary(input)
+	if boundary != "" {
+		where += " AND (" + boundary + ")"
+		args = append(args, boundaryArgs...)
+	}
+
+	order := automationListOrder(input.Sort, input.Direction, input.Backward)
+	args = append(args, input.Limit)
+	query := `SELECT ` + automationColumns + ` FROM automations WHERE ` + where + ` ORDER BY ` + order + ` LIMIT ?`
+
 	var automations []*model.Automation
-	err := r.db.SelectContext(ctx, &automations, `SELECT `+automationColumns+` FROM automations
-		WHERE user_id=$1 AND ($2='' OR state=$2)
-		ORDER BY updated_at DESC, id ASC LIMIT $3 OFFSET $4`, userID, state, limit, offset)
-	if err != nil {
+	if err := r.db.SelectContext(ctx, &automations, r.db.Rebind(query), args...); err != nil {
 		return nil, fmt.Errorf("list automations: %w", err)
 	}
+	if input.Backward {
+		slices.Reverse(automations)
+	}
+	hydrateAutomations(automations)
+
+	return &AutomationListResult{Items: automations, Total: total}, nil
+}
+
+func (r *anchorRepository) AutomationsForRecompute(
+	ctx context.Context,
+	userID string,
+	limit, offset int,
+) ([]*model.Automation, error) {
+	var automations []*model.Automation
+	err := r.db.SelectContext(ctx, &automations, `SELECT `+automationColumns+` FROM automations
+		WHERE user_id=$1 ORDER BY id LIMIT $2 OFFSET $3`, userID, limit, offset)
+	if err != nil {
+		return nil, fmt.Errorf("list automations for recompute: %w", err)
+	}
+	hydrateAutomations(automations)
 
 	return automations, nil
 }
 
 func (r *anchorRepository) UpdateAutomation(ctx context.Context, automation *model.Automation) (*model.Automation, error) {
-	query := `UPDATE automations SET name=$1,state=$2,response_requirement=$3,
-		initial_urgency=$4,maximum_urgency=$5,emergency_escalation_enabled=$6,
-		skip_enabled=$7,snooze_enabled=$8,repeat_seconds=$9,completion_grace_seconds=$10,
-		escalation_threshold=$11,maximum_prompts=$12,deadline_seconds=$13,
-		delivery_window_start=$14,delivery_window_end=$15,overlap_enabled=$16,
-		title=$17,message=$18,source_url=$19,source_label=$20,
-		schedule_spec=$21,next_due_at=$22,updated_at=$23
-		WHERE id=$24 AND user_id=$25 RETURNING ` + automationColumns
+	automation.PrepareDocuments()
+	query := `UPDATE automations SET name=$1,state=$2,delivery_policy=$3,
+		title=$4,message=$5,source_metadata=$6,schedule_spec=$7,next_due_at=$8,updated_at=$9
+		WHERE id=$10 AND user_id=$11 RETURNING ` + automationColumns
 	updated := &model.Automation{}
 	err := r.db.GetContext(ctx, updated, query,
-		automation.Name, automation.State, automation.ResponseRequirement, automation.InitialUrgency, automation.MaximumUrgency,
-		automation.EmergencyEscalationEnabled, automation.SkipEnabled, automation.SnoozeEnabled, automation.RepeatSeconds,
-		automation.CompletionGraceSeconds, automation.EscalationThreshold, automation.MaximumPrompts,
-		automation.DeadlineSeconds, automation.DeliveryWindowStart, automation.DeliveryWindowEnd,
-		automation.OverlapEnabled, automation.Title, automation.Message, automation.SourceURL, automation.SourceLabel,
-		automation.Schedule, automation.NextDueAt, automation.UpdatedAt, automation.ID, automation.UserID,
+		automation.Name, automation.State, automation.DeliveryPolicy, automation.Title,
+		automation.Message, automation.SourceMetadata, automation.Schedule, automation.NextDueAt,
+		automation.UpdatedAt, automation.ID, automation.UserID,
 	)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -202,6 +380,7 @@ func (r *anchorRepository) UpdateAutomation(ctx context.Context, automation *mod
 	case err != nil:
 		return nil, fmt.Errorf("update automation: %w", err)
 	}
+	updated.HydrateDocuments()
 
 	return updated, nil
 }
@@ -223,6 +402,7 @@ func (r *anchorRepository) DueAutomations(ctx context.Context, now timestamp.Tim
 	if err != nil {
 		return nil, fmt.Errorf("list due reminders: %w", err)
 	}
+	hydrateAutomations(automations)
 
 	return automations, nil
 }
@@ -253,10 +433,11 @@ func (r *anchorRepository) ReplaceAutomationExceptions(ctx context.Context, user
 
 	for _, date := range dates {
 		result, err := tx.ExecContext(ctx, `INSERT INTO automation_exceptions
-			(id,user_id,automation_id,local_date,action,created_at)
-			SELECT $1,$2,$3,$4,'skip',$5
+			(id,user_id,automation_id,local_date,action,details,created_at)
+			SELECT $1,$2,$3,$4,'skip',$5,$6
 			WHERE EXISTS (SELECT 1 FROM automations r WHERE r.id=$3 AND r.user_id=$2)`,
-			uuid.NewString(), userID, automationID, date, createdAt)
+			uuid.NewString(), userID, automationID, date,
+			model.AutomationExceptionDetails{Version: model.AnchorDocumentVersion}, createdAt)
 		if err != nil {
 			return fmt.Errorf("create automation exception: %w", err)
 		}
@@ -284,6 +465,45 @@ func (r *anchorRepository) AutomationExceptions(ctx context.Context, userID, aut
 	return dates, nil
 }
 
+func (r *anchorRepository) AutomationExceptionsForIDs(
+	ctx context.Context,
+	userID string,
+	automationIDs []string,
+) (map[string][]string, error) {
+	result := make(map[string][]string, len(automationIDs))
+	if len(automationIDs) == 0 {
+		return result, nil
+	}
+
+	query, args, err := sqlx.In(`SELECT exception.automation_id, exception.local_date
+		FROM automation_exceptions exception
+		INNER JOIN automations automation ON automation.id=exception.automation_id
+		WHERE automation.user_id=? AND exception.automation_id IN (?)
+		ORDER BY exception.automation_id, exception.local_date`, userID, automationIDs)
+	if err != nil {
+		return nil, fmt.Errorf("prepare automation exceptions query: %w", err)
+	}
+
+	rows, err := r.db.QueryxContext(ctx, r.db.Rebind(query), args...)
+	if err != nil {
+		return nil, fmt.Errorf("list automation exceptions: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var automationID, localDate string
+		if err := rows.Scan(&automationID, &localDate); err != nil {
+			return nil, fmt.Errorf("scan automation exception: %w", err)
+		}
+		result[automationID] = append(result[automationID], localDate)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate automation exceptions: %w", err)
+	}
+
+	return result, nil
+}
+
 func (r *anchorRepository) IsAutomationException(ctx context.Context, userID, automationID, localDate string) (bool, error) {
 	var exists bool
 	err := r.db.GetContext(ctx, &exists, `SELECT EXISTS (
@@ -299,13 +519,24 @@ func (r *anchorRepository) IsAutomationException(ctx context.Context, userID, au
 }
 
 func (r *anchorRepository) CreateNotification(ctx context.Context, notification *model.Notification) error {
-	query := `INSERT INTO notifications (` + notificationColumns + `)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41)`
-	_, err := r.db.ExecContext(ctx, query, notificationArgs(notification)...)
+	notification.PrepareDocuments()
+	notification.StateChangedAt = notification.CreatedAt
+	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
+		return fmt.Errorf("begin notification creation: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	query := `INSERT INTO notifications (` + notificationColumns + `)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)`
+	if _, err := tx.ExecContext(ctx, query, notificationArgs(notification)...); err != nil {
 		return fmt.Errorf("create notification: %w", err)
 	}
-
+	if err := insertNotificationEvent(ctx, tx, notification.ID, notification.UserID, "created", "system", notification.CreatedAt, nil); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit notification creation: %w", err)
+	}
 	return nil
 }
 
@@ -336,6 +567,9 @@ func (r *anchorRepository) notification(ctx context.Context, where string, args 
 	case err != nil:
 		return nil, fmt.Errorf("get notification: %w", err)
 	}
+	if err := r.hydrateNotifications(ctx, []*model.Notification{notification}); err != nil {
+		return nil, err
+	}
 
 	return notification, nil
 }
@@ -349,6 +583,9 @@ func (r *anchorRepository) Notifications(ctx context.Context, userID, state, ori
 		userID, state, origin, automationID, limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("list notifications: %w", err)
+	}
+	if err := r.hydrateNotifications(ctx, notifications); err != nil {
+		return nil, err
 	}
 
 	return notifications, nil
@@ -377,25 +614,22 @@ func (r *anchorRepository) UpdateNotificationState(
 	}
 
 	query, args, err := sqlx.In(`UPDATE notifications SET state=?,
-		snoozed_until=?, skip_note=?,
-		acknowledged_at=CASE WHEN ?='acknowledged' THEN ? ELSE acknowledged_at END,
-		completed_at=CASE WHEN ?='completed' THEN ? ELSE completed_at END,
-		skipped_at=CASE WHEN ?='skipped' THEN ? ELSE skipped_at END,
-		missed_at=CASE WHEN ?='missed' THEN ? ELSE missed_at END,
-		suppressed_at=CASE WHEN ?='suppressed' THEN ? ELSE suppressed_at END,
-		updated_at=?
+		snoozed_until=?,state_changed_at=?,updated_at=?
 		WHERE id=? AND user_id=? AND state IN (?)
 		RETURNING `+notificationColumns,
-		to, snoozedValue, note,
-		to, at, to, at, to, at, to, at, to, at, at,
-		notificationID, userID, fromValues,
+		to, snoozedValue, at, at, notificationID, userID, fromValues,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("build notification state update: %w", err)
 	}
 
+	tx, txErr := r.db.BeginTxx(ctx, nil)
+	if txErr != nil {
+		return nil, fmt.Errorf("begin notification state update: %w", txErr)
+	}
+	defer func() { _ = tx.Rollback() }()
 	updated := &model.Notification{}
-	err = r.db.GetContext(ctx, updated, r.db.Rebind(query), args...)
+	err = tx.GetContext(ctx, updated, r.db.Rebind(query), args...)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		existing, lookupErr := r.Notification(ctx, userID, notificationID)
@@ -411,7 +645,17 @@ func (r *anchorRepository) UpdateNotificationState(
 	case err != nil:
 		return nil, fmt.Errorf("update notification state: %w", err)
 	}
-
+	if err := insertNotificationEvent(ctx, tx, notificationID, userID, string(to), notificationEventActor(to), at, &model.NotificationEventDetails{
+		Version: model.AnchorDocumentVersion, Note: note, SnoozedUntil: timestampString(snoozedUntil),
+	}); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit notification state update: %w", err)
+	}
+	if err := r.hydrateNotifications(ctx, []*model.Notification{updated}); err != nil {
+		return nil, err
+	}
 	return updated, nil
 }
 
@@ -426,6 +670,9 @@ func (r *anchorRepository) SweepableNotifications(ctx context.Context, now times
 	if err != nil {
 		return nil, fmt.Errorf("list sweepable notifications: %w", err)
 	}
+	if err := r.hydrateNotifications(ctx, notifications); err != nil {
+		return nil, err
+	}
 
 	return notifications, nil
 }
@@ -437,10 +684,15 @@ func (r *anchorRepository) AdvanceNotificationPrompt(
 	nextPromptAt timestamp.Time,
 	updatedAt timestamp.Time,
 ) (*model.Notification, error) {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin notification prompt advance: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
 	notification := &model.Notification{}
-	err := r.db.GetContext(ctx, notification, `UPDATE notifications
+	err = tx.GetContext(ctx, notification, `UPDATE notifications
 		SET state=$1,current_urgency=$2,prompt_count=prompt_count+1,
-			next_prompt_at=$3,snoozed_until=NULL,updated_at=$4
+			next_prompt_at=$3,snoozed_until=NULL,state_changed_at=$4,updated_at=$4
 		WHERE id=$5 AND user_id=$6 AND state IN ($7,$8,$9)
 		RETURNING `+notificationColumns,
 		model.NotificationActive, urgency, nextPromptAt, updatedAt, notificationID, userID,
@@ -451,13 +703,23 @@ func (r *anchorRepository) AdvanceNotificationPrompt(
 	case err != nil:
 		return nil, fmt.Errorf("advance notification prompt: %w", err)
 	}
-
+	if err := insertNotificationEvent(ctx, tx, notificationID, userID, "prompted", "system", updatedAt, &model.NotificationEventDetails{
+		Version:    model.AnchorDocumentVersion,
+		Attributes: map[string]any{"urgency": urgency},
+	}); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit notification prompt advance: %w", err)
+	}
+	notification.HydrateDocuments()
 	return notification, nil
 }
 
 func (r *anchorRepository) MarkConnectionHealth(ctx context.Context, userID string, health model.ConnectionHealth, testedAt timestamp.Time) error {
-	result, err := r.db.ExecContext(ctx, `UPDATE anchor_settings SET connection_health=$1,
-		connection_last_tested_at=$2,updated_at=$2 WHERE user_id=$3`, health, testedAt, userID)
+	result, err := r.db.ExecContext(ctx, `UPDATE delivery_integrations SET connection_health=$1,
+		connection_last_tested_at=$2,updated_at=$2 WHERE user_id=$3 AND provider='pushover'
+		AND is_default=TRUE AND disabled_at IS NULL`, health, testedAt, userID)
 	if err != nil {
 		return fmt.Errorf("update Pushover connection health: %w", err)
 	}
@@ -479,8 +741,13 @@ func (r *anchorRepository) RecordProviderAcknowledgment(
 	}
 
 	notification := &model.Notification{}
-	err := r.db.GetContext(ctx, notification, `UPDATE notifications
-		SET state=$1,acknowledged_at=COALESCE(acknowledged_at,$2),next_prompt_at=$3,updated_at=$2
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin provider acknowledgment: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	err = tx.GetContext(ctx, notification, `UPDATE notifications
+		SET state=$1,state_changed_at=$2,next_prompt_at=$3,updated_at=$2
 		WHERE id=$4 AND user_id=$5 AND state IN ($6,$7)
 		RETURNING `+notificationColumns, state, acknowledgedAt, next, notificationID, userID,
 		model.NotificationActive, model.NotificationQueued)
@@ -490,7 +757,15 @@ func (r *anchorRepository) RecordProviderAcknowledgment(
 	case err != nil:
 		return nil, fmt.Errorf("record provider acknowledgment: %w", err)
 	}
-
+	if err := insertNotificationEvent(ctx, tx, notificationID, userID, "provider_acknowledged", "provider", acknowledgedAt, nil); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit provider acknowledgment: %w", err)
+	}
+	if err := r.hydrateNotifications(ctx, []*model.Notification{notification}); err != nil {
+		return nil, err
+	}
 	return notification, nil
 }
 
@@ -507,49 +782,286 @@ func (r *anchorRepository) DeferNotification(ctx context.Context, userID, notifi
 }
 
 func (r *anchorRepository) SuppressActiveForPause(ctx context.Context, userID string, pausedAt timestamp.Time) ([]string, error) {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin notification suppression: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
 	var ids []string
-	err := r.db.SelectContext(ctx, &ids, `UPDATE notifications SET state=$1,
-		suppressed_at=$2,next_prompt_at=NULL,updated_at=$2
+	err = tx.SelectContext(ctx, &ids, `UPDATE notifications SET state=$1,
+		state_changed_at=$2,next_prompt_at=NULL,updated_at=$2
 		WHERE user_id=$3 AND current_urgency<>$4 AND state IN ($5,$6,$7)
 		RETURNING id`, model.NotificationSuppressed, pausedAt, userID, model.UrgencyEmergency,
 		model.NotificationQueued, model.NotificationActive, model.NotificationSnoozed)
 	if err != nil {
 		return nil, fmt.Errorf("suppress active notifications for pause: %w", err)
 	}
-
+	for _, id := range ids {
+		if err := insertNotificationEvent(ctx, tx, id, userID, "suppressed", "system", pausedAt, nil); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit notification suppression: %w", err)
+	}
 	return ids, nil
 }
 
 func automationArgs(automation *model.Automation) []any {
 	return []any{
-		automation.ID, automation.UserID, automation.Name, automation.State, automation.ResponseRequirement,
-		automation.InitialUrgency, automation.MaximumUrgency, automation.EmergencyEscalationEnabled, automation.SkipEnabled,
-		automation.SnoozeEnabled, automation.RepeatSeconds, automation.CompletionGraceSeconds, automation.EscalationThreshold,
-		automation.MaximumPrompts, automation.DeadlineSeconds, automation.DeliveryWindowStart, automation.DeliveryWindowEnd,
-		automation.OverlapEnabled, automation.Title, automation.Message, automation.SourceURL,
-		automation.SourceLabel, automation.Schedule, automation.NextDueAt, automation.CreatedAt, automation.UpdatedAt,
+		automation.ID, automation.UserID, automation.Name, automation.State,
+		automation.DeliveryPolicy, automation.Title, automation.Message,
+		automation.SourceMetadata, automation.Schedule, automation.NextDueAt,
+		automation.CreatedAt, automation.UpdatedAt,
 	}
 }
 
-func notificationArgs(notification *model.Notification) []any {
-	externalReference, _ := notification.ExternalReference.ValueForDB()
+func hydrateAutomations(automations []*model.Automation) {
+	for _, automation := range automations {
+		automation.HydrateDocuments()
+	}
+}
 
+func automationListWhere(input AutomationListQuery) (string, []any) {
+	conditions := []string{"user_id=?"}
+	args := []any{input.UserID}
+	if input.Search != "" {
+		conditions = append(conditions, `(LOWER(name) LIKE ? ESCAPE '\' OR LOWER(COALESCE(title, '')) LIKE ? ESCAPE '\')`)
+		search := "%" + escapeLike(strings.ToLower(input.Search)) + "%"
+		args = append(args, search, search)
+	}
+	if input.State != "" {
+		conditions = append(conditions, "state=?")
+		args = append(args, input.State)
+	}
+	if input.ResponseRequirement != "" {
+		conditions = append(conditions, "response_requirement=?")
+		args = append(args, input.ResponseRequirement)
+	}
+	if input.Urgency != "" {
+		conditions = append(conditions, "initial_urgency=?")
+		args = append(args, input.Urgency)
+	}
+	if input.ScheduleKind != "" {
+		conditions = append(conditions, "schedule_kind=?")
+		args = append(args, input.ScheduleKind)
+	}
+
+	return strings.Join(conditions, " AND "), args
+}
+
+func automationListOrder(sortBy, direction string, backward bool) string {
+	dueDirection := direction
+	stateDirection := direction
+	nameDirection := direction
+	if backward {
+		dueDirection = reverseDirection(dueDirection)
+		stateDirection = reverseDirection(stateDirection)
+		nameDirection = reverseDirection(nameDirection)
+	}
+
+	switch sortBy {
+	case "name":
+		return "LOWER(name) " + nameDirection + ", id " + nameDirection
+	case "state":
+		tieDirection := sortAscending
+		if backward {
+			tieDirection = sortDescending
+		}
+		return automationStateRankExpression() + " " + stateDirection +
+			", LOWER(name) " + tieDirection + ", id " + tieDirection
+	default:
+		tierDirection := sortAscending
+		tieDirection := sortAscending
+		if backward {
+			tierDirection = sortDescending
+			tieDirection = sortDescending
+		}
+		return automationNextTierExpression() + " " + tierDirection +
+			", next_due_at " + dueDirection + ", LOWER(name) " + tieDirection + ", id " + tieDirection
+	}
+}
+
+func automationListBoundary(input AutomationListQuery) (string, []any) {
+	if input.Boundary == nil {
+		return "", nil
+	}
+
+	forward := !input.Backward
+	switch input.Sort {
+	case "name":
+		operator := orderedOperator(input.Direction, forward)
+		return `(LOWER(name) ` + operator + ` ? OR (LOWER(name)=? AND id ` + operator + ` ?))`,
+			[]any{input.Boundary.Name, input.Boundary.Name, input.Boundary.ID}
+	case "state":
+		operator := orderedOperator(input.Direction, forward)
+		tieOperator := orderedOperator("asc", forward)
+		rank := automationStateRankExpression()
+		return `(` + rank + ` ` + operator + ` ? OR (` + rank + `=? AND
+			(LOWER(name) ` + tieOperator + ` ? OR (LOWER(name)=? AND id ` + tieOperator + ` ?))))`,
+			[]any{input.Boundary.StateRank, input.Boundary.StateRank, input.Boundary.Name, input.Boundary.Name, input.Boundary.ID}
+	default:
+		return automationNextBoundary(input, forward)
+	}
+}
+
+func automationNextBoundary(input AutomationListQuery, forward bool) (string, []any) {
+	tierOperator := orderedOperator("asc", forward)
+	tieOperator := orderedOperator("asc", forward)
+	tier := automationNextTierExpression()
+	boundary := input.Boundary
+
+	if boundary.Tier != 0 || boundary.NextDueAt == nil {
+		return `(` + tier + ` ` + tierOperator + ` ? OR (` + tier + `=? AND
+			(LOWER(name) ` + tieOperator + ` ? OR (LOWER(name)=? AND id ` + tieOperator + ` ?))))`,
+			[]any{boundary.Tier, boundary.Tier, boundary.Name, boundary.Name, boundary.ID}
+	}
+
+	dueOperator := orderedOperator(input.Direction, forward)
+	return `(` + tier + ` ` + tierOperator + ` ? OR (` + tier + `=? AND
+		(next_due_at ` + dueOperator + ` ? OR (next_due_at=? AND
+		(LOWER(name) ` + tieOperator + ` ? OR (LOWER(name)=? AND id ` + tieOperator + ` ?))))))`,
+		[]any{boundary.Tier, boundary.Tier, boundary.NextDueAt, boundary.NextDueAt, boundary.Name, boundary.Name, boundary.ID}
+}
+
+func automationNextTierExpression() string {
+	return `CASE
+		WHEN state='active' AND next_due_at IS NOT NULL THEN 0
+		WHEN state='active' THEN 1
+		ELSE 2
+	END`
+}
+
+func automationStateRankExpression() string {
+	return `CASE WHEN state='active' THEN 0 ELSE 1 END`
+}
+
+func orderedOperator(direction string, forward bool) string {
+	if (direction == directionAsc) == forward {
+		return ">"
+	}
+	return "<"
+}
+
+func reverseDirection(direction string) string {
+	if direction == directionAsc {
+		return "desc"
+	}
+	return "asc"
+}
+
+func escapeLike(value string) string {
+	value = strings.ReplaceAll(value, `\`, `\\`)
+	value = strings.ReplaceAll(value, `%`, `\%`)
+	return strings.ReplaceAll(value, `_`, `\_`)
+}
+
+func notificationArgs(notification *model.Notification) []any {
 	return []any{
 		notification.ID, notification.PublicID, notification.UserID, notification.Origin,
 		notification.AutomationID, notification.IsTest, notification.IdempotencyKey,
 		notification.CanonicalRequestHash, notification.Title, notification.Message,
-		notification.SourceURL, notification.SourceLabel, externalReference,
-		notification.ResponseRequirement, notification.InitialUrgency, notification.CurrentUrgency,
-		notification.MaximumUrgency, notification.DeliveryWindowStart, notification.DeliveryWindowEnd,
-		notification.SkipEnabled, notification.SnoozeEnabled,
-		notification.RepeatSeconds, notification.CompletionGraceSeconds, notification.EscalationThreshold,
-		notification.MaximumPrompts, notification.State, notification.ConfiguredTimezone,
+		notification.SourceMetadata, notification.PolicySnapshot, notification.CurrentUrgency,
+		notification.State, notification.StateChangedAt, notification.ConfiguredTimezone,
 		notification.DueAt, notification.DeadlineAt, notification.SnoozedUntil,
-		notification.AcknowledgedAt, notification.CompletedAt, notification.SkippedAt,
-		notification.SkipNote, notification.MissedAt, notification.SuppressedAt,
 		notification.PromptCount, notification.AttemptCount, notification.NextPromptAt,
 		notification.CreatedAt, notification.UpdatedAt,
 	}
+}
+
+type notificationEventRow struct {
+	NotificationID string                         `db:"notification_id"`
+	EventType      string                         `db:"event_type"`
+	OccurredAt     timestamp.Time                 `db:"occurred_at"`
+	Details        model.NotificationEventDetails `db:"details"`
+}
+
+func (r *anchorRepository) hydrateNotifications(ctx context.Context, notifications []*model.Notification) error {
+	if len(notifications) == 0 {
+		return nil
+	}
+	byID := make(map[string]*model.Notification, len(notifications))
+	ids := make([]string, 0, len(notifications))
+	for _, notification := range notifications {
+		notification.HydrateDocuments()
+		byID[notification.ID] = notification
+		ids = append(ids, notification.ID)
+	}
+	query, args, err := sqlx.In(`SELECT notification_id,event_type,occurred_at,details
+		FROM notification_events WHERE notification_id IN (?)
+		AND event_type IN ('acknowledged','provider_acknowledged','completed','skipped','missed','suppressed')
+		ORDER BY occurred_at,id`, ids)
+	if err != nil {
+		return fmt.Errorf("build notification event hydration query: %w", err)
+	}
+	var events []notificationEventRow
+	if err := r.db.SelectContext(ctx, &events, r.db.Rebind(query), args...); err != nil {
+		return fmt.Errorf("hydrate notification events: %w", err)
+	}
+	for _, event := range events {
+		notification := byID[event.NotificationID]
+		switch event.EventType {
+		case "acknowledged", "provider_acknowledged":
+			value := event.OccurredAt
+			notification.AcknowledgedAt = &value
+		case "completed":
+			value := event.OccurredAt
+			notification.CompletedAt = &value
+		case "skipped":
+			value := event.OccurredAt
+			notification.SkippedAt = &value
+			notification.SkipNote = event.Details.Note
+		case "missed":
+			value := event.OccurredAt
+			notification.MissedAt = &value
+		case "suppressed":
+			value := event.OccurredAt
+			notification.SuppressedAt = &value
+		}
+	}
+	return nil
+}
+
+func insertNotificationEvent(
+	ctx context.Context,
+	tx *sqlx.Tx,
+	notificationID, userID, eventType, actorType string,
+	at timestamp.Time,
+	details *model.NotificationEventDetails,
+) error {
+	value := model.NotificationEventDetails{Version: model.AnchorDocumentVersion}
+	if details != nil {
+		value = *details
+		if value.Version == 0 {
+			value.Version = model.AnchorDocumentVersion
+		}
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO notification_events
+		(id,notification_id,user_id,event_type,actor_type,occurred_at,details,created_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$6)`,
+		uuid.NewString(), notificationID, userID, eventType, actorType, at, value)
+	if err != nil {
+		return fmt.Errorf("record notification event: %w", err)
+	}
+	return nil
+}
+
+func notificationEventActor(state model.NotificationState) string {
+	switch state {
+	case model.NotificationAcknowledged, model.NotificationCompleted,
+		model.NotificationSkipped, model.NotificationSnoozed:
+		return "owner"
+	default:
+		return "system"
+	}
+}
+
+func timestampString(value *timestamp.Time) *string {
+	if value == nil {
+		return nil
+	}
+	encoded := value.String()
+	return &encoded
 }
 
 func NewNotificationID() (string, string) {

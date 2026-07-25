@@ -1,275 +1,85 @@
 -- +goose Up
--- Initial database schema for Boilerplate
--- PostgreSQL schema
-
--- ============================================================================
--- USERS TABLE
--- Core user accounts with optional password (supports OAuth/email codes)
--- ============================================================================
-CREATE TABLE IF NOT EXISTS users (
+CREATE TABLE users (
     id TEXT PRIMARY KEY,
     email TEXT UNIQUE NOT NULL,
-    password_hash TEXT NULL,  -- Explicitly nullable for passwordless authentication
+    password_hash TEXT NULL,
     pending_email TEXT NULL,
     onboarded_at TIMESTAMPTZ(0) NULL,
     created_at TIMESTAMPTZ(0) NOT NULL
 );
 
--- ============================================================================
--- AUTH IDENTITIES TABLE
--- Explicit connected OAuth identities for account sign-in methods
--- ============================================================================
-CREATE TABLE IF NOT EXISTS auth_identities (
+CREATE TABLE auth_identities (
     id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     provider TEXT NOT NULL,
     provider_subject TEXT NOT NULL,
     provider_email TEXT NOT NULL,
     created_at TIMESTAMPTZ(0) NOT NULL,
     updated_at TIMESTAMPTZ(0) NOT NULL,
-    last_used_at TIMESTAMPTZ(0) NULL,
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    last_used_at TIMESTAMPTZ(0) NULL
 );
+CREATE UNIQUE INDEX idx_auth_identities_provider_subject ON auth_identities(provider, provider_subject);
+CREATE UNIQUE INDEX idx_auth_identities_user_provider ON auth_identities(user_id, provider);
 
-CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_identities_provider_subject
-ON auth_identities(provider, provider_subject);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_identities_user_provider
-ON auth_identities(user_id, provider);
--- ============================================================================
--- SESSIONS TABLE
--- Server-side browser sessions with hashed opaque tokens
--- ============================================================================
-CREATE TABLE IF NOT EXISTS sessions (
+CREATE TABLE sessions (
     id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     token_hash TEXT UNIQUE NOT NULL,
     user_agent TEXT NOT NULL DEFAULT '',
     ip_address TEXT NOT NULL DEFAULT '',
     expires_at TIMESTAMPTZ(0) NOT NULL,
     created_at TIMESTAMPTZ(0) NOT NULL,
     last_seen_at TIMESTAMPTZ(0) NOT NULL,
-    recent_auth_verified_at TIMESTAMPTZ(0) NOT NULL,
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    recent_auth_verified_at TIMESTAMPTZ(0) NOT NULL
 );
+CREATE INDEX idx_sessions_user_id ON sessions(user_id);
+CREATE INDEX idx_sessions_expires_at ON sessions(expires_at);
 
-CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
-CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
-
--- ============================================================================
--- EMAIL AUTH CHALLENGES TABLE
--- Browser-bound code challenges for sign-in, recent authentication, password
--- reset, and email changes
--- ============================================================================
-CREATE TABLE IF NOT EXISTS email_auth_challenges (
+CREATE TABLE email_auth_challenges (
     id TEXT PRIMARY KEY,
-    user_id TEXT NULL,
-    session_id TEXT NULL,
+    user_id TEXT NULL REFERENCES users(id) ON DELETE CASCADE,
+    session_id TEXT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     email TEXT NOT NULL,
     purpose TEXT NOT NULL DEFAULT 'sign_in',
     browser_secret_hash TEXT UNIQUE NOT NULL,
     code_hash TEXT NOT NULL,
     failed_attempts INTEGER NOT NULL DEFAULT 0,
     expires_at TIMESTAMPTZ(0) NOT NULL,
-    created_at TIMESTAMPTZ(0) NOT NULL,
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+    created_at TIMESTAMPTZ(0) NOT NULL
 );
+CREATE INDEX idx_email_auth_challenges_user_id ON email_auth_challenges(user_id);
+CREATE INDEX idx_email_auth_challenges_session_id ON email_auth_challenges(session_id);
+CREATE INDEX idx_email_auth_challenges_expires_at ON email_auth_challenges(expires_at);
+CREATE INDEX idx_email_auth_challenges_email_purpose ON email_auth_challenges(email, purpose);
 
-CREATE INDEX IF NOT EXISTS idx_email_auth_challenges_user_id ON email_auth_challenges(user_id);
-CREATE INDEX IF NOT EXISTS idx_email_auth_challenges_session_id ON email_auth_challenges(session_id);
-CREATE INDEX IF NOT EXISTS idx_email_auth_challenges_expires_at ON email_auth_challenges(expires_at);
-CREATE INDEX IF NOT EXISTS idx_email_auth_challenges_email_purpose
-ON email_auth_challenges(email, purpose);
-
--- ============================================================================
--- AUTH GRANTS TABLE
--- Short-lived, one-time permissions created after a proof step
--- ============================================================================
-CREATE TABLE IF NOT EXISTS auth_grants (
+CREATE TABLE auth_grants (
     id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     type TEXT NOT NULL,
     token_hash TEXT UNIQUE NOT NULL,
     expires_at TIMESTAMPTZ(0) NOT NULL,
-    created_at TIMESTAMPTZ(0) NOT NULL,
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_grants_user_type
-ON auth_grants(user_id, type);
-CREATE INDEX IF NOT EXISTS idx_auth_grants_expires_at
-ON auth_grants(expires_at);
-
--- ============================================================================
--- PROFILES TABLE
--- User profile information (name, bio, etc.)
--- ============================================================================
-CREATE TABLE IF NOT EXISTS profiles (
-    id TEXT PRIMARY KEY,
-    user_id TEXT UNIQUE NOT NULL,
-    name TEXT NOT NULL,
-    created_at TIMESTAMPTZ(0) NOT NULL,
-    updated_at TIMESTAMPTZ(0) NOT NULL,
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-);
-
--- ============================================================================
--- FILES TABLE
--- File uploads (avatars, documents, etc.)
--- user_id: Who owns/created the file (enables "all user files" queries)
--- owner_type + owner_id: Polymorphic relationship (what entity it belongs to)
--- ============================================================================
-CREATE TABLE IF NOT EXISTS files (
-    id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
-    owner_type TEXT NOT NULL,
-    owner_id TEXT NOT NULL,
-    type TEXT NOT NULL,
-    filename TEXT NOT NULL,
-    original_name TEXT,
-    mime_type TEXT,
-    size INTEGER,
-    storage_path TEXT NOT NULL,
-    created_at TIMESTAMPTZ(0) NOT NULL,
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-);
-
-CREATE INDEX IF NOT EXISTS idx_files_user_id ON files(user_id);
-CREATE INDEX IF NOT EXISTS idx_files_owner ON files(owner_type, owner_id);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_files_owner_type ON files(owner_type, owner_id, type) WHERE type IN ('avatar');
-
--- ============================================================================
--- OBJECT CLEANUP JOBS TABLE
--- Durable storage deletion work that survives deletion of its owning rows
--- ============================================================================
-CREATE TABLE IF NOT EXISTS object_cleanup_jobs (
-    id TEXT PRIMARY KEY,
-    storage_path TEXT UNIQUE NOT NULL,
-    attempt_count INTEGER NOT NULL DEFAULT 0,
-    next_attempt_at TIMESTAMPTZ(0) NOT NULL,
-    last_attempt_at TIMESTAMPTZ(0),
     created_at TIMESTAMPTZ(0) NOT NULL
 );
+CREATE UNIQUE INDEX idx_auth_grants_user_type ON auth_grants(user_id, type);
+CREATE INDEX idx_auth_grants_expires_at ON auth_grants(expires_at);
 
-CREATE INDEX IF NOT EXISTS idx_object_cleanup_jobs_ready
-ON object_cleanup_jobs(next_attempt_at, created_at, id);
-
--- ============================================================================
--- SUBSCRIPTIONS TABLE
--- Subscription plans and billing information
--- ============================================================================
-CREATE TABLE IF NOT EXISTS subscriptions (
+CREATE TABLE profiles (
     id TEXT PRIMARY KEY,
-    user_id TEXT UNIQUE NOT NULL,
-    plan_id TEXT NOT NULL DEFAULT 'free',
-    status TEXT NOT NULL DEFAULT 'active',
-    provider_customer_id TEXT,
-    provider_subscription_id TEXT,
-    current_period_end TIMESTAMPTZ(0),
-    cancel_at_period_end BOOLEAN NOT NULL DEFAULT FALSE,
-    amount INTEGER,
-    currency TEXT,
-    interval TEXT,
-    latest_provider_event_at TIMESTAMPTZ(0) NULL,
-    latest_provider_event_rank INTEGER NOT NULL DEFAULT 0,
-    latest_provider_event_id TEXT NOT NULL DEFAULT '',
+    user_id TEXT UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
     created_at TIMESTAMPTZ(0) NOT NULL,
-    updated_at TIMESTAMPTZ(0) NOT NULL,
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    updated_at TIMESTAMPTZ(0) NOT NULL
 );
 
--- ============================================================================
--- CHECKOUT RESERVATIONS TABLE
--- Durable, single-slot Stripe Checkout creation state
--- ============================================================================
-CREATE TABLE IF NOT EXISTS checkout_reservations (
-    id TEXT PRIMARY KEY,
-    subscription_id TEXT UNIQUE NOT NULL,
-    provider TEXT NOT NULL,
-    plan_id TEXT NOT NULL,
-    interval TEXT NOT NULL,
-    provider_price_id TEXT NOT NULL,
-    customer_email TEXT NOT NULL,
-    success_url TEXT NOT NULL,
-    cancel_url TEXT NOT NULL,
-    status TEXT NOT NULL,
-    provider_session_id TEXT NULL,
-    provider_subscription_id TEXT NULL,
-    checkout_url TEXT NULL,
-    expires_at TIMESTAMPTZ(0) NOT NULL,
-    created_at TIMESTAMPTZ(0) NOT NULL,
-    updated_at TIMESTAMPTZ(0) NOT NULL,
-    FOREIGN KEY (subscription_id) REFERENCES subscriptions(id) ON DELETE CASCADE
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_checkout_reservations_provider_session
-ON checkout_reservations(provider, provider_session_id)
-WHERE provider_session_id IS NOT NULL;
-
--- ============================================================================
--- PROVIDER EVENTS TABLE
--- Payment provider webhook idempotency keys
--- ============================================================================
-CREATE TABLE IF NOT EXISTS provider_events (
-    provider TEXT NOT NULL,
-    event_id TEXT NOT NULL,
-    subscription_id TEXT NOT NULL,
-    PRIMARY KEY (provider, event_id),
-    FOREIGN KEY (subscription_id) REFERENCES subscriptions(id) ON DELETE CASCADE
-);
-
-CREATE INDEX IF NOT EXISTS idx_provider_events_subscription
-ON provider_events(subscription_id);
-
--- ============================================================================
--- GOALS TABLE
--- User goals and progress tracking
--- ============================================================================
-CREATE TABLE IF NOT EXISTS goals (
-    id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
-    title TEXT NOT NULL,
-    description TEXT,
-    status TEXT NOT NULL DEFAULT 'active',
-    current_step INTEGER NOT NULL DEFAULT 0,
-    created_at TIMESTAMPTZ(0) NOT NULL,
-    updated_at TIMESTAMPTZ(0) NOT NULL,
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-);
-
-CREATE INDEX IF NOT EXISTS idx_goals_user_status ON goals(user_id, status);
-
--- ============================================================================
--- GOAL ENTRIES TABLE
--- Individual steps/entries for goals
--- ============================================================================
-CREATE TABLE IF NOT EXISTS goal_entries (
-    id TEXT PRIMARY KEY,
-    goal_id TEXT NOT NULL,
-    step INTEGER NOT NULL,
-    completed BOOLEAN NOT NULL DEFAULT FALSE,
-    note TEXT,
-    completed_at TIMESTAMPTZ(0),
-    created_at TIMESTAMPTZ(0) NOT NULL,
-    FOREIGN KEY (goal_id) REFERENCES goals(id) ON DELETE CASCADE,
-    UNIQUE(goal_id, step)
-);
-
-CREATE INDEX IF NOT EXISTS idx_goal_entries_completed ON goal_entries(goal_id, completed);
-
--- ============================================================================
--- API KEYS TABLE
--- User-owned server-to-server API keys
--- ============================================================================
-CREATE TABLE IF NOT EXISTS api_keys (
+CREATE TABLE api_keys (
     id TEXT PRIMARY KEY,
     key_id TEXT UNIQUE NOT NULL,
-    user_id TEXT NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
     key_prefix TEXT NOT NULL,
     key_hash TEXT UNIQUE NOT NULL,
     hash_version INTEGER NOT NULL DEFAULT 1,
-    actions TEXT NOT NULL,
+    actions JSONB NOT NULL,
     status TEXT NOT NULL DEFAULT 'active',
     not_before TIMESTAMPTZ(0) NULL,
     expires_at TIMESTAMPTZ(0) NULL,
@@ -278,58 +88,210 @@ CREATE TABLE IF NOT EXISTS api_keys (
     last_used_at TIMESTAMPTZ(0) NULL,
     last_used_ip TEXT NOT NULL DEFAULT '',
     last_used_user_agent TEXT NOT NULL DEFAULT '',
-    ip_allowlist TEXT NOT NULL DEFAULT '[]',
+    ip_allowlist JSONB NOT NULL DEFAULT '[]'::jsonb,
     created_at TIMESTAMPTZ(0) NOT NULL,
     updated_at TIMESTAMPTZ(0) NOT NULL,
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    CHECK (jsonb_typeof(actions) = 'array'),
+    CHECK (jsonb_typeof(ip_allowlist) = 'array')
+);
+CREATE INDEX idx_api_keys_user_status ON api_keys(user_id, status);
+
+CREATE TABLE anchor_settings (
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    home_timezone TEXT NOT NULL,
+    quiet_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    quiet_start TEXT NOT NULL,
+    quiet_end TEXT NOT NULL,
+    global_pause_until TIMESTAMPTZ(0) NULL,
+    default_delivery_policy JSONB NOT NULL,
+    created_at TIMESTAMPTZ(0) NOT NULL,
+    updated_at TIMESTAMPTZ(0) NOT NULL,
+    CHECK (jsonb_typeof(default_delivery_policy) = 'object' AND default_delivery_policy -> 'version' = '1'::jsonb)
 );
 
-CREATE INDEX IF NOT EXISTS idx_api_keys_user_status ON api_keys(user_id, status);
+CREATE TABLE delivery_integrations (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL,
+    name TEXT NOT NULL,
+    state TEXT NOT NULL,
+    is_default BOOLEAN NOT NULL DEFAULT FALSE,
+    configuration_ciphertext BYTEA NULL,
+    configuration_nonce BYTEA NULL,
+    encryption_key_version INTEGER NOT NULL DEFAULT 1,
+    configuration_version INTEGER NOT NULL DEFAULT 1,
+    connection_health TEXT NOT NULL DEFAULT 'untested',
+    connection_last_tested_at TIMESTAMPTZ(0) NULL,
+    disabled_at TIMESTAMPTZ(0) NULL,
+    created_at TIMESTAMPTZ(0) NOT NULL,
+    updated_at TIMESTAMPTZ(0) NOT NULL
+);
+CREATE UNIQUE INDEX idx_delivery_integrations_default
+ON delivery_integrations(user_id, provider) WHERE is_default = TRUE AND disabled_at IS NULL;
+CREATE INDEX idx_delivery_integrations_owner ON delivery_integrations(user_id, provider, state);
+
+CREATE TABLE automations (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    state TEXT NOT NULL,
+    delivery_policy JSONB NOT NULL,
+    response_requirement TEXT GENERATED ALWAYS AS (delivery_policy ->> 'response_requirement') STORED,
+    initial_urgency TEXT GENERATED ALWAYS AS (delivery_policy ->> 'initial_urgency') STORED,
+    title TEXT NOT NULL,
+    message TEXT NOT NULL,
+    source_metadata JSONB NOT NULL,
+    schedule_spec JSONB NOT NULL,
+    schedule_kind TEXT GENERATED ALWAYS AS (schedule_spec ->> 'kind') STORED,
+    next_due_at TIMESTAMPTZ(0) NULL,
+    created_at TIMESTAMPTZ(0) NOT NULL,
+    updated_at TIMESTAMPTZ(0) NOT NULL,
+    CHECK (jsonb_typeof(delivery_policy) = 'object' AND delivery_policy -> 'version' = '1'::jsonb),
+    CHECK (jsonb_typeof(source_metadata) = 'object' AND source_metadata -> 'version' = '1'::jsonb),
+    CHECK (jsonb_typeof(schedule_spec) = 'object' AND schedule_spec -> 'version' = '1'::jsonb)
+);
+CREATE INDEX idx_automations_due ON automations(state, next_due_at);
+CREATE INDEX idx_automations_owner ON automations(user_id, state, updated_at);
+CREATE INDEX idx_automations_owner_due ON automations(user_id, state, next_due_at, name, id);
+CREATE INDEX idx_automations_owner_name ON automations(user_id, name, id);
+CREATE INDEX idx_automations_owner_response ON automations(user_id, response_requirement);
+CREATE INDEX idx_automations_owner_urgency ON automations(user_id, initial_urgency);
+CREATE INDEX idx_automations_owner_schedule ON automations(user_id, schedule_kind);
+
+CREATE TABLE automation_exceptions (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    automation_id TEXT NOT NULL REFERENCES automations(id) ON DELETE CASCADE,
+    local_date TEXT NOT NULL,
+    action TEXT NOT NULL DEFAULT 'skip',
+    details JSONB NOT NULL,
+    created_at TIMESTAMPTZ(0) NOT NULL,
+    UNIQUE(automation_id, local_date),
+    CHECK (jsonb_typeof(details) = 'object' AND details -> 'version' = '1'::jsonb)
+);
+
+CREATE TABLE notifications (
+    id TEXT PRIMARY KEY,
+    public_id TEXT UNIQUE NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    origin TEXT NOT NULL,
+    automation_id TEXT NULL REFERENCES automations(id) ON DELETE CASCADE,
+    is_test BOOLEAN NOT NULL DEFAULT FALSE,
+    idempotency_key TEXT NULL,
+    canonical_request_hash TEXT NULL,
+    title TEXT NOT NULL,
+    message TEXT NOT NULL,
+    source_metadata JSONB NOT NULL,
+    policy_snapshot JSONB NOT NULL,
+    current_urgency TEXT NOT NULL,
+    state TEXT NOT NULL,
+    state_changed_at TIMESTAMPTZ(0) NOT NULL,
+    configured_timezone TEXT NOT NULL,
+    due_at TIMESTAMPTZ(0) NOT NULL,
+    deadline_at TIMESTAMPTZ(0) NULL,
+    snoozed_until TIMESTAMPTZ(0) NULL,
+    prompt_count INTEGER NOT NULL DEFAULT 0,
+    attempt_count INTEGER NOT NULL DEFAULT 0,
+    next_prompt_at TIMESTAMPTZ(0) NULL,
+    created_at TIMESTAMPTZ(0) NOT NULL,
+    updated_at TIMESTAMPTZ(0) NOT NULL,
+    CHECK (automation_id IS NOT NULL OR (idempotency_key IS NOT NULL AND canonical_request_hash IS NOT NULL)),
+    CHECK (jsonb_typeof(source_metadata) = 'object' AND source_metadata -> 'version' = '1'::jsonb),
+    CHECK (jsonb_typeof(policy_snapshot) = 'object' AND policy_snapshot -> 'version' = '1'::jsonb)
+);
+CREATE UNIQUE INDEX idx_notifications_direct_idempotency
+ON notifications(user_id, idempotency_key) WHERE automation_id IS NULL;
+CREATE UNIQUE INDEX idx_notifications_automation_idempotency
+ON notifications(automation_id, idempotency_key) WHERE automation_id IS NOT NULL AND idempotency_key IS NOT NULL;
+CREATE INDEX idx_notifications_owner_state ON notifications(user_id, state, created_at);
+CREATE INDEX idx_notifications_sweep ON notifications(state, next_prompt_at, snoozed_until, deadline_at);
+
+CREATE TABLE notification_events (
+    id TEXT PRIMARY KEY,
+    notification_id TEXT NOT NULL REFERENCES notifications(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    event_type TEXT NOT NULL,
+    actor_type TEXT NOT NULL,
+    occurred_at TIMESTAMPTZ(0) NOT NULL,
+    details JSONB NOT NULL,
+    created_at TIMESTAMPTZ(0) NOT NULL,
+    CHECK (jsonb_typeof(details) = 'object' AND details -> 'version' = '1'::jsonb)
+);
+CREATE INDEX idx_notification_events_timeline ON notification_events(notification_id, occurred_at, id);
+CREATE INDEX idx_notification_events_type ON notification_events(notification_id, event_type, occurred_at, id);
+CREATE INDEX idx_notification_events_owner ON notification_events(user_id, occurred_at);
+
+CREATE TABLE notification_deliveries (
+    id TEXT PRIMARY KEY,
+    public_id TEXT UNIQUE NOT NULL,
+    notification_id TEXT NOT NULL REFERENCES notifications(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    integration_id TEXT NOT NULL REFERENCES delivery_integrations(id),
+    cycle INTEGER NOT NULL,
+    provider TEXT NOT NULL,
+    provider_options JSONB NOT NULL,
+    provider_state JSONB NOT NULL,
+    state TEXT NOT NULL,
+    lease_owner TEXT NULL,
+    lease_expires_at TIMESTAMPTZ(0) NULL,
+    next_attempt_at TIMESTAMPTZ(0) NOT NULL,
+    provider_request_id TEXT NULL,
+    provider_receipt TEXT NULL,
+    callback_credential_hash TEXT NULL,
+    accepted_at TIMESTAMPTZ(0) NULL,
+    expires_at TIMESTAMPTZ(0) NULL,
+    acknowledged_at TIMESTAMPTZ(0) NULL,
+    canceled_at TIMESTAMPTZ(0) NULL,
+    created_at TIMESTAMPTZ(0) NOT NULL,
+    updated_at TIMESTAMPTZ(0) NOT NULL,
+    UNIQUE(notification_id, cycle),
+    CHECK (jsonb_typeof(provider_options) = 'object' AND provider_options -> 'version' = '1'::jsonb),
+    CHECK (jsonb_typeof(provider_state) = 'object' AND provider_state -> 'version' = '1'::jsonb)
+);
+CREATE INDEX idx_notification_deliveries_claim ON notification_deliveries(state, next_attempt_at, lease_expires_at);
+CREATE INDEX idx_notification_deliveries_receipts ON notification_deliveries(provider_receipt, state);
+
+CREATE TABLE notification_delivery_attempts (
+    id TEXT PRIMARY KEY,
+    delivery_id TEXT NOT NULL REFERENCES notification_deliveries(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    attempt_number INTEGER NOT NULL,
+    started_at TIMESTAMPTZ(0) NOT NULL,
+    finished_at TIMESTAMPTZ(0) NULL,
+    outcome TEXT NOT NULL,
+    http_status INTEGER NULL,
+    provider_request_id TEXT NULL,
+    safe_error_code TEXT NULL,
+    UNIQUE(delivery_id, attempt_number)
+);
+
+CREATE TABLE notification_response_tokens (
+    id TEXT PRIMARY KEY,
+    notification_id TEXT NOT NULL REFERENCES notifications(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash TEXT UNIQUE NOT NULL,
+    created_at TIMESTAMPTZ(0) NOT NULL,
+    expires_at TIMESTAMPTZ(0) NOT NULL,
+    used_at TIMESTAMPTZ(0) NULL,
+    revoked_at TIMESTAMPTZ(0) NULL
+);
+CREATE INDEX idx_notification_response_tokens_lookup
+ON notification_response_tokens(notification_id, expires_at, revoked_at);
 
 -- +goose Down
--- Drop all tables in reverse order (respecting foreign keys)
-DROP INDEX IF EXISTS idx_api_keys_user_status;
-DROP TABLE IF EXISTS api_keys;
-
-DROP INDEX IF EXISTS idx_goal_entries_completed;
-DROP TABLE IF EXISTS goal_entries;
-
-DROP INDEX IF EXISTS idx_goals_user_status;
-DROP TABLE IF EXISTS goals;
-
-DROP INDEX IF EXISTS idx_provider_events_subscription;
-DROP TABLE IF EXISTS provider_events;
-
-DROP INDEX IF EXISTS idx_checkout_reservations_provider_session;
-DROP TABLE IF EXISTS checkout_reservations;
-
-DROP TABLE IF EXISTS subscriptions;
-
-DROP INDEX IF EXISTS idx_object_cleanup_jobs_ready;
-DROP TABLE IF EXISTS object_cleanup_jobs;
-
-DROP INDEX IF EXISTS idx_files_owner_type;
-DROP INDEX IF EXISTS idx_files_owner;
-DROP INDEX IF EXISTS idx_files_user_id;
-DROP TABLE IF EXISTS files;
-
-DROP TABLE IF EXISTS profiles;
-
-DROP INDEX IF EXISTS idx_auth_grants_expires_at;
-DROP INDEX IF EXISTS idx_auth_grants_user_type;
-DROP TABLE IF EXISTS auth_grants;
-
-DROP INDEX IF EXISTS idx_email_auth_challenges_expires_at;
-DROP INDEX IF EXISTS idx_email_auth_challenges_email_purpose;
-DROP INDEX IF EXISTS idx_email_auth_challenges_session_id;
-DROP INDEX IF EXISTS idx_email_auth_challenges_user_id;
-DROP TABLE IF EXISTS email_auth_challenges;
-
-DROP INDEX IF EXISTS idx_sessions_expires_at;
-DROP INDEX IF EXISTS idx_sessions_user_id;
-DROP TABLE IF EXISTS sessions;
-
-DROP INDEX IF EXISTS idx_auth_identities_user_provider;
-DROP INDEX IF EXISTS idx_auth_identities_provider_subject;
-DROP TABLE IF EXISTS auth_identities;
-DROP TABLE IF EXISTS users;
+DROP TABLE notification_response_tokens;
+DROP TABLE notification_delivery_attempts;
+DROP TABLE notification_deliveries;
+DROP TABLE notification_events;
+DROP TABLE notifications;
+DROP TABLE automation_exceptions;
+DROP TABLE automations;
+DROP TABLE delivery_integrations;
+DROP TABLE anchor_settings;
+DROP TABLE api_keys;
+DROP TABLE profiles;
+DROP TABLE auth_grants;
+DROP TABLE email_auth_challenges;
+DROP TABLE sessions;
+DROP TABLE auth_identities;
+DROP TABLE users;

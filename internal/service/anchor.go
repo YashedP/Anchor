@@ -22,6 +22,7 @@ import (
 var (
 	ErrAnchorSettingsRequired    = errors.New("anchor settings are required")
 	ErrAutomationInactive        = errors.New("automation is not active")
+	ErrAutomationProviderCancel  = errors.New("automation provider cancellation failed")
 	ErrInvalidAutomation         = errors.New("invalid automation")
 	ErrInvalidNotification       = errors.New("invalid notification")
 	ErrInvalidNotificationAction = errors.New("invalid notification action")
@@ -99,6 +100,7 @@ func (s *AnchorService) UpdateSettings(ctx context.Context, userID string, input
 
 	now := timestamp.From(s.clock.Now())
 	settings, err := s.repo.Settings(ctx, userID)
+	var integration *model.DeliveryIntegration
 	previousTimezone := ""
 	if errors.Is(err, repository.ErrAnchorSettingsNotFound) {
 		settings = &model.AnchorSettings{
@@ -115,6 +117,10 @@ func (s *AnchorService) UpdateSettings(ctx context.Context, userID string, input
 		return nil, fmt.Errorf("load settings for update: %w", err)
 	} else {
 		previousTimezone = settings.HomeTimezone
+	}
+	integration, integrationErr := s.repo.DefaultDeliveryIntegration(ctx, userID, "pushover")
+	if integrationErr != nil && !errors.Is(integrationErr, repository.ErrAnchorSettingsNotFound) {
+		return nil, fmt.Errorf("load Pushover integration: %w", integrationErr)
 	}
 
 	repeatSeconds := valueOrCurrent(input.DefaultRepeatSeconds, settings.DefaultRepeatSeconds)
@@ -154,10 +160,6 @@ func (s *AnchorService) UpdateSettings(ctx context.Context, userID string, input
 	settings.UpdatedAt = now
 
 	if input.ClearPushoverCredentials {
-		settings.PushoverTokenCiphertext = nil
-		settings.PushoverTokenNonce = nil
-		settings.PushoverUserCiphertext = nil
-		settings.PushoverUserNonce = nil
 		settings.ConnectionHealth = model.ConnectionUntested
 		settings.ConnectionLastTestedAt = nil
 	}
@@ -173,26 +175,47 @@ func (s *AnchorService) UpdateSettings(ctx context.Context, userID string, input
 			return nil, fmt.Errorf("%w: invalid Pushover credential format", ErrInvalidAutomation)
 		}
 
-		tokenCiphertext, tokenNonce, keyVersion, encryptErr := s.cipher.Encrypt(userID, "pushover_application_token", token)
-		if encryptErr != nil {
-			return nil, fmt.Errorf("encrypt Pushover application token: %w", encryptErr)
+		if integration == nil {
+			integration = &model.DeliveryIntegration{
+				ID: uuid.NewString(), UserID: userID, Provider: "pushover", Name: "Pushover",
+				State: "active", IsDefault: true, CreatedAt: now,
+			}
+		}
+		configuration, marshalErr := (model.IntegrationConfiguration{
+			Version: model.AnchorDocumentVersion, ApplicationToken: token, UserKey: userKey,
+		}).Value()
+		if marshalErr != nil {
+			return nil, fmt.Errorf("encode Pushover integration: %w", marshalErr)
 		}
 
-		userCiphertext, userNonce, _, encryptErr := s.cipher.Encrypt(userID, "pushover_user_key", userKey)
-		if encryptErr != nil {
-			return nil, fmt.Errorf("encrypt Pushover user key: %w", encryptErr)
+		configurationText, ok := configuration.(string)
+		if !ok {
+			return nil, fmt.Errorf("encode Pushover integration: %w", model.ErrInvalidAnchorDocument)
 		}
 
-		settings.PushoverTokenCiphertext = tokenCiphertext
-		settings.PushoverTokenNonce = tokenNonce
-		settings.PushoverUserCiphertext = userCiphertext
-		settings.PushoverUserNonce = userNonce
-		settings.EncryptionKeyVersion = keyVersion
+		ciphertext, nonce, keyVersion, encryptErr := s.cipher.Encrypt(
+			userID, integrationCipherPurpose(integration.ID, integration.Provider), configurationText,
+		)
+		if encryptErr != nil {
+			return nil, fmt.Errorf("encrypt Pushover integration: %w", encryptErr)
+		}
+		integration.ConfigurationCiphertext = ciphertext
+		integration.ConfigurationNonce = nonce
+		integration.EncryptionKeyVersion = keyVersion
+		integration.ConfigurationVersion = model.AnchorDocumentVersion
+		integration.ConnectionHealth = model.ConnectionUntested
+		integration.ConnectionLastTestedAt = nil
+		integration.State = "active"
+		integration.IsDefault = true
+		integration.DisabledAt = nil
+		integration.UpdatedAt = now
 		settings.ConnectionHealth = model.ConnectionUntested
 		settings.ConnectionLastTestedAt = nil
 	}
 
-	updated, err := s.repo.UpsertSettings(ctx, settings)
+	updated, err := s.repo.UpsertSettingsAndIntegration(
+		ctx, settings, integrationForUpdate(input, integration), input.ClearPushoverCredentials,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("save Anchor settings: %w", err)
 	}
@@ -271,7 +294,7 @@ func (s *AnchorService) recomputeScheduledAutomations(
 	now timestamp.Time,
 ) error {
 	for offset := 0; ; offset += 100 {
-		automations, err := s.repo.Automations(ctx, userID, "", 100, offset)
+		automations, err := s.repo.AutomationsForRecompute(ctx, userID, 100, offset)
 		if err != nil {
 			return fmt.Errorf("list reminders for timezone change: %w", err)
 		}
@@ -295,26 +318,39 @@ func (s *AnchorService) recomputeScheduledAutomations(
 }
 
 func (s *AnchorService) PushoverCredentials(ctx context.Context, userID string) (string, string, error) {
-	settings, err := s.repo.Settings(ctx, userID)
+	integration, err := s.repo.DefaultDeliveryIntegration(ctx, userID, "pushover")
 	if err != nil {
 		return "", "", fmt.Errorf("load Pushover credentials: %w", err)
 	}
 
-	if !settings.HasPushoverCredentials {
+	if len(integration.ConfigurationCiphertext) == 0 {
 		return "", "", ErrAnchorSettingsRequired
 	}
-
-	token, err := s.cipher.Decrypt(userID, "pushover_application_token", settings.PushoverTokenCiphertext, settings.PushoverTokenNonce, settings.EncryptionKeyVersion)
+	plaintext, err := s.cipher.Decrypt(
+		userID, integrationCipherPurpose(integration.ID, integration.Provider),
+		integration.ConfigurationCiphertext, integration.ConfigurationNonce, integration.EncryptionKeyVersion,
+	)
 	if err != nil {
-		return "", "", fmt.Errorf("decrypt Pushover application token: %w", err)
+		return "", "", fmt.Errorf("decrypt Pushover integration: %w", err)
 	}
 
-	userKey, err := s.cipher.Decrypt(userID, "pushover_user_key", settings.PushoverUserCiphertext, settings.PushoverUserNonce, settings.EncryptionKeyVersion)
-	if err != nil {
-		return "", "", fmt.Errorf("decrypt Pushover user key: %w", err)
+	var configuration model.IntegrationConfiguration
+	if err := configuration.Scan(plaintext); err != nil {
+		return "", "", fmt.Errorf("decode Pushover integration: %w", err)
 	}
 
-	return token, userKey, nil
+	return configuration.ApplicationToken, configuration.UserKey, nil
+}
+
+func integrationCipherPurpose(integrationID, provider string) string {
+	return "delivery_integration\x00" + integrationID + "\x00" + provider + "\x00configuration"
+}
+
+func integrationForUpdate(input SettingsUpdate, integration *model.DeliveryIntegration) *model.DeliveryIntegration {
+	if input.ClearPushoverCredentials {
+		return nil
+	}
+	return integration
 }
 
 func (s *AnchorService) CreateAutomation(ctx context.Context, userID string, automation *model.Automation) (*model.Automation, error) {
@@ -367,20 +403,6 @@ func (s *AnchorService) Automation(ctx context.Context, userID, automationID str
 	}
 
 	return automation, nil
-}
-
-func (s *AnchorService) Automations(ctx context.Context, userID, state string, limit, offset int) ([]*model.Automation, error) {
-	automations, err := s.repo.Automations(ctx, userID, state, limit, offset)
-	if err != nil {
-		return nil, fmt.Errorf("list automations: %w", err)
-	}
-	for _, automation := range automations {
-		if err := s.hydrateAutomationExceptions(ctx, automation); err != nil {
-			return nil, err
-		}
-	}
-
-	return automations, nil
 }
 
 func (s *AnchorService) UpdateAutomation(ctx context.Context, userID string, automation *model.Automation) (*model.Automation, error) {
@@ -446,7 +468,7 @@ func (s *AnchorService) DeleteAutomation(ctx context.Context, userID, automation
 				continue
 			}
 			if cancelErr := s.provider.Cancel(ctx, token, *delivery.ProviderReceipt); cancelErr != nil {
-				return fmt.Errorf("cancel automation receipt before deletion: %w", cancelErr)
+				return fmt.Errorf("%w: %w", ErrAutomationProviderCancel, cancelErr)
 			}
 		}
 	}
@@ -572,7 +594,9 @@ func (s *AnchorService) Trigger(ctx context.Context, userID, automationID string
 		SourceLabel:         automation.SourceLabel,
 		ResponseRequirement: automation.ResponseRequirement, InitialUrgency: automation.InitialUrgency,
 		CurrentUrgency: automation.InitialUrgency, MaximumUrgency: automation.MaximumUrgency,
-		DeliveryWindowStart: automation.DeliveryWindowStart, DeliveryWindowEnd: automation.DeliveryWindowEnd,
+		EmergencyEscalationEnabled: automation.EmergencyEscalationEnabled,
+		DeliveryWindowStart:        automation.DeliveryWindowStart, DeliveryWindowEnd: automation.DeliveryWindowEnd,
+		DeadlineSeconds: automation.DeadlineSeconds, OverlapEnabled: automation.OverlapEnabled,
 		SkipEnabled: automation.SkipEnabled, SnoozeEnabled: automation.SnoozeEnabled,
 		RepeatSeconds: automation.RepeatSeconds, CompletionGraceSeconds: automation.CompletionGraceSeconds,
 		EscalationThreshold: automation.EscalationThreshold, MaximumPrompts: automation.MaximumPrompts,
@@ -686,8 +710,10 @@ func (s *AnchorService) CreateDirectNotification(
 		ExternalReference:   model.JSONExternalReference{Reference: input.ExternalReference},
 		ResponseRequirement: policy.ResponseRequirement, InitialUrgency: policy.InitialUrgency,
 		CurrentUrgency: policy.InitialUrgency, MaximumUrgency: policy.MaximumUrgency,
-		DeliveryWindowStart: policy.DeliveryWindowStart, DeliveryWindowEnd: policy.DeliveryWindowEnd,
-		SkipEnabled: policy.SkipEnabled, SnoozeEnabled: policy.SnoozeEnabled,
+		EmergencyEscalationEnabled: input.EmergencyEscalationEnabled,
+		DeliveryWindowStart:        policy.DeliveryWindowStart, DeliveryWindowEnd: policy.DeliveryWindowEnd,
+		DeadlineSeconds: policy.DeadlineSeconds,
+		SkipEnabled:     policy.SkipEnabled, SnoozeEnabled: policy.SnoozeEnabled,
 		RepeatSeconds: policy.RepeatSeconds, CompletionGraceSeconds: policy.CompletionGraceSeconds,
 		EscalationThreshold: policy.EscalationThreshold, MaximumPrompts: policy.MaximumPrompts,
 		State: state, ConfiguredTimezone: settings.HomeTimezone, DueAt: now,

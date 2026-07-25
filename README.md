@@ -17,7 +17,8 @@ make run
 
 `make setup` creates development encryption keys when absent. The API is at
 `http://localhost:8090`; the process-only health endpoint is `/health`.
-Alternatively, use `make run-native`. SQLite is the development default.
+Alternatively, use `make run-native`. The server applies embedded migrations
+during startup. SQLite is the development default.
 
 Configure the frontend origin in `FRONTEND_URL` and
 `CORS_ALLOWED_ORIGINS`. Pushover credentials are entered per owner in the UI,
@@ -43,6 +44,9 @@ git diff --check
 
 Operational architecture, deployment, backup/restore, security boundaries, and
 incident procedures are documented in [docs/operations.md](docs/operations.md).
+
+Backend startup applies any pending embedded Goose migrations before serving
+traffic.
 
 ## Scheduled authentication cleanup
 

@@ -32,7 +32,8 @@ type anchorService interface {
 	UpdateSettings(ctx context.Context, userID string, input service.SettingsUpdate) (*model.AnchorSettings, error)
 	CreateAutomation(ctx context.Context, userID string, automation *model.Automation) (*model.Automation, error)
 	Automation(ctx context.Context, userID, automationID string) (*model.Automation, error)
-	Automations(ctx context.Context, userID, state string, limit, offset int) ([]*model.Automation, error)
+	Automations(ctx context.Context, userID string, input service.AutomationListInput) (*service.AutomationListPage, error)
+	BulkAutomationAction(ctx context.Context, userID string, input service.BulkAutomationInput) *model.BulkAutomationResponse
 	UpdateAutomation(ctx context.Context, userID string, automation *model.Automation) (*model.Automation, error)
 	DuplicateAutomation(ctx context.Context, userID, automationID string) (*model.Automation, error)
 	DeleteAutomation(ctx context.Context, userID, automationID string) error
@@ -172,10 +173,25 @@ type listAnchorRequest struct {
 	AutomationID string `query:"automation_id"`
 }
 
+type automationListRequest struct {
+	Limit               int    `query:"limit"                validate:"oneof=25 50 100"`
+	Cursor              string `query:"cursor"`
+	Search              string `query:"search"               validate:"max=120"`
+	State               string `query:"state"                validate:"omitempty,oneof=active paused"`
+	ResponseRequirement string `query:"response_requirement" validate:"omitempty,oneof=inform acknowledge complete"`
+	Urgency             string `query:"urgency"              validate:"omitempty,oneof=routine important emergency"`
+	ScheduleKind        string `query:"schedule_kind"        validate:"omitempty,oneof=one_time daily weekly monthly interval"`
+	Sort                string `query:"sort"                 validate:"oneof=next_notification name state"`
+	Direction           string `query:"direction"            validate:"oneof=asc desc"`
+}
+
 type automationsListResponse struct {
-	Items      []*model.Automation `json:"items"`
-	Limit      int                 `json:"limit"`
-	NextCursor string              `json:"next_cursor,omitempty"`
+	Items          []*model.Automation `json:"items"`
+	Limit          int                 `json:"limit"`
+	TotalCount     int                 `json:"total_count"`
+	PageStart      int                 `json:"page_start"`
+	NextCursor     string              `json:"next_cursor,omitempty"`
+	PreviousCursor string              `json:"previous_cursor,omitempty"`
 }
 
 type notificationsListResponse struct {
@@ -279,32 +295,108 @@ func (h *AnchorHandler) APITestPushover(w http.ResponseWriter, r *http.Request) 
 //	@Produce		json
 //	@Security		SessionCookie
 //	@Security		BearerAPIKey
-//	@Param			limit	query		int		false	"Page size"
-//	@Param			cursor	query		int		false	"Offset cursor"
-//	@Param			state	query		string	false	"Automation state"
-//	@Success		200		{object}	automationsListResponse
+//	@Param			limit					query		int		false	"Page size: 25, 50, or 100"
+//	@Param			cursor					query		string	false	"Opaque pagination cursor"
+//	@Param			search					query		string	false	"Case-insensitive name or notification-title search"
+//	@Param			state					query		string	false	"Automation state"
+//	@Param			response_requirement	query		string	false	"Response requirement"
+//	@Param			urgency					query		string	false	"Initial urgency"
+//	@Param			schedule_kind			query		string	false	"Schedule kind"
+//	@Param			sort					query		string	false	"Sort field: next_notification, name, or state"
+//	@Param			direction				query		string	false	"Sort direction: asc or desc"
+//	@Success		200						{object}	automationsListResponse
 //	@Router			/v1/automations [get]
 func (h *AnchorHandler) APIAutomations(w http.ResponseWriter, r *http.Request) error {
-	request := listAnchorRequest{Limit: api.DefaultLimit}
+	request := automationListRequest{Limit: 25, Sort: "next_notification", Direction: "asc"}
 	if err := api.ParseQuery(r, &request); err != nil {
 		return err
 	}
+	request.Search = strings.TrimSpace(request.Search)
 	if err := api.Validate(request); err != nil {
 		return err
 	}
 
-	automations, err := h.service.Automations(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), request.State, request.Limit+1, request.Cursor)
+	page, err := h.service.Automations(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), service.AutomationListInput{
+		Search:              request.Search,
+		State:               model.AutomationState(request.State),
+		ResponseRequirement: model.ResponseRequirement(request.ResponseRequirement),
+		Urgency:             model.Urgency(request.Urgency),
+		ScheduleKind:        model.ScheduleKind(request.ScheduleKind),
+		Sort:                request.Sort,
+		Direction:           request.Direction,
+		Limit:               request.Limit,
+		Cursor:              request.Cursor,
+	})
 	if err != nil {
 		return mapAnchorAPIError(err)
 	}
 
-	next := nextCursor(request.Cursor, request.Limit, len(automations))
-	if len(automations) > request.Limit {
-		automations = automations[:request.Limit]
-	}
-	api.WriteJSON(r.Context(), w, http.StatusOK, automationsListResponse{Items: automations, Limit: request.Limit, NextCursor: next})
+	api.WriteJSON(r.Context(), w, http.StatusOK, automationsListResponse{
+		Items:          page.Items,
+		Limit:          page.Limit,
+		TotalCount:     page.TotalCount,
+		PageStart:      page.PageStart,
+		NextCursor:     page.NextCursor,
+		PreviousCursor: page.PreviousCursor,
+	})
 
 	return nil
+}
+
+type bulkAutomationRequest struct {
+	Action        string   `json:"action" validate:"required,oneof=pause resume delete"`
+	AutomationIDs []string `json:"automation_ids" validate:"required,min=1,max=100,dive,required"`
+}
+
+// APIBulkAutomationAction applies one lifecycle action to owner-scoped automations.
+//
+//	@Summary		Bulk automation action
+//	@Description	Pauses, resumes, or deletes up to 100 owner-scoped automations. Valid batches return per-item results. API keys require anchor:manage.
+//	@Tags			automations
+//	@Accept			json
+//	@Produce		json
+//	@Security		SessionCookie && CSRFToken
+//	@Security		BearerAPIKey
+//	@Param			request	body		bulkAutomationRequest	true	"Bulk action"
+//	@Success		200		{object}	model.BulkAutomationResponse
+//	@Failure		422		{object}	api.Problem
+//	@Router			/v1/automations/bulk-actions [post]
+func (h *AnchorHandler) APIBulkAutomationAction(w http.ResponseWriter, r *http.Request) error {
+	var body bulkAutomationRequest
+	if err := api.DecodeJSON(r, &body); err != nil {
+		return err
+	}
+	body.Action = strings.TrimSpace(body.Action)
+	body.AutomationIDs = uniqueNonemptyStrings(body.AutomationIDs)
+	if err := api.Validate(body); err != nil {
+		return err
+	}
+
+	response := h.service.BulkAutomationAction(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), service.BulkAutomationInput{
+		Action:        service.BulkAutomationAction(body.Action),
+		AutomationIDs: body.AutomationIDs,
+	})
+	api.WriteJSON(r.Context(), w, http.StatusOK, response)
+
+	return nil
+}
+
+func uniqueNonemptyStrings(values []string) []string {
+	seen := make(map[string]struct{}, len(values))
+	result := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			result = append(result, value)
+			continue
+		}
+		if _, exists := seen[value]; exists {
+			continue
+		}
+		seen[value] = struct{}{}
+		result = append(result, value)
+	}
+	return result
 }
 
 // APICreateAutomation creates an automation.
@@ -726,6 +818,8 @@ func mapAnchorAPIError(err error) error {
 		return api.Error(http.StatusConflict, "notification_action_conflict", "Action unavailable", "The action is unavailable in the current notification state.")
 	case errors.Is(err, service.ErrInvalidAutomation), errors.Is(err, service.ErrInvalidNotification), errors.Is(err, service.ErrInvalidSchedule):
 		return api.Error(http.StatusUnprocessableEntity, "invalid_anchor_configuration", "Invalid configuration", "One or more Anchor fields are invalid.")
+	case errors.Is(err, service.ErrInvalidAutomationCursor):
+		return api.Error(http.StatusBadRequest, "invalid_cursor", "Invalid cursor", "The automation page cursor is invalid for this view.")
 	case errors.Is(err, pushover.ErrInvalidCredentials):
 		return api.Error(http.StatusUnprocessableEntity, "pushover_invalid_credentials", "Pushover credentials rejected", "Pushover rejected the configured credentials.")
 	case errors.Is(err, pushover.ErrInvalidContent):
