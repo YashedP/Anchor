@@ -7,11 +7,27 @@ import (
 	"github.com/YashedP/Anchor/internal/model"
 )
 
+func UrgencyForPrompt(notification *model.Notification, promptNumber int) model.Urgency {
+	if notification.EmergencyEscalationThreshold != nil &&
+		promptNumber >= *notification.EmergencyEscalationThreshold {
+		return model.UrgencyEmergency
+	}
+	if notification.ImportantEscalationThreshold != nil &&
+		promptNumber >= *notification.ImportantEscalationThreshold {
+		return model.UrgencyImportant
+	}
+
+	return notification.InitialUrgency
+}
+
 func NextAllowedDelivery(
 	notification *model.Notification,
 	settings *model.AnchorSettings,
 	desired time.Time,
 ) (time.Time, error) {
+	if notification.DeadlineAt != nil && !desired.Before(notification.DeadlineAt.Time) {
+		return time.Time{}, nil
+	}
 	if notification.CurrentUrgency == model.UrgencyEmergency {
 		return desired, nil
 	}
@@ -28,7 +44,7 @@ func NextAllowedDelivery(
 	candidate := desired.Truncate(time.Minute).Add(time.Minute)
 	for range 3 * 24 * 60 {
 		if allowedDeliveryMinute(notification, settings, candidate.In(location)) {
-			if notification.DeadlineAt != nil && candidate.After(notification.DeadlineAt.Time) {
+			if notification.DeadlineAt != nil && !candidate.Before(notification.DeadlineAt.Time) {
 				return time.Time{}, nil
 			}
 

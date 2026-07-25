@@ -14,8 +14,9 @@ func TestAnchorDocumentsRoundTripAndRejectUnsupportedVersions(t *testing.T) {
 	policy := model.DeliveryPolicy{
 		Version: model.AnchorDocumentVersion, ResponseRequirement: model.ResponseComplete,
 		InitialUrgency: model.UrgencyRoutine, MaximumUrgency: model.UrgencyImportant,
-		RepeatSeconds: 300, CompletionGraceSeconds: 600, EscalationThreshold: 3,
-		MaximumPrompts: 10, SnoozeEnabled: true,
+		RepeatSeconds: 300, CompletionGraceSeconds: 600,
+		ImportantEscalationThreshold: documentIntPointer(3),
+		MaximumPrompts:               10, SnoozeEnabled: true,
 	}
 
 	value, err := policy.Value()
@@ -54,6 +55,62 @@ func TestAnchorDocumentsRoundTripAndRejectUnsupportedVersions(t *testing.T) {
 			t.Fatalf("Scan(%s) error = %v, want ErrInvalidAnchorDocument", value, err)
 		}
 	}
+}
+
+func TestDeliveryPolicyDocumentRejectsInvalidEscalationStages(t *testing.T) {
+	t.Parallel()
+
+	valid := model.DeliveryPolicy{
+		Version: model.AnchorDocumentVersion, ResponseRequirement: model.ResponseAcknowledge,
+		InitialUrgency: model.UrgencyRoutine, MaximumUrgency: model.UrgencyEmergency,
+		EmergencyEscalationEnabled: true,
+		RepeatSeconds:              300, CompletionGraceSeconds: 300, MaximumPrompts: 4,
+		ImportantEscalationThreshold: documentIntPointer(2),
+		EmergencyEscalationThreshold: documentIntPointer(4),
+	}
+	if _, err := valid.Value(); err != nil {
+		t.Fatalf("valid Value() error = %v", err)
+	}
+
+	tests := map[string]model.DeliveryPolicy{
+		"missing important stage": func() model.DeliveryPolicy {
+			value := valid
+			value.ImportantEscalationThreshold = nil
+
+			return value
+		}(),
+		"unordered stages": func() model.DeliveryPolicy {
+			value := valid
+			value.ImportantEscalationThreshold = documentIntPointer(4)
+
+			return value
+		}(),
+		"emergency after limit": func() model.DeliveryPolicy {
+			value := valid
+			value.MaximumPrompts = 3
+
+			return value
+		}(),
+		"inform with stages": func() model.DeliveryPolicy {
+			value := valid
+			value.ResponseRequirement = model.ResponseInform
+
+			return value
+		}(),
+	}
+	for name, policy := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			if _, err := policy.Value(); !errors.Is(err, model.ErrInvalidAnchorDocument) {
+				t.Fatalf("Value() error = %v, want ErrInvalidAnchorDocument", err)
+			}
+		})
+	}
+}
+
+func documentIntPointer(value int) *int {
+	return &value
 }
 
 func TestScheduleDocumentRequiresSupportedVersion(t *testing.T) {

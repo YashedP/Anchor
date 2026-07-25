@@ -662,11 +662,26 @@ func (r *anchorRepository) UpdateNotificationState(
 func (r *anchorRepository) SweepableNotifications(ctx context.Context, now timestamp.Time, limit int) ([]*model.Notification, error) {
 	var notifications []*model.Notification
 	err := r.db.SelectContext(ctx, &notifications, `SELECT `+notificationColumns+` FROM notifications
-		WHERE (state IN ($1,$2) AND next_prompt_at IS NOT NULL AND next_prompt_at <= $4)
-		   OR (state=$3 AND snoozed_until IS NOT NULL AND snoozed_until <= $4)
-		   OR (state IN ($1,$2,$3) AND deadline_at IS NOT NULL AND deadline_at <= $4)
-		ORDER BY COALESCE(next_prompt_at,snoozed_until,deadline_at),id LIMIT $5`,
-		model.NotificationQueued, model.NotificationActive, model.NotificationSnoozed, now, limit)
+		WHERE (
+			((state IN ($1,$2) AND next_prompt_at IS NOT NULL AND next_prompt_at <= $4)
+			 OR (state=$3 AND snoozed_until IS NOT NULL AND snoozed_until <= $4))
+			AND NOT EXISTS (
+				SELECT 1 FROM notification_deliveries
+				WHERE notification_id=notifications.id
+				AND (
+					state IN ($5,$6)
+					OR (
+						state=$7
+						AND provider_receipt IS NOT NULL
+						AND (expires_at IS NULL OR expires_at > $4)
+					)
+				)
+			)
+		)
+		OR (state IN ($1,$2,$3) AND deadline_at IS NOT NULL AND deadline_at <= $4)
+		ORDER BY COALESCE(next_prompt_at,snoozed_until,deadline_at),id LIMIT $8`,
+		model.NotificationQueued, model.NotificationActive, model.NotificationSnoozed, now,
+		model.DeliveryQueued, model.DeliveryClaimed, model.DeliveryAccepted, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list sweepable notifications: %w", err)
 	}

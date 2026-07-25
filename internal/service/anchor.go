@@ -20,24 +20,28 @@ import (
 )
 
 var (
-	ErrAnchorSettingsRequired    = errors.New("anchor settings are required")
-	ErrAutomationInactive        = errors.New("automation is not active")
-	ErrAutomationProviderCancel  = errors.New("automation provider cancellation failed")
-	ErrInvalidAutomation         = errors.New("invalid automation")
-	ErrInvalidNotification       = errors.New("invalid notification")
-	ErrInvalidNotificationAction = errors.New("invalid notification action")
-	ErrInvalidSnoozeTime         = errors.New("invalid snooze time")
-	ErrPushoverUnavailable       = errors.New("Pushover provider is unavailable") //nolint:staticcheck // Pushover is a proper noun.
+	ErrAnchorSettingsRequired      = errors.New("anchor settings are required")
+	ErrAutomationInactive          = errors.New("automation is not active")
+	ErrAutomationPreviewNoDelivery = errors.New("automation preview has no reachable delivery")
+	ErrAutomationPreviewNoRun      = errors.New("automation preview has no future scheduled run")
+	ErrAutomationProviderCancel    = errors.New("automation provider cancellation failed")
+	ErrInvalidAutomation           = errors.New("invalid automation")
+	ErrInvalidNotification         = errors.New("invalid notification")
+	ErrInvalidNotificationAction   = errors.New("invalid notification action")
+	ErrInvalidSnoozeTime           = errors.New("invalid snooze time")
+	errInvalidEscalationStages     = errors.New("invalid escalation stages")
+	ErrPushoverUnavailable         = errors.New("Pushover provider is unavailable") //nolint:staticcheck // Pushover is a proper noun.
 )
 
 const (
-	maxNotificationTitleCharacters   = 250
-	maxNotificationMessageCharacters = 1024
-	defaultRepeatSeconds             = 5 * 60
-	defaultCompletionGraceSeconds    = 5 * 60
-	defaultEscalationThreshold       = 10
-	defaultMaximumPrompts            = 20
-	defaultCatchUpGraceSeconds       = 15 * 60
+	maxNotificationTitleCharacters      = 250
+	maxNotificationMessageCharacters    = 1024
+	defaultRepeatSeconds                = 5 * 60
+	defaultCompletionGraceSeconds       = 5 * 60
+	defaultImportantEscalationThreshold = 10
+	defaultEmergencyEscalationThreshold = 20
+	defaultMaximumPrompts               = 20
+	defaultCatchUpGraceSeconds          = 15 * 60
 )
 
 type AnchorService struct {
@@ -74,19 +78,20 @@ func (s *AnchorService) Settings(ctx context.Context, userID string) (*model.Anc
 }
 
 type SettingsUpdate struct {
-	HomeTimezone               string
-	QuietEnabled               bool
-	QuietStart                 string
-	QuietEnd                   string
-	GlobalPauseUntil           *timestamp.Time
-	PushoverApplicationToken   *string
-	PushoverUserKey            *string
-	ClearPushoverCredentials   bool
-	DefaultRepeatSeconds       *int
-	DefaultCompletionGrace     *int
-	DefaultEscalationThreshold *int
-	DefaultMaximumPrompts      *int
-	DefaultCatchUpGraceSeconds *int
+	HomeTimezone                        string
+	QuietEnabled                        bool
+	QuietStart                          string
+	QuietEnd                            string
+	GlobalPauseUntil                    *timestamp.Time
+	PushoverApplicationToken            *string
+	PushoverUserKey                     *string
+	ClearPushoverCredentials            bool
+	DefaultRepeatSeconds                *int
+	DefaultCompletionGrace              *int
+	DefaultImportantEscalationThreshold *int
+	DefaultEmergencyEscalationThreshold *int
+	DefaultMaximumPrompts               *int
+	DefaultCatchUpGraceSeconds          *int
 }
 
 func (s *AnchorService) UpdateSettings(ctx context.Context, userID string, input SettingsUpdate) (*model.AnchorSettings, error) {
@@ -104,14 +109,15 @@ func (s *AnchorService) UpdateSettings(ctx context.Context, userID string, input
 	previousTimezone := ""
 	if errors.Is(err, repository.ErrAnchorSettingsNotFound) {
 		settings = &model.AnchorSettings{
-			UserID:                     userID,
-			ConnectionHealth:           model.ConnectionUntested,
-			DefaultRepeatSeconds:       defaultRepeatSeconds,
-			DefaultCompletionGrace:     defaultCompletionGraceSeconds,
-			DefaultEscalationThreshold: defaultEscalationThreshold,
-			DefaultMaximumPrompts:      defaultMaximumPrompts,
-			DefaultCatchUpGraceSeconds: defaultCatchUpGraceSeconds,
-			CreatedAt:                  now,
+			UserID:                              userID,
+			ConnectionHealth:                    model.ConnectionUntested,
+			DefaultRepeatSeconds:                defaultRepeatSeconds,
+			DefaultCompletionGrace:              defaultCompletionGraceSeconds,
+			DefaultImportantEscalationThreshold: defaultImportantEscalationThreshold,
+			DefaultEmergencyEscalationThreshold: defaultEmergencyEscalationThreshold,
+			DefaultMaximumPrompts:               defaultMaximumPrompts,
+			DefaultCatchUpGraceSeconds:          defaultCatchUpGraceSeconds,
+			CreatedAt:                           now,
 		}
 	} else if err != nil {
 		return nil, fmt.Errorf("load settings for update: %w", err)
@@ -125,18 +131,27 @@ func (s *AnchorService) UpdateSettings(ctx context.Context, userID string, input
 
 	repeatSeconds := valueOrCurrent(input.DefaultRepeatSeconds, settings.DefaultRepeatSeconds)
 	completionGrace := valueOrCurrent(input.DefaultCompletionGrace, settings.DefaultCompletionGrace)
-	escalationThreshold := valueOrCurrent(
-		input.DefaultEscalationThreshold,
-		settings.DefaultEscalationThreshold,
+	importantEscalationThreshold := valueOrCurrent(
+		input.DefaultImportantEscalationThreshold,
+		settings.DefaultImportantEscalationThreshold,
+	)
+	emergencyEscalationThreshold := valueOrCurrent(
+		input.DefaultEmergencyEscalationThreshold,
+		settings.DefaultEmergencyEscalationThreshold,
 	)
 	maximumPrompts := valueOrCurrent(input.DefaultMaximumPrompts, settings.DefaultMaximumPrompts)
 	catchUpGraceSeconds := valueOrCurrent(
 		input.DefaultCatchUpGraceSeconds,
 		settings.DefaultCatchUpGraceSeconds,
 	)
-	if repeatSeconds < 60 || completionGrace < 60 ||
-		escalationThreshold < 1 || maximumPrompts < escalationThreshold ||
-		catchUpGraceSeconds < 0 {
+	if repeatSeconds < 60 || repeatSeconds > 86400 ||
+		completionGrace < 60 || completionGrace > 86400 ||
+		importantEscalationThreshold < 2 ||
+		emergencyEscalationThreshold <= importantEscalationThreshold ||
+		emergencyEscalationThreshold > 100 ||
+		maximumPrompts < emergencyEscalationThreshold ||
+		maximumPrompts > 100 ||
+		catchUpGraceSeconds < 0 || catchUpGraceSeconds > 86400 {
 		return nil, fmt.Errorf("%w: invalid delivery defaults", ErrInvalidAutomation)
 	}
 
@@ -154,7 +169,8 @@ func (s *AnchorService) UpdateSettings(ctx context.Context, userID string, input
 	settings.GlobalPauseUntil = input.GlobalPauseUntil
 	settings.DefaultRepeatSeconds = repeatSeconds
 	settings.DefaultCompletionGrace = completionGrace
-	settings.DefaultEscalationThreshold = escalationThreshold
+	settings.DefaultImportantEscalationThreshold = importantEscalationThreshold
+	settings.DefaultEmergencyEscalationThreshold = emergencyEscalationThreshold
 	settings.DefaultMaximumPrompts = maximumPrompts
 	settings.DefaultCatchUpGraceSeconds = catchUpGraceSeconds
 	settings.UpdatedAt = now
@@ -393,6 +409,182 @@ func (s *AnchorService) CreateAutomation(ctx context.Context, userID string, aut
 	return automation, nil
 }
 
+func (s *AnchorService) PreviewAutomation(
+	ctx context.Context,
+	userID string,
+	automation *model.Automation,
+) (*model.AutomationPreview, error) {
+	settings, err := s.Settings(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	applyAutomationDefaults(automation, settings)
+	automation.State = model.AutomationStateActive
+	automation.Name = "Preview"
+	previewContent := "Preview"
+	automation.Title = &previewContent
+	automation.Message = &previewContent
+	if err := validateAutomation(automation); err != nil {
+		return nil, err
+	}
+
+	dueAt, err := nextPreviewRun(
+		automation.Schedule,
+		automation.ExceptionDates,
+		settings.HomeTimezone,
+		s.clock.Now().Add(-time.Second),
+	)
+	if err != nil {
+		return nil, err
+	}
+	if dueAt.IsZero() {
+		return nil, ErrAutomationPreviewNoRun
+	}
+
+	preview := &model.AutomationPreview{
+		Timezone: settings.HomeTimezone,
+		DueAt:    timestamp.From(dueAt),
+		Prompts:  make([]model.AutomationPreviewPrompt, 0, automation.MaximumPrompts),
+	}
+	var deadlineAt *timestamp.Time
+	if automation.DeadlineSeconds != nil {
+		deadlineAt = timestamp.Ptr(
+			dueAt.Add(time.Duration(*automation.DeadlineSeconds) * time.Second),
+		)
+	}
+
+	promptLimit := automation.MaximumPrompts
+	if automation.ResponseRequirement == model.ResponseInform {
+		promptLimit = 1
+	}
+	scheduledAt := dueAt
+	for promptNumber := 1; promptNumber <= promptLimit; promptNumber++ {
+		if deadlineAt != nil && !scheduledAt.Before(deadlineAt.Time) {
+			preview.StoppedBy = "deadline"
+			preview.StoppedAt = deadlineAt
+			break
+		}
+
+		urgency := UrgencyForPrompt(&model.Notification{
+			InitialUrgency:               automation.InitialUrgency,
+			ImportantEscalationThreshold: automation.ImportantEscalationThreshold,
+			EmergencyEscalationThreshold: automation.EmergencyEscalationThreshold,
+		}, promptNumber)
+		policyNotification := &model.Notification{
+			CurrentUrgency:      urgency,
+			ConfiguredTimezone:  settings.HomeTimezone,
+			DeliveryWindowStart: automation.DeliveryWindowStart,
+			DeliveryWindowEnd:   automation.DeliveryWindowEnd,
+			DeadlineAt:          deadlineAt,
+		}
+		deliverAt, deliveryErr := NextAllowedDelivery(policyNotification, settings, scheduledAt)
+		if deliveryErr != nil {
+			return nil, fmt.Errorf("%w: %w", ErrAutomationPreviewNoDelivery, deliveryErr)
+		}
+		if deliverAt.IsZero() {
+			preview.StoppedBy = "deadline"
+			preview.StoppedAt = deadlineAt
+			break
+		}
+
+		prompt := model.AutomationPreviewPrompt{
+			PromptNumber: promptNumber,
+			Urgency:      urgency,
+			ScheduledAt:  timestamp.From(scheduledAt),
+			DeliverAt:    timestamp.From(deliverAt),
+			DelayReason:  previewDelayReason(policyNotification, settings, scheduledAt),
+		}
+		if urgency == model.UrgencyEmergency {
+			prompt.ProviderRepetitionEndsAt = timestamp.Ptr(deliverAt.Add(30 * time.Minute))
+		}
+		preview.Prompts = append(preview.Prompts, prompt)
+
+		if promptNumber == promptLimit {
+			preview.StoppedBy = "maximum_prompts"
+			break
+		}
+		if urgency == model.UrgencyEmergency {
+			scheduledAt = deliverAt.Add(30 * time.Minute)
+		} else {
+			scheduledAt = deliverAt.Add(time.Duration(automation.RepeatSeconds) * time.Second)
+		}
+	}
+	if len(preview.Prompts) > 0 {
+		preview.Prompts[len(preview.Prompts)-1].FinalAnchorDelivery = true
+		if preview.StoppedAt == nil {
+			last := preview.Prompts[len(preview.Prompts)-1].DeliverAt
+			preview.StoppedAt = &last
+		}
+	}
+
+	return preview, nil
+}
+
+func nextPreviewRun(
+	schedule model.ScheduleSpec,
+	exceptionDates []string,
+	timezone string,
+	after time.Time,
+) (time.Time, error) {
+	location, err := time.LoadLocation(timezone)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("%w: invalid timezone", ErrInvalidAutomation)
+	}
+	exceptions := make(map[string]struct{}, len(exceptionDates))
+	for _, date := range exceptionDates {
+		exceptions[date] = struct{}{}
+	}
+
+	cursor := after
+	for range 3700 {
+		next, nextErr := NextScheduleInstant(schedule, timezone, cursor)
+		if nextErr != nil || next.IsZero() {
+			return next, nextErr
+		}
+		if _, excluded := exceptions[next.In(location).Format(time.DateOnly)]; !excluded {
+			return next, nil
+		}
+		cursor = next
+	}
+
+	return time.Time{}, ErrAutomationPreviewNoRun
+}
+
+func previewDelayReason(
+	notification *model.Notification,
+	settings *model.AnchorSettings,
+	desired time.Time,
+) string {
+	if notification.CurrentUrgency == model.UrgencyEmergency {
+		return ""
+	}
+	location, err := time.LoadLocation(notification.ConfiguredTimezone)
+	if err != nil {
+		return ""
+	}
+	local := desired.In(location)
+	minute := local.Hour()*60 + local.Minute()
+	quiet := settings.QuietEnabled &&
+		insideClockRange(minute, mustClockMinute(settings.QuietStart), mustClockMinute(settings.QuietEnd))
+	window := notification.DeliveryWindowStart != nil &&
+		!insideClockRange(
+			minute,
+			mustClockMinute(*notification.DeliveryWindowStart),
+			mustClockMinute(*notification.DeliveryWindowEnd),
+		)
+	switch {
+	case quiet && window:
+		return "quiet_hours_and_delivery_window"
+	case quiet:
+		return "quiet_hours"
+	case window:
+		return "delivery_window"
+	default:
+		return ""
+	}
+}
+
 func (s *AnchorService) Automation(ctx context.Context, userID, automationID string) (*model.Automation, error) {
 	automation, err := s.repo.Automation(ctx, userID, automationID)
 	if err != nil {
@@ -599,8 +791,10 @@ func (s *AnchorService) Trigger(ctx context.Context, userID, automationID string
 		DeadlineSeconds: automation.DeadlineSeconds, OverlapEnabled: automation.OverlapEnabled,
 		SkipEnabled: automation.SkipEnabled, SnoozeEnabled: automation.SnoozeEnabled,
 		RepeatSeconds: automation.RepeatSeconds, CompletionGraceSeconds: automation.CompletionGraceSeconds,
-		EscalationThreshold: automation.EscalationThreshold, MaximumPrompts: automation.MaximumPrompts,
-		State: state, ConfiguredTimezone: settings.HomeTimezone, DueAt: dueAt,
+		ImportantEscalationThreshold: automation.ImportantEscalationThreshold,
+		EmergencyEscalationThreshold: automation.EmergencyEscalationThreshold,
+		MaximumPrompts:               automation.MaximumPrompts,
+		State:                        state, ConfiguredTimezone: settings.HomeTimezone, DueAt: dueAt,
 		CreatedAt: now, UpdatedAt: now,
 	}
 
@@ -634,25 +828,26 @@ func (s *AnchorService) Trigger(ctx context.Context, userID, automationID string
 }
 
 type DirectNotificationInput struct {
-	IdempotencyKey             string
-	Title                      string
-	Message                    string
-	SourceURL                  *string
-	SourceLabel                *string
-	ExternalReference          *model.ExternalReference
-	ResponseRequirement        *model.ResponseRequirement
-	InitialUrgency             *model.Urgency
-	MaximumUrgency             *model.Urgency
-	EmergencyEscalationEnabled bool
-	SkipEnabled                *bool
-	SnoozeEnabled              *bool
-	RepeatSeconds              *int
-	CompletionGraceSeconds     *int
-	EscalationThreshold        *int
-	MaximumPrompts             *int
-	DeadlineSeconds            *int
-	DeliveryWindowStart        *string
-	DeliveryWindowEnd          *string
+	IdempotencyKey               string
+	Title                        string
+	Message                      string
+	SourceURL                    *string
+	SourceLabel                  *string
+	ExternalReference            *model.ExternalReference
+	ResponseRequirement          *model.ResponseRequirement
+	InitialUrgency               *model.Urgency
+	MaximumUrgency               *model.Urgency
+	EmergencyEscalationEnabled   bool
+	SkipEnabled                  *bool
+	SnoozeEnabled                *bool
+	RepeatSeconds                *int
+	CompletionGraceSeconds       *int
+	ImportantEscalationThreshold *int
+	EmergencyEscalationThreshold *int
+	MaximumPrompts               *int
+	DeadlineSeconds              *int
+	DeliveryWindowStart          *string
+	DeliveryWindowEnd            *string
 }
 
 func (s *AnchorService) CreateDirectNotification(
@@ -715,8 +910,10 @@ func (s *AnchorService) CreateDirectNotification(
 		DeadlineSeconds: policy.DeadlineSeconds,
 		SkipEnabled:     policy.SkipEnabled, SnoozeEnabled: policy.SnoozeEnabled,
 		RepeatSeconds: policy.RepeatSeconds, CompletionGraceSeconds: policy.CompletionGraceSeconds,
-		EscalationThreshold: policy.EscalationThreshold, MaximumPrompts: policy.MaximumPrompts,
-		State: state, ConfiguredTimezone: settings.HomeTimezone, DueAt: now,
+		ImportantEscalationThreshold: policy.ImportantEscalationThreshold,
+		EmergencyEscalationThreshold: policy.EmergencyEscalationThreshold,
+		MaximumPrompts:               policy.MaximumPrompts,
+		State:                        state, ConfiguredTimezone: settings.HomeTimezone, DueAt: now,
 		CreatedAt: now, UpdatedAt: now,
 	}
 	if policy.DeadlineSeconds != nil {
@@ -744,33 +941,35 @@ func (s *AnchorService) CreateDirectNotification(
 }
 
 type notificationPolicy struct {
-	ResponseRequirement    model.ResponseRequirement
-	InitialUrgency         model.Urgency
-	MaximumUrgency         model.Urgency
-	SkipEnabled            bool
-	SnoozeEnabled          bool
-	RepeatSeconds          int
-	CompletionGraceSeconds int
-	EscalationThreshold    int
-	MaximumPrompts         int
-	DeadlineSeconds        *int
-	DeliveryWindowStart    *string
-	DeliveryWindowEnd      *string
+	ResponseRequirement          model.ResponseRequirement
+	InitialUrgency               model.Urgency
+	MaximumUrgency               model.Urgency
+	SkipEnabled                  bool
+	SnoozeEnabled                bool
+	RepeatSeconds                int
+	CompletionGraceSeconds       int
+	ImportantEscalationThreshold *int
+	EmergencyEscalationThreshold *int
+	MaximumPrompts               int
+	DeadlineSeconds              *int
+	DeliveryWindowStart          *string
+	DeliveryWindowEnd            *string
 }
 
 func directNotificationPolicy(input DirectNotificationInput, settings *model.AnchorSettings) notificationPolicy {
 	policy := notificationPolicy{
-		ResponseRequirement:    model.ResponseInform,
-		InitialUrgency:         model.UrgencyRoutine,
-		SkipEnabled:            true,
-		SnoozeEnabled:          true,
-		RepeatSeconds:          settings.DefaultRepeatSeconds,
-		CompletionGraceSeconds: settings.DefaultCompletionGrace,
-		EscalationThreshold:    settings.DefaultEscalationThreshold,
-		MaximumPrompts:         settings.DefaultMaximumPrompts,
-		DeadlineSeconds:        input.DeadlineSeconds,
-		DeliveryWindowStart:    input.DeliveryWindowStart,
-		DeliveryWindowEnd:      input.DeliveryWindowEnd,
+		ResponseRequirement:          model.ResponseInform,
+		InitialUrgency:               model.UrgencyRoutine,
+		SkipEnabled:                  true,
+		SnoozeEnabled:                true,
+		RepeatSeconds:                settings.DefaultRepeatSeconds,
+		CompletionGraceSeconds:       settings.DefaultCompletionGrace,
+		ImportantEscalationThreshold: intPointer(settings.DefaultImportantEscalationThreshold),
+		EmergencyEscalationThreshold: intPointer(settings.DefaultEmergencyEscalationThreshold),
+		MaximumPrompts:               settings.DefaultMaximumPrompts,
+		DeadlineSeconds:              input.DeadlineSeconds,
+		DeliveryWindowStart:          input.DeliveryWindowStart,
+		DeliveryWindowEnd:            input.DeliveryWindowEnd,
 	}
 	if input.ResponseRequirement != nil {
 		policy.ResponseRequirement = *input.ResponseRequirement
@@ -794,14 +993,34 @@ func directNotificationPolicy(input DirectNotificationInput, settings *model.Anc
 	if input.CompletionGraceSeconds != nil {
 		policy.CompletionGraceSeconds = *input.CompletionGraceSeconds
 	}
-	if input.EscalationThreshold != nil {
-		policy.EscalationThreshold = *input.EscalationThreshold
+	if input.ImportantEscalationThreshold != nil {
+		policy.ImportantEscalationThreshold = input.ImportantEscalationThreshold
+	}
+	if input.EmergencyEscalationThreshold != nil {
+		policy.EmergencyEscalationThreshold = input.EmergencyEscalationThreshold
 	}
 	if input.MaximumPrompts != nil {
 		policy.MaximumPrompts = *input.MaximumPrompts
 	}
+	normalizeNotificationPolicyStages(&policy)
 
 	return policy
+}
+
+func normalizeNotificationPolicyStages(policy *notificationPolicy) {
+	if policy.ResponseRequirement == model.ResponseInform ||
+		policy.InitialUrgency == policy.MaximumUrgency ||
+		policy.InitialUrgency == model.UrgencyEmergency {
+		policy.ImportantEscalationThreshold = nil
+		policy.EmergencyEscalationThreshold = nil
+		return
+	}
+	if policy.InitialUrgency == model.UrgencyImportant {
+		policy.ImportantEscalationThreshold = nil
+	}
+	if policy.MaximumUrgency == model.UrgencyImportant {
+		policy.EmergencyEscalationThreshold = nil
+	}
 }
 
 func (s *AnchorService) Notification(ctx context.Context, userID, notificationID string) (*model.Notification, error) {
@@ -923,7 +1142,16 @@ func validateAutomation(automation *model.Automation) error {
 	}
 
 	if automation.RepeatSeconds < 60 || automation.CompletionGraceSeconds < 60 ||
-		automation.EscalationThreshold < 1 || automation.MaximumPrompts < automation.EscalationThreshold {
+		automation.MaximumPrompts < 1 ||
+		validateEscalationStages(
+			automation.ResponseRequirement,
+			automation.InitialUrgency,
+			automation.MaximumUrgency,
+			automation.EmergencyEscalationEnabled,
+			automation.ImportantEscalationThreshold,
+			automation.EmergencyEscalationThreshold,
+			automation.MaximumPrompts,
+		) != nil {
 		return fmt.Errorf("%w: invalid repetition bounds", ErrInvalidAutomation)
 	}
 
@@ -981,8 +1209,16 @@ func validateNotificationPolicy(policy notificationPolicy, emergencyEscalationEn
 	}
 	if policy.RepeatSeconds < 60 || policy.RepeatSeconds > 86400 ||
 		policy.CompletionGraceSeconds < 60 || policy.CompletionGraceSeconds > 86400 ||
-		policy.EscalationThreshold < 1 || policy.EscalationThreshold > 100 ||
-		policy.MaximumPrompts < policy.EscalationThreshold || policy.MaximumPrompts > 100 {
+		policy.MaximumPrompts < 1 || policy.MaximumPrompts > 100 ||
+		validateEscalationStages(
+			policy.ResponseRequirement,
+			policy.InitialUrgency,
+			policy.MaximumUrgency,
+			emergencyEscalationEnabled,
+			policy.ImportantEscalationThreshold,
+			policy.EmergencyEscalationThreshold,
+			policy.MaximumPrompts,
+		) != nil {
 		return fmt.Errorf("%w: invalid repetition bounds", ErrInvalidNotification)
 	}
 	if policy.DeadlineSeconds != nil && *policy.DeadlineSeconds <= 0 {
@@ -995,6 +1231,47 @@ func validateNotificationPolicy(policy notificationPolicy, emergencyEscalationEn
 		if err := validateClockPair(*policy.DeliveryWindowStart, *policy.DeliveryWindowEnd); err != nil {
 			return fmt.Errorf("%w: %w", ErrInvalidNotification, err)
 		}
+	}
+
+	return nil
+}
+
+func validateEscalationStages(
+	response model.ResponseRequirement,
+	initial model.Urgency,
+	maximum model.Urgency,
+	emergencyEnabled bool,
+	importantThreshold *int,
+	emergencyThreshold *int,
+	maximumPrompts int,
+) error {
+	if response == model.ResponseInform || initial == model.UrgencyEmergency || initial == maximum {
+		if initial != maximum || importantThreshold != nil || emergencyThreshold != nil || emergencyEnabled {
+			return errInvalidEscalationStages
+		}
+		return nil
+	}
+
+	validThreshold := func(value *int) bool {
+		return value != nil && *value >= 2 && *value <= maximumPrompts && *value <= 100
+	}
+
+	switch {
+	case initial == model.UrgencyRoutine && maximum == model.UrgencyImportant:
+		if !validThreshold(importantThreshold) || emergencyThreshold != nil || emergencyEnabled {
+			return errInvalidEscalationStages
+		}
+	case initial == model.UrgencyImportant && maximum == model.UrgencyEmergency:
+		if importantThreshold != nil || !validThreshold(emergencyThreshold) || !emergencyEnabled {
+			return errInvalidEscalationStages
+		}
+	case initial == model.UrgencyRoutine && maximum == model.UrgencyEmergency:
+		if !validThreshold(importantThreshold) || !validThreshold(emergencyThreshold) ||
+			*importantThreshold >= *emergencyThreshold || !emergencyEnabled {
+			return errInvalidEscalationStages
+		}
+	default:
+		return errInvalidEscalationStages
 	}
 
 	return nil
@@ -1100,12 +1377,25 @@ func applyAutomationDefaults(automation *model.Automation, settings *model.Ancho
 	if automation.CompletionGraceSeconds == 0 {
 		automation.CompletionGraceSeconds = settings.DefaultCompletionGrace
 	}
-	if automation.EscalationThreshold == 0 {
-		automation.EscalationThreshold = settings.DefaultEscalationThreshold
-	}
 	if automation.MaximumPrompts == 0 {
 		automation.MaximumPrompts = settings.DefaultMaximumPrompts
 	}
+	if automation.ResponseRequirement != model.ResponseInform {
+		if automation.InitialUrgency == model.UrgencyRoutine &&
+			urgencyRank(automation.MaximumUrgency) >= urgencyRank(model.UrgencyImportant) &&
+			automation.ImportantEscalationThreshold == nil {
+			automation.ImportantEscalationThreshold = intPointer(settings.DefaultImportantEscalationThreshold)
+		}
+		if automation.MaximumUrgency == model.UrgencyEmergency &&
+			automation.InitialUrgency != model.UrgencyEmergency &&
+			automation.EmergencyEscalationThreshold == nil {
+			automation.EmergencyEscalationThreshold = intPointer(settings.DefaultEmergencyEscalationThreshold)
+		}
+	}
+}
+
+func intPointer(value int) *int {
+	return &value
 }
 
 func containsAutomationState(value model.AutomationState) bool {

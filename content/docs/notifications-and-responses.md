@@ -14,6 +14,12 @@ overrides. Omitted policy fields use Anchor and account defaults. The first
 request returns `201`, an identical replay returns `200`, and conflicting reuse
 of the idempotency key returns `409`.
 
+Direct callers may configure the same gradual urgency policy as Automations
+with `important_escalation_threshold` and
+`emergency_escalation_threshold`. Thresholds mean “starting with notification
+#N,” must be ordered, and cannot exceed `maximum_prompts`. A Routine-to-
+Emergency policy must include the intermediate Important stage.
+
 The `origin` field is `automation` or `api`. `automation_id` is present only for
 notifications created by an automation.
 

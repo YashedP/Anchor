@@ -31,6 +31,7 @@ type anchorService interface {
 	Settings(ctx context.Context, userID string) (*model.AnchorSettings, error)
 	UpdateSettings(ctx context.Context, userID string, input service.SettingsUpdate) (*model.AnchorSettings, error)
 	CreateAutomation(ctx context.Context, userID string, automation *model.Automation) (*model.Automation, error)
+	PreviewAutomation(ctx context.Context, userID string, automation *model.Automation) (*model.AutomationPreview, error)
 	Automation(ctx context.Context, userID, automationID string) (*model.Automation, error)
 	Automations(ctx context.Context, userID string, input service.AutomationListInput) (*service.AutomationListPage, error)
 	BulkAutomationAction(ctx context.Context, userID string, input service.BulkAutomationInput) *model.BulkAutomationResponse
@@ -51,19 +52,20 @@ func NewAnchorHandler(anchorService anchorService, connection pushoverConnection
 }
 
 type settingsRequest struct {
-	HomeTimezone               string          `json:"home_timezone"                         validate:"required"`
-	QuietEnabled               bool            `json:"quiet_enabled"`
-	QuietStart                 string          `json:"quiet_start"                           validate:"required"`
-	QuietEnd                   string          `json:"quiet_end"                             validate:"required"`
-	GlobalPauseUntil           *timestamp.Time `json:"global_pause_until,omitempty"`
-	PushoverApplicationToken   *string         `json:"pushover_application_token,omitempty"`
-	PushoverUserKey            *string         `json:"pushover_user_key,omitempty"`
-	ClearPushoverCredentials   bool            `json:"clear_pushover_credentials"`
-	DefaultRepeatSeconds       *int            `json:"default_repeat_seconds,omitempty"                validate:"omitempty,min=60,max=86400"`
-	DefaultCompletionGrace     *int            `json:"default_completion_grace_seconds,omitempty"      validate:"omitempty,min=60,max=86400"`
-	DefaultEscalationThreshold *int            `json:"default_escalation_threshold,omitempty"          validate:"omitempty,min=1,max=100"`
-	DefaultMaximumPrompts      *int            `json:"default_maximum_prompts,omitempty"                validate:"omitempty,min=1,max=100"`
-	DefaultCatchUpGraceSeconds *int            `json:"default_catch_up_grace_seconds,omitempty"        validate:"omitempty,min=0,max=86400"`
+	HomeTimezone                        string          `json:"home_timezone"                         validate:"required"`
+	QuietEnabled                        bool            `json:"quiet_enabled"`
+	QuietStart                          string          `json:"quiet_start"                           validate:"required"`
+	QuietEnd                            string          `json:"quiet_end"                             validate:"required"`
+	GlobalPauseUntil                    *timestamp.Time `json:"global_pause_until,omitempty"`
+	PushoverApplicationToken            *string         `json:"pushover_application_token,omitempty"`
+	PushoverUserKey                     *string         `json:"pushover_user_key,omitempty"`
+	ClearPushoverCredentials            bool            `json:"clear_pushover_credentials"`
+	DefaultRepeatSeconds                *int            `json:"default_repeat_seconds,omitempty"                validate:"omitempty,min=60,max=86400"`
+	DefaultCompletionGrace              *int            `json:"default_completion_grace_seconds,omitempty"      validate:"omitempty,min=60,max=86400"`
+	DefaultImportantEscalationThreshold *int            `json:"default_important_escalation_threshold,omitempty" validate:"omitempty,min=2,max=100"`
+	DefaultEmergencyEscalationThreshold *int            `json:"default_emergency_escalation_threshold,omitempty" validate:"omitempty,min=2,max=100"`
+	DefaultMaximumPrompts               *int            `json:"default_maximum_prompts,omitempty"                validate:"omitempty,min=1,max=100"`
+	DefaultCatchUpGraceSeconds          *int            `json:"default_catch_up_grace_seconds,omitempty"        validate:"omitempty,min=0,max=86400"`
 }
 
 func (r settingsRequest) Validate() error {
@@ -91,9 +93,14 @@ func (r settingsRequest) Validate() error {
 		}
 	}
 
-	if r.DefaultMaximumPrompts != nil && r.DefaultEscalationThreshold != nil &&
-		*r.DefaultMaximumPrompts < *r.DefaultEscalationThreshold {
-		fields["default_maximum_prompts"] = "Must be at least the escalation threshold."
+	if r.DefaultImportantEscalationThreshold != nil &&
+		r.DefaultEmergencyEscalationThreshold != nil &&
+		*r.DefaultImportantEscalationThreshold >= *r.DefaultEmergencyEscalationThreshold {
+		fields["default_emergency_escalation_threshold"] = "Must be after the Important threshold."
+	}
+	if r.DefaultMaximumPrompts != nil && r.DefaultEmergencyEscalationThreshold != nil &&
+		*r.DefaultMaximumPrompts < *r.DefaultEmergencyEscalationThreshold {
+		fields["default_maximum_prompts"] = "Must include the Emergency threshold."
 	}
 
 	return validation.Fields(fields)
@@ -114,50 +121,172 @@ func validPushoverCredentialInput(value string) bool {
 }
 
 type automationRequest struct {
-	Name                       string              `json:"name"                           validate:"required"`
-	State                      string              `enums:"active,paused"                         json:"state"                validate:"required,oneof=active paused"`
-	ResponseRequirement        string              `enums:"inform,acknowledge,complete"            json:"response_requirement" validate:"required,oneof=inform acknowledge complete"`
-	InitialUrgency             string              `enums:"routine,important,emergency"            json:"initial_urgency"       validate:"required,oneof=routine important emergency"`
-	MaximumUrgency             string              `enums:"routine,important,emergency"            json:"maximum_urgency"       validate:"required,oneof=routine important emergency"`
-	EmergencyEscalationEnabled bool                `json:"emergency_escalation_enabled"`
-	SkipEnabled                bool                `json:"skip_enabled"`
-	SnoozeEnabled              bool                `json:"snooze_enabled"`
-	RepeatSeconds              int                 `json:"repeat_seconds,omitempty"                  validate:"omitempty,min=60,max=86400"`
-	CompletionGraceSeconds     int                 `json:"completion_grace_seconds,omitempty"        validate:"omitempty,min=60,max=86400"`
-	EscalationThreshold        int                 `json:"escalation_threshold,omitempty"            validate:"omitempty,min=1,max=100"`
-	MaximumPrompts             int                 `json:"maximum_prompts,omitempty"                  validate:"omitempty,min=1,max=100"`
-	DeadlineSeconds            *int                `json:"deadline_seconds,omitempty"`
-	DeliveryWindowStart        *string             `json:"delivery_window_start,omitempty"`
-	DeliveryWindowEnd          *string             `json:"delivery_window_end,omitempty"`
-	OverlapEnabled             bool                `json:"overlap_enabled"`
-	Title                      *string             `json:"title" validate:"required"`
-	Message                    *string             `json:"message" validate:"required"`
-	SourceURL                  *string             `json:"source_url,omitempty"`
-	SourceLabel                *string             `json:"source_label,omitempty"`
-	Schedule                   *model.ScheduleSpec `json:"schedule" validate:"required"`
-	ExceptionDates             []string            `json:"exception_dates,omitempty"`
+	Name                         string              `json:"name"                           validate:"required"`
+	State                        string              `enums:"active,paused"                         json:"state"                validate:"required,oneof=active paused"`
+	ResponseRequirement          string              `enums:"inform,acknowledge,complete"            json:"response_requirement" validate:"required,oneof=inform acknowledge complete"`
+	InitialUrgency               string              `enums:"routine,important,emergency"            json:"initial_urgency"       validate:"required,oneof=routine important emergency"`
+	MaximumUrgency               string              `enums:"routine,important,emergency"            json:"maximum_urgency"       validate:"required,oneof=routine important emergency"`
+	EmergencyEscalationEnabled   bool                `json:"emergency_escalation_enabled"`
+	SkipEnabled                  bool                `json:"skip_enabled"`
+	SnoozeEnabled                bool                `json:"snooze_enabled"`
+	RepeatSeconds                int                 `json:"repeat_seconds,omitempty"                  validate:"omitempty,min=60,max=86400"`
+	CompletionGraceSeconds       int                 `json:"completion_grace_seconds,omitempty"        validate:"omitempty,min=60,max=86400"`
+	ImportantEscalationThreshold *int                `json:"important_escalation_threshold,omitempty" validate:"omitempty,min=2,max=100"`
+	EmergencyEscalationThreshold *int                `json:"emergency_escalation_threshold,omitempty" validate:"omitempty,min=2,max=100"`
+	MaximumPrompts               int                 `json:"maximum_prompts,omitempty"                  validate:"omitempty,min=1,max=100"`
+	DeadlineSeconds              *int                `json:"deadline_seconds,omitempty"`
+	DeliveryWindowStart          *string             `json:"delivery_window_start,omitempty"`
+	DeliveryWindowEnd            *string             `json:"delivery_window_end,omitempty"`
+	OverlapEnabled               bool                `json:"overlap_enabled"`
+	Title                        *string             `json:"title" validate:"required"`
+	Message                      *string             `json:"message" validate:"required"`
+	SourceURL                    *string             `json:"source_url,omitempty"`
+	SourceLabel                  *string             `json:"source_label,omitempty"`
+	Schedule                     *model.ScheduleSpec `json:"schedule" validate:"required"`
+	ExceptionDates               []string            `json:"exception_dates,omitempty"`
+}
+
+type automationPreviewRequest struct {
+	ResponseRequirement          string              `enums:"inform,acknowledge,complete" json:"response_requirement" validate:"required,oneof=inform acknowledge complete"`
+	InitialUrgency               string              `enums:"routine,important,emergency" json:"initial_urgency" validate:"required,oneof=routine important emergency"`
+	MaximumUrgency               string              `enums:"routine,important,emergency" json:"maximum_urgency" validate:"required,oneof=routine important emergency"`
+	EmergencyEscalationEnabled   bool                `json:"emergency_escalation_enabled"`
+	RepeatSeconds                int                 `json:"repeat_seconds,omitempty" validate:"omitempty,min=60,max=86400"`
+	CompletionGraceSeconds       int                 `json:"completion_grace_seconds,omitempty" validate:"omitempty,min=60,max=86400"`
+	ImportantEscalationThreshold *int                `json:"important_escalation_threshold,omitempty" validate:"omitempty,min=2,max=100"`
+	EmergencyEscalationThreshold *int                `json:"emergency_escalation_threshold,omitempty" validate:"omitempty,min=2,max=100"`
+	MaximumPrompts               int                 `json:"maximum_prompts,omitempty" validate:"omitempty,min=1,max=100"`
+	DeadlineSeconds              *int                `json:"deadline_seconds,omitempty" validate:"omitempty,min=1,max=2592000"`
+	DeliveryWindowStart          *string             `json:"delivery_window_start,omitempty"`
+	DeliveryWindowEnd            *string             `json:"delivery_window_end,omitempty"`
+	Schedule                     *model.ScheduleSpec `json:"schedule" validate:"required"`
+	ExceptionDates               []string            `json:"exception_dates,omitempty"`
+}
+
+func (r automationRequest) Validate() error {
+	return validation.Fields(escalationRequestFields(
+		r.ResponseRequirement,
+		r.InitialUrgency,
+		r.MaximumUrgency,
+		r.EmergencyEscalationEnabled,
+		r.ImportantEscalationThreshold,
+		r.EmergencyEscalationThreshold,
+		r.MaximumPrompts,
+	))
+}
+
+func (r automationPreviewRequest) Validate() error {
+	fields := escalationRequestFields(
+		r.ResponseRequirement,
+		r.InitialUrgency,
+		r.MaximumUrgency,
+		r.EmergencyEscalationEnabled,
+		r.ImportantEscalationThreshold,
+		r.EmergencyEscalationThreshold,
+		r.MaximumPrompts,
+	)
+	if r.Schedule != nil {
+		if err := service.ValidateSchedule(*r.Schedule); err != nil {
+			fields["schedule"] = "Choose a valid schedule with a future eligible time."
+		}
+	}
+	if (r.DeliveryWindowStart == nil) != (r.DeliveryWindowEnd == nil) {
+		fields["delivery_window"] = "Choose both a delivery window start and end."
+	} else if r.DeliveryWindowStart != nil {
+		if _, err := time.Parse("15:04", *r.DeliveryWindowStart); err != nil {
+			fields["delivery_window_start"] = "Use a valid local time."
+		}
+		if _, err := time.Parse("15:04", *r.DeliveryWindowEnd); err != nil {
+			fields["delivery_window_end"] = "Use a valid local time."
+		}
+	}
+
+	return validation.Fields(fields)
+}
+
+func escalationRequestFields(
+	response, initial, maximum string,
+	emergencyEnabled bool,
+	importantThreshold, emergencyThreshold *int,
+	maximumPrompts int,
+) map[string]string {
+	fields := make(map[string]string)
+	if handlerUrgencyRank(maximum) < handlerUrgencyRank(initial) {
+		fields["maximum_urgency"] = "Cannot be lower than the initial urgency."
+		return fields
+	}
+
+	noEscalation := response == string(model.ResponseInform) || initial == maximum || initial == string(model.UrgencyEmergency)
+	if noEscalation {
+		if importantThreshold != nil {
+			fields["important_escalation_threshold"] = "Remove escalation from this delivery policy."
+		}
+		if emergencyThreshold != nil {
+			fields["emergency_escalation_threshold"] = "Remove escalation from this delivery policy."
+		}
+		if maximum != initial {
+			fields["maximum_urgency"] = "Must match the initial urgency when escalation is unavailable."
+		}
+		return fields
+	}
+
+	if maximum == string(model.UrgencyEmergency) {
+		if !emergencyEnabled {
+			fields["emergency_escalation_enabled"] = "Confirm Emergency escalation."
+		}
+	} else if emergencyThreshold != nil || emergencyEnabled {
+		fields["emergency_escalation_threshold"] = "Remove the Emergency stage or set maximum urgency to Emergency."
+	}
+	if initial != string(model.UrgencyRoutine) && importantThreshold != nil {
+		fields["important_escalation_threshold"] = "Important escalation is only available from Routine."
+	}
+	if importantThreshold != nil && emergencyThreshold != nil && *importantThreshold >= *emergencyThreshold {
+		fields["emergency_escalation_threshold"] = "Must start after the Important stage."
+	}
+	if maximumPrompts > 0 {
+		if importantThreshold != nil && *importantThreshold > maximumPrompts {
+			fields["important_escalation_threshold"] = "Must not exceed the notification limit."
+		}
+		if emergencyThreshold != nil && *emergencyThreshold > maximumPrompts {
+			fields["emergency_escalation_threshold"] = "Must not exceed the notification limit."
+		}
+	}
+
+	return fields
+}
+
+func handlerUrgencyRank(value string) int {
+	switch value {
+	case string(model.UrgencyEmergency):
+		return 2
+	case string(model.UrgencyImportant):
+		return 1
+	default:
+		return 0
+	}
 }
 
 type notificationRequest struct {
-	IdempotencyKey             string                   `json:"idempotency_key" validate:"required,max=255"`
-	Title                      string                   `json:"title" validate:"required"`
-	Message                    string                   `json:"message" validate:"required"`
-	SourceURL                  *string                  `json:"source_url,omitempty"`
-	SourceLabel                *string                  `json:"source_label,omitempty"`
-	ExternalReference          *model.ExternalReference `json:"external_reference,omitempty"`
-	ResponseRequirement        *string                  `enums:"inform,acknowledge,complete" json:"response_requirement,omitempty" validate:"omitempty,oneof=inform acknowledge complete"`
-	InitialUrgency             *string                  `enums:"routine,important,emergency" json:"initial_urgency,omitempty" validate:"omitempty,oneof=routine important emergency"`
-	MaximumUrgency             *string                  `enums:"routine,important,emergency" json:"maximum_urgency,omitempty" validate:"omitempty,oneof=routine important emergency"`
-	EmergencyEscalationEnabled bool                     `json:"emergency_escalation_enabled,omitempty"`
-	SkipEnabled                *bool                    `json:"skip_enabled,omitempty"`
-	SnoozeEnabled              *bool                    `json:"snooze_enabled,omitempty"`
-	RepeatSeconds              *int                     `json:"repeat_seconds,omitempty" validate:"omitempty,min=60,max=86400"`
-	CompletionGraceSeconds     *int                     `json:"completion_grace_seconds,omitempty" validate:"omitempty,min=60,max=86400"`
-	EscalationThreshold        *int                     `json:"escalation_threshold,omitempty" validate:"omitempty,min=1,max=100"`
-	MaximumPrompts             *int                     `json:"maximum_prompts,omitempty" validate:"omitempty,min=1,max=100"`
-	DeadlineSeconds            *int                     `json:"deadline_seconds,omitempty" validate:"omitempty,min=1,max=2592000"`
-	DeliveryWindowStart        *string                  `json:"delivery_window_start,omitempty"`
-	DeliveryWindowEnd          *string                  `json:"delivery_window_end,omitempty"`
+	IdempotencyKey               string                   `json:"idempotency_key" validate:"required,max=255"`
+	Title                        string                   `json:"title" validate:"required"`
+	Message                      string                   `json:"message" validate:"required"`
+	SourceURL                    *string                  `json:"source_url,omitempty"`
+	SourceLabel                  *string                  `json:"source_label,omitempty"`
+	ExternalReference            *model.ExternalReference `json:"external_reference,omitempty"`
+	ResponseRequirement          *string                  `enums:"inform,acknowledge,complete" json:"response_requirement,omitempty" validate:"omitempty,oneof=inform acknowledge complete"`
+	InitialUrgency               *string                  `enums:"routine,important,emergency" json:"initial_urgency,omitempty" validate:"omitempty,oneof=routine important emergency"`
+	MaximumUrgency               *string                  `enums:"routine,important,emergency" json:"maximum_urgency,omitempty" validate:"omitempty,oneof=routine important emergency"`
+	EmergencyEscalationEnabled   bool                     `json:"emergency_escalation_enabled,omitempty"`
+	SkipEnabled                  *bool                    `json:"skip_enabled,omitempty"`
+	SnoozeEnabled                *bool                    `json:"snooze_enabled,omitempty"`
+	RepeatSeconds                *int                     `json:"repeat_seconds,omitempty" validate:"omitempty,min=60,max=86400"`
+	CompletionGraceSeconds       *int                     `json:"completion_grace_seconds,omitempty" validate:"omitempty,min=60,max=86400"`
+	ImportantEscalationThreshold *int                     `json:"important_escalation_threshold,omitempty" validate:"omitempty,min=2,max=100"`
+	EmergencyEscalationThreshold *int                     `json:"emergency_escalation_threshold,omitempty" validate:"omitempty,min=2,max=100"`
+	MaximumPrompts               *int                     `json:"maximum_prompts,omitempty" validate:"omitempty,min=1,max=100"`
+	DeadlineSeconds              *int                     `json:"deadline_seconds,omitempty" validate:"omitempty,min=1,max=2592000"`
+	DeliveryWindowStart          *string                  `json:"delivery_window_start,omitempty"`
+	DeliveryWindowEnd            *string                  `json:"delivery_window_end,omitempty"`
 }
 
 type responseRequest struct {
@@ -253,9 +382,10 @@ func (h *AnchorHandler) APIUpdateSettings(w http.ResponseWriter, r *http.Request
 		PushoverApplicationToken: body.PushoverApplicationToken, PushoverUserKey: body.PushoverUserKey,
 		ClearPushoverCredentials: body.ClearPushoverCredentials,
 		DefaultRepeatSeconds:     body.DefaultRepeatSeconds, DefaultCompletionGrace: body.DefaultCompletionGrace,
-		DefaultEscalationThreshold: body.DefaultEscalationThreshold,
-		DefaultMaximumPrompts:      body.DefaultMaximumPrompts,
-		DefaultCatchUpGraceSeconds: body.DefaultCatchUpGraceSeconds,
+		DefaultImportantEscalationThreshold: body.DefaultImportantEscalationThreshold,
+		DefaultEmergencyEscalationThreshold: body.DefaultEmergencyEscalationThreshold,
+		DefaultMaximumPrompts:               body.DefaultMaximumPrompts,
+		DefaultCatchUpGraceSeconds:          body.DefaultCatchUpGraceSeconds,
 	})
 	if err != nil {
 		return mapAnchorAPIError(err)
@@ -427,6 +557,48 @@ func (h *AnchorHandler) APICreateAutomation(w http.ResponseWriter, r *http.Reque
 		return mapAnchorAPIError(err)
 	}
 	api.WriteJSON(r.Context(), w, http.StatusCreated, automation)
+
+	return nil
+}
+
+// APIAutomationPreview returns the no-action delivery sequence for the next scheduled run.
+//
+//	@Summary		Preview automation delivery sequence
+//	@Description	Validates an automation schedule and policy without persisting it, then returns the next no-action delivery sequence. API keys require the anchor:manage action.
+//	@Tags			automations
+//	@Accept			json
+//	@Produce		json
+//	@Security		SessionCookie && CSRFToken
+//	@Security		BearerAPIKey
+//	@Param			request	body		automationPreviewRequest	true	"Automation preview"
+//	@Success		200		{object}	model.AutomationPreview
+//	@Failure		422		{object}	api.Problem
+//	@Router			/v1/automations/preview [post]
+func (h *AnchorHandler) APIAutomationPreview(w http.ResponseWriter, r *http.Request) error {
+	var body automationPreviewRequest
+	if err := api.DecodeJSON(r, &body); err != nil {
+		return err
+	}
+	if err := api.Validate(body); err != nil {
+		return err
+	}
+
+	preview, err := h.service.PreviewAutomation(
+		r.Context(),
+		ctxkeys.Get(r.Context(), ctxkeys.UserID),
+		body.automation(),
+	)
+	if err != nil {
+		if errors.Is(err, service.ErrAutomationPreviewNoRun) {
+			return validation.Field("schedule", "This schedule has no future eligible run.")
+		}
+		if errors.Is(err, service.ErrAutomationPreviewNoDelivery) {
+			return validation.Field("delivery_window", "Quiet hours and the delivery window do not allow a reachable delivery.")
+		}
+
+		return mapAnchorAPIError(err)
+	}
+	api.WriteJSON(r.Context(), w, http.StatusOK, preview)
 
 	return nil
 }
@@ -639,9 +811,11 @@ func (h *AnchorHandler) APICreateNotification(w http.ResponseWriter, r *http.Req
 			EmergencyEscalationEnabled: body.EmergencyEscalationEnabled,
 			SkipEnabled:                body.SkipEnabled, SnoozeEnabled: body.SnoozeEnabled,
 			RepeatSeconds: body.RepeatSeconds, CompletionGraceSeconds: body.CompletionGraceSeconds,
-			EscalationThreshold: body.EscalationThreshold, MaximumPrompts: body.MaximumPrompts,
-			DeadlineSeconds:     body.DeadlineSeconds,
-			DeliveryWindowStart: body.DeliveryWindowStart, DeliveryWindowEnd: body.DeliveryWindowEnd,
+			ImportantEscalationThreshold: body.ImportantEscalationThreshold,
+			EmergencyEscalationThreshold: body.EmergencyEscalationThreshold,
+			MaximumPrompts:               body.MaximumPrompts,
+			DeadlineSeconds:              body.DeadlineSeconds,
+			DeliveryWindowStart:          body.DeliveryWindowStart, DeliveryWindowEnd: body.DeliveryWindowEnd,
 		},
 	)
 	if err != nil {
@@ -773,12 +947,38 @@ func (r automationRequest) automation() *model.Automation {
 		InitialUrgency:      model.Urgency(r.InitialUrgency),
 		MaximumUrgency:      model.Urgency(r.MaximumUrgency), EmergencyEscalationEnabled: r.EmergencyEscalationEnabled,
 		SkipEnabled: r.SkipEnabled, SnoozeEnabled: r.SnoozeEnabled, RepeatSeconds: r.RepeatSeconds,
-		CompletionGraceSeconds: r.CompletionGraceSeconds, EscalationThreshold: r.EscalationThreshold,
-		MaximumPrompts: r.MaximumPrompts, DeadlineSeconds: r.DeadlineSeconds,
+		CompletionGraceSeconds:       r.CompletionGraceSeconds,
+		ImportantEscalationThreshold: r.ImportantEscalationThreshold,
+		EmergencyEscalationThreshold: r.EmergencyEscalationThreshold,
+		MaximumPrompts:               r.MaximumPrompts, DeadlineSeconds: r.DeadlineSeconds,
 		DeliveryWindowStart: r.DeliveryWindowStart, DeliveryWindowEnd: r.DeliveryWindowEnd,
 		OverlapEnabled: r.OverlapEnabled,
 		Title:          r.Title, Message: r.Message, SourceURL: r.SourceURL, SourceLabel: r.SourceLabel,
 		Schedule: schedule, ExceptionDates: r.ExceptionDates,
+	}
+}
+
+func (r automationPreviewRequest) automation() *model.Automation {
+	schedule := model.ScheduleSpec{}
+	if r.Schedule != nil {
+		schedule = *r.Schedule
+	}
+
+	return &model.Automation{
+		ResponseRequirement:          model.ResponseRequirement(r.ResponseRequirement),
+		InitialUrgency:               model.Urgency(r.InitialUrgency),
+		MaximumUrgency:               model.Urgency(r.MaximumUrgency),
+		EmergencyEscalationEnabled:   r.EmergencyEscalationEnabled,
+		RepeatSeconds:                r.RepeatSeconds,
+		CompletionGraceSeconds:       r.CompletionGraceSeconds,
+		ImportantEscalationThreshold: r.ImportantEscalationThreshold,
+		EmergencyEscalationThreshold: r.EmergencyEscalationThreshold,
+		MaximumPrompts:               r.MaximumPrompts,
+		DeadlineSeconds:              r.DeadlineSeconds,
+		DeliveryWindowStart:          r.DeliveryWindowStart,
+		DeliveryWindowEnd:            r.DeliveryWindowEnd,
+		Schedule:                     schedule,
+		ExceptionDates:               r.ExceptionDates,
 	}
 }
 

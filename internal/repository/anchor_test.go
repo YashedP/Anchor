@@ -27,8 +27,10 @@ func TestAnchorRepositoryOwnerScopingAndHardDeleteCascade(t *testing.T) {
 			UserID: owner, HomeTimezone: "UTC", QuietEnabled: true,
 			QuietStart: "22:00", QuietEnd: "07:00",
 			ConnectionHealth: model.ConnectionUntested, DefaultRepeatSeconds: 300,
-			DefaultCompletionGrace: 300, DefaultEscalationThreshold: 10,
-			DefaultMaximumPrompts: 20, DefaultCatchUpGraceSeconds: 900,
+			DefaultCompletionGrace:              300,
+			DefaultImportantEscalationThreshold: 10,
+			DefaultEmergencyEscalationThreshold: 20,
+			DefaultMaximumPrompts:               20, DefaultCatchUpGraceSeconds: 900,
 			CreatedAt: now, UpdatedAt: now,
 		}
 		if _, err := repo.UpsertSettings(context.Background(), settings); err != nil {
@@ -55,8 +57,9 @@ func TestAnchorRepositoryOwnerScopingAndHardDeleteCascade(t *testing.T) {
 		ID: uuid.NewString(), UserID: "owner-a", Name: "Owner A automation",
 		State: model.AutomationStateActive, ResponseRequirement: model.ResponseComplete, InitialUrgency: model.UrgencyRoutine,
 		MaximumUrgency: model.UrgencyImportant, SkipEnabled: true, SnoozeEnabled: true,
-		RepeatSeconds: 300, CompletionGraceSeconds: 300, EscalationThreshold: 10,
-		MaximumPrompts: 20, Title: &title, Message: &message,
+		RepeatSeconds: 300, CompletionGraceSeconds: 300,
+		ImportantEscalationThreshold: intPointer(10),
+		MaximumPrompts:               20, Title: &title, Message: &message,
 		Schedule: model.ScheduleSpec{
 			Version: 1, Kind: model.ScheduleDaily, ActiveStart: "2026-07-01",
 			Times: []string{"09:00"},
@@ -95,8 +98,10 @@ func TestAnchorRepositoryOwnerScopingAndHardDeleteCascade(t *testing.T) {
 		ResponseRequirement: model.ResponseComplete, InitialUrgency: model.UrgencyRoutine,
 		CurrentUrgency: model.UrgencyRoutine, MaximumUrgency: model.UrgencyImportant,
 		SkipEnabled: true, SnoozeEnabled: true, RepeatSeconds: 300,
-		CompletionGraceSeconds: 300, EscalationThreshold: 10, MaximumPrompts: 20,
-		State: model.NotificationQueued, ConfiguredTimezone: "UTC", DueAt: now,
+		CompletionGraceSeconds:       300,
+		ImportantEscalationThreshold: intPointer(10),
+		MaximumPrompts:               20,
+		State:                        model.NotificationQueued, ConfiguredTimezone: "UTC", DueAt: now,
 		NextPromptAt: &now, CreatedAt: now, UpdatedAt: now,
 	}
 	if err := repo.CreateNotification(context.Background(), notification); err != nil {
@@ -148,6 +153,7 @@ func TestAnchorRepositoryOwnerScopingAndHardDeleteCascade(t *testing.T) {
 	if len(activeReceipts) != 1 || activeReceipts[0].ID != delivery.ID {
 		t.Fatalf("AutomationActiveReceipts() = %#v, want delivery %s", activeReceipts, delivery.ID)
 	}
+	assertActiveReceiptBlocksNextCycle(t, repo, delivery.ID, notification.ID, recoveredAt)
 	token := &model.NotificationResponseToken{
 		ID: uuid.NewString(), NotificationID: notification.ID, UserID: "owner-a",
 		TokenHash: "hashed-token", CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute),
@@ -179,6 +185,37 @@ func TestAnchorRepositoryOwnerScopingAndHardDeleteCascade(t *testing.T) {
 		if got := mustCount(t, database, "SELECT COUNT(*) FROM "+table); got != count {
 			t.Fatalf("%s count = %d, want %d", table, got, count)
 		}
+	}
+}
+
+func assertActiveReceiptBlocksNextCycle(
+	t *testing.T,
+	repo interface {
+		repository.AnchorRepository
+		MarkReceiptExpired(ctx context.Context, deliveryID string, expiredAt timestamp.Time) error
+	},
+	deliveryID string,
+	notificationID string,
+	at timestamp.Time,
+) {
+	t.Helper()
+
+	sweepable, err := repo.SweepableNotifications(context.Background(), at, 10)
+	if err != nil {
+		t.Fatalf("SweepableNotifications(active receipt) error = %v", err)
+	}
+	if len(sweepable) != 0 {
+		t.Fatalf("SweepableNotifications(active receipt) = %#v, want no overlapping cycle", sweepable)
+	}
+	if err := repo.MarkReceiptExpired(context.Background(), deliveryID, at); err != nil {
+		t.Fatalf("MarkReceiptExpired() error = %v", err)
+	}
+	sweepable, err = repo.SweepableNotifications(context.Background(), at, 10)
+	if err != nil {
+		t.Fatalf("SweepableNotifications(expired receipt) error = %v", err)
+	}
+	if len(sweepable) != 1 || sweepable[0].ID != notificationID {
+		t.Fatalf("SweepableNotifications(expired receipt) = %#v, want notification %s", sweepable, notificationID)
 	}
 }
 
@@ -268,7 +305,7 @@ func seedListAutomation(
 		ID: uuid.NewString(), UserID: userID, Name: name, State: state,
 		ResponseRequirement: response, InitialUrgency: urgency, MaximumUrgency: urgency,
 		SkipEnabled: true, SnoozeEnabled: true, RepeatSeconds: 300,
-		CompletionGraceSeconds: 300, EscalationThreshold: 2, MaximumPrompts: 5,
+		CompletionGraceSeconds: 300, MaximumPrompts: 5,
 		Title: &title, Message: &message,
 		Schedule: model.ScheduleSpec{
 			Version: 1, Kind: scheduleKind, ActiveStart: "2026-07-01",

@@ -53,3 +53,34 @@ notifications directly with `notifications:create`.
 
 Duplicate an automation when you want a new independently editable definition
 with the same starting configuration.
+
+## Gradual urgency
+
+Automations that require acknowledgement or completion can increase urgency in
+independent stages. A threshold is inclusive: “Important starts with
+notification #2” means the second Anchor-created notification is Important.
+
+For example, a ten-minute repeat interval with Important at #2, Emergency at
+#4, and a limit of four notifications produces:
+
+| Notification | Urgency |
+| --- | --- |
+| #1 | Routine |
+| #2 | Important |
+| #3 | Important |
+| #4 | Emergency |
+
+Anchor then stops creating delivery cycles. The final Emergency cycle may still
+repeat inside Pushover for up to 30 minutes; those provider-managed alerts do
+not increase Anchor's notification count.
+
+Routine-to-Emergency escalation always passes through Important. Important must
+start before Emergency, and Emergency cannot start after the configured
+notification limit. Snoozing postpones the next cycle without resetting its
+place in the sequence. Acknowledging or completing the notification stops the
+remaining cycles according to its response behavior.
+
+The Automation form previews the next no-action sequence, including quiet-hour
+delays, delivery windows, deadline truncation, urgency transitions, and the
+final Anchor delivery. Account defaults start Important at #10, Emergency at
+#20, and stop after #20 unless the Automation overrides them.

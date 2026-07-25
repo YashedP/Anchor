@@ -732,11 +732,12 @@ func configureAnchorOwner(t *testing.T, anchor *service.AnchorService, userID st
 	_, err := anchor.UpdateSettings(context.Background(), userID, service.SettingsUpdate{
 		HomeTimezone: "UTC", QuietEnabled: false, QuietStart: "22:00", QuietEnd: "07:00",
 		PushoverApplicationToken: &token, PushoverUserKey: &userKey,
-		DefaultRepeatSeconds:       intPointer(60),
-		DefaultCompletionGrace:     intPointer(60),
-		DefaultEscalationThreshold: intPointer(2),
-		DefaultMaximumPrompts:      intPointer(3),
-		DefaultCatchUpGraceSeconds: intPointer(300),
+		DefaultRepeatSeconds:                intPointer(60),
+		DefaultCompletionGrace:              intPointer(60),
+		DefaultImportantEscalationThreshold: intPointer(2),
+		DefaultEmergencyEscalationThreshold: intPointer(3),
+		DefaultMaximumPrompts:               intPointer(3),
+		DefaultCatchUpGraceSeconds:          intPointer(300),
 	})
 	if err != nil {
 		t.Fatalf("UpdateSettings() error = %v", err)
@@ -749,8 +750,9 @@ func createTestAutomation(t *testing.T, anchor *service.AnchorService, userID st
 	automation, err := anchor.CreateAutomation(context.Background(), userID, &model.Automation{
 		Name: "Worker E2E", State: model.AutomationStateActive, ResponseRequirement: requirement, InitialUrgency: model.UrgencyRoutine,
 		MaximumUrgency: model.UrgencyImportant, SkipEnabled: true, SnoozeEnabled: true,
-		RepeatSeconds: 60, CompletionGraceSeconds: 60, EscalationThreshold: 2,
-		MaximumPrompts: 3, Title: &title, Message: &message, Schedule: testSchedule(),
+		RepeatSeconds: 60, CompletionGraceSeconds: 60,
+		ImportantEscalationThreshold: intPointer(2),
+		MaximumPrompts:               3, Title: &title, Message: &message, Schedule: testSchedule(),
 	})
 	if err != nil {
 		t.Fatalf("CreateAutomation() error = %v", err)
@@ -770,7 +772,7 @@ func createEmergencyAutomation(
 	automation, err := anchor.CreateAutomation(context.Background(), userID, &model.Automation{
 		Name: "Emergency Worker E2E", State: model.AutomationStateActive, ResponseRequirement: requirement, InitialUrgency: model.UrgencyEmergency,
 		MaximumUrgency: model.UrgencyEmergency, SkipEnabled: true, SnoozeEnabled: true,
-		RepeatSeconds: 60, CompletionGraceSeconds: 60, EscalationThreshold: 2,
+		RepeatSeconds: 60, CompletionGraceSeconds: 60,
 		MaximumPrompts: 3, Title: &title, Message: &message, Schedule: testSchedule(),
 	})
 	if err != nil {
@@ -792,7 +794,7 @@ func createUrgencyAutomation(
 	automation, err := anchor.CreateAutomation(context.Background(), userID, &model.Automation{
 		Name: "Priority Worker E2E", State: model.AutomationStateActive, ResponseRequirement: requirement, InitialUrgency: urgency, MaximumUrgency: urgency,
 		SkipEnabled: true, SnoozeEnabled: true, RepeatSeconds: 60,
-		CompletionGraceSeconds: 60, EscalationThreshold: 2, MaximumPrompts: 3,
+		CompletionGraceSeconds: 60, MaximumPrompts: 3,
 		Title: &title, Message: &message, Schedule: testSchedule(),
 	})
 	if err != nil {
@@ -808,8 +810,9 @@ func createScheduledAutomation(t *testing.T, anchor *service.AnchorService, user
 	automation, err := anchor.CreateAutomation(context.Background(), userID, &model.Automation{
 		Name: name, State: model.AutomationStateActive, ResponseRequirement: model.ResponseAcknowledge, InitialUrgency: model.UrgencyRoutine,
 		MaximumUrgency: model.UrgencyImportant, SkipEnabled: true, SnoozeEnabled: true,
-		RepeatSeconds: 60, CompletionGraceSeconds: 60, EscalationThreshold: 2,
-		MaximumPrompts: 3, Title: &title, Message: &message,
+		RepeatSeconds: 60, CompletionGraceSeconds: 60,
+		ImportantEscalationThreshold: intPointer(2),
+		MaximumPrompts:               3, Title: &title, Message: &message,
 		Schedule: model.ScheduleSpec{
 			Version: 1, Kind: model.ScheduleDaily, ActiveStart: "2026-01-01",
 			Times: []string{"09:00"},

@@ -27,6 +27,90 @@
                 },
                 "type": "object"
             },
+            "handler.automationPreviewRequest": {
+                "properties": {
+                    "completion_grace_seconds": {
+                        "maximum": 86400,
+                        "minimum": 60,
+                        "type": "integer"
+                    },
+                    "deadline_seconds": {
+                        "maximum": 2592000,
+                        "minimum": 1,
+                        "type": "integer"
+                    },
+                    "delivery_window_end": {
+                        "type": "string"
+                    },
+                    "delivery_window_start": {
+                        "type": "string"
+                    },
+                    "emergency_escalation_enabled": {
+                        "type": "boolean"
+                    },
+                    "emergency_escalation_threshold": {
+                        "maximum": 100,
+                        "minimum": 2,
+                        "type": "integer"
+                    },
+                    "exception_dates": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "important_escalation_threshold": {
+                        "maximum": 100,
+                        "minimum": 2,
+                        "type": "integer"
+                    },
+                    "initial_urgency": {
+                        "enum": [
+                            "routine",
+                            "important",
+                            "emergency"
+                        ],
+                        "type": "string"
+                    },
+                    "maximum_prompts": {
+                        "maximum": 100,
+                        "minimum": 1,
+                        "type": "integer"
+                    },
+                    "maximum_urgency": {
+                        "enum": [
+                            "routine",
+                            "important",
+                            "emergency"
+                        ],
+                        "type": "string"
+                    },
+                    "repeat_seconds": {
+                        "maximum": 86400,
+                        "minimum": 60,
+                        "type": "integer"
+                    },
+                    "response_requirement": {
+                        "enum": [
+                            "inform",
+                            "acknowledge",
+                            "complete"
+                        ],
+                        "type": "string"
+                    },
+                    "schedule": {
+                        "$ref": "#/components/schemas/model.ScheduleSpec"
+                    }
+                },
+                "required": [
+                    "initial_urgency",
+                    "maximum_urgency",
+                    "response_requirement",
+                    "schedule"
+                ],
+                "type": "object"
+            },
             "handler.automationRequest": {
                 "properties": {
                     "completion_grace_seconds": {
@@ -46,9 +130,9 @@
                     "emergency_escalation_enabled": {
                         "type": "boolean"
                     },
-                    "escalation_threshold": {
+                    "emergency_escalation_threshold": {
                         "maximum": 100,
-                        "minimum": 1,
+                        "minimum": 2,
                         "type": "integer"
                     },
                     "exception_dates": {
@@ -57,6 +141,11 @@
                         },
                         "type": "array",
                         "uniqueItems": false
+                    },
+                    "important_escalation_threshold": {
+                        "maximum": 100,
+                        "minimum": 2,
+                        "type": "integer"
                     },
                     "initial_urgency": {
                         "enum": [
@@ -213,9 +302,9 @@
                     "emergency_escalation_enabled": {
                         "type": "boolean"
                     },
-                    "escalation_threshold": {
+                    "emergency_escalation_threshold": {
                         "maximum": 100,
-                        "minimum": 1,
+                        "minimum": 2,
                         "type": "integer"
                     },
                     "external_reference": {
@@ -224,6 +313,11 @@
                     "idempotency_key": {
                         "maxLength": 255,
                         "type": "string"
+                    },
+                    "important_escalation_threshold": {
+                        "maximum": 100,
+                        "minimum": 2,
+                        "type": "integer"
                     },
                     "initial_urgency": {
                         "enum": [
@@ -329,9 +423,14 @@
                         "minimum": 60,
                         "type": "integer"
                     },
-                    "default_escalation_threshold": {
+                    "default_emergency_escalation_threshold": {
                         "maximum": 100,
-                        "minimum": 1,
+                        "minimum": 2,
+                        "type": "integer"
+                    },
+                    "default_important_escalation_threshold": {
+                        "maximum": 100,
+                        "minimum": 2,
                         "type": "integer"
                     },
                     "default_maximum_prompts": {
@@ -390,7 +489,10 @@
                     "default_completion_grace_seconds": {
                         "type": "integer"
                     },
-                    "default_escalation_threshold": {
+                    "default_emergency_escalation_threshold": {
+                        "type": "integer"
+                    },
+                    "default_important_escalation_threshold": {
                         "type": "integer"
                     },
                     "default_maximum_prompts": {
@@ -443,7 +545,7 @@
                     "emergency_escalation_enabled": {
                         "type": "boolean"
                     },
-                    "escalation_threshold": {
+                    "emergency_escalation_threshold": {
                         "type": "integer"
                     },
                     "exception_dates": {
@@ -455,6 +557,9 @@
                     },
                     "id": {
                         "type": "string"
+                    },
+                    "important_escalation_threshold": {
+                        "type": "integer"
                     },
                     "initial_urgency": {
                         "$ref": "#/components/schemas/model.Urgency"
@@ -506,6 +611,56 @@
                     },
                     "updated_at": {
                         "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "model.AutomationPreview": {
+                "properties": {
+                    "due_at": {
+                        "type": "string"
+                    },
+                    "prompts": {
+                        "items": {
+                            "$ref": "#/components/schemas/model.AutomationPreviewPrompt"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "stopped_at": {
+                        "type": "string"
+                    },
+                    "stopped_by": {
+                        "type": "string"
+                    },
+                    "timezone": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "model.AutomationPreviewPrompt": {
+                "properties": {
+                    "delay_reason": {
+                        "type": "string"
+                    },
+                    "deliver_at": {
+                        "type": "string"
+                    },
+                    "final_anchor_delivery": {
+                        "type": "boolean"
+                    },
+                    "prompt_number": {
+                        "type": "integer"
+                    },
+                    "provider_repetition_ends_at": {
+                        "type": "string"
+                    },
+                    "scheduled_at": {
+                        "type": "string"
+                    },
+                    "urgency": {
+                        "$ref": "#/components/schemas/model.Urgency"
                     }
                 },
                 "type": "object"
@@ -673,7 +828,7 @@
                     "due_at": {
                         "type": "string"
                     },
-                    "escalation_threshold": {
+                    "emergency_escalation_threshold": {
                         "type": "integer"
                     },
                     "external_reference": {
@@ -681,6 +836,9 @@
                     },
                     "id": {
                         "type": "string"
+                    },
+                    "important_escalation_threshold": {
+                        "type": "integer"
                     },
                     "initial_urgency": {
                         "$ref": "#/components/schemas/model.Urgency"
@@ -1321,6 +1479,59 @@
                     }
                 ],
                 "summary": "Bulk automation action",
+                "tags": [
+                    "automations"
+                ]
+            }
+        },
+        "/v1/automations/preview": {
+            "post": {
+                "description": "Validates an automation schedule and policy without persisting it, then returns the next no-action delivery sequence. API keys require the anchor:manage action.",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/handler.automationPreviewRequest",
+                                "description": "Automation preview",
+                                "summary": "request"
+                            }
+                        }
+                    },
+                    "description": "Automation preview",
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/model.AutomationPreview"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    }
+                },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    },
+                    {
+                        "BearerAPIKey": []
+                    }
+                ],
+                "summary": "Preview automation delivery sequence",
                 "tags": [
                     "automations"
                 ]

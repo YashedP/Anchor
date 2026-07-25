@@ -25,7 +25,12 @@ body:json {
       "resource_id": "123"
     },
     "response_requirement": "acknowledge",
-    "initial_urgency": "important"
+    "initial_urgency": "routine",
+    "maximum_urgency": "emergency",
+    "emergency_escalation_enabled": true,
+    "important_escalation_threshold": 2,
+    "emergency_escalation_threshold": 4,
+    "maximum_prompts": 4
   }
 }
 assert {

@@ -37,11 +37,12 @@ func TestAnchorServiceCredentialsAndDirectNotificationIdempotency(t *testing.T) 
 	_, err = anchor.UpdateSettings(context.Background(), "owner-a", service.SettingsUpdate{
 		HomeTimezone: "UTC", QuietEnabled: true, QuietStart: "22:00", QuietEnd: "07:00",
 		PushoverApplicationToken: &token, PushoverUserKey: &userKey,
-		DefaultRepeatSeconds:       intPointer(300),
-		DefaultCompletionGrace:     intPointer(300),
-		DefaultEscalationThreshold: intPointer(10),
-		DefaultMaximumPrompts:      intPointer(20),
-		DefaultCatchUpGraceSeconds: intPointer(900),
+		DefaultRepeatSeconds:                intPointer(300),
+		DefaultCompletionGrace:              intPointer(300),
+		DefaultImportantEscalationThreshold: intPointer(10),
+		DefaultEmergencyEscalationThreshold: intPointer(20),
+		DefaultMaximumPrompts:               intPointer(20),
+		DefaultCatchUpGraceSeconds:          intPointer(900),
 	})
 	if err != nil {
 		t.Fatalf("UpdateSettings() error = %v", err)
@@ -83,7 +84,8 @@ func TestAnchorServiceCredentialsAndDirectNotificationIdempotency(t *testing.T) 
 		!first.SkipEnabled || !first.SnoozeEnabled ||
 		first.RepeatSeconds != 300 ||
 		first.CompletionGraceSeconds != 300 ||
-		first.EscalationThreshold != 10 ||
+		first.ImportantEscalationThreshold != nil ||
+		first.EmergencyEscalationThreshold != nil ||
 		first.MaximumPrompts != 20 ||
 		first.DeadlineAt != nil ||
 		first.DeliveryWindowStart != nil ||
@@ -116,12 +118,13 @@ func TestAnchorServiceCredentialsAndDirectNotificationIdempotency(t *testing.T) 
 	pauseUntil := timestamp.From(clock.now.Add(time.Hour))
 	if _, err := anchor.UpdateSettings(context.Background(), "owner-a", service.SettingsUpdate{
 		HomeTimezone: "UTC", QuietEnabled: true, QuietStart: "22:00", QuietEnd: "07:00",
-		GlobalPauseUntil:           &pauseUntil,
-		DefaultRepeatSeconds:       intPointer(300),
-		DefaultCompletionGrace:     intPointer(300),
-		DefaultEscalationThreshold: intPointer(10),
-		DefaultMaximumPrompts:      intPointer(20),
-		DefaultCatchUpGraceSeconds: intPointer(900),
+		GlobalPauseUntil:                    &pauseUntil,
+		DefaultRepeatSeconds:                intPointer(300),
+		DefaultCompletionGrace:              intPointer(300),
+		DefaultImportantEscalationThreshold: intPointer(10),
+		DefaultEmergencyEscalationThreshold: intPointer(20),
+		DefaultMaximumPrompts:               intPointer(20),
+		DefaultCatchUpGraceSeconds:          intPointer(900),
 	}); err != nil {
 		t.Fatalf("pause UpdateSettings() error = %v", err)
 	}
@@ -167,7 +170,7 @@ func TestAnchorServiceDirectNotificationPolicyOverrides(t *testing.T) {
 	response := model.ResponseComplete
 	initial, maximum := model.UrgencyImportant, model.UrgencyEmergency
 	disabled := false
-	repeat, grace, threshold, prompts, deadline := 600, 700, 2, 4, 900
+	repeat, grace, emergencyThreshold, prompts, deadline := 600, 700, 2, 4, 900
 	windowStart, windowEnd := "08:00", "18:00"
 	notification, replay, err := anchor.CreateDirectNotification(
 		context.Background(),
@@ -178,7 +181,7 @@ func TestAnchorServiceDirectNotificationPolicyOverrides(t *testing.T) {
 			EmergencyEscalationEnabled: true,
 			SkipEnabled:                &disabled, SnoozeEnabled: &disabled,
 			RepeatSeconds: &repeat, CompletionGraceSeconds: &grace,
-			EscalationThreshold: &threshold, MaximumPrompts: &prompts,
+			EmergencyEscalationThreshold: &emergencyThreshold, MaximumPrompts: &prompts,
 			DeadlineSeconds:     &deadline,
 			DeliveryWindowStart: &windowStart, DeliveryWindowEnd: &windowEnd,
 		},
@@ -192,7 +195,9 @@ func TestAnchorServiceDirectNotificationPolicyOverrides(t *testing.T) {
 		notification.SkipEnabled || notification.SnoozeEnabled ||
 		notification.RepeatSeconds != repeat ||
 		notification.CompletionGraceSeconds != grace ||
-		notification.EscalationThreshold != threshold ||
+		notification.ImportantEscalationThreshold != nil ||
+		notification.EmergencyEscalationThreshold == nil ||
+		*notification.EmergencyEscalationThreshold != emergencyThreshold ||
 		notification.MaximumPrompts != prompts ||
 		notification.DeadlineAt == nil ||
 		notification.DeliveryWindowStart == nil ||
@@ -225,8 +230,9 @@ func TestAnchorServiceValidatesSnoozeTimeSeparatelyFromActionConflicts(t *testin
 	anchor := service.NewAnchorService(repo, cipher, clock)
 	if _, err := anchor.UpdateSettings(context.Background(), "snooze-owner", service.SettingsUpdate{
 		HomeTimezone: "UTC", QuietStart: "22:00", QuietEnd: "07:00",
-		DefaultEscalationThreshold: intPointer(3),
-		DefaultMaximumPrompts:      intPointer(10),
+		DefaultImportantEscalationThreshold: intPointer(3),
+		DefaultEmergencyEscalationThreshold: intPointer(10),
+		DefaultMaximumPrompts:               intPointer(10),
 	}); err != nil {
 		t.Fatalf("UpdateSettings() error = %v", err)
 	}
@@ -237,7 +243,7 @@ func TestAnchorServiceValidatesSnoozeTimeSeparatelyFromActionConflicts(t *testin
 		ResponseRequirement: model.ResponseAcknowledge,
 		InitialUrgency:      model.UrgencyRoutine, MaximumUrgency: model.UrgencyRoutine,
 		SkipEnabled: true, SnoozeEnabled: true, RepeatSeconds: 300,
-		CompletionGraceSeconds: 300, EscalationThreshold: 3, MaximumPrompts: 10,
+		CompletionGraceSeconds: 300, MaximumPrompts: 10,
 		Title: &title, Message: &message, Schedule: testSchedule(),
 	})
 	if err != nil {
@@ -335,7 +341,9 @@ func TestAnchorServiceAppliesBackendDeliveryDefaults(t *testing.T) {
 		t.Fatalf("UpdateSettings(defaults) error = %v", err)
 	}
 	if settings.DefaultRepeatSeconds != 300 || settings.DefaultCompletionGrace != 300 ||
-		settings.DefaultEscalationThreshold != 10 || settings.DefaultMaximumPrompts != 20 ||
+		settings.DefaultImportantEscalationThreshold != 10 ||
+		settings.DefaultEmergencyEscalationThreshold != 20 ||
+		settings.DefaultMaximumPrompts != 20 ||
 		settings.DefaultCatchUpGraceSeconds != 900 {
 		t.Fatalf("initial delivery defaults = %#v, want backend defaults", settings)
 	}
@@ -344,15 +352,16 @@ func TestAnchorServiceAppliesBackendDeliveryDefaults(t *testing.T) {
 	assertAutomationDeliveryDefaults(t, automation, settings)
 
 	settings, err = anchor.UpdateSettings(context.Background(), "defaults-owner", service.SettingsUpdate{
-		HomeTimezone:               "UTC",
-		QuietEnabled:               true,
-		QuietStart:                 "22:00",
-		QuietEnd:                   "07:00",
-		DefaultRepeatSeconds:       intPointer(420),
-		DefaultCompletionGrace:     intPointer(360),
-		DefaultEscalationThreshold: intPointer(3),
-		DefaultMaximumPrompts:      intPointer(10),
-		DefaultCatchUpGraceSeconds: intPointer(0),
+		HomeTimezone:                        "UTC",
+		QuietEnabled:                        true,
+		QuietStart:                          "22:00",
+		QuietEnd:                            "07:00",
+		DefaultRepeatSeconds:                intPointer(420),
+		DefaultCompletionGrace:              intPointer(360),
+		DefaultImportantEscalationThreshold: intPointer(3),
+		DefaultEmergencyEscalationThreshold: intPointer(10),
+		DefaultMaximumPrompts:               intPointer(10),
+		DefaultCatchUpGraceSeconds:          intPointer(0),
 	})
 	if err != nil {
 		t.Fatalf("UpdateSettings(custom defaults) error = %v", err)
@@ -361,6 +370,107 @@ func TestAnchorServiceAppliesBackendDeliveryDefaults(t *testing.T) {
 		t.Fatalf("custom missed-run grace = %d, want explicit zero", settings.DefaultCatchUpGraceSeconds)
 	}
 	assertAutomationDeliveryDefaults(t, createAutomationWithBackendDefaults(t, anchor, "defaults-owner"), settings)
+}
+
+func TestAnchorServicePreviewsMultiStageEscalation(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	seedUser(t, database, "preview-owner")
+	repo := repository.NewAnchorRepository(database)
+	clock := fixedClock{now: repositoryTestNow()}
+	cipher, err := service.NewCredentialCipher(bytes.Repeat([]byte{4}, 32), 1)
+	if err != nil {
+		t.Fatalf("NewCredentialCipher() error = %v", err)
+	}
+	anchor := service.NewAnchorService(repo, cipher, clock)
+	if _, err := anchor.UpdateSettings(context.Background(), "preview-owner", service.SettingsUpdate{
+		HomeTimezone:                        "UTC",
+		QuietEnabled:                        true,
+		QuietStart:                          "22:00",
+		QuietEnd:                            "07:00",
+		DefaultImportantEscalationThreshold: intPointer(2),
+		DefaultEmergencyEscalationThreshold: intPointer(4),
+		DefaultMaximumPrompts:               intPointer(4),
+	}); err != nil {
+		t.Fatalf("UpdateSettings() error = %v", err)
+	}
+
+	importantAt, emergencyAt := 2, 4
+	preview, err := anchor.PreviewAutomation(context.Background(), "preview-owner", &model.Automation{
+		ResponseRequirement:          model.ResponseComplete,
+		InitialUrgency:               model.UrgencyRoutine,
+		MaximumUrgency:               model.UrgencyEmergency,
+		EmergencyEscalationEnabled:   true,
+		RepeatSeconds:                10 * 60,
+		CompletionGraceSeconds:       5 * 60,
+		ImportantEscalationThreshold: &importantAt,
+		EmergencyEscalationThreshold: &emergencyAt,
+		MaximumPrompts:               4,
+		Schedule: model.ScheduleSpec{
+			Version: 1, Kind: model.ScheduleDaily, ActiveStart: "2026-07-05",
+			Times: []string{"07:30"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PreviewAutomation() error = %v", err)
+	}
+	if preview.StoppedBy != "maximum_prompts" || len(preview.Prompts) != 4 {
+		t.Fatalf("preview stop/prompts = %s/%d, want maximum_prompts/4", preview.StoppedBy, len(preview.Prompts))
+	}
+	wantUrgencies := []model.Urgency{
+		model.UrgencyRoutine,
+		model.UrgencyImportant,
+		model.UrgencyImportant,
+		model.UrgencyEmergency,
+	}
+	wantTimes := []string{"07:30", "07:40", "07:50", "08:00"}
+	for index, prompt := range preview.Prompts {
+		if prompt.PromptNumber != index+1 || prompt.Urgency != wantUrgencies[index] ||
+			prompt.DeliverAt.In(time.UTC).Format("15:04") != wantTimes[index] {
+			t.Errorf("prompt %d = %#v, want urgency=%s/time=%s", index+1, prompt, wantUrgencies[index], wantTimes[index])
+		}
+	}
+	if !preview.Prompts[3].FinalAnchorDelivery ||
+		preview.Prompts[3].ProviderRepetitionEndsAt == nil {
+		t.Fatalf("final Emergency prompt = %#v", preview.Prompts[3])
+	}
+
+	exceptionPreview, err := anchor.PreviewAutomation(context.Background(), "preview-owner", &model.Automation{
+		ResponseRequirement: model.ResponseInform,
+		InitialUrgency:      model.UrgencyRoutine,
+		MaximumUrgency:      model.UrgencyRoutine,
+		MaximumPrompts:      1,
+		Schedule: model.ScheduleSpec{
+			Version: 1, Kind: model.ScheduleDaily, ActiveStart: "2026-07-05",
+			Times: []string{"07:30"},
+		},
+		ExceptionDates: []string{"2026-07-05"},
+	})
+	if err != nil {
+		t.Fatalf("PreviewAutomation(exception) error = %v", err)
+	}
+	if got := exceptionPreview.DueAt.In(time.UTC).Format(time.DateOnly); got != "2026-07-06" {
+		t.Fatalf("exception preview due date = %s, want 2026-07-06", got)
+	}
+
+	deadlineSeconds := 3 * 60 * 60
+	deadlinePreview, err := anchor.PreviewAutomation(context.Background(), "preview-owner", &model.Automation{
+		ResponseRequirement: model.ResponseInform,
+		InitialUrgency:      model.UrgencyRoutine,
+		MaximumUrgency:      model.UrgencyRoutine,
+		MaximumPrompts:      1,
+		DeadlineSeconds:     &deadlineSeconds,
+		Schedule: model.ScheduleSpec{
+			Version: 1, Kind: model.ScheduleDaily, ActiveStart: "2026-07-05",
+			Times: []string{"22:00"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PreviewAutomation(deadline) error = %v", err)
+	}
+	if deadlinePreview.StoppedBy != "deadline" || len(deadlinePreview.Prompts) != 0 ||
+		deadlinePreview.StoppedAt == nil {
+		t.Fatalf("deadline preview = %#v, want no delivery before deadline", deadlinePreview)
+	}
 }
 
 func createAutomationWithBackendDefaults(
@@ -393,7 +503,9 @@ func assertAutomationDeliveryDefaults(
 
 	if automation.RepeatSeconds != settings.DefaultRepeatSeconds ||
 		automation.CompletionGraceSeconds != settings.DefaultCompletionGrace ||
-		automation.EscalationThreshold != settings.DefaultEscalationThreshold ||
+		automation.ImportantEscalationThreshold == nil ||
+		*automation.ImportantEscalationThreshold != settings.DefaultImportantEscalationThreshold ||
+		automation.EmergencyEscalationThreshold != nil ||
 		automation.MaximumPrompts != settings.DefaultMaximumPrompts {
 		t.Fatalf("automation delivery defaults = %#v, want saved owner defaults %#v", automation, settings)
 	}

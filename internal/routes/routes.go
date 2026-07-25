@@ -82,6 +82,7 @@ func SetupRoutes(app *app.App) http.Handler {
 	router.HandleAPIKey("POST /v1/anchor-settings/pushover-test", model.APIActionAnchorManage, anchor.APITestPushover, anchorRateLimiter.LimitOwnerAction, middleware.RequireAPIAuth)
 	router.HandleAPIKey("GET /v1/automations", model.APIActionAnchorRead, anchor.APIAutomations, middleware.RequireAPIAuth)
 	router.HandleAPIKey("POST /v1/automations", model.APIActionAnchorManage, anchor.APICreateAutomation, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/automations/preview", model.APIActionAnchorManage, anchor.APIAutomationPreview, middleware.RequireAPIAuth)
 	router.HandleAPIKey("POST /v1/automations/bulk-actions", model.APIActionAnchorManage, anchor.APIBulkAutomationAction, middleware.RequireAPIAuth)
 	router.HandleAPIKey("GET /v1/automations/{automation_id}", model.APIActionAnchorRead, anchor.APIAutomation, middleware.RequireAPIAuth)
 	router.HandleAPIKey("PATCH /v1/automations/{automation_id}", model.APIActionAnchorManage, anchor.APIUpdateAutomation, middleware.RequireAPIAuth)

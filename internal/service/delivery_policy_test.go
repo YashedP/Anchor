@@ -44,3 +44,80 @@ func TestNextAllowedDeliveryQuietWindowDeadlineAndEmergency(t *testing.T) {
 		t.Fatalf("emergency NextAllowedDelivery() = %s/%v, want desired/nil", got, err)
 	}
 }
+
+func TestUrgencyForPromptUsesIndependentEscalationStages(t *testing.T) {
+	t.Parallel()
+
+	importantAt, emergencyAt := 2, 4
+	notification := &model.Notification{
+		InitialUrgency:               model.UrgencyRoutine,
+		ImportantEscalationThreshold: &importantAt,
+		EmergencyEscalationThreshold: &emergencyAt,
+	}
+	want := []model.Urgency{
+		model.UrgencyRoutine,
+		model.UrgencyImportant,
+		model.UrgencyImportant,
+		model.UrgencyEmergency,
+	}
+	for index, expected := range want {
+		if got := UrgencyForPrompt(notification, index+1); got != expected {
+			t.Errorf("UrgencyForPrompt(prompt %d) = %s, want %s", index+1, got, expected)
+		}
+	}
+
+	notification.InitialUrgency = model.UrgencyImportant
+	notification.ImportantEscalationThreshold = nil
+	if got := UrgencyForPrompt(notification, 1); got != model.UrgencyImportant {
+		t.Errorf("Important initial prompt = %s, want Important", got)
+	}
+	if got := UrgencyForPrompt(notification, 4); got != model.UrgencyEmergency {
+		t.Errorf("Important to Emergency prompt = %s, want Emergency", got)
+	}
+}
+
+func TestValidateEscalationStagesCoversSupportedTransitionsAndBounds(t *testing.T) {
+	t.Parallel()
+
+	two, three, four, five := 2, 3, 4, 5
+	tests := []struct {
+		name             string
+		response         model.ResponseRequirement
+		initial, maximum model.Urgency
+		emergencyEnabled bool
+		important        *int
+		emergency        *int
+		maximumPrompts   int
+		valid            bool
+	}{
+		{"none", model.ResponseAcknowledge, model.UrgencyRoutine, model.UrgencyRoutine, false, nil, nil, 4, true},
+		{"routine important", model.ResponseAcknowledge, model.UrgencyRoutine, model.UrgencyImportant, false, &two, nil, 4, true},
+		{"important emergency", model.ResponseComplete, model.UrgencyImportant, model.UrgencyEmergency, true, nil, &four, 4, true},
+		{"routine important emergency", model.ResponseComplete, model.UrgencyRoutine, model.UrgencyEmergency, true, &two, &four, 4, true},
+		{"missing intermediate", model.ResponseAcknowledge, model.UrgencyRoutine, model.UrgencyEmergency, true, nil, &four, 4, false},
+		{"unordered", model.ResponseAcknowledge, model.UrgencyRoutine, model.UrgencyEmergency, true, &four, &three, 4, false},
+		{"emergency beyond maximum", model.ResponseAcknowledge, model.UrgencyRoutine, model.UrgencyEmergency, true, &two, &five, 4, false},
+		{"threshold starts at one", model.ResponseAcknowledge, model.UrgencyRoutine, model.UrgencyImportant, false, intPointer(1), nil, 4, false},
+		{"inform cannot escalate", model.ResponseInform, model.UrgencyRoutine, model.UrgencyImportant, false, &two, nil, 4, false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			err := validateEscalationStages(
+				test.response,
+				test.initial,
+				test.maximum,
+				test.emergencyEnabled,
+				test.important,
+				test.emergency,
+				test.maximumPrompts,
+			)
+			if test.valid && err != nil {
+				t.Fatalf("validateEscalationStages() error = %v", err)
+			}
+			if !test.valid && err == nil {
+				t.Fatal("validateEscalationStages() error = nil, want invalid")
+			}
+		})
+	}
+}

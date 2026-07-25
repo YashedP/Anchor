@@ -182,56 +182,58 @@ func (r *JSONExternalReference) Scan(value any) error {
 }
 
 type AnchorSettings struct {
-	UserID                     string           `db:"user_id" json:"-"`
-	HomeTimezone               string           `db:"home_timezone" json:"home_timezone"`
-	QuietEnabled               bool             `db:"quiet_enabled" json:"quiet_enabled"`
-	QuietStart                 string           `db:"quiet_start" json:"quiet_start"`
-	QuietEnd                   string           `db:"quiet_end" json:"quiet_end"`
-	GlobalPauseUntil           *timestamp.Time  `db:"global_pause_until" json:"global_pause_until,omitempty"`
-	DefaultDeliveryPolicy      DeliveryDefaults `db:"default_delivery_policy" json:"-"`
-	ConnectionHealth           ConnectionHealth `db:"-" json:"connection_health"`
-	ConnectionLastTestedAt     *timestamp.Time  `db:"-" json:"connection_last_tested_at,omitempty"`
-	DefaultRepeatSeconds       int              `db:"-" json:"default_repeat_seconds"`
-	DefaultCompletionGrace     int              `db:"-" json:"default_completion_grace_seconds"`
-	DefaultEscalationThreshold int              `db:"-" json:"default_escalation_threshold"`
-	DefaultMaximumPrompts      int              `db:"-" json:"default_maximum_prompts"`
-	DefaultCatchUpGraceSeconds int              `db:"-" json:"default_catch_up_grace_seconds"`
-	HasPushoverCredentials     bool             `db:"-" json:"has_pushover_credentials"`
-	CreatedAt                  timestamp.Time   `db:"created_at" json:"created_at"`
-	UpdatedAt                  timestamp.Time   `db:"updated_at" json:"updated_at"`
+	UserID                              string           `db:"user_id" json:"-"`
+	HomeTimezone                        string           `db:"home_timezone" json:"home_timezone"`
+	QuietEnabled                        bool             `db:"quiet_enabled" json:"quiet_enabled"`
+	QuietStart                          string           `db:"quiet_start" json:"quiet_start"`
+	QuietEnd                            string           `db:"quiet_end" json:"quiet_end"`
+	GlobalPauseUntil                    *timestamp.Time  `db:"global_pause_until" json:"global_pause_until,omitempty"`
+	DefaultDeliveryPolicy               DeliveryDefaults `db:"default_delivery_policy" json:"-"`
+	ConnectionHealth                    ConnectionHealth `db:"-" json:"connection_health"`
+	ConnectionLastTestedAt              *timestamp.Time  `db:"-" json:"connection_last_tested_at,omitempty"`
+	DefaultRepeatSeconds                int              `db:"-" json:"default_repeat_seconds"`
+	DefaultCompletionGrace              int              `db:"-" json:"default_completion_grace_seconds"`
+	DefaultImportantEscalationThreshold int              `db:"-" json:"default_important_escalation_threshold"`
+	DefaultEmergencyEscalationThreshold int              `db:"-" json:"default_emergency_escalation_threshold"`
+	DefaultMaximumPrompts               int              `db:"-" json:"default_maximum_prompts"`
+	DefaultCatchUpGraceSeconds          int              `db:"-" json:"default_catch_up_grace_seconds"`
+	HasPushoverCredentials              bool             `db:"-" json:"has_pushover_credentials"`
+	CreatedAt                           timestamp.Time   `db:"created_at" json:"created_at"`
+	UpdatedAt                           timestamp.Time   `db:"updated_at" json:"updated_at"`
 }
 
 type Automation struct {
-	ID                         string              `db:"id"                           json:"id"`
-	UserID                     string              `db:"user_id"                      json:"-"`
-	Name                       string              `db:"name"                         json:"name"`
-	State                      AutomationState     `db:"state"                        json:"state"`
-	ResponseRequirement        ResponseRequirement `db:"response_requirement"         json:"response_requirement"`
-	InitialUrgency             Urgency             `db:"initial_urgency"              json:"initial_urgency"`
-	MaximumUrgency             Urgency             `db:"-" json:"maximum_urgency"`
-	EmergencyEscalationEnabled bool                `db:"-" json:"emergency_escalation_enabled"`
-	SkipEnabled                bool                `db:"-" json:"skip_enabled"`
-	SnoozeEnabled              bool                `db:"-" json:"snooze_enabled"`
-	RepeatSeconds              int                 `db:"-" json:"repeat_seconds"`
-	CompletionGraceSeconds     int                 `db:"-" json:"completion_grace_seconds"`
-	EscalationThreshold        int                 `db:"-" json:"escalation_threshold"`
-	MaximumPrompts             int                 `db:"-" json:"maximum_prompts"`
-	DeadlineSeconds            *int                `db:"-" json:"deadline_seconds,omitempty"`
-	DeliveryWindowStart        *string             `db:"-" json:"delivery_window_start,omitempty"`
-	DeliveryWindowEnd          *string             `db:"-" json:"delivery_window_end,omitempty"`
-	OverlapEnabled             bool                `db:"-" json:"overlap_enabled"`
-	DeliveryPolicy             DeliveryPolicy      `db:"delivery_policy" json:"-"`
-	Title                      *string             `db:"title"                         json:"title,omitempty"`
-	Message                    *string             `db:"message"                       json:"message,omitempty"`
-	SourceURL                  *string             `db:"-" json:"source_url,omitempty"`
-	SourceLabel                *string             `db:"-" json:"source_label,omitempty"`
-	SourceMetadata             SourceMetadata      `db:"source_metadata" json:"-"`
-	ScheduleKind               ScheduleKind        `db:"schedule_kind"                 json:"-"`
-	Schedule                   ScheduleSpec        `db:"schedule_spec"                 json:"schedule"`
-	ExceptionDates             []string            `db:"-"                             json:"exception_dates,omitempty"`
-	NextDueAt                  *timestamp.Time     `db:"next_due_at"                   json:"next_due_at,omitempty"`
-	CreatedAt                  timestamp.Time      `db:"created_at"                    json:"created_at"`
-	UpdatedAt                  timestamp.Time      `db:"updated_at"                    json:"updated_at"`
+	ID                           string              `db:"id"                           json:"id"`
+	UserID                       string              `db:"user_id"                      json:"-"`
+	Name                         string              `db:"name"                         json:"name"`
+	State                        AutomationState     `db:"state"                        json:"state"`
+	ResponseRequirement          ResponseRequirement `db:"response_requirement"         json:"response_requirement"`
+	InitialUrgency               Urgency             `db:"initial_urgency"              json:"initial_urgency"`
+	MaximumUrgency               Urgency             `db:"-" json:"maximum_urgency"`
+	EmergencyEscalationEnabled   bool                `db:"-" json:"emergency_escalation_enabled"`
+	SkipEnabled                  bool                `db:"-" json:"skip_enabled"`
+	SnoozeEnabled                bool                `db:"-" json:"snooze_enabled"`
+	RepeatSeconds                int                 `db:"-" json:"repeat_seconds"`
+	CompletionGraceSeconds       int                 `db:"-" json:"completion_grace_seconds"`
+	ImportantEscalationThreshold *int                `db:"-" json:"important_escalation_threshold,omitempty"`
+	EmergencyEscalationThreshold *int                `db:"-" json:"emergency_escalation_threshold,omitempty"`
+	MaximumPrompts               int                 `db:"-" json:"maximum_prompts"`
+	DeadlineSeconds              *int                `db:"-" json:"deadline_seconds,omitempty"`
+	DeliveryWindowStart          *string             `db:"-" json:"delivery_window_start,omitempty"`
+	DeliveryWindowEnd            *string             `db:"-" json:"delivery_window_end,omitempty"`
+	OverlapEnabled               bool                `db:"-" json:"overlap_enabled"`
+	DeliveryPolicy               DeliveryPolicy      `db:"delivery_policy" json:"-"`
+	Title                        *string             `db:"title"                         json:"title,omitempty"`
+	Message                      *string             `db:"message"                       json:"message,omitempty"`
+	SourceURL                    *string             `db:"-" json:"source_url,omitempty"`
+	SourceLabel                  *string             `db:"-" json:"source_label,omitempty"`
+	SourceMetadata               SourceMetadata      `db:"source_metadata" json:"-"`
+	ScheduleKind                 ScheduleKind        `db:"schedule_kind"                 json:"-"`
+	Schedule                     ScheduleSpec        `db:"schedule_spec"                 json:"schedule"`
+	ExceptionDates               []string            `db:"-"                             json:"exception_dates,omitempty"`
+	NextDueAt                    *timestamp.Time     `db:"next_due_at"                   json:"next_due_at,omitempty"`
+	CreatedAt                    timestamp.Time      `db:"created_at"                    json:"created_at"`
+	UpdatedAt                    timestamp.Time      `db:"updated_at"                    json:"updated_at"`
 }
 
 type BulkAutomationResult struct {
@@ -247,55 +249,74 @@ type BulkAutomationResponse struct {
 	Results        []BulkAutomationResult `json:"results"`
 }
 
+type AutomationPreviewPrompt struct {
+	PromptNumber             int             `json:"prompt_number"`
+	Urgency                  Urgency         `json:"urgency"`
+	ScheduledAt              timestamp.Time  `json:"scheduled_at"`
+	DeliverAt                timestamp.Time  `json:"deliver_at"`
+	DelayReason              string          `json:"delay_reason,omitempty"`
+	ProviderRepetitionEndsAt *timestamp.Time `json:"provider_repetition_ends_at,omitempty"`
+	FinalAnchorDelivery      bool            `json:"final_anchor_delivery"`
+}
+
+type AutomationPreview struct {
+	Timezone  string                    `json:"timezone"`
+	DueAt     timestamp.Time            `json:"due_at"`
+	Prompts   []AutomationPreviewPrompt `json:"prompts"`
+	StoppedBy string                    `json:"stopped_by"`
+	StoppedAt *timestamp.Time           `json:"stopped_at,omitempty"`
+}
+
 type Notification struct {
-	ID                         string                   `db:"id"                      json:"id"`
-	PublicID                   string                   `db:"public_id"               json:"public_id"`
-	UserID                     string                   `db:"user_id"                 json:"-"`
-	Origin                     NotificationOrigin       `db:"origin"                  json:"origin"`
-	AutomationID               *string                  `db:"automation_id"           json:"automation_id,omitempty"`
-	IsTest                     bool                     `db:"is_test"                 json:"is_test"`
-	IdempotencyKey             *string                  `db:"idempotency_key"         json:"-"`
-	CanonicalRequestHash       *string                  `db:"canonical_request_hash"  json:"-"`
-	Title                      string                   `db:"title"                   json:"title"`
-	Message                    string                   `db:"message"                 json:"message"`
-	SourceURL                  *string                  `db:"-" json:"source_url,omitempty"`
-	SourceLabel                *string                  `db:"-" json:"source_label,omitempty"`
-	ExternalReference          JSONExternalReference    `db:"-" json:"external_reference,omitzero"`
-	SourceMetadata             SourceMetadata           `db:"source_metadata" json:"-"`
-	ResponseRequirement        ResponseRequirement      `db:"-" json:"response_requirement"`
-	InitialUrgency             Urgency                  `db:"-" json:"initial_urgency"`
-	CurrentUrgency             Urgency                  `db:"current_urgency"         json:"current_urgency"`
-	MaximumUrgency             Urgency                  `db:"-" json:"maximum_urgency"`
-	EmergencyEscalationEnabled bool                     `db:"-" json:"-"`
-	DeliveryWindowStart        *string                  `db:"-" json:"delivery_window_start,omitempty"`
-	DeliveryWindowEnd          *string                  `db:"-" json:"delivery_window_end,omitempty"`
-	DeadlineSeconds            *int                     `db:"-" json:"-"`
-	OverlapEnabled             bool                     `db:"-" json:"-"`
-	SkipEnabled                bool                     `db:"-" json:"skip_enabled"`
-	SnoozeEnabled              bool                     `db:"-" json:"snooze_enabled"`
-	RepeatSeconds              int                      `db:"-" json:"repeat_seconds"`
-	CompletionGraceSeconds     int                      `db:"-" json:"completion_grace_seconds"`
-	EscalationThreshold        int                      `db:"-" json:"escalation_threshold"`
-	MaximumPrompts             int                      `db:"-" json:"maximum_prompts"`
-	PolicySnapshot             DeliveryPolicy           `db:"policy_snapshot" json:"-"`
-	State                      NotificationState        `db:"state"                    json:"state"`
-	StateChangedAt             timestamp.Time           `db:"state_changed_at"         json:"-"`
-	ConfiguredTimezone         string                   `db:"configured_timezone"      json:"configured_timezone"`
-	DueAt                      timestamp.Time           `db:"due_at"                  json:"due_at"`
-	DeadlineAt                 *timestamp.Time          `db:"deadline_at"             json:"deadline_at,omitempty"`
-	SnoozedUntil               *timestamp.Time          `db:"snoozed_until"           json:"snoozed_until,omitempty"`
-	AcknowledgedAt             *timestamp.Time          `db:"-" json:"acknowledged_at,omitempty"`
-	CompletedAt                *timestamp.Time          `db:"-" json:"completed_at,omitempty"`
-	SkippedAt                  *timestamp.Time          `db:"-" json:"skipped_at,omitempty"`
-	SkipNote                   *string                  `db:"-" json:"skip_note,omitempty"`
-	MissedAt                   *timestamp.Time          `db:"-" json:"missed_at,omitempty"`
-	SuppressedAt               *timestamp.Time          `db:"-" json:"suppressed_at,omitempty"`
-	PromptCount                int                      `db:"prompt_count"             json:"prompt_count"`
-	AttemptCount               int                      `db:"attempt_count"            json:"attempt_count"`
-	NextPromptAt               *timestamp.Time          `db:"next_prompt_at"           json:"next_prompt_at,omitempty"`
-	CreatedAt                  timestamp.Time           `db:"created_at"               json:"created_at"`
-	UpdatedAt                  timestamp.Time           `db:"updated_at"               json:"updated_at"`
-	DeliveryAttempts           []DeliveryAttemptSummary `db:"-"                      json:"delivery_attempts,omitempty"`
+	ID                           string                   `db:"id"                      json:"id"`
+	PublicID                     string                   `db:"public_id"               json:"public_id"`
+	UserID                       string                   `db:"user_id"                 json:"-"`
+	Origin                       NotificationOrigin       `db:"origin"                  json:"origin"`
+	AutomationID                 *string                  `db:"automation_id"           json:"automation_id,omitempty"`
+	IsTest                       bool                     `db:"is_test"                 json:"is_test"`
+	IdempotencyKey               *string                  `db:"idempotency_key"         json:"-"`
+	CanonicalRequestHash         *string                  `db:"canonical_request_hash"  json:"-"`
+	Title                        string                   `db:"title"                   json:"title"`
+	Message                      string                   `db:"message"                 json:"message"`
+	SourceURL                    *string                  `db:"-" json:"source_url,omitempty"`
+	SourceLabel                  *string                  `db:"-" json:"source_label,omitempty"`
+	ExternalReference            JSONExternalReference    `db:"-" json:"external_reference,omitzero"`
+	SourceMetadata               SourceMetadata           `db:"source_metadata" json:"-"`
+	ResponseRequirement          ResponseRequirement      `db:"-" json:"response_requirement"`
+	InitialUrgency               Urgency                  `db:"-" json:"initial_urgency"`
+	CurrentUrgency               Urgency                  `db:"current_urgency"         json:"current_urgency"`
+	MaximumUrgency               Urgency                  `db:"-" json:"maximum_urgency"`
+	EmergencyEscalationEnabled   bool                     `db:"-" json:"-"`
+	DeliveryWindowStart          *string                  `db:"-" json:"delivery_window_start,omitempty"`
+	DeliveryWindowEnd            *string                  `db:"-" json:"delivery_window_end,omitempty"`
+	DeadlineSeconds              *int                     `db:"-" json:"-"`
+	OverlapEnabled               bool                     `db:"-" json:"-"`
+	SkipEnabled                  bool                     `db:"-" json:"skip_enabled"`
+	SnoozeEnabled                bool                     `db:"-" json:"snooze_enabled"`
+	RepeatSeconds                int                      `db:"-" json:"repeat_seconds"`
+	CompletionGraceSeconds       int                      `db:"-" json:"completion_grace_seconds"`
+	ImportantEscalationThreshold *int                     `db:"-" json:"important_escalation_threshold,omitempty"`
+	EmergencyEscalationThreshold *int                     `db:"-" json:"emergency_escalation_threshold,omitempty"`
+	MaximumPrompts               int                      `db:"-" json:"maximum_prompts"`
+	PolicySnapshot               DeliveryPolicy           `db:"policy_snapshot" json:"-"`
+	State                        NotificationState        `db:"state"                    json:"state"`
+	StateChangedAt               timestamp.Time           `db:"state_changed_at"         json:"-"`
+	ConfiguredTimezone           string                   `db:"configured_timezone"      json:"configured_timezone"`
+	DueAt                        timestamp.Time           `db:"due_at"                  json:"due_at"`
+	DeadlineAt                   *timestamp.Time          `db:"deadline_at"             json:"deadline_at,omitempty"`
+	SnoozedUntil                 *timestamp.Time          `db:"snoozed_until"           json:"snoozed_until,omitempty"`
+	AcknowledgedAt               *timestamp.Time          `db:"-" json:"acknowledged_at,omitempty"`
+	CompletedAt                  *timestamp.Time          `db:"-" json:"completed_at,omitempty"`
+	SkippedAt                    *timestamp.Time          `db:"-" json:"skipped_at,omitempty"`
+	SkipNote                     *string                  `db:"-" json:"skip_note,omitempty"`
+	MissedAt                     *timestamp.Time          `db:"-" json:"missed_at,omitempty"`
+	SuppressedAt                 *timestamp.Time          `db:"-" json:"suppressed_at,omitempty"`
+	PromptCount                  int                      `db:"prompt_count"             json:"prompt_count"`
+	AttemptCount                 int                      `db:"attempt_count"            json:"attempt_count"`
+	NextPromptAt                 *timestamp.Time          `db:"next_prompt_at"           json:"next_prompt_at,omitempty"`
+	CreatedAt                    timestamp.Time           `db:"created_at"               json:"created_at"`
+	UpdatedAt                    timestamp.Time           `db:"updated_at"               json:"updated_at"`
+	DeliveryAttempts             []DeliveryAttemptSummary `db:"-"                      json:"delivery_attempts,omitempty"`
 }
 
 type NotificationDelivery struct {

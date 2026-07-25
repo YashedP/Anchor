@@ -20,30 +20,32 @@ var (
 )
 
 type DeliveryDefaults struct { //nolint:recvcheck // database/sql requires Valuer and Scanner on the same document type.
-	Version                int `json:"version"`
-	RepeatSeconds          int `json:"repeat_seconds"`
-	CompletionGraceSeconds int `json:"completion_grace_seconds"`
-	EscalationThreshold    int `json:"escalation_threshold"`
-	MaximumPrompts         int `json:"maximum_prompts"`
-	CatchUpGraceSeconds    int `json:"catch_up_grace_seconds"`
+	Version                      int `json:"version"`
+	RepeatSeconds                int `json:"repeat_seconds"`
+	CompletionGraceSeconds       int `json:"completion_grace_seconds"`
+	ImportantEscalationThreshold int `json:"important_escalation_threshold"`
+	EmergencyEscalationThreshold int `json:"emergency_escalation_threshold"`
+	MaximumPrompts               int `json:"maximum_prompts"`
+	CatchUpGraceSeconds          int `json:"catch_up_grace_seconds"`
 }
 
 type DeliveryPolicy struct { //nolint:recvcheck // database/sql requires Valuer and Scanner on the same document type.
-	Version                    int                 `json:"version"`
-	ResponseRequirement        ResponseRequirement `json:"response_requirement"`
-	InitialUrgency             Urgency             `json:"initial_urgency"`
-	MaximumUrgency             Urgency             `json:"maximum_urgency"`
-	EmergencyEscalationEnabled bool                `json:"emergency_escalation_enabled"`
-	SkipEnabled                bool                `json:"skip_enabled"`
-	SnoozeEnabled              bool                `json:"snooze_enabled"`
-	RepeatSeconds              int                 `json:"repeat_seconds"`
-	CompletionGraceSeconds     int                 `json:"completion_grace_seconds"`
-	EscalationThreshold        int                 `json:"escalation_threshold"`
-	MaximumPrompts             int                 `json:"maximum_prompts"`
-	DeadlineSeconds            *int                `json:"deadline_seconds,omitempty"`
-	DeliveryWindowStart        *string             `json:"delivery_window_start,omitempty"`
-	DeliveryWindowEnd          *string             `json:"delivery_window_end,omitempty"`
-	OverlapEnabled             bool                `json:"overlap_enabled"`
+	Version                      int                 `json:"version"`
+	ResponseRequirement          ResponseRequirement `json:"response_requirement"`
+	InitialUrgency               Urgency             `json:"initial_urgency"`
+	MaximumUrgency               Urgency             `json:"maximum_urgency"`
+	EmergencyEscalationEnabled   bool                `json:"emergency_escalation_enabled"`
+	SkipEnabled                  bool                `json:"skip_enabled"`
+	SnoozeEnabled                bool                `json:"snooze_enabled"`
+	RepeatSeconds                int                 `json:"repeat_seconds"`
+	CompletionGraceSeconds       int                 `json:"completion_grace_seconds"`
+	ImportantEscalationThreshold *int                `json:"important_escalation_threshold,omitempty"`
+	EmergencyEscalationThreshold *int                `json:"emergency_escalation_threshold,omitempty"`
+	MaximumPrompts               int                 `json:"maximum_prompts"`
+	DeadlineSeconds              *int                `json:"deadline_seconds,omitempty"`
+	DeliveryWindowStart          *string             `json:"delivery_window_start,omitempty"`
+	DeliveryWindowEnd            *string             `json:"delivery_window_end,omitempty"`
+	OverlapEnabled               bool                `json:"overlap_enabled"`
 }
 
 type SourceMetadata struct { //nolint:recvcheck // database/sql requires Valuer and Scanner on the same document type.
@@ -158,7 +160,10 @@ func validateDeliveryDefaults(document DeliveryDefaults) error {
 	}
 
 	if document.RepeatSeconds <= 0 || document.CompletionGraceSeconds <= 0 ||
-		document.EscalationThreshold <= 0 || document.MaximumPrompts <= 0 ||
+		document.ImportantEscalationThreshold < 2 ||
+		document.EmergencyEscalationThreshold <= document.ImportantEscalationThreshold ||
+		document.MaximumPrompts < document.EmergencyEscalationThreshold ||
+		document.MaximumPrompts > 100 ||
 		document.CatchUpGraceSeconds < 0 {
 		return ErrInvalidAnchorDocument
 	}
@@ -176,8 +181,9 @@ func validateDeliveryPolicy(document DeliveryPolicy) error {
 		!validUrgency(document.MaximumUrgency) ||
 		document.RepeatSeconds <= 0 ||
 		document.CompletionGraceSeconds <= 0 ||
-		document.EscalationThreshold <= 0 ||
-		document.MaximumPrompts <= 0 {
+		document.MaximumPrompts <= 0 ||
+		document.MaximumPrompts > 100 ||
+		!validDeliveryPolicyEscalation(document) {
 		return ErrInvalidAnchorDocument
 	}
 
@@ -190,6 +196,64 @@ func validateDeliveryPolicy(document DeliveryPolicy) error {
 	}
 
 	return nil
+}
+
+func validDeliveryPolicyEscalation(document DeliveryPolicy) bool {
+	initialRank := documentUrgencyRank(document.InitialUrgency)
+
+	maximumRank := documentUrgencyRank(document.MaximumUrgency)
+	if maximumRank < initialRank {
+		return false
+	}
+
+	noEscalation := document.ResponseRequirement == ResponseInform ||
+		document.InitialUrgency == UrgencyEmergency ||
+		document.InitialUrgency == document.MaximumUrgency
+	if noEscalation {
+		return document.InitialUrgency == document.MaximumUrgency &&
+			document.ImportantEscalationThreshold == nil &&
+			document.EmergencyEscalationThreshold == nil &&
+			!document.EmergencyEscalationEnabled
+	}
+
+	validThreshold := func(value *int) bool {
+		return value != nil && *value >= 2 && *value <= document.MaximumPrompts
+	}
+
+	switch {
+	case document.InitialUrgency == UrgencyRoutine && document.MaximumUrgency == UrgencyImportant:
+		return validThreshold(document.ImportantEscalationThreshold) &&
+			document.EmergencyEscalationThreshold == nil &&
+			!document.EmergencyEscalationEnabled
+	case document.InitialUrgency == UrgencyImportant && document.MaximumUrgency == UrgencyEmergency:
+		return document.ImportantEscalationThreshold == nil &&
+			validThreshold(document.EmergencyEscalationThreshold) &&
+			document.EmergencyEscalationEnabled
+	case document.InitialUrgency == UrgencyRoutine && document.MaximumUrgency == UrgencyEmergency:
+		return validThreshold(document.ImportantEscalationThreshold) &&
+			validThreshold(document.EmergencyEscalationThreshold) &&
+			*document.ImportantEscalationThreshold < *document.EmergencyEscalationThreshold &&
+			document.EmergencyEscalationEnabled
+	default:
+		return false
+	}
+}
+
+func documentUrgencyRank(value Urgency) int {
+	const (
+		routineRank = iota
+		importantRank
+		emergencyRank
+	)
+
+	switch value {
+	case UrgencyEmergency:
+		return emergencyRank
+	case UrgencyImportant:
+		return importantRank
+	default:
+		return routineRank
+	}
 }
 
 func validResponseRequirement(value ResponseRequirement) bool {
@@ -306,40 +370,43 @@ func (d *IntegrationConfiguration) Scan(value any) error {
 
 func (s *AnchorSettings) PrepareDocuments() {
 	s.DefaultDeliveryPolicy = DeliveryDefaults{
-		Version:                AnchorDocumentVersion,
-		RepeatSeconds:          s.DefaultRepeatSeconds,
-		CompletionGraceSeconds: s.DefaultCompletionGrace,
-		EscalationThreshold:    s.DefaultEscalationThreshold,
-		MaximumPrompts:         s.DefaultMaximumPrompts,
-		CatchUpGraceSeconds:    s.DefaultCatchUpGraceSeconds,
+		Version:                      AnchorDocumentVersion,
+		RepeatSeconds:                s.DefaultRepeatSeconds,
+		CompletionGraceSeconds:       s.DefaultCompletionGrace,
+		ImportantEscalationThreshold: s.DefaultImportantEscalationThreshold,
+		EmergencyEscalationThreshold: s.DefaultEmergencyEscalationThreshold,
+		MaximumPrompts:               s.DefaultMaximumPrompts,
+		CatchUpGraceSeconds:          s.DefaultCatchUpGraceSeconds,
 	}
 }
 
 func (s *AnchorSettings) HydrateDocuments() {
 	s.DefaultRepeatSeconds = s.DefaultDeliveryPolicy.RepeatSeconds
 	s.DefaultCompletionGrace = s.DefaultDeliveryPolicy.CompletionGraceSeconds
-	s.DefaultEscalationThreshold = s.DefaultDeliveryPolicy.EscalationThreshold
+	s.DefaultImportantEscalationThreshold = s.DefaultDeliveryPolicy.ImportantEscalationThreshold
+	s.DefaultEmergencyEscalationThreshold = s.DefaultDeliveryPolicy.EmergencyEscalationThreshold
 	s.DefaultMaximumPrompts = s.DefaultDeliveryPolicy.MaximumPrompts
 	s.DefaultCatchUpGraceSeconds = s.DefaultDeliveryPolicy.CatchUpGraceSeconds
 }
 
 func (a *Automation) PrepareDocuments() {
 	a.DeliveryPolicy = DeliveryPolicy{
-		Version:                    AnchorDocumentVersion,
-		ResponseRequirement:        a.ResponseRequirement,
-		InitialUrgency:             a.InitialUrgency,
-		MaximumUrgency:             a.MaximumUrgency,
-		EmergencyEscalationEnabled: a.EmergencyEscalationEnabled,
-		SkipEnabled:                a.SkipEnabled,
-		SnoozeEnabled:              a.SnoozeEnabled,
-		RepeatSeconds:              a.RepeatSeconds,
-		CompletionGraceSeconds:     a.CompletionGraceSeconds,
-		EscalationThreshold:        a.EscalationThreshold,
-		MaximumPrompts:             a.MaximumPrompts,
-		DeadlineSeconds:            a.DeadlineSeconds,
-		DeliveryWindowStart:        a.DeliveryWindowStart,
-		DeliveryWindowEnd:          a.DeliveryWindowEnd,
-		OverlapEnabled:             a.OverlapEnabled,
+		Version:                      AnchorDocumentVersion,
+		ResponseRequirement:          a.ResponseRequirement,
+		InitialUrgency:               a.InitialUrgency,
+		MaximumUrgency:               a.MaximumUrgency,
+		EmergencyEscalationEnabled:   a.EmergencyEscalationEnabled,
+		SkipEnabled:                  a.SkipEnabled,
+		SnoozeEnabled:                a.SnoozeEnabled,
+		RepeatSeconds:                a.RepeatSeconds,
+		CompletionGraceSeconds:       a.CompletionGraceSeconds,
+		ImportantEscalationThreshold: a.ImportantEscalationThreshold,
+		EmergencyEscalationThreshold: a.EmergencyEscalationThreshold,
+		MaximumPrompts:               a.MaximumPrompts,
+		DeadlineSeconds:              a.DeadlineSeconds,
+		DeliveryWindowStart:          a.DeliveryWindowStart,
+		DeliveryWindowEnd:            a.DeliveryWindowEnd,
+		OverlapEnabled:               a.OverlapEnabled,
 	}
 	a.SourceMetadata = SourceMetadata{
 		Version: AnchorDocumentVersion,
@@ -357,7 +424,8 @@ func (a *Automation) HydrateDocuments() {
 	a.SnoozeEnabled = a.DeliveryPolicy.SnoozeEnabled
 	a.RepeatSeconds = a.DeliveryPolicy.RepeatSeconds
 	a.CompletionGraceSeconds = a.DeliveryPolicy.CompletionGraceSeconds
-	a.EscalationThreshold = a.DeliveryPolicy.EscalationThreshold
+	a.ImportantEscalationThreshold = a.DeliveryPolicy.ImportantEscalationThreshold
+	a.EmergencyEscalationThreshold = a.DeliveryPolicy.EmergencyEscalationThreshold
 	a.MaximumPrompts = a.DeliveryPolicy.MaximumPrompts
 	a.DeadlineSeconds = a.DeliveryPolicy.DeadlineSeconds
 	a.DeliveryWindowStart = a.DeliveryPolicy.DeliveryWindowStart
@@ -369,21 +437,22 @@ func (a *Automation) HydrateDocuments() {
 
 func (n *Notification) PrepareDocuments() {
 	n.PolicySnapshot = DeliveryPolicy{
-		Version:                    AnchorDocumentVersion,
-		ResponseRequirement:        n.ResponseRequirement,
-		InitialUrgency:             n.InitialUrgency,
-		MaximumUrgency:             n.MaximumUrgency,
-		EmergencyEscalationEnabled: n.EmergencyEscalationEnabled,
-		SkipEnabled:                n.SkipEnabled,
-		SnoozeEnabled:              n.SnoozeEnabled,
-		RepeatSeconds:              n.RepeatSeconds,
-		CompletionGraceSeconds:     n.CompletionGraceSeconds,
-		EscalationThreshold:        n.EscalationThreshold,
-		MaximumPrompts:             n.MaximumPrompts,
-		DeadlineSeconds:            n.DeadlineSeconds,
-		DeliveryWindowStart:        n.DeliveryWindowStart,
-		DeliveryWindowEnd:          n.DeliveryWindowEnd,
-		OverlapEnabled:             n.OverlapEnabled,
+		Version:                      AnchorDocumentVersion,
+		ResponseRequirement:          n.ResponseRequirement,
+		InitialUrgency:               n.InitialUrgency,
+		MaximumUrgency:               n.MaximumUrgency,
+		EmergencyEscalationEnabled:   n.EmergencyEscalationEnabled,
+		SkipEnabled:                  n.SkipEnabled,
+		SnoozeEnabled:                n.SnoozeEnabled,
+		RepeatSeconds:                n.RepeatSeconds,
+		CompletionGraceSeconds:       n.CompletionGraceSeconds,
+		ImportantEscalationThreshold: n.ImportantEscalationThreshold,
+		EmergencyEscalationThreshold: n.EmergencyEscalationThreshold,
+		MaximumPrompts:               n.MaximumPrompts,
+		DeadlineSeconds:              n.DeadlineSeconds,
+		DeliveryWindowStart:          n.DeliveryWindowStart,
+		DeliveryWindowEnd:            n.DeliveryWindowEnd,
+		OverlapEnabled:               n.OverlapEnabled,
 	}
 	n.SourceMetadata = SourceMetadata{
 		Version:           AnchorDocumentVersion,
@@ -402,7 +471,8 @@ func (n *Notification) HydrateDocuments() {
 	n.SnoozeEnabled = n.PolicySnapshot.SnoozeEnabled
 	n.RepeatSeconds = n.PolicySnapshot.RepeatSeconds
 	n.CompletionGraceSeconds = n.PolicySnapshot.CompletionGraceSeconds
-	n.EscalationThreshold = n.PolicySnapshot.EscalationThreshold
+	n.ImportantEscalationThreshold = n.PolicySnapshot.ImportantEscalationThreshold
+	n.EmergencyEscalationThreshold = n.PolicySnapshot.EmergencyEscalationThreshold
 	n.MaximumPrompts = n.PolicySnapshot.MaximumPrompts
 	n.DeadlineSeconds = n.PolicySnapshot.DeadlineSeconds
 	n.DeliveryWindowStart = n.PolicySnapshot.DeliveryWindowStart

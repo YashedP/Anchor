@@ -190,15 +190,8 @@ func (w *Workers) RunSweeper(ctx context.Context) error {
 			continue
 		}
 
-		urgency := notification.InitialUrgency
 		nextPromptNumber := notification.PromptCount + 1
-		if nextPromptNumber >= notification.EscalationThreshold && urgency == model.UrgencyRoutine &&
-			notification.MaximumUrgency != model.UrgencyRoutine {
-			urgency = model.UrgencyImportant
-		}
-		if notification.MaximumUrgency == model.UrgencyEmergency && nextPromptNumber >= notification.EscalationThreshold {
-			urgency = model.UrgencyEmergency
-		}
+		urgency := UrgencyForPrompt(notification, nextPromptNumber)
 
 		settings, settingsErr := w.repo.Settings(ctx, notification.UserID)
 		if settingsErr != nil {

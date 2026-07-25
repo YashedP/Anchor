@@ -17,16 +17,18 @@ func TestSettingsRequestValidationIdentifiesInvalidFields(t *testing.T) {
 
 	token := "short"
 	userKey := "abcdefghijklmnopqrstuvwxyz1234"
-	escalationThreshold := 10
+	importantThreshold := 10
+	emergencyThreshold := 15
 	maximumPrompts := 5
 	err := settingsRequest{
-		HomeTimezone:               "America/Not_A_Zone",
-		QuietStart:                 "25:00",
-		QuietEnd:                   "07:00",
-		PushoverApplicationToken:   &token,
-		PushoverUserKey:            &userKey,
-		DefaultEscalationThreshold: &escalationThreshold,
-		DefaultMaximumPrompts:      &maximumPrompts,
+		HomeTimezone:                        "America/Not_A_Zone",
+		QuietStart:                          "25:00",
+		QuietEnd:                            "07:00",
+		PushoverApplicationToken:            &token,
+		PushoverUserKey:                     &userKey,
+		DefaultImportantEscalationThreshold: &importantThreshold,
+		DefaultEmergencyEscalationThreshold: &emergencyThreshold,
+		DefaultMaximumPrompts:               &maximumPrompts,
 	}.Validate()
 
 	var validationErr *validation.ValidationError
@@ -118,6 +120,42 @@ func TestAutomationListAndBulkRequestValidation(t *testing.T) {
 
 	if err := api.Validate(bulkAutomationRequest{Action: "pause", AutomationIDs: ids}); err != nil {
 		t.Fatalf("Validate(bulkAutomationRequest) error = %v", err)
+	}
+}
+
+func TestAutomationPreviewRequestReturnsFieldSpecificPolicyAndScheduleErrors(t *testing.T) {
+	t.Parallel()
+
+	importantAt, emergencyAt := 4, 3
+	windowStart := "25:00"
+	err := (automationPreviewRequest{
+		ResponseRequirement:          "acknowledge",
+		InitialUrgency:               "routine",
+		MaximumUrgency:               "emergency",
+		EmergencyEscalationEnabled:   true,
+		ImportantEscalationThreshold: &importantAt,
+		EmergencyEscalationThreshold: &emergencyAt,
+		MaximumPrompts:               4,
+		DeliveryWindowStart:          &windowStart,
+		Schedule: &model.ScheduleSpec{
+			Version: 1, Kind: model.ScheduleDaily, ActiveStart: "not-a-date",
+		},
+	}).Validate()
+
+	var validationErr *validation.ValidationError
+	if !errors.As(err, &validationErr) {
+		t.Fatalf("Validate() error = %v, want validation error", err)
+	}
+
+	fields := validationErr.Fields()
+	for _, field := range []string{
+		"emergency_escalation_threshold",
+		"delivery_window",
+		"schedule",
+	} {
+		if fields[field] == "" {
+			t.Errorf("Validate() missing field %q: %#v", field, fields)
+		}
 	}
 }
 
