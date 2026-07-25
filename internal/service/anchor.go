@@ -32,6 +32,11 @@ var (
 const (
 	maxNotificationTitleCharacters   = 250
 	maxNotificationMessageCharacters = 1024
+	defaultRepeatSeconds             = 5 * 60
+	defaultCompletionGraceSeconds    = 5 * 60
+	defaultEscalationThreshold       = 10
+	defaultMaximumPrompts            = 20
+	defaultCatchUpGraceSeconds       = 15 * 60
 )
 
 type AnchorService struct {
@@ -76,11 +81,11 @@ type SettingsUpdate struct {
 	PushoverApplicationToken   *string
 	PushoverUserKey            *string
 	ClearPushoverCredentials   bool
-	DefaultRepeatSeconds       int
-	DefaultCompletionGrace     int
-	DefaultEscalationThreshold int
-	DefaultMaximumPrompts      int
-	DefaultCatchUpGraceSeconds int
+	DefaultRepeatSeconds       *int
+	DefaultCompletionGrace     *int
+	DefaultEscalationThreshold *int
+	DefaultMaximumPrompts      *int
+	DefaultCatchUpGraceSeconds *int
 }
 
 func (s *AnchorService) UpdateSettings(ctx context.Context, userID string, input SettingsUpdate) (*model.AnchorSettings, error) {
@@ -92,25 +97,41 @@ func (s *AnchorService) UpdateSettings(ctx context.Context, userID string, input
 		return nil, err
 	}
 
-	if input.DefaultRepeatSeconds < 60 || input.DefaultCompletionGrace < 60 ||
-		input.DefaultEscalationThreshold < 1 || input.DefaultMaximumPrompts < input.DefaultEscalationThreshold ||
-		input.DefaultCatchUpGraceSeconds < 0 {
-		return nil, fmt.Errorf("%w: invalid delivery defaults", ErrInvalidRule)
-	}
-
 	now := timestamp.From(s.clock.Now())
 	settings, err := s.repo.Settings(ctx, userID)
 	previousTimezone := ""
 	if errors.Is(err, repository.ErrAnchorSettingsNotFound) {
 		settings = &model.AnchorSettings{
-			UserID:           userID,
-			ConnectionHealth: model.ConnectionUntested,
-			CreatedAt:        now,
+			UserID:                     userID,
+			ConnectionHealth:           model.ConnectionUntested,
+			DefaultRepeatSeconds:       defaultRepeatSeconds,
+			DefaultCompletionGrace:     defaultCompletionGraceSeconds,
+			DefaultEscalationThreshold: defaultEscalationThreshold,
+			DefaultMaximumPrompts:      defaultMaximumPrompts,
+			DefaultCatchUpGraceSeconds: defaultCatchUpGraceSeconds,
+			CreatedAt:                  now,
 		}
 	} else if err != nil {
 		return nil, fmt.Errorf("load settings for update: %w", err)
 	} else {
 		previousTimezone = settings.HomeTimezone
+	}
+
+	repeatSeconds := valueOrCurrent(input.DefaultRepeatSeconds, settings.DefaultRepeatSeconds)
+	completionGrace := valueOrCurrent(input.DefaultCompletionGrace, settings.DefaultCompletionGrace)
+	escalationThreshold := valueOrCurrent(
+		input.DefaultEscalationThreshold,
+		settings.DefaultEscalationThreshold,
+	)
+	maximumPrompts := valueOrCurrent(input.DefaultMaximumPrompts, settings.DefaultMaximumPrompts)
+	catchUpGraceSeconds := valueOrCurrent(
+		input.DefaultCatchUpGraceSeconds,
+		settings.DefaultCatchUpGraceSeconds,
+	)
+	if repeatSeconds < 60 || completionGrace < 60 ||
+		escalationThreshold < 1 || maximumPrompts < escalationThreshold ||
+		catchUpGraceSeconds < 0 {
+		return nil, fmt.Errorf("%w: invalid delivery defaults", ErrInvalidRule)
 	}
 
 	if (input.ClearPushoverCredentials || input.PushoverApplicationToken != nil) &&
@@ -125,11 +146,11 @@ func (s *AnchorService) UpdateSettings(ctx context.Context, userID string, input
 	settings.QuietStart = input.QuietStart
 	settings.QuietEnd = input.QuietEnd
 	settings.GlobalPauseUntil = input.GlobalPauseUntil
-	settings.DefaultRepeatSeconds = input.DefaultRepeatSeconds
-	settings.DefaultCompletionGrace = input.DefaultCompletionGrace
-	settings.DefaultEscalationThreshold = input.DefaultEscalationThreshold
-	settings.DefaultMaximumPrompts = input.DefaultMaximumPrompts
-	settings.DefaultCatchUpGraceSeconds = input.DefaultCatchUpGraceSeconds
+	settings.DefaultRepeatSeconds = repeatSeconds
+	settings.DefaultCompletionGrace = completionGrace
+	settings.DefaultEscalationThreshold = escalationThreshold
+	settings.DefaultMaximumPrompts = maximumPrompts
+	settings.DefaultCatchUpGraceSeconds = catchUpGraceSeconds
 	settings.UpdatedAt = now
 
 	if input.ClearPushoverCredentials {
@@ -195,6 +216,14 @@ func (s *AnchorService) UpdateSettings(ctx context.Context, userID string, input
 	}
 
 	return updated, nil
+}
+
+func valueOrCurrent(value *int, current int) int {
+	if value == nil {
+		return current
+	}
+
+	return *value
 }
 
 func (s *AnchorService) cancelOwnerReceiptsForCredentialChange(

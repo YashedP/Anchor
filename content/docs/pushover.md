@@ -25,6 +25,14 @@ These options are not enabled by default. Pushover documents how its [iOS Critic
 
 Routine notifications still follow the device's ordinary sound settings. Critical Alerts only change the behavior of the Pushover priorities you enable.
 
+## Pushover quiet hours are not Anchor's quiet period
+
+Pushover quiet hours control how a message that has already reached Pushover is presented. Routine messages are delivered silently; Important and Emergency messages can bypass those hours.
+
+Anchor's quiet period is a do-not-deliver window. Anchor holds Routine and Important notifications until the period ends, so an Important notification never reaches Pushover during that time. Emergency bypasses Anchor's restriction.
+
+Use Pushover quiet hours when messages should arrive immediately but ordinary notifications may be silent. Use Anchor's quiet period when Routine and Important notifications should wait until morning. The [rules and schedules guide](/docs/rules-and-schedules#anchor-and-pushover-quiet-periods) includes a complete comparison.
+
 ## Choose an urgency
 
 Urgency controls how forcefully the device presents a notification. It is separate from whether Anchor asks you to acknowledge or complete it.

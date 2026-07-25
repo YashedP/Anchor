@@ -732,9 +732,11 @@ func configureAnchorOwner(t *testing.T, anchor *service.AnchorService, userID st
 	_, err := anchor.UpdateSettings(context.Background(), userID, service.SettingsUpdate{
 		HomeTimezone: "UTC", QuietEnabled: false, QuietStart: "22:00", QuietEnd: "07:00",
 		PushoverApplicationToken: &token, PushoverUserKey: &userKey,
-		DefaultRepeatSeconds: 60, DefaultCompletionGrace: 60,
-		DefaultEscalationThreshold: 2, DefaultMaximumPrompts: 3,
-		DefaultCatchUpGraceSeconds: 300,
+		DefaultRepeatSeconds:       intPointer(60),
+		DefaultCompletionGrace:     intPointer(60),
+		DefaultEscalationThreshold: intPointer(2),
+		DefaultMaximumPrompts:      intPointer(3),
+		DefaultCatchUpGraceSeconds: intPointer(300),
 	})
 	if err != nil {
 		t.Fatalf("UpdateSettings() error = %v", err)

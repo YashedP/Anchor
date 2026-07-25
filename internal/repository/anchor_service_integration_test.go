@@ -37,9 +37,11 @@ func TestAnchorServiceCredentialsIdempotencyConflictAndCooldown(t *testing.T) {
 	_, err = anchor.UpdateSettings(context.Background(), "owner-a", service.SettingsUpdate{
 		HomeTimezone: "UTC", QuietEnabled: true, QuietStart: "22:00", QuietEnd: "07:00",
 		PushoverApplicationToken: &token, PushoverUserKey: &userKey,
-		DefaultRepeatSeconds: 300, DefaultCompletionGrace: 300,
-		DefaultEscalationThreshold: 10, DefaultMaximumPrompts: 20,
-		DefaultCatchUpGraceSeconds: 900,
+		DefaultRepeatSeconds:       intPointer(300),
+		DefaultCompletionGrace:     intPointer(300),
+		DefaultEscalationThreshold: intPointer(10),
+		DefaultMaximumPrompts:      intPointer(20),
+		DefaultCatchUpGraceSeconds: intPointer(900),
 	})
 	if err != nil {
 		t.Fatalf("UpdateSettings() error = %v", err)
@@ -67,7 +69,6 @@ func TestAnchorServiceCredentialsIdempotencyConflictAndCooldown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateRule() error = %v", err)
 	}
-
 	input := service.TriggerInput{IdempotencyKey: "stable-1", Title: "Exercise", Message: "No exercise recorded."}
 	first, replay, err := anchor.Trigger(context.Background(), "owner-a", rule.ID, input)
 	if err != nil || replay {
@@ -97,9 +98,12 @@ func TestAnchorServiceCredentialsIdempotencyConflictAndCooldown(t *testing.T) {
 	pauseUntil := timestamp.From(clock.now.Add(time.Hour))
 	if _, err := anchor.UpdateSettings(context.Background(), "owner-a", service.SettingsUpdate{
 		HomeTimezone: "UTC", QuietEnabled: true, QuietStart: "22:00", QuietEnd: "07:00",
-		GlobalPauseUntil: &pauseUntil, DefaultRepeatSeconds: 300,
-		DefaultCompletionGrace: 300, DefaultEscalationThreshold: 10,
-		DefaultMaximumPrompts: 20, DefaultCatchUpGraceSeconds: 900,
+		GlobalPauseUntil:           &pauseUntil,
+		DefaultRepeatSeconds:       intPointer(300),
+		DefaultCompletionGrace:     intPointer(300),
+		DefaultEscalationThreshold: intPointer(10),
+		DefaultMaximumPrompts:      intPointer(20),
+		DefaultCatchUpGraceSeconds: intPointer(900),
 	}); err != nil {
 		t.Fatalf("pause UpdateSettings() error = %v", err)
 	}
@@ -148,9 +152,8 @@ func TestAnchorServiceValidatesSnoozeTimeSeparatelyFromActionConflicts(t *testin
 	anchor := service.NewAnchorService(repo, cipher, clock)
 	if _, err := anchor.UpdateSettings(context.Background(), "snooze-owner", service.SettingsUpdate{
 		HomeTimezone: "UTC", QuietStart: "22:00", QuietEnd: "07:00",
-		DefaultRepeatSeconds: 300, DefaultCompletionGrace: 300,
-		DefaultEscalationThreshold: 3, DefaultMaximumPrompts: 10,
-		DefaultCatchUpGraceSeconds: 900,
+		DefaultEscalationThreshold: intPointer(3),
+		DefaultMaximumPrompts:      intPointer(10),
 	}); err != nil {
 		t.Fatalf("UpdateSettings() error = %v", err)
 	}
@@ -234,4 +237,91 @@ func TestAnchorServiceValidatesSnoozeTimeSeparatelyFromActionConflicts(t *testin
 	); !errors.Is(err, service.ErrInvalidOccurrenceAction) {
 		t.Fatalf("Respond(disabled snooze) error = %v, want ErrInvalidOccurrenceAction", err)
 	}
+}
+
+func TestAnchorServiceAppliesBackendDeliveryDefaults(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	seedUser(t, database, "defaults-owner")
+	repo := repository.NewAnchorRepository(database)
+	clock := fixedClock{now: repositoryTestNow()}
+	cipher, err := service.NewCredentialCipher(bytes.Repeat([]byte{6}, 32), 1)
+	if err != nil {
+		t.Fatalf("NewCredentialCipher() error = %v", err)
+	}
+	anchor := service.NewAnchorService(repo, cipher, clock)
+
+	settings, err := anchor.UpdateSettings(context.Background(), "defaults-owner", service.SettingsUpdate{
+		HomeTimezone: "UTC",
+		QuietEnabled: true,
+		QuietStart:   "22:00",
+		QuietEnd:     "07:00",
+	})
+	if err != nil {
+		t.Fatalf("UpdateSettings(defaults) error = %v", err)
+	}
+	if settings.DefaultRepeatSeconds != 300 || settings.DefaultCompletionGrace != 300 ||
+		settings.DefaultEscalationThreshold != 10 || settings.DefaultMaximumPrompts != 20 ||
+		settings.DefaultCatchUpGraceSeconds != 900 {
+		t.Fatalf("initial delivery defaults = %#v, want backend defaults", settings)
+	}
+
+	rule := createRuleWithBackendDefaults(t, anchor, "defaults-owner")
+	assertRuleDeliveryDefaults(t, rule, settings)
+
+	settings, err = anchor.UpdateSettings(context.Background(), "defaults-owner", service.SettingsUpdate{
+		HomeTimezone:               "UTC",
+		QuietEnabled:               true,
+		QuietStart:                 "22:00",
+		QuietEnd:                   "07:00",
+		DefaultRepeatSeconds:       intPointer(420),
+		DefaultCompletionGrace:     intPointer(360),
+		DefaultEscalationThreshold: intPointer(3),
+		DefaultMaximumPrompts:      intPointer(10),
+		DefaultCatchUpGraceSeconds: intPointer(0),
+	})
+	if err != nil {
+		t.Fatalf("UpdateSettings(custom defaults) error = %v", err)
+	}
+	if settings.DefaultCatchUpGraceSeconds != 0 {
+		t.Fatalf("custom missed-run grace = %d, want explicit zero", settings.DefaultCatchUpGraceSeconds)
+	}
+	assertRuleDeliveryDefaults(t, createRuleWithBackendDefaults(t, anchor, "defaults-owner"), settings)
+}
+
+func createRuleWithBackendDefaults(
+	t *testing.T,
+	anchor *service.AnchorService,
+	userID string,
+) *model.NotificationRule {
+	t.Helper()
+
+	rule, err := anchor.CreateRule(context.Background(), userID, &model.NotificationRule{
+		Name: "Backend-owned defaults", State: model.RuleStatePaused,
+		TriggerSource: model.TriggerSourceAPI, ResponseRequirement: model.ResponseAcknowledge,
+		InitialUrgency: model.UrgencyRoutine, MaximumUrgency: model.UrgencyImportant,
+	})
+	if err != nil {
+		t.Fatalf("CreateRule(defaults) error = %v", err)
+	}
+
+	return rule
+}
+
+func assertRuleDeliveryDefaults(
+	t *testing.T,
+	rule *model.NotificationRule,
+	settings *model.AnchorSettings,
+) {
+	t.Helper()
+
+	if rule.RepeatSeconds != settings.DefaultRepeatSeconds ||
+		rule.CompletionGraceSeconds != settings.DefaultCompletionGrace ||
+		rule.EscalationThreshold != settings.DefaultEscalationThreshold ||
+		rule.MaximumPrompts != settings.DefaultMaximumPrompts {
+		t.Fatalf("rule delivery defaults = %#v, want saved owner defaults %#v", rule, settings)
+	}
+}
+
+func intPointer(value int) *int {
+	return &value
 }

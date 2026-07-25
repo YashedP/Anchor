@@ -16,14 +16,16 @@ func TestSettingsRequestValidationIdentifiesInvalidFields(t *testing.T) {
 
 	token := "short"
 	userKey := "abcdefghijklmnopqrstuvwxyz1234"
+	escalationThreshold := 10
+	maximumPrompts := 5
 	err := settingsRequest{
 		HomeTimezone:               "America/Not_A_Zone",
 		QuietStart:                 "25:00",
 		QuietEnd:                   "07:00",
 		PushoverApplicationToken:   &token,
 		PushoverUserKey:            &userKey,
-		DefaultEscalationThreshold: 10,
-		DefaultMaximumPrompts:      5,
+		DefaultEscalationThreshold: &escalationThreshold,
+		DefaultMaximumPrompts:      &maximumPrompts,
 	}.Validate()
 
 	var validationErr *validation.ValidationError
@@ -49,6 +51,31 @@ func TestSettingsRequestValidationIdentifiesInvalidFields(t *testing.T) {
 
 	if fields["pushover_user_key"] != "" {
 		t.Errorf("Validate() pushover_user_key = %q, want valid", fields["pushover_user_key"])
+	}
+}
+
+func TestSettingsAndRuleRequestsAllowBackendDeliveryDefaults(t *testing.T) {
+	t.Parallel()
+
+	zero := 0
+	if err := api.Validate(settingsRequest{
+		HomeTimezone:               "UTC",
+		QuietStart:                 "22:00",
+		QuietEnd:                   "07:00",
+		DefaultCatchUpGraceSeconds: &zero,
+	}); err != nil {
+		t.Fatalf("Validate(settingsRequest) error = %v, want omitted backend defaults and explicit zero grace", err)
+	}
+
+	if err := api.Validate(ruleRequest{
+		Name:                "Backend defaults",
+		State:               "paused",
+		TriggerSource:       "api",
+		ResponseRequirement: "acknowledge",
+		InitialUrgency:      "routine",
+		MaximumUrgency:      "important",
+	}); err != nil {
+		t.Fatalf("Validate(ruleRequest) error = %v, want omitted backend defaults", err)
 	}
 }
 

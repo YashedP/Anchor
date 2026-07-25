@@ -2838,7 +2838,7 @@
                 ]
             },
             "patch": {
-                "description": "Updates Anchor settings, including Pushover credentials. API keys require the anchor:manage action.",
+                "description": "Updates Anchor settings, including Pushover credentials. Omitted delivery defaults use backend defaults for initial settings and retain saved values afterward. API keys require the anchor:manage action.",
                 "requestBody": {
                     "content": {
                         "application/json": {
@@ -5149,7 +5149,7 @@
                 ]
             },
             "post": {
-                "description": "Creates an owner-scoped notification rule. API keys require the anchor:manage action.",
+                "description": "Creates an owner-scoped notification rule. Omitted delivery controls inherit the owner's current backend settings. API keys require the anchor:manage action.",
                 "requestBody": {
                     "content": {
                         "application/json": {

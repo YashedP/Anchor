@@ -6,7 +6,9 @@ order: 20
 
 ## Complete onboarding
 
-Sign in, choose your display name and home timezone, set your quiet-hours window, and enter your Pushover application token and user key. Anchor encrypts the Pushover credentials before storing them.
+Sign in, choose your display name and home timezone, set Anchor's quiet period, and enter your Pushover application token and user key. Anchor encrypts the Pushover credentials before storing them.
+
+Anchor's quiet period is a **do-not-deliver window**: Routine and Important notifications wait until it ends. This differs from Pushover quiet hours, which can deliver a notification immediately but silently. See [Anchor and Pushover quiet periods](/docs/rules-and-schedules#anchor-and-pushover-quiet-periods) before deciding whether to enable both.
 
 Use **Send test notification** in Settings to verify the connection. A successful test proves that Pushover accepted the credentials; it does not create a tracked notification.
 

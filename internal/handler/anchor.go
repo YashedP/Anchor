@@ -57,11 +57,11 @@ type settingsRequest struct {
 	PushoverApplicationToken   *string         `json:"pushover_application_token,omitempty"`
 	PushoverUserKey            *string         `json:"pushover_user_key,omitempty"`
 	ClearPushoverCredentials   bool            `json:"clear_pushover_credentials"`
-	DefaultRepeatSeconds       int             `json:"default_repeat_seconds"                validate:"min=60,max=86400"`
-	DefaultCompletionGrace     int             `json:"default_completion_grace_seconds"      validate:"min=60,max=86400"`
-	DefaultEscalationThreshold int             `json:"default_escalation_threshold"          validate:"min=1,max=100"`
-	DefaultMaximumPrompts      int             `json:"default_maximum_prompts"                validate:"min=1,max=100"`
-	DefaultCatchUpGraceSeconds int             `json:"default_catch_up_grace_seconds"        validate:"min=0,max=86400"`
+	DefaultRepeatSeconds       *int            `json:"default_repeat_seconds,omitempty"                validate:"omitempty,min=60,max=86400"`
+	DefaultCompletionGrace     *int            `json:"default_completion_grace_seconds,omitempty"      validate:"omitempty,min=60,max=86400"`
+	DefaultEscalationThreshold *int            `json:"default_escalation_threshold,omitempty"          validate:"omitempty,min=1,max=100"`
+	DefaultMaximumPrompts      *int            `json:"default_maximum_prompts,omitempty"                validate:"omitempty,min=1,max=100"`
+	DefaultCatchUpGraceSeconds *int            `json:"default_catch_up_grace_seconds,omitempty"        validate:"omitempty,min=0,max=86400"`
 }
 
 func (r settingsRequest) Validate() error {
@@ -89,7 +89,8 @@ func (r settingsRequest) Validate() error {
 		}
 	}
 
-	if r.DefaultMaximumPrompts < r.DefaultEscalationThreshold {
+	if r.DefaultMaximumPrompts != nil && r.DefaultEscalationThreshold != nil &&
+		*r.DefaultMaximumPrompts < *r.DefaultEscalationThreshold {
 		fields["default_maximum_prompts"] = "Must be at least the escalation threshold."
 	}
 
@@ -120,10 +121,10 @@ type ruleRequest struct {
 	EmergencyEscalationEnabled bool               `json:"emergency_escalation_enabled"`
 	SkipEnabled                bool               `json:"skip_enabled"`
 	SnoozeEnabled              bool               `json:"snooze_enabled"`
-	RepeatSeconds              int                `json:"repeat_seconds"                  validate:"min=60,max=86400"`
-	CompletionGraceSeconds     int                `json:"completion_grace_seconds"        validate:"min=60,max=86400"`
-	EscalationThreshold        int                `json:"escalation_threshold"            validate:"min=1,max=100"`
-	MaximumPrompts             int                `json:"maximum_prompts"                  validate:"min=1,max=100"`
+	RepeatSeconds              int                `json:"repeat_seconds,omitempty"                  validate:"omitempty,min=60,max=86400"`
+	CompletionGraceSeconds     int                `json:"completion_grace_seconds,omitempty"        validate:"omitempty,min=60,max=86400"`
+	EscalationThreshold        int                `json:"escalation_threshold,omitempty"            validate:"omitempty,min=1,max=100"`
+	MaximumPrompts             int                `json:"maximum_prompts,omitempty"                  validate:"omitempty,min=1,max=100"`
 	DeadlineSeconds            *int               `json:"deadline_seconds,omitempty"`
 	DeliveryWindowStart        *string            `json:"delivery_window_start,omitempty"`
 	DeliveryWindowEnd          *string            `json:"delivery_window_end,omitempty"`
@@ -197,7 +198,7 @@ func (h *AnchorHandler) APISettings(w http.ResponseWriter, r *http.Request) erro
 // APIUpdateSettings creates or updates owner settings.
 //
 //	@Summary		Update Anchor settings
-//	@Description	Updates Anchor settings, including Pushover credentials. API keys require the anchor:manage action.
+//	@Description	Updates Anchor settings, including Pushover credentials. Omitted delivery defaults use backend defaults for initial settings and retain saved values afterward. API keys require the anchor:manage action.
 //	@Tags			settings
 //	@Accept			json
 //	@Produce		json
@@ -298,7 +299,7 @@ func (h *AnchorHandler) APIRules(w http.ResponseWriter, r *http.Request) error {
 // APICreateRule creates a rule.
 //
 //	@Summary		Create notification rule
-//	@Description	Creates an owner-scoped notification rule. API keys require the anchor:manage action.
+//	@Description	Creates an owner-scoped notification rule. Omitted delivery controls inherit the owner's current backend settings. API keys require the anchor:manage action.
 //	@Tags			rules
 //	@Accept			json
 //	@Produce		json
