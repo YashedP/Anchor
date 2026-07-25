@@ -45,7 +45,7 @@ func TestAuthMiddlewareDoesNotOverwriteAPIKeyContext(t *testing.T) {
 
 	ctx := ctxkeys.Set(context.Background(), ctxkeys.AuthKind, model.AuthKindAPIKey)
 	ctx = ctxkeys.Set(ctx, ctxkeys.UserID, "api-user")
-	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/rules", nil)
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/automations", nil)
 	request.AddCookie(&http.Cookie{Name: authCookies.SessionCookieName(), Value: "session-token"})
 
 	response := httptest.NewRecorder()
@@ -143,7 +143,7 @@ func TestIsAPIRequestRecognizesOnlyVersionedAPIPaths(t *testing.T) {
 		want bool
 	}{
 		{name: "versioned API path", path: "/v1/session", want: true},
-		{name: "nested versioned API path", path: "/v1/rules/rule-1", want: true},
+		{name: "nested versioned API path", path: "/v1/automations/automation-1", want: true},
 		{name: "version prefix lookalike", path: "/v10/session"},
 		{name: "removed API prefix", path: "/api/v1/session"},
 		{name: "browser route", path: "/auth/google"},

@@ -7,25 +7,25 @@ import (
 	"github.com/YashedP/Anchor/internal/model"
 )
 
-func TestContainsRuleStateAllowsOnlyCurrentStates(t *testing.T) {
+func TestContainsAutomationStateAllowsOnlyCurrentStates(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
 		name  string
-		state model.RuleState
+		state model.AutomationState
 		want  bool
 	}{
-		{name: "active", state: model.RuleStateActive, want: true},
-		{name: "paused", state: model.RuleStatePaused, want: true},
-		{name: "unsupported", state: model.RuleState("retired"), want: false},
-		{name: "empty", state: model.RuleState(""), want: false},
+		{name: "active", state: model.AutomationStateActive, want: true},
+		{name: "paused", state: model.AutomationStatePaused, want: true},
+		{name: "unsupported", state: model.AutomationState("retired"), want: false},
+		{name: "empty", state: model.AutomationState(""), want: false},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			if got := containsRuleState(test.state); got != test.want {
-				t.Fatalf("containsRuleState(%q) = %t, want %t", test.state, got, test.want)
+			if got := containsAutomationState(test.state); got != test.want {
+				t.Fatalf("containsAutomationState(%q) = %t, want %t", test.state, got, test.want)
 			}
 		})
 	}

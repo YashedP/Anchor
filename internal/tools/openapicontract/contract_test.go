@@ -26,7 +26,7 @@ func TestNormalizeRewritesSwagGaps(t *testing.T) {
 	}
 
 	spec := readTestJSONSpec(t, jsonPath)
-	profile := operation(t, spec, operationKey{Method: "PATCH", Path: "/v1/rules/{rule_id}"})
+	profile := operation(t, spec, operationKey{Method: "PATCH", Path: "/v1/automations/{automation_id}"})
 	profileContent := requestContent(t, profile)
 	if len(profileContent) != 1 {
 		t.Fatalf("profile patch content length = %d, want 1", len(profileContent))
@@ -137,9 +137,9 @@ func TestNormalizeReportsContractErrors(t *testing.T) {
 		},
 		{
 			name:    "missing merge patch operation",
-			spec:    specWithoutPath(normalizeInputSpec(), "/v1/rules/{rule_id}"),
+			spec:    specWithoutPath(normalizeInputSpec(), "/v1/automations/{automation_id}"),
 			handler: writeHandlerFixture,
-			want:    "missing path /v1/rules/{rule_id}",
+			want:    "missing path /v1/automations/{automation_id}",
 		},
 		{
 			name:    "invalid security requirements",
@@ -201,16 +201,16 @@ func TestGenerateAPIDocsKeepsOnlyBearerOperations(t *testing.T) {
 	for _, key := range []operationKey{
 		{Method: "GET", Path: "/v1/me"},
 		{Method: "GET", Path: "/v1/me"},
-		{Method: "DELETE", Path: "/v1/rules/{rule_id}/exceptions/{exception_date}"},
+		{Method: "DELETE", Path: "/v1/automations/{automation_id}/exceptions/{exception_date}"},
 	} {
 		if _, err := getOperation(apiSpec, key); err != nil {
 			t.Fatalf("API docs missing bearer operation %s %s: %v", key.Method, key.Path, err)
 		}
 	}
 	for _, key := range []operationKey{
-		{Method: "PATCH", Path: "/v1/rules/{rule_id}"},
+		{Method: "PATCH", Path: "/v1/automations/{automation_id}"},
 		{Method: "POST", Path: "/v1/anchor-settings/credentials"},
-		{Method: "POST", Path: "/v1/rules/{rule_id}/trigger"},
+		{Method: "POST", Path: "/v1/automations/{automation_id}/trigger"},
 		{Method: "POST", Path: "/v1/anchor-settings/pushover-test"},
 		{Method: "POST", Path: "/webhooks/pushover/receipts/{delivery_public_id}"},
 	} {
@@ -396,9 +396,9 @@ func TestVerifyDetectsContractDrift(t *testing.T) {
 		{
 			name: "api openapi exposes non bearer operation",
 			mutateSpec: func(_ *testing.T, fixture *contractFixture) {
-				putOperation(fixture.apiSpec, operationKey{Method: "POST", Path: "/v1/rules/{rule_id}/trigger"}, basicOperation("200"))
+				putOperation(fixture.apiSpec, operationKey{Method: "POST", Path: "/v1/automations/{automation_id}/trigger"}, basicOperation("200"))
 			},
-			want: "POST /v1/rules/{rule_id}/trigger missing from session bearer OpenAPI",
+			want: "POST /v1/automations/{automation_id}/trigger missing from session bearer OpenAPI",
 		},
 		{
 			name: "api openapi operation missing bearer security",
@@ -424,11 +424,11 @@ func TestVerifyDetectsContractDrift(t *testing.T) {
 			mutateSpec: func(t *testing.T, fixture *contractFixture) {
 				t.Helper()
 
-				profile := operation(t, fixture.sessionSpec, operationKey{Method: "PATCH", Path: "/v1/rules/{rule_id}"})
+				profile := operation(t, fixture.sessionSpec, operationKey{Method: "PATCH", Path: "/v1/automations/{automation_id}"})
 				requestBody, _ := object(profile["requestBody"])
 				requestBody["content"] = map[string]any{"application/json": mergePatchMedia()}
 			},
-			want: "PATCH /v1/rules/{rule_id} is missing merge-patch media type",
+			want: "PATCH /v1/automations/{automation_id} is missing merge-patch media type",
 		},
 		{
 			name: "multipart schema drift",
@@ -592,11 +592,11 @@ func TestParseBrunoRequests(t *testing.T) {
 		wantPath   string
 	}{
 		{
-			name:       "rule exception aliases and query stripping",
+			name:       "automation exception aliases and query stripping",
 			method:     "delete",
-			path:       "/v1/rules/{{rule_id}}/exceptions/{{exception_date}}?include=debug",
+			path:       "/v1/automations/{{automation_id}}/exceptions/{{exception_date}}?include=debug",
 			wantMethod: "DELETE",
-			wantPath:   "/v1/rules/{rule_id}/exceptions/{exception_date}",
+			wantPath:   "/v1/automations/{automation_id}/exceptions/{exception_date}",
 		},
 		{
 			name:       "api key id alias",
@@ -725,8 +725,8 @@ func TestParseBrunoCollection(t *testing.T) {
 
 	root := t.TempDir()
 	writeBrunoRequest(t, root, "docs.bru", "get", "/docs/api", "200")
-	writeBrunoRequest(t, root, "rules.bru", "get", "/v1/rules?limit=10", "200")
-	writeBrunoRequest(t, root, "rules-api-key.bru", "get", "/v1/rules?limit=10", "200")
+	writeBrunoRequest(t, root, "automations.bru", "get", "/v1/automations?limit=10", "200")
+	writeBrunoRequest(t, root, "automations-api-key.bru", "get", "/v1/automations?limit=10", "200")
 	writeFile(t, filepath.Join(root, "environments", "local.bru"), brunoRequest("get", "/v1/should-not-parse", "200"))
 
 	collection, err := parseBruno(root)
@@ -736,7 +736,7 @@ func TestParseBrunoCollection(t *testing.T) {
 
 	for _, key := range []operationKey{
 		{Method: "GET", Path: "/docs/api/"},
-		{Method: "GET", Path: "/v1/rules"},
+		{Method: "GET", Path: "/v1/automations"},
 	} {
 		if _, ok := collection.Operations[key]; !ok {
 			t.Fatalf("parseBruno() missing %s %s in %#v", key.Method, key.Path, collection.Operations)
@@ -772,8 +772,8 @@ func TestVerifyBrunoEnvironments(t *testing.T) {
 		},
 		{
 			name:    "runtime value",
-			content: brunoEnvironment("rule_id: rule-1"),
-			want:    "contains runtime value rule_id",
+			content: brunoEnvironment("automation_id: automation-1"),
+			want:    "contains runtime value automation_id",
 		},
 		{
 			name:    "duplicate secret variable",
@@ -826,7 +826,7 @@ func newContractFixture(t *testing.T) *contractFixture {
 
 	root := t.TempDir()
 	routes := []operationKey{
-		{Method: "PATCH", Path: "/v1/rules/{rule_id}"},
+		{Method: "PATCH", Path: "/v1/automations/{automation_id}"},
 		{Method: "PATCH", Path: "/v1/anchor-settings"},
 		{Method: "GET", Path: "/v1/account/sessions"},
 		{Method: "DELETE", Path: "/v1/account/sessions/{id}"},
@@ -837,10 +837,10 @@ func newContractFixture(t *testing.T) *contractFixture {
 		{Method: "GET", Path: "/v1/anchor-settings"},
 		{Method: "GET", Path: "/v1/me"},
 		{Method: "POST", Path: "/v1/anchor-settings/pushover-test"},
-		{Method: "POST", Path: "/v1/rules/{rule_id}/trigger"},
+		{Method: "POST", Path: "/v1/automations/{automation_id}/trigger"},
 		{Method: "POST", Path: "/v1/rule-validation"},
 		{Method: "POST", Path: "/v1/rule-import"},
-		{Method: "DELETE", Path: "/v1/rules/{rule_id}/exceptions/{exception_date}"},
+		{Method: "DELETE", Path: "/v1/automations/{automation_id}/exceptions/{exception_date}"},
 		{Method: "POST", Path: "/webhooks/pushover/receipts/{delivery_public_id}"},
 	}
 
@@ -883,7 +883,7 @@ func (fixture *contractFixture) verify() error {
 
 func normalizeInputSpec() map[string]any {
 	spec := baseSpec()
-	putOperation(spec, operationKey{Method: "PATCH", Path: "/v1/rules/{rule_id}"}, map[string]any{
+	putOperation(spec, operationKey{Method: "PATCH", Path: "/v1/automations/{automation_id}"}, map[string]any{
 		"security": []any{map[string]any{
 			"SessionCookie && CSRFToken": []any{},
 			"BearerAPIKey":               []any{},
@@ -929,7 +929,7 @@ func normalizeInputSpecWithNormalizedMultipart() map[string]any {
 
 func normalizeInputSpecWithoutComponents() map[string]any {
 	spec := normalizeInputSpec()
-	deleteOperation(spec, operationKey{Method: "PATCH", Path: "/v1/rules/{rule_id}"})
+	deleteOperation(spec, operationKey{Method: "PATCH", Path: "/v1/automations/{automation_id}"})
 	delete(spec, "components")
 
 	return spec
@@ -937,7 +937,7 @@ func normalizeInputSpecWithoutComponents() map[string]any {
 
 func normalizeSpecWithInvalidSecurity() map[string]any {
 	spec := normalizeInputSpec()
-	deleteOperation(spec, operationKey{Method: "PATCH", Path: "/v1/rules/{rule_id}"})
+	deleteOperation(spec, operationKey{Method: "PATCH", Path: "/v1/automations/{automation_id}"})
 	profile := basicOperation("200")
 	profile["security"] = []any{"not-an-object"}
 	putOperation(spec, operationKey{Method: "GET", Path: "/v1/me"}, profile)
@@ -975,7 +975,7 @@ func verifiedAPISpec(t *testing.T) map[string]any {
 }
 
 func addSharedVerifiedOperations(spec map[string]any) {
-	putOperation(spec, operationKey{Method: "PATCH", Path: "/v1/rules/{rule_id}"}, map[string]any{
+	putOperation(spec, operationKey{Method: "PATCH", Path: "/v1/automations/{automation_id}"}, map[string]any{
 		"requestBody": map[string]any{"content": map[string]any{"application/merge-patch+json": mergePatchMedia()}},
 		"responses":   map[string]any{"200": response("OK")},
 	})
@@ -1020,8 +1020,8 @@ func addSharedVerifiedOperations(spec map[string]any) {
 	putOperation(spec, operationKey{Method: "DELETE", Path: "/v1/anchor-settings/credentials"}, basicOperation("204"))
 	putOperation(spec, operationKey{Method: "DELETE", Path: "/v1/account/password"}, basicOperation("204"))
 	putOperation(spec, operationKey{Method: "POST", Path: "/v1/anchor-settings/pushover-test"}, basicOperation("200", "422"))
-	putOperation(spec, operationKey{Method: "POST", Path: "/v1/rules/{rule_id}/trigger"}, basicOperation("200"))
-	putOperation(spec, operationKey{Method: "DELETE", Path: "/v1/rules/{rule_id}/exceptions/{exception_date}"}, operationWithPathParameters(
+	putOperation(spec, operationKey{Method: "POST", Path: "/v1/automations/{automation_id}/trigger"}, basicOperation("200"))
+	putOperation(spec, operationKey{Method: "DELETE", Path: "/v1/automations/{automation_id}/exceptions/{exception_date}"}, operationWithPathParameters(
 		bearerOperation("204"),
 		"id",
 		"step",
@@ -1060,7 +1060,7 @@ func baseSpec() map[string]any {
 									"account:read",
 									"account:read",
 									"account:read",
-									"rules:trigger",
+									"automations:trigger",
 								},
 							},
 						},
@@ -1322,7 +1322,7 @@ type enumBodyRequest struct {
 }
 
 // UpdateProfile godoc
-// @Router /v1/rules/{rule_id} [patch]
+// @Router /v1/automations/{automation_id} [patch]
 func UpdateProfile(w http.ResponseWriter, r *http.Request) {
 	var current ProfileResource
 	_, _ = api.MergePatch[ProfileResource, ProfilePatchRequest](r, current)
@@ -1359,7 +1359,7 @@ func writeRoutes(t *testing.T, path string, routes []operationKey) {
 	var builder strings.Builder
 	builder.WriteString("package routes\n\nfunc setup() {\n")
 	for _, route := range routes {
-		if route.Path == "/v1/me" || route.Path == "/v1/rules/{rule_id}/exceptions/{exception_date}" {
+		if route.Path == "/v1/me" || route.Path == "/v1/automations/{automation_id}/exceptions/{exception_date}" {
 			builder.WriteString("\trouter.HandleAPIKey(\"")
 		} else {
 			builder.WriteString("\trouter.HandleAPI(\"")
@@ -1381,7 +1381,7 @@ func writeBrunoFixture(t *testing.T, root string) {
 		path   string
 		status string
 	}{
-		"anchor/update-rule.bru":              {"patch", "/v1/rules/{rule_id}", "200"},
+		"anchor/update-automation.bru":        {"patch", "/v1/automations/{automation_id}", "200"},
 		"anchor/update-settings.bru":          {"patch", "/v1/anchor-settings", "200"},
 		"anchor/import-credentials.bru":       {"post", "/v1/anchor-settings/credentials", "200"},
 		"account/create-api-key.bru":          {"post", "/v1/account/api-keys", "201"},
@@ -1392,7 +1392,7 @@ func writeBrunoFixture(t *testing.T, root string) {
 		"account/get-me.bru":                  {"get", "/v1/me", "200"},
 		"anchor/get-settings.bru":             {"get", "/v1/anchor-settings", "200"},
 		"anchor/test-pushover.bru":            {"post", "/v1/anchor-settings/pushover-test", "200"},
-		"anchor/trigger-rule.bru":             {"post", "/v1/rules/{rule_id}/trigger", "200"},
+		"anchor/trigger-automation.bru":       {"post", "/v1/automations/{automation_id}/trigger", "200"},
 		"anchor/pushover-callback.bru":        {"post", "/webhooks/pushover/receipts/{{delivery_public_id}}", ""},
 		"anchor/rule-validation.bru":          {"post", "/v1/rule-validation", "200"},
 		"anchor/rule-import.bru":              {"post", "/v1/rule-import", "200"},
@@ -1400,8 +1400,8 @@ func writeBrunoFixture(t *testing.T, root string) {
 		"docs/api-openapi-json.bru":           {"get", "/docs/api/doc.json", "200"},
 		"docs/session-swagger-ui.bru":         {"get", "/docs/session", "200"},
 		"docs/session-openapi-json.bru":       {"get", "/docs/session/doc.json", "200"},
-		"anchor/delete-exception.bru":         {"delete", "/v1/rules/{{rule_id}}/exceptions/{{exception_date}}", "204"},
-		"anchor/delete-exception-api-key.bru": {"delete", "/v1/rules/{{rule_id}}/exceptions/{{exception_date}}", "204"},
+		"anchor/delete-exception.bru":         {"delete", "/v1/automations/{{automation_id}}/exceptions/{{exception_date}}", "204"},
+		"anchor/delete-exception-api-key.bru": {"delete", "/v1/automations/{{automation_id}}/exceptions/{{exception_date}}", "204"},
 	}
 	for name, request := range requests {
 		writeBrunoRequest(t, root, name, request.method, request.path, request.status)
@@ -1446,7 +1446,7 @@ func brunoEnvironment(extraVars string) string {
   email_change_challenge_id:
   api_key_id:
   account_session_id:
-  rule_id:
+  automation_id:
 ` + extraVars + `
 }
 

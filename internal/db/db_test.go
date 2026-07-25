@@ -166,7 +166,7 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 		"email_auth_challenges",
 		"api_keys",
 		"anchor_settings",
-		"notification_rules",
+		"automations",
 		"notification_occurrences",
 		"notification_deliveries",
 		"notification_delivery_attempts",
@@ -349,7 +349,7 @@ func TestRunMigrationsPostgresCompatibility(t *testing.T) {
 	assertPostgresTimestampColumn(t, database, schema, "sessions", "expires_at")
 	assertPostgresTimestampColumn(t, database, schema, "api_keys", "created_at")
 	assertPostgresTableExists(t, database, schema, "anchor_settings")
-	assertPostgresTableExists(t, database, schema, "notification_rules")
+	assertPostgresTableExists(t, database, schema, "automations")
 	assertPostgresTableExists(t, database, schema, "notification_occurrences")
 }
 

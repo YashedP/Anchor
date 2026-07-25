@@ -30,15 +30,15 @@ type pushoverConnectionService interface {
 type anchorService interface {
 	Settings(ctx context.Context, userID string) (*model.AnchorSettings, error)
 	UpdateSettings(ctx context.Context, userID string, input service.SettingsUpdate) (*model.AnchorSettings, error)
-	CreateRule(ctx context.Context, userID string, rule *model.NotificationRule) (*model.NotificationRule, error)
-	Rule(ctx context.Context, userID, ruleID string) (*model.NotificationRule, error)
-	Rules(ctx context.Context, userID, state, triggerSource string, limit, offset int) ([]*model.NotificationRule, error)
-	UpdateRule(ctx context.Context, userID string, rule *model.NotificationRule) (*model.NotificationRule, error)
-	DuplicateRule(ctx context.Context, userID, ruleID string) (*model.NotificationRule, error)
-	DeleteRule(ctx context.Context, userID, ruleID string) error
-	Trigger(ctx context.Context, userID, ruleID string, input service.TriggerInput) (*model.NotificationOccurrence, bool, error)
+	CreateAutomation(ctx context.Context, userID string, automation *model.Automation) (*model.Automation, error)
+	Automation(ctx context.Context, userID, automationID string) (*model.Automation, error)
+	Automations(ctx context.Context, userID, state, automationType string, limit, offset int) ([]*model.Automation, error)
+	UpdateAutomation(ctx context.Context, userID string, automation *model.Automation) (*model.Automation, error)
+	DuplicateAutomation(ctx context.Context, userID, automationID string) (*model.Automation, error)
+	DeleteAutomation(ctx context.Context, userID, automationID string) error
+	Trigger(ctx context.Context, userID, automationID string, input service.TriggerInput) (*model.NotificationOccurrence, bool, error)
 	Occurrence(ctx context.Context, userID, occurrenceID string) (*model.NotificationOccurrence, error)
-	Occurrences(ctx context.Context, userID, state, ruleID string, limit, offset int) ([]*model.NotificationOccurrence, error)
+	Occurrences(ctx context.Context, userID, state, automationID string, limit, offset int) ([]*model.NotificationOccurrence, error)
 	Respond(ctx context.Context, userID, occurrenceID, action string, snoozedUntil *timestamp.Time, note *string) (*model.NotificationOccurrence, error)
 }
 
@@ -111,10 +111,10 @@ func validPushoverCredentialInput(value string) bool {
 	return true
 }
 
-type ruleRequest struct {
+type automationRequest struct {
 	Name                       string             `json:"name"                           validate:"required"`
 	State                      string             `enums:"active,paused"                         json:"state"                validate:"required,oneof=active paused"`
-	TriggerSource              string             `enums:"schedule,api"                          json:"trigger_source"       validate:"required,oneof=schedule api"`
+	AutomationType             string             `enums:"reminder,api_trigger"                  json:"automation_type"       validate:"required,oneof=reminder api_trigger"`
 	ResponseRequirement        string             `enums:"inform,acknowledge,complete"            json:"response_requirement" validate:"required,oneof=inform acknowledge complete"`
 	InitialUrgency             string             `enums:"routine,important,emergency"            json:"initial_urgency"       validate:"required,oneof=routine important emergency"`
 	MaximumUrgency             string             `enums:"routine,important,emergency"            json:"maximum_urgency"       validate:"required,oneof=routine important emergency"`
@@ -153,17 +153,17 @@ type responseRequest struct {
 }
 
 type listAnchorRequest struct {
-	Limit         int    `query:"limit"          validate:"min=1,max=100"`
-	Cursor        int    `query:"cursor"         validate:"min=0"`
-	State         string `query:"state"`
-	TriggerSource string `query:"trigger_source"`
-	RuleID        string `query:"rule_id"`
+	Limit          int    `query:"limit"          validate:"min=1,max=100"`
+	Cursor         int    `query:"cursor"         validate:"min=0"`
+	State          string `query:"state"`
+	AutomationType string `query:"automation_type"`
+	AutomationID   string `query:"automation_id"`
 }
 
-type rulesListResponse struct {
-	Items      []*model.NotificationRule `json:"items"`
-	Limit      int                       `json:"limit"`
-	NextCursor string                    `json:"next_cursor,omitempty"`
+type automationsListResponse struct {
+	Items      []*model.Automation `json:"items"`
+	Limit      int                 `json:"limit"`
+	NextCursor string              `json:"next_cursor,omitempty"`
 }
 
 type occurrencesListResponse struct {
@@ -259,21 +259,21 @@ func (h *AnchorHandler) APITestPushover(w http.ResponseWriter, r *http.Request) 
 	return nil
 }
 
-// APIRules lists owner rules.
+// APIAutomations lists owner automations.
 //
-//	@Summary		List notification rules
-//	@Description	Lists owner-scoped rules. API keys require the anchor:read action.
-//	@Tags			rules
+//	@Summary		List automations
+//	@Description	Lists owner-scoped automations. API keys require the anchor:read action.
+//	@Tags			automations
 //	@Produce		json
 //	@Security		SessionCookie
 //	@Security		BearerAPIKey
 //	@Param			limit			query		int		false	"Page size"
 //	@Param			cursor			query		int		false	"Offset cursor"
-//	@Param			state			query		string	false	"Rule state"
-//	@Param			trigger_source	query		string	false	"Trigger source"
-//	@Success		200				{object}	rulesListResponse
-//	@Router			/v1/rules [get]
-func (h *AnchorHandler) APIRules(w http.ResponseWriter, r *http.Request) error {
+//	@Param			state			query		string	false	"Automation state"
+//	@Param			automation_type	query		string	false	"Automation type"
+//	@Success		200				{object}	automationsListResponse
+//	@Router			/v1/automations [get]
+func (h *AnchorHandler) APIAutomations(w http.ResponseWriter, r *http.Request) error {
 	request := listAnchorRequest{Limit: api.DefaultLimit}
 	if err := api.ParseQuery(r, &request); err != nil {
 		return err
@@ -282,106 +282,106 @@ func (h *AnchorHandler) APIRules(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 
-	rules, err := h.service.Rules(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), request.State, request.TriggerSource, request.Limit+1, request.Cursor)
+	automations, err := h.service.Automations(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), request.State, request.AutomationType, request.Limit+1, request.Cursor)
 	if err != nil {
 		return mapAnchorAPIError(err)
 	}
 
-	next := nextCursor(request.Cursor, request.Limit, len(rules))
-	if len(rules) > request.Limit {
-		rules = rules[:request.Limit]
+	next := nextCursor(request.Cursor, request.Limit, len(automations))
+	if len(automations) > request.Limit {
+		automations = automations[:request.Limit]
 	}
-	api.WriteJSON(r.Context(), w, http.StatusOK, rulesListResponse{Items: rules, Limit: request.Limit, NextCursor: next})
+	api.WriteJSON(r.Context(), w, http.StatusOK, automationsListResponse{Items: automations, Limit: request.Limit, NextCursor: next})
 
 	return nil
 }
 
-// APICreateRule creates a rule.
+// APICreateAutomation creates an automation.
 //
-//	@Summary		Create notification rule
-//	@Description	Creates an owner-scoped notification rule. Omitted delivery controls inherit the owner's current backend settings. API keys require the anchor:manage action.
-//	@Tags			rules
+//	@Summary		Create automation
+//	@Description	Creates an owner-scoped Reminder or API trigger. Omitted delivery controls inherit the owner's current backend settings. API keys require the anchor:manage action.
+//	@Tags			automations
 //	@Accept			json
 //	@Produce		json
 //	@Security		SessionCookie && CSRFToken
 //	@Security		BearerAPIKey
-//	@Param			request	body		ruleRequest	true	"Rule"
-//	@Success		201		{object}	model.NotificationRule
+//	@Param			request	body		automationRequest	true	"Automation"
+//	@Success		201		{object}	model.Automation
 //	@Failure		422		{object}	api.Problem
-//	@Router			/v1/rules [post]
-func (h *AnchorHandler) APICreateRule(w http.ResponseWriter, r *http.Request) error {
-	var body ruleRequest
+//	@Router			/v1/automations [post]
+func (h *AnchorHandler) APICreateAutomation(w http.ResponseWriter, r *http.Request) error {
+	var body automationRequest
 	if err := api.DecodeJSON(r, &body); err != nil {
 		return err
 	}
-	normalizeRuleRequest(&body)
+	normalizeAutomationRequest(&body)
 	if err := api.Validate(body); err != nil {
 		return err
 	}
 
-	rule, err := h.service.CreateRule(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), body.rule())
+	automation, err := h.service.CreateAutomation(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), body.automation())
 	if err != nil {
 		return mapAnchorAPIError(err)
 	}
-	api.WriteJSON(r.Context(), w, http.StatusCreated, rule)
+	api.WriteJSON(r.Context(), w, http.StatusCreated, automation)
 
 	return nil
 }
 
-// APIRule returns one owner-scoped rule.
+// APIAutomation returns one owner-scoped automation.
 //
-//	@Summary		Get notification rule
-//	@Description	Returns one owner-scoped rule. API keys require the anchor:read action.
-//	@Tags			rules
+//	@Summary		Get automation
+//	@Description	Returns one owner-scoped automation. API keys require the anchor:read action.
+//	@Tags			automations
 //	@Produce		json
 //	@Security		SessionCookie
 //	@Security		BearerAPIKey
-//	@Param			rule_id	path		string	true	"Rule ID"
-//	@Success		200		{object}	model.NotificationRule
-//	@Failure		404		{object}	api.Problem
-//	@Router			/v1/rules/{rule_id} [get]
-func (h *AnchorHandler) APIRule(w http.ResponseWriter, r *http.Request) error {
-	rule, err := h.service.Rule(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), r.PathValue("rule_id"))
+//	@Param			automation_id	path		string	true	"Automation ID"
+//	@Success		200				{object}	model.Automation
+//	@Failure		404				{object}	api.Problem
+//	@Router			/v1/automations/{automation_id} [get]
+func (h *AnchorHandler) APIAutomation(w http.ResponseWriter, r *http.Request) error {
+	automation, err := h.service.Automation(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), r.PathValue("automation_id"))
 	if err != nil {
 		return mapAnchorAPIError(err)
 	}
-	api.WriteJSON(r.Context(), w, http.StatusOK, rule)
+	api.WriteJSON(r.Context(), w, http.StatusOK, automation)
 
 	return nil
 }
 
-// APIUpdateRule updates future rule configuration.
+// APIUpdateAutomation updates future automation configuration.
 //
-//	@Summary		Update notification rule
-//	@Description	Updates future rule configuration. API keys require the anchor:manage action.
-//	@Tags			rules
+//	@Summary		Update automation
+//	@Description	Updates future automation configuration. API keys require the anchor:manage action.
+//	@Tags			automations
 //	@Accept			application/merge-patch+json
 //	@Produce		json
 //	@Security		SessionCookie && CSRFToken
 //	@Security		BearerAPIKey
-//	@Param			rule_id	path		string		true	"Rule ID"
-//	@Param			request	body		ruleRequest	true	"Rule merge patch"
-//	@Success		200		{object}	model.NotificationRule
-//	@Failure		404		{object}	api.Problem
-//	@Failure		422		{object}	api.Problem
-//	@Router			/v1/rules/{rule_id} [patch]
-func (h *AnchorHandler) APIUpdateRule(w http.ResponseWriter, r *http.Request) error {
+//	@Param			automation_id	path		string				true	"Automation ID"
+//	@Param			request			body		automationRequest	true	"Automation merge patch"
+//	@Success		200				{object}	model.Automation
+//	@Failure		404				{object}	api.Problem
+//	@Failure		422				{object}	api.Problem
+//	@Router			/v1/automations/{automation_id} [patch]
+func (h *AnchorHandler) APIUpdateAutomation(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
-	current, err := h.service.Rule(r.Context(), userID, r.PathValue("rule_id"))
+	current, err := h.service.Automation(r.Context(), userID, r.PathValue("automation_id"))
 	if err != nil {
 		return mapAnchorAPIError(err)
 	}
 
-	merged, request, err := api.MergePatch[model.NotificationRule, ruleRequest](r, *current)
+	merged, request, err := api.MergePatch[model.Automation, automationRequest](r, *current)
 	if err != nil {
 		return err
 	}
-	normalizeRuleRequest(&request)
+	normalizeAutomationRequest(&request)
 	if err := api.Validate(request); err != nil {
 		return err
 	}
 
-	updated, err := h.service.UpdateRule(r.Context(), userID, &merged)
+	updated, err := h.service.UpdateAutomation(r.Context(), userID, &merged)
 	if err != nil {
 		return mapAnchorAPIError(err)
 	}
@@ -390,19 +390,19 @@ func (h *AnchorHandler) APIUpdateRule(w http.ResponseWriter, r *http.Request) er
 	return nil
 }
 
-// APIDeleteRule permanently deletes a rule and its cascaded operational state.
+// APIDeleteAutomation permanently deletes an automation and its cascaded operational state.
 //
-//	@Summary		Delete notification rule
-//	@Description	Permanently deletes a rule and its operational state. API keys require the anchor:manage action.
-//	@Tags			rules
+//	@Summary		Delete automation
+//	@Description	Permanently deletes an automation and its operational state. API keys require the anchor:manage action.
+//	@Tags			automations
 //	@Security		SessionCookie && CSRFToken
 //	@Security		BearerAPIKey
-//	@Param			rule_id	path	string	true	"Rule ID"
+//	@Param			automation_id	path	string	true	"Automation ID"
 //	@Success		204
 //	@Failure		404	{object}	api.Problem
-//	@Router			/v1/rules/{rule_id} [delete]
-func (h *AnchorHandler) APIDeleteRule(w http.ResponseWriter, r *http.Request) error {
-	if err := h.service.DeleteRule(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), r.PathValue("rule_id")); err != nil {
+//	@Router			/v1/automations/{automation_id} [delete]
+func (h *AnchorHandler) APIDeleteAutomation(w http.ResponseWriter, r *http.Request) error {
+	if err := h.service.DeleteAutomation(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), r.PathValue("automation_id")); err != nil {
 		return mapAnchorAPIError(err)
 	}
 	api.WriteNoContent(w)
@@ -410,42 +410,42 @@ func (h *AnchorHandler) APIDeleteRule(w http.ResponseWriter, r *http.Request) er
 	return nil
 }
 
-// APIDuplicateRule creates a paused copy.
+// APIDuplicateAutomation creates a paused copy.
 //
-//	@Summary		Duplicate notification rule
-//	@Description	Creates a paused copy of a rule. API keys require the anchor:manage action.
-//	@Tags			rules
+//	@Summary		Duplicate automation
+//	@Description	Creates a paused copy of an automation. API keys require the anchor:manage action.
+//	@Tags			automations
 //	@Security		SessionCookie && CSRFToken
 //	@Security		BearerAPIKey
-//	@Param			rule_id	path		string	true	"Rule ID"
-//	@Success		201		{object}	model.NotificationRule
-//	@Router			/v1/rules/{rule_id}/duplicate [post]
-func (h *AnchorHandler) APIDuplicateRule(w http.ResponseWriter, r *http.Request) error {
-	rule, err := h.service.DuplicateRule(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), r.PathValue("rule_id"))
+//	@Param			automation_id	path		string	true	"Automation ID"
+//	@Success		201				{object}	model.Automation
+//	@Router			/v1/automations/{automation_id}/duplicate [post]
+func (h *AnchorHandler) APIDuplicateAutomation(w http.ResponseWriter, r *http.Request) error {
+	automation, err := h.service.DuplicateAutomation(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), r.PathValue("automation_id"))
 	if err != nil {
 		return mapAnchorAPIError(err)
 	}
-	api.WriteJSON(r.Context(), w, http.StatusCreated, rule)
+	api.WriteJSON(r.Context(), w, http.StatusCreated, automation)
 
 	return nil
 }
 
-// APITriggerRule durably creates an immediate notification occurrence.
+// APITriggerAutomation durably creates an immediate notification occurrence.
 //
-//	@Summary		Trigger API notification rule
-//	@Description	Durably creates a notification for an API-triggered rule. The response resource is a notification occurrence. API keys require the rules:trigger action.
-//	@Tags			rules
+//	@Summary		Invoke API trigger
+//	@Description	Durably creates a notification from an API trigger. The response resource is a notification occurrence. API keys require the automations:trigger action.
+//	@Tags			automations
 //	@Accept			json
 //	@Produce		json
 //	@Security		SessionCookie && CSRFToken
 //	@Security		BearerAPIKey
-//	@Param			rule_id	path		string			true	"Rule ID"
-//	@Param			request	body		triggerRequest	true	"Complete notification content"
-//	@Success		201		{object}	model.NotificationOccurrence
-//	@Success		200		{object}	model.NotificationOccurrence
-//	@Failure		409		{object}	api.Problem
-//	@Router			/v1/rules/{rule_id}/trigger [post]
-func (h *AnchorHandler) APITriggerRule(w http.ResponseWriter, r *http.Request) error {
+//	@Param			automation_id	path		string			true	"Automation ID"
+//	@Param			request			body		triggerRequest	true	"Complete notification content"
+//	@Success		201				{object}	model.NotificationOccurrence
+//	@Success		200				{object}	model.NotificationOccurrence
+//	@Failure		409				{object}	api.Problem
+//	@Router			/v1/automations/{automation_id}/trigger [post]
+func (h *AnchorHandler) APITriggerAutomation(w http.ResponseWriter, r *http.Request) error {
 	var body triggerRequest
 	if err := api.DecodeJSON(r, &body); err != nil {
 		return err
@@ -457,7 +457,7 @@ func (h *AnchorHandler) APITriggerRule(w http.ResponseWriter, r *http.Request) e
 		return err
 	}
 
-	occurrence, replay, err := h.service.Trigger(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), r.PathValue("rule_id"), service.TriggerInput{
+	occurrence, replay, err := h.service.Trigger(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), r.PathValue("automation_id"), service.TriggerInput{
 		IdempotencyKey: body.IdempotencyKey, Title: body.Title, Message: body.Message,
 		SourceURL: body.SourceURL, SourceLabel: body.SourceLabel, ExternalReference: body.ExternalReference,
 		IsTest: ctxkeys.Get(r.Context(), ctxkeys.AuthKind) == model.AuthKindSession,
@@ -483,11 +483,11 @@ func (h *AnchorHandler) APITriggerRule(w http.ResponseWriter, r *http.Request) e
 //	@Produce		json
 //	@Security		SessionCookie
 //	@Security		BearerAPIKey
-//	@Param			limit	query		int		false	"Page size"
-//	@Param			cursor	query		int		false	"Offset cursor"
-//	@Param			state	query		string	false	"Notification state"
-//	@Param			rule_id	query		string	false	"Rule ID"
-//	@Success		200		{object}	occurrencesListResponse
+//	@Param			limit			query		int		false	"Page size"
+//	@Param			cursor			query		int		false	"Offset cursor"
+//	@Param			state			query		string	false	"Notification state"
+//	@Param			automation_id	query		string	false	"Automation ID"
+//	@Success		200				{object}	occurrencesListResponse
 //	@Router			/v1/occurrences [get]
 func (h *AnchorHandler) APIOccurrences(w http.ResponseWriter, r *http.Request) error {
 	request := listAnchorRequest{Limit: api.DefaultLimit}
@@ -498,7 +498,7 @@ func (h *AnchorHandler) APIOccurrences(w http.ResponseWriter, r *http.Request) e
 		return err
 	}
 
-	occurrences, err := h.service.Occurrences(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), request.State, request.RuleID, request.Limit+1, request.Cursor)
+	occurrences, err := h.service.Occurrences(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), request.State, request.AutomationID, request.Limit+1, request.Cursor)
 	if err != nil {
 		return mapAnchorAPIError(err)
 	}
@@ -599,9 +599,9 @@ func (h *AnchorHandler) APICancelOccurrence(w http.ResponseWriter, r *http.Reque
 	return h.APIRespondOccurrence(w, r)
 }
 
-func (r ruleRequest) rule() *model.NotificationRule {
-	return &model.NotificationRule{
-		Name: r.Name, State: model.RuleState(r.State), TriggerSource: model.TriggerSource(r.TriggerSource),
+func (r automationRequest) automation() *model.Automation {
+	return &model.Automation{
+		Name: r.Name, State: model.AutomationState(r.State), AutomationType: model.AutomationType(r.AutomationType),
 		ResponseRequirement: model.ResponseRequirement(r.ResponseRequirement),
 		InitialUrgency:      model.Urgency(r.InitialUrgency),
 		MaximumUrgency:      model.Urgency(r.MaximumUrgency), EmergencyEscalationEnabled: r.EmergencyEscalationEnabled,
@@ -615,7 +615,7 @@ func (r ruleRequest) rule() *model.NotificationRule {
 	}
 }
 
-func normalizeRuleRequest(request *ruleRequest) {
+func normalizeAutomationRequest(request *automationRequest) {
 	request.Name = strings.TrimSpace(request.Name)
 	if request.Title != nil {
 		value := strings.TrimSpace(*request.Title)
@@ -637,21 +637,21 @@ func nextCursor(cursor, limit, itemCount int) string {
 
 func mapAnchorAPIError(err error) error {
 	switch {
-	case errors.Is(err, repository.ErrRuleNotFound), errors.Is(err, repository.ErrOccurrenceNotFound):
+	case errors.Is(err, repository.ErrAutomationNotFound), errors.Is(err, repository.ErrOccurrenceNotFound):
 		return api.Error(http.StatusNotFound, "not_found", "Not found", "The requested resource was not found.")
 	case errors.Is(err, service.ErrAnchorSettingsRequired):
 		return api.Error(http.StatusNotFound, "anchor_settings_required", "Settings required", "Complete Anchor onboarding first.")
-	case errors.Is(err, service.ErrRuleInactive):
-		return api.Error(http.StatusConflict, "rule_inactive", "Rule inactive", "The selected rule is not active.")
-	case errors.Is(err, service.ErrWrongTriggerSource):
-		return api.Error(http.StatusConflict, "wrong_trigger_source", "Wrong trigger source", "The selected rule cannot be triggered through this contract.")
+	case errors.Is(err, service.ErrAutomationInactive):
+		return api.Error(http.StatusConflict, "automation_inactive", "Automation inactive", "The selected automation is not active.")
+	case errors.Is(err, service.ErrWrongAutomationType):
+		return api.Error(http.StatusConflict, "wrong_automation_type", "Wrong automation type", "The selected automation cannot be triggered through this contract.")
 	case errors.Is(err, repository.ErrIdempotencyConflict):
 		return api.Error(http.StatusConflict, "idempotency_conflict", "Idempotency conflict", "The idempotency key was already used with different content.")
 	case errors.Is(err, service.ErrInvalidSnoozeTime):
 		return api.Error(http.StatusUnprocessableEntity, "invalid_snooze_time", "Invalid snooze time", "Choose a snooze time later than the current time.")
 	case errors.Is(err, service.ErrInvalidOccurrenceAction), errors.Is(err, repository.ErrOccurrenceConflict):
 		return api.Error(http.StatusConflict, "occurrence_action_conflict", "Action unavailable", "The action is unavailable in the current notification state.")
-	case errors.Is(err, service.ErrInvalidRule), errors.Is(err, service.ErrInvalidSchedule):
+	case errors.Is(err, service.ErrInvalidAutomation), errors.Is(err, service.ErrInvalidSchedule):
 		return api.Error(http.StatusUnprocessableEntity, "invalid_anchor_configuration", "Invalid configuration", "One or more Anchor fields are invalid.")
 	case errors.Is(err, pushover.ErrInvalidCredentials):
 		return api.Error(http.StatusUnprocessableEntity, "pushover_invalid_credentials", "Pushover credentials rejected", "Pushover rejected the configured credentials.")

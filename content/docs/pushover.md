@@ -31,7 +31,7 @@ Pushover quiet hours control how a message that has already reached Pushover is 
 
 Anchor's quiet period is a do-not-deliver window. Anchor holds Routine and Important notifications until the period ends, so an Important notification never reaches Pushover during that time. Emergency bypasses Anchor's restriction.
 
-Use Pushover quiet hours when messages should arrive immediately but ordinary notifications may be silent. Use Anchor's quiet period when Routine and Important notifications should wait until morning. The [rules and schedules guide](/docs/rules-and-schedules#anchor-and-pushover-quiet-periods) includes a complete comparison.
+Use Pushover quiet hours when messages should arrive immediately but ordinary notifications may be silent. Use Anchor's quiet period when Routine and Important notifications should wait until morning. The [automations guide](/docs/automations#anchor-and-pushover-quiet-periods) includes a complete comparison.
 
 ## Choose an urgency
 
@@ -40,7 +40,7 @@ Urgency controls how forcefully the device presents a notification. It is separa
 | Urgency | Device behavior | Good examples |
 | --- | --- | --- |
 | **Routine** | An ordinary notification that follows device settings and Pushover quiet hours. | Take vitamins, review tomorrow's calendar, log a habit, or complete a flexible household task. |
-| **Important** | Each delivery is one high-priority interruption. It bypasses Pushover quiet hours and can make sound through iPhone silent mode when Critical Alerts for High Priority is enabled. Pushover does not continuously alarm, although Anchor may send a later follow-up when the rule requires acknowledgment or completion. | Leave for an appointment, take time-sensitive medication, check food in the oven, or respond to a deadline that is useful only if noticed promptly. |
+| **Important** | Each delivery is one high-priority interruption. It bypasses Pushover quiet hours and can make sound through iPhone silent mode when Critical Alerts for High Priority is enabled. Pushover does not continuously alarm, although Anchor may send a later follow-up when the automation requires acknowledgment or completion. | Leave for an appointment, take time-sensitive medication, check food in the oven, or respond to a deadline that is useful only if noticed promptly. |
 | **Emergency** | A persistent alarm that Pushover repeats until acknowledged or until its retry window expires. Critical Alerts for Emergency Priority allows it to sound through iPhone silent mode. | A security alarm, water leak, server outage, or another situation that must keep demanding attention. |
 
 Use Routine when responding 30–60 minutes later would still be acceptable. Use Important when the notification loses value if it is not noticed immediately. Use Emergency only when repeated alarms are appropriate.
@@ -51,13 +51,13 @@ Important and Emergency still depend on the device being online, permitted to re
 
 Use **Send test notification** in Anchor Settings first. This confirms the credentials and delivery path, but it does not verify Important or Emergency sound behavior.
 
-To verify sound behavior, create temporary Important and Emergency rules and use **Trigger now**:
+To verify sound behavior, create temporary Important and Emergency automations and use **Trigger now**:
 
 1. Silence the iPhone as you normally would.
-2. Trigger the Important rule and confirm that it makes one sound.
-3. Trigger the Emergency rule and confirm that it repeats with sound.
+2. Trigger the Important automation and confirm that it makes one sound.
+3. Trigger the Emergency automation and confirm that it repeats with sound.
 4. Acknowledge the Emergency notification in Pushover and confirm that repetition stops.
-5. Delete the temporary rules after testing.
+5. Delete the temporary automations after testing.
 
 ## Delivery behavior
 

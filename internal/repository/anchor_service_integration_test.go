@@ -58,41 +58,41 @@ func TestAnchorServiceCredentialsIdempotencyConflictAndCooldown(t *testing.T) {
 		t.Fatalf("PushoverCredentials() = %q/%q, %v", decryptedToken, decryptedUser, err)
 	}
 
-	rule, err := anchor.CreateRule(context.Background(), "owner-a", &model.NotificationRule{
-		Name: "Life Tracker trigger", State: model.RuleStateActive,
-		TriggerSource: model.TriggerSourceAPI, ResponseRequirement: model.ResponseAcknowledge,
+	automation, err := anchor.CreateAutomation(context.Background(), "owner-a", &model.Automation{
+		Name: "Life Tracker trigger", State: model.AutomationStateActive,
+		AutomationType: model.AutomationTypeAPITrigger, ResponseRequirement: model.ResponseAcknowledge,
 		InitialUrgency: model.UrgencyRoutine, MaximumUrgency: model.UrgencyImportant,
 		SkipEnabled: true, SnoozeEnabled: true, RepeatSeconds: 300,
 		CompletionGraceSeconds: 300, EscalationThreshold: 10, MaximumPrompts: 20,
 		CooldownSeconds: 600,
 	})
 	if err != nil {
-		t.Fatalf("CreateRule() error = %v", err)
+		t.Fatalf("CreateAutomation() error = %v", err)
 	}
 	input := service.TriggerInput{IdempotencyKey: "stable-1", Title: "Exercise", Message: "No exercise recorded."}
-	first, replay, err := anchor.Trigger(context.Background(), "owner-a", rule.ID, input)
+	first, replay, err := anchor.Trigger(context.Background(), "owner-a", automation.ID, input)
 	if err != nil || replay {
 		t.Fatalf("first Trigger() replay/error = %v/%v", replay, err)
 	}
-	second, replay, err := anchor.Trigger(context.Background(), "owner-a", rule.ID, input)
+	second, replay, err := anchor.Trigger(context.Background(), "owner-a", automation.ID, input)
 	if err != nil || !replay || second.ID != first.ID {
 		t.Fatalf("replay Trigger() = %s, replay=%v, err=%v; want %s/true/nil", second.ID, replay, err, first.ID)
 	}
 
 	conflicting := input
 	conflicting.Message = "Different payload"
-	if _, _, err := anchor.Trigger(context.Background(), "owner-a", rule.ID, conflicting); !errors.Is(err, repository.ErrIdempotencyConflict) {
+	if _, _, err := anchor.Trigger(context.Background(), "owner-a", automation.ID, conflicting); !errors.Is(err, repository.ErrIdempotencyConflict) {
 		t.Fatalf("conflicting Trigger() error = %v, want ErrIdempotencyConflict", err)
 	}
 
-	suppressed, replay, err := anchor.Trigger(context.Background(), "owner-a", rule.ID, service.TriggerInput{
+	suppressed, replay, err := anchor.Trigger(context.Background(), "owner-a", automation.ID, service.TriggerInput{
 		IdempotencyKey: "stable-2", Title: input.Title, Message: input.Message,
 	})
 	if err != nil || replay || suppressed.State != model.OccurrenceSuppressed {
 		t.Fatalf("cooldown Trigger() state/replay/error = %s/%v/%v", suppressed.State, replay, err)
 	}
-	if _, _, err := anchor.Trigger(context.Background(), "owner-b", rule.ID, input); !errors.Is(err, repository.ErrRuleNotFound) {
-		t.Fatalf("cross-owner Trigger() error = %v, want ErrRuleNotFound", err)
+	if _, _, err := anchor.Trigger(context.Background(), "owner-b", automation.ID, input); !errors.Is(err, repository.ErrAutomationNotFound) {
+		t.Fatalf("cross-owner Trigger() error = %v, want ErrAutomationNotFound", err)
 	}
 
 	pauseUntil := timestamp.From(clock.now.Add(time.Hour))
@@ -107,22 +107,22 @@ func TestAnchorServiceCredentialsIdempotencyConflictAndCooldown(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("pause UpdateSettings() error = %v", err)
 	}
-	paused, _, err := anchor.Trigger(context.Background(), "owner-a", rule.ID, service.TriggerInput{
+	paused, _, err := anchor.Trigger(context.Background(), "owner-a", automation.ID, service.TriggerInput{
 		IdempotencyKey: "stable-paused", Title: input.Title, Message: input.Message,
 	})
 	if err != nil || paused.State != model.OccurrenceSuppressed {
 		t.Fatalf("global-pause trigger state/error = %s/%v, want suppressed/nil", paused.State, err)
 	}
 
-	emergency, err := anchor.CreateRule(context.Background(), "owner-a", &model.NotificationRule{
-		Name: "Emergency API", State: model.RuleStateActive, TriggerSource: model.TriggerSourceAPI,
+	emergency, err := anchor.CreateAutomation(context.Background(), "owner-a", &model.Automation{
+		Name: "Emergency API", State: model.AutomationStateActive, AutomationType: model.AutomationTypeAPITrigger,
 		ResponseRequirement: model.ResponseAcknowledge, InitialUrgency: model.UrgencyEmergency,
 		MaximumUrgency: model.UrgencyEmergency, SkipEnabled: true, SnoozeEnabled: true,
 		RepeatSeconds: 300, CompletionGraceSeconds: 300, EscalationThreshold: 10,
 		MaximumPrompts: 20,
 	})
 	if err != nil {
-		t.Fatalf("CreateRule(emergency) error = %v", err)
+		t.Fatalf("CreateAutomation(emergency) error = %v", err)
 	}
 	emergencyOccurrence, _, err := anchor.Trigger(context.Background(), "owner-a", emergency.ID, service.TriggerInput{
 		IdempotencyKey: "emergency-paused", Title: "Emergency", Message: "Explicit emergency.",
@@ -130,13 +130,13 @@ func TestAnchorServiceCredentialsIdempotencyConflictAndCooldown(t *testing.T) {
 	if err != nil || emergencyOccurrence.State != model.OccurrenceQueued {
 		t.Fatalf("emergency pause bypass state/error = %s/%v, want queued/nil", emergencyOccurrence.State, err)
 	}
-	emergency.State = model.RuleStatePaused
-	if _, err := anchor.UpdateRule(context.Background(), "owner-a", emergency); err != nil {
-		t.Fatalf("UpdateRule(paused) error = %v", err)
+	emergency.State = model.AutomationStatePaused
+	if _, err := anchor.UpdateAutomation(context.Background(), "owner-a", emergency); err != nil {
+		t.Fatalf("UpdateAutomation(paused) error = %v", err)
 	}
 	continued, err := repo.Occurrence(context.Background(), "owner-a", emergencyOccurrence.ID)
 	if err != nil || continued.State != model.OccurrenceQueued {
-		t.Fatalf("active occurrence after rule pause = %s/%v, want queued/nil", continued.State, err)
+		t.Fatalf("active occurrence after automation pause = %s/%v, want queued/nil", continued.State, err)
 	}
 }
 
@@ -158,17 +158,17 @@ func TestAnchorServiceValidatesSnoozeTimeSeparatelyFromActionConflicts(t *testin
 		t.Fatalf("UpdateSettings() error = %v", err)
 	}
 
-	rule, err := anchor.CreateRule(context.Background(), "snooze-owner", &model.NotificationRule{
-		Name: "Snooze validation", State: model.RuleStateActive,
-		TriggerSource: model.TriggerSourceAPI, ResponseRequirement: model.ResponseAcknowledge,
+	automation, err := anchor.CreateAutomation(context.Background(), "snooze-owner", &model.Automation{
+		Name: "Snooze validation", State: model.AutomationStateActive,
+		AutomationType: model.AutomationTypeAPITrigger, ResponseRequirement: model.ResponseAcknowledge,
 		InitialUrgency: model.UrgencyRoutine, MaximumUrgency: model.UrgencyRoutine,
 		SkipEnabled: true, SnoozeEnabled: true, RepeatSeconds: 300,
 		CompletionGraceSeconds: 300, EscalationThreshold: 3, MaximumPrompts: 10,
 	})
 	if err != nil {
-		t.Fatalf("CreateRule() error = %v", err)
+		t.Fatalf("CreateAutomation() error = %v", err)
 	}
-	occurrence, _, err := anchor.Trigger(context.Background(), "snooze-owner", rule.ID, service.TriggerInput{
+	occurrence, _, err := anchor.Trigger(context.Background(), "snooze-owner", automation.ID, service.TriggerInput{
 		IdempotencyKey: "snooze-validation", Title: "Take a break", Message: "Step away from the screen.",
 	})
 	if err != nil {
@@ -210,16 +210,16 @@ func TestAnchorServiceValidatesSnoozeTimeSeparatelyFromActionConflicts(t *testin
 		t.Fatalf("Respond(future snooze) state/error = %s/%v, want snoozed/nil", snoozed.State, err)
 	}
 
-	rule.SnoozeEnabled = false
-	rule.Name = "Snooze disabled"
-	disabledRule, err := anchor.CreateRule(context.Background(), "snooze-owner", rule)
+	automation.SnoozeEnabled = false
+	automation.Name = "Snooze disabled"
+	disabledAutomation, err := anchor.CreateAutomation(context.Background(), "snooze-owner", automation)
 	if err != nil {
-		t.Fatalf("CreateRule(disabled snooze) error = %v", err)
+		t.Fatalf("CreateAutomation(disabled snooze) error = %v", err)
 	}
 	disabledOccurrence, _, err := anchor.Trigger(
 		context.Background(),
 		"snooze-owner",
-		disabledRule.ID,
+		disabledAutomation.ID,
 		service.TriggerInput{
 			IdempotencyKey: "snooze-disabled", Title: "No snooze", Message: "Respond now.",
 		},
@@ -265,8 +265,8 @@ func TestAnchorServiceAppliesBackendDeliveryDefaults(t *testing.T) {
 		t.Fatalf("initial delivery defaults = %#v, want backend defaults", settings)
 	}
 
-	rule := createRuleWithBackendDefaults(t, anchor, "defaults-owner")
-	assertRuleDeliveryDefaults(t, rule, settings)
+	automation := createAutomationWithBackendDefaults(t, anchor, "defaults-owner")
+	assertAutomationDeliveryDefaults(t, automation, settings)
 
 	settings, err = anchor.UpdateSettings(context.Background(), "defaults-owner", service.SettingsUpdate{
 		HomeTimezone:               "UTC",
@@ -285,40 +285,40 @@ func TestAnchorServiceAppliesBackendDeliveryDefaults(t *testing.T) {
 	if settings.DefaultCatchUpGraceSeconds != 0 {
 		t.Fatalf("custom missed-run grace = %d, want explicit zero", settings.DefaultCatchUpGraceSeconds)
 	}
-	assertRuleDeliveryDefaults(t, createRuleWithBackendDefaults(t, anchor, "defaults-owner"), settings)
+	assertAutomationDeliveryDefaults(t, createAutomationWithBackendDefaults(t, anchor, "defaults-owner"), settings)
 }
 
-func createRuleWithBackendDefaults(
+func createAutomationWithBackendDefaults(
 	t *testing.T,
 	anchor *service.AnchorService,
 	userID string,
-) *model.NotificationRule {
+) *model.Automation {
 	t.Helper()
 
-	rule, err := anchor.CreateRule(context.Background(), userID, &model.NotificationRule{
-		Name: "Backend-owned defaults", State: model.RuleStatePaused,
-		TriggerSource: model.TriggerSourceAPI, ResponseRequirement: model.ResponseAcknowledge,
+	automation, err := anchor.CreateAutomation(context.Background(), userID, &model.Automation{
+		Name: "Backend-owned defaults", State: model.AutomationStatePaused,
+		AutomationType: model.AutomationTypeAPITrigger, ResponseRequirement: model.ResponseAcknowledge,
 		InitialUrgency: model.UrgencyRoutine, MaximumUrgency: model.UrgencyImportant,
 	})
 	if err != nil {
-		t.Fatalf("CreateRule(defaults) error = %v", err)
+		t.Fatalf("CreateAutomation(defaults) error = %v", err)
 	}
 
-	return rule
+	return automation
 }
 
-func assertRuleDeliveryDefaults(
+func assertAutomationDeliveryDefaults(
 	t *testing.T,
-	rule *model.NotificationRule,
+	automation *model.Automation,
 	settings *model.AnchorSettings,
 ) {
 	t.Helper()
 
-	if rule.RepeatSeconds != settings.DefaultRepeatSeconds ||
-		rule.CompletionGraceSeconds != settings.DefaultCompletionGrace ||
-		rule.EscalationThreshold != settings.DefaultEscalationThreshold ||
-		rule.MaximumPrompts != settings.DefaultMaximumPrompts {
-		t.Fatalf("rule delivery defaults = %#v, want saved owner defaults %#v", rule, settings)
+	if automation.RepeatSeconds != settings.DefaultRepeatSeconds ||
+		automation.CompletionGraceSeconds != settings.DefaultCompletionGrace ||
+		automation.EscalationThreshold != settings.DefaultEscalationThreshold ||
+		automation.MaximumPrompts != settings.DefaultMaximumPrompts {
+		t.Fatalf("automation delivery defaults = %#v, want saved owner defaults %#v", automation, settings)
 	}
 }
 

@@ -11,7 +11,7 @@ func TestNormalizeAPIKeyActionsAcceptsAnchorProductActions(t *testing.T) {
 	t.Parallel()
 
 	actions, err := model.NormalizeAPIKeyActions([]string{
-		string(model.APIActionRulesTrigger),
+		string(model.APIActionAutomationsTrigger),
 		string(model.APIActionAnchorManage),
 		string(model.APIActionAnchorRead),
 		string(model.APIActionAnchorRead),
@@ -23,7 +23,7 @@ func TestNormalizeAPIKeyActionsAcceptsAnchorProductActions(t *testing.T) {
 	for _, action := range []model.APIAction{
 		model.APIActionAnchorRead,
 		model.APIActionAnchorManage,
-		model.APIActionRulesTrigger,
+		model.APIActionAutomationsTrigger,
 	} {
 		if !slices.Contains(actions, action) {
 			t.Errorf("NormalizeAPIKeyActions() = %#v, missing %q", actions, action)

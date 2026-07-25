@@ -8,7 +8,7 @@ import (
 	"github.com/YashedP/Anchor/internal/model"
 )
 
-func TestNextScheduleInstantCalendarAndDSTRules(t *testing.T) {
+func TestNextScheduleInstantCalendarAndDSTBehavior(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {

@@ -35,9 +35,9 @@ func TestAnchorRepositoryOwnerScopingAndHardDeleteCascade(t *testing.T) {
 	}
 
 	title, message := "Daily check", "Respond when complete."
-	rule := &model.NotificationRule{
-		ID: uuid.NewString(), UserID: "owner-a", Name: "Owner A rule",
-		State: model.RuleStateActive, TriggerSource: model.TriggerSourceSchedule,
+	automation := &model.Automation{
+		ID: uuid.NewString(), UserID: "owner-a", Name: "Owner A automation",
+		State: model.AutomationStateActive, AutomationType: model.AutomationTypeReminder,
 		ResponseRequirement: model.ResponseComplete, InitialUrgency: model.UrgencyRoutine,
 		MaximumUrgency: model.UrgencyImportant, SkipEnabled: true, SnoozeEnabled: true,
 		RepeatSeconds: 300, CompletionGraceSeconds: 300, EscalationThreshold: 10,
@@ -48,19 +48,19 @@ func TestAnchorRepositoryOwnerScopingAndHardDeleteCascade(t *testing.T) {
 		},
 		NextDueAt: &now, CreatedAt: now, UpdatedAt: now,
 	}
-	if err := repo.CreateRule(context.Background(), rule); err != nil {
-		t.Fatalf("CreateRule() error = %v", err)
+	if err := repo.CreateAutomation(context.Background(), automation); err != nil {
+		t.Fatalf("CreateAutomation() error = %v", err)
 	}
-	if _, err := repo.Rule(context.Background(), "owner-b", rule.ID); !errors.Is(err, repository.ErrRuleNotFound) {
-		t.Fatalf("cross-owner Rule() error = %v, want ErrRuleNotFound", err)
+	if _, err := repo.Automation(context.Background(), "owner-b", automation.ID); !errors.Is(err, repository.ErrAutomationNotFound) {
+		t.Fatalf("cross-owner Automation() error = %v, want ErrAutomationNotFound", err)
 	}
 
 	idempotencyKey := "stable-key"
 	requestHash := "canonical-hash"
 	occurrenceID, publicID := repository.NewOccurrenceID()
 	occurrence := &model.NotificationOccurrence{
-		ID: occurrenceID, PublicID: publicID, UserID: "owner-a", RuleID: rule.ID,
-		TriggerSource: model.TriggerSourceSchedule, IdempotencyKey: &idempotencyKey,
+		ID: occurrenceID, PublicID: publicID, UserID: "owner-a", AutomationID: automation.ID,
+		AutomationType: model.AutomationTypeReminder, IdempotencyKey: &idempotencyKey,
 		CanonicalRequestHash: &requestHash, Title: title, Message: message,
 		ResponseRequirement: model.ResponseComplete, InitialUrgency: model.UrgencyRoutine,
 		CurrentUrgency: model.UrgencyRoutine, MaximumUrgency: model.UrgencyImportant,
@@ -108,12 +108,12 @@ func TestAnchorRepositoryOwnerScopingAndHardDeleteCascade(t *testing.T) {
 	); err != nil {
 		t.Fatalf("AcceptDelivery() error = %v", err)
 	}
-	activeReceipts, err := repo.RuleActiveReceipts(context.Background(), "owner-a", rule.ID)
+	activeReceipts, err := repo.AutomationActiveReceipts(context.Background(), "owner-a", automation.ID)
 	if err != nil {
-		t.Fatalf("RuleActiveReceipts() error = %v", err)
+		t.Fatalf("AutomationActiveReceipts() error = %v", err)
 	}
 	if len(activeReceipts) != 1 || activeReceipts[0].ID != delivery.ID {
-		t.Fatalf("RuleActiveReceipts() = %#v, want delivery %s", activeReceipts, delivery.ID)
+		t.Fatalf("AutomationActiveReceipts() = %#v, want delivery %s", activeReceipts, delivery.ID)
 	}
 	token := &model.OccurrenceResponseToken{
 		ID: uuid.NewString(), OccurrenceID: occurrence.ID, UserID: "owner-a",
@@ -123,11 +123,11 @@ func TestAnchorRepositoryOwnerScopingAndHardDeleteCascade(t *testing.T) {
 		t.Fatalf("CreateResponseToken() error = %v", err)
 	}
 
-	if err := repo.DeleteRule(context.Background(), "owner-a", rule.ID); err != nil {
-		t.Fatalf("DeleteRule() error = %v", err)
+	if err := repo.DeleteAutomation(context.Background(), "owner-a", automation.ID); err != nil {
+		t.Fatalf("DeleteAutomation() error = %v", err)
 	}
 	for table, count := range map[string]int{
-		"notification_rules": 0, "notification_occurrences": 0,
+		"automations": 0, "notification_occurrences": 0,
 		"notification_deliveries": 0, "occurrence_response_tokens": 0,
 	} {
 		if got := mustCount(t, database, "SELECT COUNT(*) FROM "+table); got != count {

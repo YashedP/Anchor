@@ -20,9 +20,13 @@ Keys can have a not-before time, expiry, and IP allowlist. Revoke a key immediat
 ## Permissions
 
 - `account:read` reads the current account identity.
-- `anchor:read` reads Anchor settings, rules, and notifications.
-- `anchor:manage` manages settings, rules, and notification actions.
-- `rules:trigger` triggers rules.
+- `anchor:read` reads Anchor settings, automations, and notifications.
+- `anchor:manage` manages settings, automations, and notification actions.
+- `automations:trigger` invokes API triggers and creates notifications.
+
+The automation API uses `automation_type` to distinguish a `reminder` from an
+`api_trigger`. Notifications refer back to their reusable definition with
+`automation_id`.
 
 ## API reference
 

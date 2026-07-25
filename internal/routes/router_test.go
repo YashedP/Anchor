@@ -23,7 +23,7 @@ func TestRouterTracksKnownAndAPIKeyCapableRoutes(t *testing.T) {
 	router.HandleAPI("GET /v1/account", func(http.ResponseWriter, *http.Request) error {
 		return nil
 	})
-	router.HandleAPIKey("GET /v1/rules/{id}", model.APIActionAccountRead, func(http.ResponseWriter, *http.Request) error {
+	router.HandleAPIKey("GET /v1/automations/{id}", model.APIActionAccountRead, func(http.ResponseWriter, *http.Request) error {
 		return nil
 	})
 
@@ -37,9 +37,9 @@ func TestRouterTracksKnownAndAPIKeyCapableRoutes(t *testing.T) {
 		{name: "known handle", method: http.MethodGet, path: "/v1/session", wantExists: true},
 		{name: "known handle func", method: http.MethodPost, path: "/v1/auth/password", wantExists: true},
 		{name: "known api", method: http.MethodGet, path: "/v1/account", wantExists: true},
-		{name: "api key route", method: http.MethodGet, path: "/v1/rules/rule-1", wantExists: true, wantAllowsAPI: true},
+		{name: "api key route", method: http.MethodGet, path: "/v1/automations/automation-1", wantExists: true, wantAllowsAPI: true},
 		{name: "wrong method", method: http.MethodPost, path: "/v1/session"},
-		{name: "lookalike path", method: http.MethodGet, path: "/v1/rules/rule-1/extra"},
+		{name: "lookalike path", method: http.MethodGet, path: "/v1/automations/automation-1/extra"},
 		{name: "unknown", method: http.MethodGet, path: "/v1/missing"},
 	}
 
@@ -156,8 +156,8 @@ func TestRouterHandleAPIKeyRequiresAccessBeforeRouteWrappers(t *testing.T) {
 		}
 	}
 	router.HandleAPIKey(
-		"GET /v1/rules",
-		model.APIActionRulesTrigger,
+		"GET /v1/automations",
+		model.APIActionAutomationsTrigger,
 		func(w http.ResponseWriter, _ *http.Request) error {
 			handlerCalled = true
 
@@ -171,7 +171,7 @@ func TestRouterHandleAPIKeyRequiresAccessBeforeRouteWrappers(t *testing.T) {
 	ctx := ctxkeys.Set(context.Background(), ctxkeys.AuthKind, model.AuthKindAPIKey)
 	ctx = ctxkeys.Set(ctx, ctxkeys.UserID, "user-1")
 	ctx = ctxkeys.Set(ctx, ctxkeys.APIKeyActions, model.APIKeyActions{model.APIActionAccountRead})
-	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/rules", nil)
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/automations", nil)
 	response := httptest.NewRecorder()
 
 	router.Handler().ServeHTTP(response, request)
@@ -196,8 +196,8 @@ func TestRouterHandleAPIKeyAllowsAuthorizedAPIKeyThroughAuthWrapper(t *testing.T
 	handlerCalled := false
 
 	router.HandleAPIKey(
-		"GET /v1/rules",
-		model.APIActionRulesTrigger,
+		"GET /v1/automations",
+		model.APIActionAutomationsTrigger,
 		func(w http.ResponseWriter, _ *http.Request) error {
 			handlerCalled = true
 
@@ -210,8 +210,8 @@ func TestRouterHandleAPIKeyAllowsAuthorizedAPIKeyThroughAuthWrapper(t *testing.T
 
 	ctx := ctxkeys.Set(context.Background(), ctxkeys.AuthKind, model.AuthKindAPIKey)
 	ctx = ctxkeys.Set(ctx, ctxkeys.UserID, "user-1")
-	ctx = ctxkeys.Set(ctx, ctxkeys.APIKeyActions, model.APIKeyActions{model.APIActionRulesTrigger})
-	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/rules", nil)
+	ctx = ctxkeys.Set(ctx, ctxkeys.APIKeyActions, model.APIKeyActions{model.APIActionAutomationsTrigger})
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/automations", nil)
 	response := httptest.NewRecorder()
 
 	router.Handler().ServeHTTP(response, request)
@@ -232,8 +232,8 @@ func TestRouterHandleAPIKeyRequiresBrowserAuthWithoutOnboardingGate(t *testing.T
 	handlerCalled := false
 
 	router.HandleAPIKey(
-		"GET /v1/rules",
-		model.APIActionRulesTrigger,
+		"GET /v1/automations",
+		model.APIActionAutomationsTrigger,
 		func(w http.ResponseWriter, _ *http.Request) error {
 			handlerCalled = true
 
@@ -244,7 +244,7 @@ func TestRouterHandleAPIKeyRequiresBrowserAuthWithoutOnboardingGate(t *testing.T
 		middleware.RequireAPIAuth,
 	)
 
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/rules", nil)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/automations", nil)
 	response := httptest.NewRecorder()
 
 	router.Handler().ServeHTTP(response, request)

@@ -95,21 +95,21 @@ func (w *Workers) startLoop(ctx context.Context, interval time.Duration, name st
 
 func (w *Workers) RunScheduler(ctx context.Context) error {
 	now := timestamp.From(w.clock.Now())
-	rules, err := w.repo.DueRules(ctx, now, 100)
+	automations, err := w.repo.DueAutomations(ctx, now, 100)
 	if err != nil {
 		return err
 	}
-	if len(rules) > 0 {
+	if len(automations) > 0 {
 		oldestLag := time.Duration(0)
-		if rules[0].NextDueAt != nil {
-			oldestLag = max(0, now.Sub(rules[0].NextDueAt.Time))
+		if automations[0].NextDueAt != nil {
+			oldestLag = max(0, now.Sub(automations[0].NextDueAt.Time))
 		}
-		slog.InfoContext(ctx, "Anchor scheduler due-rule summary",
-			"due_rules", len(rules), "scheduler_lag_seconds", int(oldestLag.Seconds()))
+		slog.InfoContext(ctx, "Anchor scheduler due-automation summary",
+			"due_automations", len(automations), "scheduler_lag_seconds", int(oldestLag.Seconds()))
 	}
 
-	for _, rule := range rules {
-		if err := w.processDueRule(ctx, rule, now); err != nil {
+	for _, automation := range automations {
+		if err := w.processDueAutomation(ctx, automation, now); err != nil {
 			return err
 		}
 	}
@@ -117,46 +117,46 @@ func (w *Workers) RunScheduler(ctx context.Context) error {
 	return nil
 }
 
-func (w *Workers) processDueRule(ctx context.Context, rule *model.NotificationRule, now timestamp.Time) error {
-	if rule.NextDueAt == nil || rule.Title == nil || rule.Message == nil {
+func (w *Workers) processDueAutomation(ctx context.Context, automation *model.Automation, now timestamp.Time) error {
+	if automation.NextDueAt == nil || automation.Title == nil || automation.Message == nil {
 		return nil
 	}
 
-	settings, err := w.repo.Settings(ctx, rule.UserID)
+	settings, err := w.repo.Settings(ctx, automation.UserID)
 	if err != nil {
 		return fmt.Errorf("scheduler load settings: %w", err)
 	}
 
-	due := *rule.NextDueAt
+	due := *automation.NextDueAt
 	location, err := time.LoadLocation(settings.HomeTimezone)
 	if err != nil {
 		return fmt.Errorf("scheduler load timezone: %w", err)
 	}
 
-	exception, err := w.repo.IsRuleException(ctx, rule.UserID, rule.ID, due.In(location).Format(time.DateOnly))
+	exception, err := w.repo.IsAutomationException(ctx, automation.UserID, automation.ID, due.In(location).Format(time.DateOnly))
 	if err != nil {
 		return err
 	}
 	if !exception {
 		input := TriggerInput{
 			IdempotencyKey: "schedule:" + due.String(),
-			Title:          *rule.Title, Message: *rule.Message, SourceURL: rule.SourceURL,
-			SourceLabel: rule.SourceLabel, Scheduled: true, DueAt: &due,
+			Title:          *automation.Title, Message: *automation.Message, SourceURL: automation.SourceURL,
+			SourceLabel: automation.SourceLabel, Scheduled: true, DueAt: &due,
 		}
-		occurrence, _, triggerErr := w.anchor.Trigger(ctx, rule.UserID, rule.ID, input)
+		occurrence, _, triggerErr := w.anchor.Trigger(ctx, automation.UserID, automation.ID, input)
 		if triggerErr != nil {
 			return fmt.Errorf("scheduler create occurrence: %w", triggerErr)
 		}
 		catchUpDeadline := due.Add(time.Duration(settings.DefaultCatchUpGraceSeconds) * time.Second)
 		if now.After(catchUpDeadline.Time) {
-			if _, updateErr := w.repo.UpdateOccurrenceState(ctx, rule.UserID, occurrence.ID,
+			if _, updateErr := w.repo.UpdateOccurrenceState(ctx, automation.UserID, occurrence.ID,
 				[]model.OccurrenceState{model.OccurrenceQueued}, model.OccurrenceMissed, now, nil, nil); updateErr != nil {
 				return fmt.Errorf("mark late scheduled occurrence missed: %w", updateErr)
 			}
 		}
 	}
 
-	next, err := NextScheduleInstant(rule.Schedule, settings.HomeTimezone, due.Time)
+	next, err := NextScheduleInstant(automation.Schedule, settings.HomeTimezone, due.Time)
 	if err != nil {
 		return fmt.Errorf("compute next scheduled instant: %w", err)
 	}
@@ -166,7 +166,7 @@ func (w *Workers) processDueRule(ctx context.Context, rule *model.NotificationRu
 		nextTimestamp = timestamp.Ptr(next)
 	}
 
-	return w.repo.UpdateRuleNextDue(ctx, rule.UserID, rule.ID, nextTimestamp, now)
+	return w.repo.UpdateAutomationNextDue(ctx, automation.UserID, automation.ID, nextTimestamp, now)
 }
 
 func (w *Workers) RunSweeper(ctx context.Context) error {
@@ -230,7 +230,7 @@ func (w *Workers) RunSweeper(ctx context.Context) error {
 			return err
 		}
 		slog.InfoContext(ctx, "Anchor delivery queued",
-			"rule_id", occurrence.RuleID, "occurrence_id", occurrence.ID,
+			"automation_id", occurrence.AutomationID, "occurrence_id", occurrence.ID,
 			"delivery_id", delivery.ID, "cycle", delivery.Cycle, "urgency", urgency)
 
 		nextPromptAt := now.Add(time.Duration(occurrence.RepeatSeconds) * time.Second)
@@ -354,7 +354,7 @@ func (w *Workers) RunDispatcher(ctx context.Context) error {
 			return err
 		}
 		slog.InfoContext(ctx, "Anchor delivery accepted",
-			"rule_id", occurrence.RuleID, "occurrence_id", occurrence.ID,
+			"automation_id", occurrence.AutomationID, "occurrence_id", occurrence.ID,
 			"delivery_id", delivery.ID, "cycle", delivery.Cycle)
 
 		_ = w.repo.MarkConnectionHealth(ctx, delivery.UserID, model.ConnectionHealthy, finished)
@@ -377,7 +377,7 @@ func (w *Workers) RunDispatcher(ctx context.Context) error {
 
 	if errors.Is(sendErr, pushover.ErrInvalidCredentials) {
 		slog.WarnContext(ctx, "Anchor delivery suspended for invalid credentials",
-			"rule_id", occurrence.RuleID, "occurrence_id", occurrence.ID,
+			"automation_id", occurrence.AutomationID, "occurrence_id", occurrence.ID,
 			"delivery_id", delivery.ID, "safe_error", safeCode)
 		return w.repo.RetryDelivery(ctx, delivery.ID, finished.Add(time.Minute), finished)
 	}
@@ -389,7 +389,7 @@ func (w *Workers) RunDispatcher(ctx context.Context) error {
 			[]model.OccurrenceState{model.OccurrenceActive, model.OccurrenceQueued},
 			model.OccurrenceDeliveryFailed, finished, nil, nil)
 		slog.WarnContext(ctx, "Anchor delivery failed",
-			"rule_id", occurrence.RuleID, "occurrence_id", occurrence.ID,
+			"automation_id", occurrence.AutomationID, "occurrence_id", occurrence.ID,
 			"delivery_id", delivery.ID, "attempt", attemptNumber, "safe_error", safeCode)
 		return err
 	}
@@ -409,7 +409,7 @@ func (w *Workers) RunDispatcher(ctx context.Context) error {
 	}
 	nextAttempt := finished.Add(retryDelay)
 	slog.InfoContext(ctx, "Anchor delivery retry scheduled",
-		"rule_id", occurrence.RuleID, "occurrence_id", occurrence.ID,
+		"automation_id", occurrence.AutomationID, "occurrence_id", occurrence.ID,
 		"delivery_id", delivery.ID, "attempt", attemptNumber,
 		"next_attempt_at", nextAttempt.String(), "safe_error", safeCode)
 
@@ -457,7 +457,7 @@ func (w *Workers) finishInformDelivery(
 			return err
 		}
 		slog.InfoContext(ctx, "Anchor emergency receipt retained",
-			"rule_id", occurrence.RuleID, "occurrence_id", occurrence.ID,
+			"automation_id", occurrence.AutomationID, "occurrence_id", occurrence.ID,
 			"delivery_id", delivery.ID)
 
 		return nil

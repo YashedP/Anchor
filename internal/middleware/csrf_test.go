@@ -146,7 +146,7 @@ func TestCSRFProtectionBypassesWebhooksAndVerifiedAPIKeyAuth(t *testing.T) {
 		ctx  func() context.Context
 	}{
 		{name: "webhook path", path: "/webhooks/pushover/receipts/delivery-1", ctx: context.Background},
-		{name: "verified api key auth", path: "/v1/rules", ctx: verifiedAPIKeyContext},
+		{name: "verified api key auth", path: "/v1/automations", ctx: verifiedAPIKeyContext},
 	}
 
 	for _, test := range tests {

@@ -40,7 +40,7 @@ type AnchorDeliveryRepository interface {
 	ActiveReceipts(ctx context.Context, now timestamp.Time, limit int) ([]*model.NotificationDelivery, error)
 	CanceledReceipts(ctx context.Context, limit int) ([]*model.NotificationDelivery, error)
 	MarkProviderCanceled(ctx context.Context, deliveryID string, updatedAt timestamp.Time) error
-	RuleActiveReceipts(ctx context.Context, userID, ruleID string) ([]*model.NotificationDelivery, error)
+	AutomationActiveReceipts(ctx context.Context, userID, automationID string) ([]*model.NotificationDelivery, error)
 	UserActiveReceipts(ctx context.Context, userID string) ([]*model.NotificationDelivery, error)
 	MarkReceiptAcknowledged(ctx context.Context, deliveryID string, acknowledgedAt timestamp.Time) error
 	MarkReceiptExpired(ctx context.Context, deliveryID string, expiredAt timestamp.Time) error
@@ -259,16 +259,16 @@ func (r *anchorRepository) MarkProviderCanceled(ctx context.Context, deliveryID 
 	return requireAffectedRows(result, ErrOccurrenceConflict)
 }
 
-func (r *anchorRepository) RuleActiveReceipts(ctx context.Context, userID, ruleID string) ([]*model.NotificationDelivery, error) {
+func (r *anchorRepository) AutomationActiveReceipts(ctx context.Context, userID, automationID string) ([]*model.NotificationDelivery, error) {
 	var deliveries []*model.NotificationDelivery
 	err := r.db.SelectContext(ctx, &deliveries, `SELECT `+joinedDeliveryColumns+`
 		FROM notification_deliveries d
 		INNER JOIN notification_occurrences o ON o.id=d.occurrence_id AND o.user_id=d.user_id
-		WHERE d.user_id=$1 AND o.rule_id=$2 AND d.provider_receipt IS NOT NULL
+		WHERE d.user_id=$1 AND o.automation_id=$2 AND d.provider_receipt IS NOT NULL
 		  AND d.state IN ($3,$4) ORDER BY d.created_at,d.id`,
-		userID, ruleID, model.DeliveryAccepted, model.DeliveryCanceled)
+		userID, automationID, model.DeliveryAccepted, model.DeliveryCanceled)
 	if err != nil {
-		return nil, fmt.Errorf("list rule active receipts: %w", err)
+		return nil, fmt.Errorf("list automation active receipts: %w", err)
 	}
 
 	return deliveries, nil

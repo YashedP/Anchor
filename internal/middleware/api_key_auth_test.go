@@ -182,13 +182,13 @@ func TestAPIKeyAuthMiddlewareAllowsBearerOnAPIKeyCapableRoutes(t *testing.T) {
 		{name: "settings read", method: http.MethodGet, path: "/v1/anchor-settings"},
 		{name: "settings update", method: http.MethodPatch, path: "/v1/anchor-settings"},
 		{name: "Pushover test", method: http.MethodPost, path: "/v1/anchor-settings/pushover-test"},
-		{name: "rules list", method: http.MethodGet, path: "/v1/rules"},
-		{name: "rule create", method: http.MethodPost, path: "/v1/rules"},
-		{name: "rule detail", method: http.MethodGet, path: "/v1/rules/rule-1"},
-		{name: "rule update", method: http.MethodPatch, path: "/v1/rules/rule-1"},
-		{name: "rule delete", method: http.MethodDelete, path: "/v1/rules/rule-1"},
-		{name: "rule duplicate", method: http.MethodPost, path: "/v1/rules/rule-1/duplicate"},
-		{name: "rule trigger", method: http.MethodPost, path: "/v1/rules/rule-1/trigger"},
+		{name: "automations list", method: http.MethodGet, path: "/v1/automations"},
+		{name: "automation create", method: http.MethodPost, path: "/v1/automations"},
+		{name: "automation detail", method: http.MethodGet, path: "/v1/automations/automation-1"},
+		{name: "automation update", method: http.MethodPatch, path: "/v1/automations/automation-1"},
+		{name: "automation delete", method: http.MethodDelete, path: "/v1/automations/automation-1"},
+		{name: "automation duplicate", method: http.MethodPost, path: "/v1/automations/automation-1/duplicate"},
+		{name: "automation trigger", method: http.MethodPost, path: "/v1/automations/automation-1/trigger"},
 		{name: "occurrences list", method: http.MethodGet, path: "/v1/occurrences"},
 		{name: "occurrence detail", method: http.MethodGet, path: "/v1/occurrences/occurrence-1"},
 		{name: "occurrence acknowledge", method: http.MethodPost, path: "/v1/occurrences/occurrence-1/acknowledge"},
@@ -213,7 +213,7 @@ func TestAPIKeyAuthMiddlewareAllowsBearerOnAPIKeyCapableRoutes(t *testing.T) {
 							model.APIActionAccountRead,
 							model.APIActionAnchorRead,
 							model.APIActionAnchorManage,
-							model.APIActionRulesTrigger,
+							model.APIActionAutomationsTrigger,
 						},
 					},
 					calls: &authenticateCalls,
@@ -624,7 +624,7 @@ func TestAPIKeyAuthMiddlewareAuthenticatedRateLimitOrderAndHeaders(t *testing.T)
 func TestAPIKeyAuthMiddlewareCSRFBypassRequiresVerifiedAPIKey(t *testing.T) {
 	t.Parallel()
 
-	validKey := &model.APIKey{ID: "key-1", UserID: middlewareTestUserID, Actions: model.APIKeyActions{model.APIActionRulesTrigger}}
+	validKey := &model.APIKey{ID: "key-1", UserID: middlewareTestUserID, Actions: model.APIKeyActions{model.APIActionAutomationsTrigger}}
 	tests := []struct {
 		name          string
 		verifier      fakeAPIKeyAuthenticator
@@ -702,7 +702,7 @@ func TestAPIKeyAuthMiddlewareCSRFBypassRequiresVerifiedAPIKey(t *testing.T) {
 				middleware.CSRFProtection(fakeClientIPResolver{ip: "127.0.0.1"}, authCookies),
 			)
 
-			request := httptest.NewRequestWithContext(test.ctx(), http.MethodPost, "/v1/rules/rule-1/trigger", nil)
+			request := httptest.NewRequestWithContext(test.ctx(), http.MethodPost, "/v1/automations/automation-1/trigger", nil)
 			if test.authHeader != "" {
 				request.Header.Set("Authorization", test.authHeader)
 			}
@@ -731,7 +731,7 @@ func TestAPIKeyAuthMiddlewareCSRFBypassRequiresVerifiedAPIKey(t *testing.T) {
 func TestRequireAPIAccessRejectsInsufficientAPIKeyScope(t *testing.T) {
 	t.Parallel()
 
-	handler := middleware.RequireAPIAccess(model.APIActionRulesTrigger, func(w http.ResponseWriter, _ *http.Request) error {
+	handler := middleware.RequireAPIAccess(model.APIActionAutomationsTrigger, func(w http.ResponseWriter, _ *http.Request) error {
 		w.WriteHeader(http.StatusNoContent)
 
 		return nil
@@ -739,7 +739,7 @@ func TestRequireAPIAccessRejectsInsufficientAPIKeyScope(t *testing.T) {
 
 	ctx := ctxkeys.Set(context.Background(), ctxkeys.AuthKind, model.AuthKindAPIKey)
 	ctx = ctxkeys.Set(ctx, ctxkeys.APIKeyActions, model.APIKeyActions{model.APIActionAccountRead})
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/v1/rules/rule-1/trigger", nil).WithContext(ctx)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/v1/automations/automation-1/trigger", nil).WithContext(ctx)
 	response := httptest.NewRecorder()
 
 	err := handler(response, request)
@@ -762,14 +762,14 @@ func TestRequireAPIAccessActionBoundaries(t *testing.T) {
 		wantAllowed    bool
 	}{
 		{
-			name:           "rules trigger cannot read account",
-			actions:        model.APIKeyActions{model.APIActionRulesTrigger},
+			name:           "automations trigger cannot read account",
+			actions:        model.APIKeyActions{model.APIActionAutomationsTrigger},
 			requiredAction: model.APIActionAccountRead,
 		},
 		{
-			name:           "account read cannot trigger rules",
+			name:           "account read cannot trigger automations",
 			actions:        model.APIKeyActions{model.APIActionAccountRead},
-			requiredAction: model.APIActionRulesTrigger,
+			requiredAction: model.APIActionAutomationsTrigger,
 		},
 		{
 			name:           "account read can read account",
@@ -778,9 +778,9 @@ func TestRequireAPIAccessActionBoundaries(t *testing.T) {
 			wantAllowed:    true,
 		},
 		{
-			name:           "rules trigger can trigger rules",
-			actions:        model.APIKeyActions{model.APIActionRulesTrigger},
-			requiredAction: model.APIActionRulesTrigger,
+			name:           "automations trigger can trigger automations",
+			actions:        model.APIKeyActions{model.APIActionAutomationsTrigger},
+			requiredAction: model.APIActionAutomationsTrigger,
 			wantAllowed:    true,
 		},
 		{
@@ -976,13 +976,13 @@ func testAPIKeyRoutePolicy() *routes.Router {
 	router.HandleAPIKey("GET /v1/anchor-settings", model.APIActionAnchorRead, handler, middleware.RequireAPIAuth)
 	router.HandleAPIKey("PATCH /v1/anchor-settings", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
 	router.HandleAPIKey("POST /v1/anchor-settings/pushover-test", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("GET /v1/rules", model.APIActionAnchorRead, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("POST /v1/rules", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("GET /v1/rules/{rule_id}", model.APIActionAnchorRead, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("PATCH /v1/rules/{rule_id}", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("DELETE /v1/rules/{rule_id}", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("POST /v1/rules/{rule_id}/duplicate", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
-	router.HandleAPIKey("POST /v1/rules/{rule_id}/trigger", model.APIActionRulesTrigger, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("GET /v1/automations", model.APIActionAnchorRead, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/automations", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("GET /v1/automations/{automation_id}", model.APIActionAnchorRead, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("PATCH /v1/automations/{automation_id}", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("DELETE /v1/automations/{automation_id}", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/automations/{automation_id}/duplicate", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/automations/{automation_id}/trigger", model.APIActionAutomationsTrigger, handler, middleware.RequireAPIAuth)
 	router.HandleAPIKey("GET /v1/occurrences", model.APIActionAnchorRead, handler, middleware.RequireAPIAuth)
 	router.HandleAPIKey("GET /v1/occurrences/{occurrence_id}", model.APIActionAnchorRead, handler, middleware.RequireAPIAuth)
 	router.HandleAPIKey("POST /v1/occurrences/{occurrence_id}/acknowledge", model.APIActionAnchorManage, handler, middleware.RequireAPIAuth)

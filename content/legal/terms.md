@@ -11,7 +11,7 @@ Anchor schedules and sends notifications through third-party providers. Delivery
 
 ## Your responsibilities
 
-You are responsible for the rules, messages, links, API clients, and Pushover credentials you configure. Do not use Anchor to send unlawful, abusive, or unauthorized content.
+You are responsible for the automations, messages, links, API clients, and Pushover credentials you configure. Do not use Anchor to send unlawful, abusive, or unauthorized content.
 
 ## Availability
 

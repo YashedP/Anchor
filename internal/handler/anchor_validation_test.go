@@ -54,7 +54,7 @@ func TestSettingsRequestValidationIdentifiesInvalidFields(t *testing.T) {
 	}
 }
 
-func TestSettingsAndRuleRequestsAllowBackendDeliveryDefaults(t *testing.T) {
+func TestSettingsAndAutomationRequestsAllowBackendDeliveryDefaults(t *testing.T) {
 	t.Parallel()
 
 	zero := 0
@@ -67,15 +67,15 @@ func TestSettingsAndRuleRequestsAllowBackendDeliveryDefaults(t *testing.T) {
 		t.Fatalf("Validate(settingsRequest) error = %v, want omitted backend defaults and explicit zero grace", err)
 	}
 
-	if err := api.Validate(ruleRequest{
+	if err := api.Validate(automationRequest{
 		Name:                "Backend defaults",
 		State:               "paused",
-		TriggerSource:       "api",
+		AutomationType:      "api_trigger",
 		ResponseRequirement: "acknowledge",
 		InitialUrgency:      "routine",
 		MaximumUrgency:      "important",
 	}); err != nil {
-		t.Fatalf("Validate(ruleRequest) error = %v, want omitted backend defaults", err)
+		t.Fatalf("Validate(automationRequest) error = %v, want omitted backend defaults", err)
 	}
 }
 

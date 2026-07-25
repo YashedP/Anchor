@@ -21,9 +21,9 @@ import (
 
 var (
 	ErrAnchorSettingsRequired  = errors.New("anchor settings are required")
-	ErrRuleInactive            = errors.New("notification rule is not active")
-	ErrWrongTriggerSource      = errors.New("notification rule has the wrong trigger source")
-	ErrInvalidRule             = errors.New("invalid notification rule")
+	ErrAutomationInactive      = errors.New("automation is not active")
+	ErrWrongAutomationType     = errors.New("automation has the wrong type")
+	ErrInvalidAutomation       = errors.New("invalid automation")
 	ErrInvalidOccurrenceAction = errors.New("invalid occurrence action")
 	ErrInvalidSnoozeTime       = errors.New("invalid snooze time")
 	ErrPushoverUnavailable     = errors.New("Pushover provider is unavailable") //nolint:staticcheck // Pushover is a proper noun.
@@ -90,7 +90,7 @@ type SettingsUpdate struct {
 
 func (s *AnchorService) UpdateSettings(ctx context.Context, userID string, input SettingsUpdate) (*model.AnchorSettings, error) {
 	if _, err := time.LoadLocation(input.HomeTimezone); err != nil {
-		return nil, fmt.Errorf("%w: invalid home_timezone", ErrInvalidRule)
+		return nil, fmt.Errorf("%w: invalid home_timezone", ErrInvalidAutomation)
 	}
 
 	if err := validateClockPair(input.QuietStart, input.QuietEnd); err != nil {
@@ -131,7 +131,7 @@ func (s *AnchorService) UpdateSettings(ctx context.Context, userID string, input
 	if repeatSeconds < 60 || completionGrace < 60 ||
 		escalationThreshold < 1 || maximumPrompts < escalationThreshold ||
 		catchUpGraceSeconds < 0 {
-		return nil, fmt.Errorf("%w: invalid delivery defaults", ErrInvalidRule)
+		return nil, fmt.Errorf("%w: invalid delivery defaults", ErrInvalidAutomation)
 	}
 
 	if (input.ClearPushoverCredentials || input.PushoverApplicationToken != nil) &&
@@ -163,14 +163,14 @@ func (s *AnchorService) UpdateSettings(ctx context.Context, userID string, input
 	}
 
 	if (input.PushoverApplicationToken == nil) != (input.PushoverUserKey == nil) {
-		return nil, fmt.Errorf("%w: both Pushover credentials are required", ErrInvalidRule)
+		return nil, fmt.Errorf("%w: both Pushover credentials are required", ErrInvalidAutomation)
 	}
 
 	if input.PushoverApplicationToken != nil {
 		token := strings.TrimSpace(*input.PushoverApplicationToken)
 		userKey := strings.TrimSpace(*input.PushoverUserKey)
 		if !validPushoverCredential(token) || !validPushoverCredential(userKey) {
-			return nil, fmt.Errorf("%w: invalid Pushover credential format", ErrInvalidRule)
+			return nil, fmt.Errorf("%w: invalid Pushover credential format", ErrInvalidAutomation)
 		}
 
 		tokenCiphertext, tokenNonce, keyVersion, encryptErr := s.cipher.Encrypt(userID, "pushover_application_token", token)
@@ -198,7 +198,7 @@ func (s *AnchorService) UpdateSettings(ctx context.Context, userID string, input
 	}
 
 	if previousTimezone != "" && previousTimezone != updated.HomeTimezone {
-		if err := s.recomputeScheduledRules(ctx, userID, updated.HomeTimezone, now); err != nil {
+		if err := s.recomputeScheduledAutomations(ctx, userID, updated.HomeTimezone, now); err != nil {
 			return nil, err
 		}
 	}
@@ -265,30 +265,30 @@ func (s *AnchorService) cancelOwnerReceiptsForCredentialChange(
 	return nil
 }
 
-func (s *AnchorService) recomputeScheduledRules(
+func (s *AnchorService) recomputeScheduledAutomations(
 	ctx context.Context,
 	userID, timezone string,
 	now timestamp.Time,
 ) error {
 	for offset := 0; ; offset += 100 {
-		rules, err := s.repo.Rules(ctx, userID, "", string(model.TriggerSourceSchedule), 100, offset)
+		automations, err := s.repo.Automations(ctx, userID, "", string(model.AutomationTypeReminder), 100, offset)
 		if err != nil {
-			return fmt.Errorf("list scheduled rules for timezone change: %w", err)
+			return fmt.Errorf("list reminders for timezone change: %w", err)
 		}
-		for _, rule := range rules {
-			next, nextErr := NextScheduleInstant(rule.Schedule, timezone, now.Time)
+		for _, automation := range automations {
+			next, nextErr := NextScheduleInstant(automation.Schedule, timezone, now.Time)
 			if nextErr != nil {
-				return fmt.Errorf("recompute scheduled rule: %w", nextErr)
+				return fmt.Errorf("recompute reminder: %w", nextErr)
 			}
 			var nextTimestamp *timestamp.Time
 			if !next.IsZero() {
 				nextTimestamp = timestamp.Ptr(next)
 			}
-			if updateErr := s.repo.UpdateRuleNextDue(ctx, userID, rule.ID, nextTimestamp, now); updateErr != nil {
-				return fmt.Errorf("save recomputed scheduled rule: %w", updateErr)
+			if updateErr := s.repo.UpdateAutomationNextDue(ctx, userID, automation.ID, nextTimestamp, now); updateErr != nil {
+				return fmt.Errorf("save recomputed reminder: %w", updateErr)
 			}
 		}
-		if len(rules) < 100 {
+		if len(automations) < 100 {
 			return nil
 		}
 	}
@@ -317,150 +317,150 @@ func (s *AnchorService) PushoverCredentials(ctx context.Context, userID string) 
 	return token, userKey, nil
 }
 
-func (s *AnchorService) CreateRule(ctx context.Context, userID string, rule *model.NotificationRule) (*model.NotificationRule, error) {
+func (s *AnchorService) CreateAutomation(ctx context.Context, userID string, automation *model.Automation) (*model.Automation, error) {
 	settings, err := s.Settings(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
 
-	applyRuleDefaults(rule, settings)
-	if err := validateRule(rule); err != nil {
+	applyAutomationDefaults(automation, settings)
+	if err := validateAutomation(automation); err != nil {
 		return nil, err
 	}
 
 	now := s.clock.Now()
-	rule.ID = uuid.NewString()
-	rule.UserID = userID
-	rule.CreatedAt = timestamp.From(now)
-	rule.UpdatedAt = rule.CreatedAt
-	if rule.State == "" {
-		rule.State = model.RuleStatePaused
+	automation.ID = uuid.NewString()
+	automation.UserID = userID
+	automation.CreatedAt = timestamp.From(now)
+	automation.UpdatedAt = automation.CreatedAt
+	if automation.State == "" {
+		automation.State = model.AutomationStatePaused
 	}
 
-	if rule.TriggerSource == model.TriggerSourceSchedule {
-		next, nextErr := NextScheduleInstant(rule.Schedule, settings.HomeTimezone, now.Add(-time.Second))
+	if automation.AutomationType == model.AutomationTypeReminder {
+		next, nextErr := NextScheduleInstant(automation.Schedule, settings.HomeTimezone, now.Add(-time.Second))
 		if nextErr != nil {
 			return nil, nextErr
 		}
 
 		if !next.IsZero() {
-			rule.NextDueAt = timestamp.Ptr(next)
+			automation.NextDueAt = timestamp.Ptr(next)
 		}
 	}
 
-	if err := s.repo.CreateRule(ctx, rule); err != nil {
-		return nil, fmt.Errorf("create rule: %w", err)
+	if err := s.repo.CreateAutomation(ctx, automation); err != nil {
+		return nil, fmt.Errorf("create automation: %w", err)
 	}
-	if err := s.repo.ReplaceRuleExceptions(ctx, userID, rule.ID, rule.ExceptionDates, rule.CreatedAt); err != nil {
-		_ = s.repo.DeleteRule(ctx, userID, rule.ID)
+	if err := s.repo.ReplaceAutomationExceptions(ctx, userID, automation.ID, automation.ExceptionDates, automation.CreatedAt); err != nil {
+		_ = s.repo.DeleteAutomation(ctx, userID, automation.ID)
 
-		return nil, fmt.Errorf("create rule exceptions: %w", err)
+		return nil, fmt.Errorf("create automation exceptions: %w", err)
 	}
 
-	return rule, nil
+	return automation, nil
 }
 
-func (s *AnchorService) Rule(ctx context.Context, userID, ruleID string) (*model.NotificationRule, error) {
-	rule, err := s.repo.Rule(ctx, userID, ruleID)
+func (s *AnchorService) Automation(ctx context.Context, userID, automationID string) (*model.Automation, error) {
+	automation, err := s.repo.Automation(ctx, userID, automationID)
 	if err != nil {
-		return nil, fmt.Errorf("get rule: %w", err)
+		return nil, fmt.Errorf("get automation: %w", err)
 	}
-	if err := s.hydrateRuleExceptions(ctx, rule); err != nil {
+	if err := s.hydrateAutomationExceptions(ctx, automation); err != nil {
 		return nil, err
 	}
 
-	return rule, nil
+	return automation, nil
 }
 
-func (s *AnchorService) Rules(ctx context.Context, userID, state, triggerSource string, limit, offset int) ([]*model.NotificationRule, error) {
-	rules, err := s.repo.Rules(ctx, userID, state, triggerSource, limit, offset)
+func (s *AnchorService) Automations(ctx context.Context, userID, state, automationType string, limit, offset int) ([]*model.Automation, error) {
+	automations, err := s.repo.Automations(ctx, userID, state, automationType, limit, offset)
 	if err != nil {
-		return nil, fmt.Errorf("list rules: %w", err)
+		return nil, fmt.Errorf("list automations: %w", err)
 	}
-	for _, rule := range rules {
-		if err := s.hydrateRuleExceptions(ctx, rule); err != nil {
+	for _, automation := range automations {
+		if err := s.hydrateAutomationExceptions(ctx, automation); err != nil {
 			return nil, err
 		}
 	}
 
-	return rules, nil
+	return automations, nil
 }
 
-func (s *AnchorService) UpdateRule(ctx context.Context, userID string, rule *model.NotificationRule) (*model.NotificationRule, error) {
-	existing, err := s.repo.Rule(ctx, userID, rule.ID)
+func (s *AnchorService) UpdateAutomation(ctx context.Context, userID string, automation *model.Automation) (*model.Automation, error) {
+	existing, err := s.repo.Automation(ctx, userID, automation.ID)
 	if err != nil {
-		return nil, fmt.Errorf("load rule for update: %w", err)
+		return nil, fmt.Errorf("load automation for update: %w", err)
 	}
 
-	rule.UserID = userID
-	rule.TriggerSource = existing.TriggerSource
-	rule.CreatedAt = existing.CreatedAt
-	rule.UpdatedAt = timestamp.From(s.clock.Now())
-	if err := validateRule(rule); err != nil {
+	automation.UserID = userID
+	automation.AutomationType = existing.AutomationType
+	automation.CreatedAt = existing.CreatedAt
+	automation.UpdatedAt = timestamp.From(s.clock.Now())
+	if err := validateAutomation(automation); err != nil {
 		return nil, err
 	}
 
-	if rule.TriggerSource == model.TriggerSourceSchedule {
+	if automation.AutomationType == model.AutomationTypeReminder {
 		settings, settingsErr := s.Settings(ctx, userID)
 		if settingsErr != nil {
 			return nil, settingsErr
 		}
 
-		next, nextErr := NextScheduleInstant(rule.Schedule, settings.HomeTimezone, s.clock.Now())
+		next, nextErr := NextScheduleInstant(automation.Schedule, settings.HomeTimezone, s.clock.Now())
 		if nextErr != nil {
 			return nil, nextErr
 		}
 
-		rule.NextDueAt = timestamp.PtrFrom(timePointer(next))
+		automation.NextDueAt = timestamp.PtrFrom(timePointer(next))
 	}
 
-	updated, err := s.repo.UpdateRule(ctx, rule)
+	updated, err := s.repo.UpdateAutomation(ctx, automation)
 	if err != nil {
-		return nil, fmt.Errorf("update rule: %w", err)
+		return nil, fmt.Errorf("update automation: %w", err)
 	}
-	if err := s.repo.ReplaceRuleExceptions(ctx, userID, rule.ID, rule.ExceptionDates, rule.UpdatedAt); err != nil {
-		return nil, fmt.Errorf("update rule exceptions: %w", err)
+	if err := s.repo.ReplaceAutomationExceptions(ctx, userID, automation.ID, automation.ExceptionDates, automation.UpdatedAt); err != nil {
+		return nil, fmt.Errorf("update automation exceptions: %w", err)
 	}
-	updated.ExceptionDates = append([]string(nil), rule.ExceptionDates...)
+	updated.ExceptionDates = append([]string(nil), automation.ExceptionDates...)
 
 	return updated, nil
 }
 
-func (s *AnchorService) DuplicateRule(ctx context.Context, userID, ruleID string) (*model.NotificationRule, error) {
-	rule, err := s.repo.Rule(ctx, userID, ruleID)
+func (s *AnchorService) DuplicateAutomation(ctx context.Context, userID, automationID string) (*model.Automation, error) {
+	automation, err := s.repo.Automation(ctx, userID, automationID)
 	if err != nil {
-		return nil, fmt.Errorf("load rule for duplicate: %w", err)
+		return nil, fmt.Errorf("load automation for duplicate: %w", err)
 	}
 
-	rule.ID = ""
-	rule.Name += " copy"
-	rule.State = model.RuleStatePaused
+	automation.ID = ""
+	automation.Name += " copy"
+	automation.State = model.AutomationStatePaused
 
-	return s.CreateRule(ctx, userID, rule)
+	return s.CreateAutomation(ctx, userID, automation)
 }
 
-func (s *AnchorService) DeleteRule(ctx context.Context, userID, ruleID string) error {
-	deliveries, err := s.repo.RuleActiveReceipts(ctx, userID, ruleID)
+func (s *AnchorService) DeleteAutomation(ctx context.Context, userID, automationID string) error {
+	deliveries, err := s.repo.AutomationActiveReceipts(ctx, userID, automationID)
 	if err != nil {
-		return fmt.Errorf("list rule receipts for deletion: %w", err)
+		return fmt.Errorf("list automation receipts for deletion: %w", err)
 	}
 	if len(deliveries) != 0 && s.provider != nil {
 		token, _, credentialErr := s.PushoverCredentials(ctx, userID)
 		if credentialErr != nil {
-			return fmt.Errorf("load credentials for rule receipt cancellation: %w", credentialErr)
+			return fmt.Errorf("load credentials for automation receipt cancellation: %w", credentialErr)
 		}
 		for _, delivery := range deliveries {
 			if delivery.ProviderReceipt == nil {
 				continue
 			}
 			if cancelErr := s.provider.Cancel(ctx, token, *delivery.ProviderReceipt); cancelErr != nil {
-				return fmt.Errorf("cancel rule receipt before deletion: %w", cancelErr)
+				return fmt.Errorf("cancel automation receipt before deletion: %w", cancelErr)
 			}
 		}
 	}
 
-	if err := s.repo.DeleteRule(ctx, userID, ruleID); err != nil {
-		return fmt.Errorf("delete rule: %w", err)
+	if err := s.repo.DeleteAutomation(ctx, userID, automationID); err != nil {
+		return fmt.Errorf("delete automation: %w", err)
 	}
 
 	return nil
@@ -508,25 +508,25 @@ type TriggerInput struct {
 	DueAt             *timestamp.Time
 }
 
-func (s *AnchorService) Trigger(ctx context.Context, userID, ruleID string, input TriggerInput) (*model.NotificationOccurrence, bool, error) {
-	rule, err := s.repo.Rule(ctx, userID, ruleID)
+func (s *AnchorService) Trigger(ctx context.Context, userID, automationID string, input TriggerInput) (*model.NotificationOccurrence, bool, error) {
+	automation, err := s.repo.Automation(ctx, userID, automationID)
 	if err != nil {
-		return nil, false, fmt.Errorf("load rule for trigger: %w", err)
+		return nil, false, fmt.Errorf("load automation for trigger: %w", err)
 	}
 
-	if rule.State != model.RuleStateActive {
-		return nil, false, ErrRuleInactive
+	if automation.State != model.AutomationStateActive {
+		return nil, false, ErrAutomationInactive
 	}
 
-	if !input.IsTest && !input.Scheduled && rule.TriggerSource != model.TriggerSourceAPI {
-		return nil, false, ErrWrongTriggerSource
+	if !input.IsTest && !input.Scheduled && automation.AutomationType != model.AutomationTypeAPITrigger {
+		return nil, false, ErrWrongAutomationType
 	}
 
-	if input.IsTest && input.Title == "" && rule.Title != nil {
-		input.Title = *rule.Title
-		input.Message = *rule.Message
-		input.SourceURL = rule.SourceURL
-		input.SourceLabel = rule.SourceLabel
+	if input.IsTest && input.Title == "" && automation.Title != nil {
+		input.Title = *automation.Title
+		input.Message = *automation.Message
+		input.SourceURL = automation.SourceURL
+		input.SourceLabel = automation.SourceLabel
 	}
 
 	if err := validateContent(input.Title, input.Message, input.SourceURL); err != nil {
@@ -539,7 +539,7 @@ func (s *AnchorService) Trigger(ctx context.Context, userID, ruleID string, inpu
 	}
 
 	if input.IdempotencyKey != "" {
-		existing, lookupErr := s.repo.OccurrenceByIdempotency(ctx, userID, ruleID, input.IdempotencyKey)
+		existing, lookupErr := s.repo.OccurrenceByIdempotency(ctx, userID, automationID, input.IdempotencyKey)
 		switch {
 		case lookupErr == nil:
 			if existing.CanonicalRequestHash == nil || *existing.CanonicalRequestHash != hash {
@@ -558,8 +558,8 @@ func (s *AnchorService) Trigger(ctx context.Context, userID, ruleID string, inpu
 	}
 
 	now := timestamp.From(s.clock.Now())
-	if input.Scheduled && !rule.OverlapEnabled {
-		previous, previousErr := s.repo.LatestOccurrenceForRule(ctx, userID, ruleID)
+	if input.Scheduled && !automation.OverlapEnabled {
+		previous, previousErr := s.repo.LatestOccurrenceForAutomation(ctx, userID, automationID)
 		if previousErr == nil && !previous.Terminal() {
 			if _, updateErr := s.repo.UpdateOccurrenceState(ctx, userID, previous.ID,
 				[]model.OccurrenceState{model.OccurrenceQueued, model.OccurrenceActive, model.OccurrenceSnoozed},
@@ -579,32 +579,32 @@ func (s *AnchorService) Trigger(ctx context.Context, userID, ruleID string, inpu
 		dueAt = *input.DueAt
 	}
 	state := model.OccurrenceQueued
-	if !input.IsTest && rule.CooldownSeconds > 0 {
-		latest, latestErr := s.repo.LatestOccurrenceForRule(ctx, userID, ruleID)
-		if latestErr == nil && now.Before(latest.CreatedAt.Add(time.Duration(rule.CooldownSeconds)*time.Second).Time) {
+	if !input.IsTest && automation.CooldownSeconds > 0 {
+		latest, latestErr := s.repo.LatestOccurrenceForAutomation(ctx, userID, automationID)
+		if latestErr == nil && now.Before(latest.CreatedAt.Add(time.Duration(automation.CooldownSeconds)*time.Second).Time) {
 			state = model.OccurrenceSuppressed
 		} else if latestErr != nil && !errors.Is(latestErr, repository.ErrOccurrenceNotFound) {
 			return nil, false, fmt.Errorf("check trigger cooldown: %w", latestErr)
 		}
 	}
 
-	if settings.GlobalPauseUntil != nil && settings.GlobalPauseUntil.After(now.Time) && rule.InitialUrgency != model.UrgencyEmergency {
+	if settings.GlobalPauseUntil != nil && settings.GlobalPauseUntil.After(now.Time) && automation.InitialUrgency != model.UrgencyEmergency {
 		state = model.OccurrenceSuppressed
 	}
 
 	id, publicID := repository.NewOccurrenceID()
 	occurrence := &model.NotificationOccurrence{
-		ID: id, PublicID: publicID, UserID: userID, RuleID: ruleID,
-		TriggerSource: rule.TriggerSource, IsTest: input.IsTest,
+		ID: id, PublicID: publicID, UserID: userID, AutomationID: automationID,
+		AutomationType: automation.AutomationType, IsTest: input.IsTest,
 		Title: input.Title, Message: input.Message, SourceURL: input.SourceURL,
 		SourceLabel:         input.SourceLabel,
 		ExternalReference:   model.JSONExternalReference{Reference: input.ExternalReference},
-		ResponseRequirement: rule.ResponseRequirement, InitialUrgency: rule.InitialUrgency,
-		CurrentUrgency: rule.InitialUrgency, MaximumUrgency: rule.MaximumUrgency,
-		DeliveryWindowStart: rule.DeliveryWindowStart, DeliveryWindowEnd: rule.DeliveryWindowEnd,
-		SkipEnabled: rule.SkipEnabled, SnoozeEnabled: rule.SnoozeEnabled,
-		RepeatSeconds: rule.RepeatSeconds, CompletionGraceSeconds: rule.CompletionGraceSeconds,
-		EscalationThreshold: rule.EscalationThreshold, MaximumPrompts: rule.MaximumPrompts,
+		ResponseRequirement: automation.ResponseRequirement, InitialUrgency: automation.InitialUrgency,
+		CurrentUrgency: automation.InitialUrgency, MaximumUrgency: automation.MaximumUrgency,
+		DeliveryWindowStart: automation.DeliveryWindowStart, DeliveryWindowEnd: automation.DeliveryWindowEnd,
+		SkipEnabled: automation.SkipEnabled, SnoozeEnabled: automation.SnoozeEnabled,
+		RepeatSeconds: automation.RepeatSeconds, CompletionGraceSeconds: automation.CompletionGraceSeconds,
+		EscalationThreshold: automation.EscalationThreshold, MaximumPrompts: automation.MaximumPrompts,
 		State: state, ConfiguredTimezone: settings.HomeTimezone, DueAt: dueAt,
 		CreatedAt: now, UpdatedAt: now,
 	}
@@ -614,8 +614,8 @@ func (s *AnchorService) Trigger(ctx context.Context, userID, ruleID string, inpu
 		occurrence.CanonicalRequestHash = &hash
 	}
 
-	if rule.DeadlineSeconds != nil {
-		occurrence.DeadlineAt = timestamp.Ptr(now.Add(time.Duration(*rule.DeadlineSeconds) * time.Second).Time)
+	if automation.DeadlineSeconds != nil {
+		occurrence.DeadlineAt = timestamp.Ptr(now.Add(time.Duration(*automation.DeadlineSeconds) * time.Second).Time)
 	}
 
 	if state == model.OccurrenceSuppressed {
@@ -626,7 +626,7 @@ func (s *AnchorService) Trigger(ctx context.Context, userID, ruleID string, inpu
 
 	if err := s.repo.CreateOccurrence(ctx, occurrence); err != nil {
 		if input.IdempotencyKey != "" {
-			existing, lookupErr := s.repo.OccurrenceByIdempotency(ctx, userID, ruleID, input.IdempotencyKey)
+			existing, lookupErr := s.repo.OccurrenceByIdempotency(ctx, userID, automationID, input.IdempotencyKey)
 			if lookupErr == nil && existing.CanonicalRequestHash != nil && *existing.CanonicalRequestHash == hash {
 				return existing, true, nil
 			}
@@ -663,8 +663,8 @@ func (s *AnchorService) Occurrence(ctx context.Context, userID, occurrenceID str
 	return occurrence, nil
 }
 
-func (s *AnchorService) Occurrences(ctx context.Context, userID, state, ruleID string, limit, offset int) ([]*model.NotificationOccurrence, error) {
-	occurrences, err := s.repo.Occurrences(ctx, userID, state, ruleID, limit, offset)
+func (s *AnchorService) Occurrences(ctx context.Context, userID, state, automationID string, limit, offset int) ([]*model.NotificationOccurrence, error) {
+	occurrences, err := s.repo.Occurrences(ctx, userID, state, automationID, limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("list occurrences: %w", err)
 	}
@@ -737,102 +737,102 @@ func (s *AnchorService) Respond(ctx context.Context, userID, occurrenceID, actio
 	return updated, nil
 }
 
-func validateRule(rule *model.NotificationRule) error {
-	if strings.TrimSpace(rule.Name) == "" {
-		return fmt.Errorf("%w: name is required", ErrInvalidRule)
+func validateAutomation(automation *model.Automation) error {
+	if strings.TrimSpace(automation.Name) == "" {
+		return fmt.Errorf("%w: name is required", ErrInvalidAutomation)
 	}
 
-	if !containsRuleState(rule.State) || !containsResponse(rule.ResponseRequirement) ||
-		!containsUrgency(rule.InitialUrgency) || !containsUrgency(rule.MaximumUrgency) {
-		return fmt.Errorf("%w: unsupported rule value", ErrInvalidRule)
+	if !containsAutomationState(automation.State) || !containsResponse(automation.ResponseRequirement) ||
+		!containsUrgency(automation.InitialUrgency) || !containsUrgency(automation.MaximumUrgency) {
+		return fmt.Errorf("%w: unsupported automation value", ErrInvalidAutomation)
 	}
 
-	if urgencyRank(rule.MaximumUrgency) < urgencyRank(rule.InitialUrgency) {
-		return fmt.Errorf("%w: maximum urgency is below initial urgency", ErrInvalidRule)
+	if urgencyRank(automation.MaximumUrgency) < urgencyRank(automation.InitialUrgency) {
+		return fmt.Errorf("%w: maximum urgency is below initial urgency", ErrInvalidAutomation)
 	}
 
-	if rule.MaximumUrgency == model.UrgencyEmergency && rule.InitialUrgency != model.UrgencyEmergency &&
-		!rule.EmergencyEscalationEnabled {
-		return fmt.Errorf("%w: emergency escalation requires explicit opt-in", ErrInvalidRule)
+	if automation.MaximumUrgency == model.UrgencyEmergency && automation.InitialUrgency != model.UrgencyEmergency &&
+		!automation.EmergencyEscalationEnabled {
+		return fmt.Errorf("%w: emergency escalation requires explicit opt-in", ErrInvalidAutomation)
 	}
 
-	if rule.RepeatSeconds < 60 || rule.CompletionGraceSeconds < 60 ||
-		rule.EscalationThreshold < 1 || rule.MaximumPrompts < rule.EscalationThreshold {
-		return fmt.Errorf("%w: invalid repetition bounds", ErrInvalidRule)
+	if automation.RepeatSeconds < 60 || automation.CompletionGraceSeconds < 60 ||
+		automation.EscalationThreshold < 1 || automation.MaximumPrompts < automation.EscalationThreshold {
+		return fmt.Errorf("%w: invalid repetition bounds", ErrInvalidAutomation)
 	}
 
-	if rule.DeadlineSeconds != nil && *rule.DeadlineSeconds <= 0 {
-		return fmt.Errorf("%w: deadline must be positive", ErrInvalidRule)
+	if automation.DeadlineSeconds != nil && *automation.DeadlineSeconds <= 0 {
+		return fmt.Errorf("%w: deadline must be positive", ErrInvalidAutomation)
 	}
 
-	seenExceptionDates := make(map[string]struct{}, len(rule.ExceptionDates))
-	for _, date := range rule.ExceptionDates {
+	seenExceptionDates := make(map[string]struct{}, len(automation.ExceptionDates))
+	for _, date := range automation.ExceptionDates {
 		if _, err := time.Parse(time.DateOnly, date); err != nil {
-			return fmt.Errorf("%w: exception_dates must use YYYY-MM-DD", ErrInvalidRule)
+			return fmt.Errorf("%w: exception_dates must use YYYY-MM-DD", ErrInvalidAutomation)
 		}
 		if _, exists := seenExceptionDates[date]; exists {
-			return fmt.Errorf("%w: duplicate exception date", ErrInvalidRule)
+			return fmt.Errorf("%w: duplicate exception date", ErrInvalidAutomation)
 		}
 		seenExceptionDates[date] = struct{}{}
 	}
 
-	if (rule.DeliveryWindowStart == nil) != (rule.DeliveryWindowEnd == nil) {
-		return fmt.Errorf("%w: complete delivery window is required", ErrInvalidRule)
+	if (automation.DeliveryWindowStart == nil) != (automation.DeliveryWindowEnd == nil) {
+		return fmt.Errorf("%w: complete delivery window is required", ErrInvalidAutomation)
 	}
 
-	if rule.DeliveryWindowStart != nil {
-		if err := validateClockPair(*rule.DeliveryWindowStart, *rule.DeliveryWindowEnd); err != nil {
+	if automation.DeliveryWindowStart != nil {
+		if err := validateClockPair(*automation.DeliveryWindowStart, *automation.DeliveryWindowEnd); err != nil {
 			return err
 		}
 	}
 
-	switch rule.TriggerSource {
-	case model.TriggerSourceSchedule:
-		if rule.Title == nil || rule.Message == nil {
-			return fmt.Errorf("%w: scheduled content is required", ErrInvalidRule)
+	switch automation.AutomationType {
+	case model.AutomationTypeReminder:
+		if automation.Title == nil || automation.Message == nil {
+			return fmt.Errorf("%w: reminder content is required", ErrInvalidAutomation)
 		}
-		if err := validateContent(*rule.Title, *rule.Message, rule.SourceURL); err != nil {
+		if err := validateContent(*automation.Title, *automation.Message, automation.SourceURL); err != nil {
 			return err
 		}
-		if err := ValidateSchedule(rule.Schedule); err != nil {
+		if err := ValidateSchedule(automation.Schedule); err != nil {
 			return err
 		}
-	case model.TriggerSourceAPI:
-		if rule.Title != nil || rule.Message != nil || rule.Schedule.Kind != "" {
-			return fmt.Errorf("%w: API rules cannot store content or schedules", ErrInvalidRule)
+	case model.AutomationTypeAPITrigger:
+		if automation.Title != nil || automation.Message != nil || automation.Schedule.Kind != "" {
+			return fmt.Errorf("%w: API triggers cannot store content or schedules", ErrInvalidAutomation)
 		}
 	default:
-		return fmt.Errorf("%w: unsupported trigger source", ErrInvalidRule)
+		return fmt.Errorf("%w: unsupported automation type", ErrInvalidAutomation)
 	}
 
 	return nil
 }
 
-func (s *AnchorService) hydrateRuleExceptions(ctx context.Context, rule *model.NotificationRule) error {
-	dates, err := s.repo.RuleExceptions(ctx, rule.UserID, rule.ID)
+func (s *AnchorService) hydrateAutomationExceptions(ctx context.Context, automation *model.Automation) error {
+	dates, err := s.repo.AutomationExceptions(ctx, automation.UserID, automation.ID)
 	if err != nil {
-		return fmt.Errorf("load rule exceptions: %w", err)
+		return fmt.Errorf("load automation exceptions: %w", err)
 	}
-	rule.ExceptionDates = dates
+	automation.ExceptionDates = dates
 
 	return nil
 }
 
 func validateContent(title, message string, sourceURL *string) error {
 	if strings.TrimSpace(title) == "" || strings.TrimSpace(message) == "" {
-		return fmt.Errorf("%w: title and message are required", ErrInvalidRule)
+		return fmt.Errorf("%w: title and message are required", ErrInvalidAutomation)
 	}
 
 	if utf8.RuneCountInString(title) > maxNotificationTitleCharacters ||
 		utf8.RuneCountInString(message) > maxNotificationMessageCharacters ||
 		!utf8.ValidString(title) || !utf8.ValidString(message) {
-		return fmt.Errorf("%w: notification content exceeds Pushover limits", ErrInvalidRule)
+		return fmt.Errorf("%w: notification content exceeds Pushover limits", ErrInvalidAutomation)
 	}
 
 	if sourceURL != nil {
 		parsed, err := url.Parse(*sourceURL)
 		if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
-			return fmt.Errorf("%w: source_url must use HTTPS", ErrInvalidRule)
+			return fmt.Errorf("%w: source_url must use HTTPS", ErrInvalidAutomation)
 		}
 	}
 
@@ -841,10 +841,10 @@ func validateContent(title, message string, sourceURL *string) error {
 
 func validateClockPair(start, end string) error {
 	if _, _, err := parseClock(start); err != nil {
-		return fmt.Errorf("%w: invalid time", ErrInvalidRule)
+		return fmt.Errorf("%w: invalid time", ErrInvalidAutomation)
 	}
 	if _, _, err := parseClock(end); err != nil {
-		return fmt.Errorf("%w: invalid time", ErrInvalidRule)
+		return fmt.Errorf("%w: invalid time", ErrInvalidAutomation)
 	}
 
 	return nil
@@ -885,32 +885,32 @@ func canonicalTriggerHash(input TriggerInput) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-func applyRuleDefaults(rule *model.NotificationRule, settings *model.AnchorSettings) {
-	if rule.ResponseRequirement == "" {
-		rule.ResponseRequirement = model.ResponseInform
+func applyAutomationDefaults(automation *model.Automation, settings *model.AnchorSettings) {
+	if automation.ResponseRequirement == "" {
+		automation.ResponseRequirement = model.ResponseInform
 	}
-	if rule.InitialUrgency == "" {
-		rule.InitialUrgency = model.UrgencyRoutine
+	if automation.InitialUrgency == "" {
+		automation.InitialUrgency = model.UrgencyRoutine
 	}
-	if rule.MaximumUrgency == "" {
-		rule.MaximumUrgency = rule.InitialUrgency
+	if automation.MaximumUrgency == "" {
+		automation.MaximumUrgency = automation.InitialUrgency
 	}
-	if rule.RepeatSeconds == 0 {
-		rule.RepeatSeconds = settings.DefaultRepeatSeconds
+	if automation.RepeatSeconds == 0 {
+		automation.RepeatSeconds = settings.DefaultRepeatSeconds
 	}
-	if rule.CompletionGraceSeconds == 0 {
-		rule.CompletionGraceSeconds = settings.DefaultCompletionGrace
+	if automation.CompletionGraceSeconds == 0 {
+		automation.CompletionGraceSeconds = settings.DefaultCompletionGrace
 	}
-	if rule.EscalationThreshold == 0 {
-		rule.EscalationThreshold = settings.DefaultEscalationThreshold
+	if automation.EscalationThreshold == 0 {
+		automation.EscalationThreshold = settings.DefaultEscalationThreshold
 	}
-	if rule.MaximumPrompts == 0 {
-		rule.MaximumPrompts = settings.DefaultMaximumPrompts
+	if automation.MaximumPrompts == 0 {
+		automation.MaximumPrompts = settings.DefaultMaximumPrompts
 	}
 }
 
-func containsRuleState(value model.RuleState) bool {
-	return value == model.RuleStateActive || value == model.RuleStatePaused
+func containsAutomationState(value model.AutomationState) bool {
+	return value == model.AutomationStateActive || value == model.AutomationStatePaused
 }
 
 func containsResponse(value model.ResponseRequirement) bool {

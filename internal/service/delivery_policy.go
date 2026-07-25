@@ -76,5 +76,5 @@ func mustClockMinute(value string) int {
 }
 
 func errorsNewDeliveryWindow() error {
-	return fmt.Errorf("%w: no allowed instant within search horizon", ErrInvalidRule)
+	return fmt.Errorf("%w: no allowed instant within search horizon", ErrInvalidAutomation)
 }

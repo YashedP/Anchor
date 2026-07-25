@@ -15,8 +15,8 @@ var (
 )
 
 type (
-	RuleState           string
-	TriggerSource       string
+	AutomationState     string
+	AutomationType      string
 	ResponseRequirement string
 	Urgency             string
 	OccurrenceState     string
@@ -25,11 +25,11 @@ type (
 )
 
 const (
-	RuleStateActive RuleState = "active"
-	RuleStatePaused RuleState = "paused"
+	AutomationStateActive AutomationState = "active"
+	AutomationStatePaused AutomationState = "paused"
 
-	TriggerSourceSchedule TriggerSource = "schedule"
-	TriggerSourceAPI      TriggerSource = "api"
+	AutomationTypeReminder   AutomationType = "reminder"
+	AutomationTypeAPITrigger AutomationType = "api_trigger"
 
 	ResponseInform      ResponseRequirement = "inform"
 	ResponseAcknowledge ResponseRequirement = "acknowledge"
@@ -204,12 +204,12 @@ type AnchorSettings struct {
 	UpdatedAt                  timestamp.Time   `db:"updated_at"                      json:"updated_at"`
 }
 
-type NotificationRule struct {
+type Automation struct {
 	ID                         string              `db:"id"                           json:"id"`
 	UserID                     string              `db:"user_id"                      json:"-"`
 	Name                       string              `db:"name"                         json:"name"`
-	State                      RuleState           `db:"state"                        json:"state"`
-	TriggerSource              TriggerSource       `db:"trigger_source"               json:"trigger_source"`
+	State                      AutomationState     `db:"state"                        json:"state"`
+	AutomationType             AutomationType      `db:"automation_type"               json:"automation_type"`
 	ResponseRequirement        ResponseRequirement `db:"response_requirement"         json:"response_requirement"`
 	InitialUrgency             Urgency             `db:"initial_urgency"              json:"initial_urgency"`
 	MaximumUrgency             Urgency             `db:"maximum_urgency"              json:"maximum_urgency"`
@@ -240,8 +240,8 @@ type NotificationOccurrence struct {
 	ID                     string                   `db:"id"                      json:"id"`
 	PublicID               string                   `db:"public_id"               json:"public_id"`
 	UserID                 string                   `db:"user_id"                 json:"-"`
-	RuleID                 string                   `db:"rule_id"                 json:"rule_id"`
-	TriggerSource          TriggerSource            `db:"trigger_source"          json:"trigger_source"`
+	AutomationID           string                   `db:"automation_id"                 json:"automation_id"`
+	AutomationType         AutomationType           `db:"automation_type"          json:"automation_type"`
 	IsTest                 bool                     `db:"is_test"                 json:"is_test"`
 	IdempotencyKey         *string                  `db:"idempotency_key"         json:"-"`
 	CanonicalRequestHash   *string                  `db:"canonical_request_hash"  json:"-"`

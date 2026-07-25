@@ -1,10 +1,10 @@
 meta {
-  name: Update Rule
+  name: Update Automation
   type: http
   seq: 7
 }
 patch {
-  url: {{base_url}}/v1/rules/{{rule_id}}
+  url: {{base_url}}/v1/automations/{{automation_id}}
   body: json
   auth: none
 }

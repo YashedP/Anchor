@@ -4,9 +4,9 @@
 
 The public frontend uses cookie sessions and CSRF protection for owner actions.
 Machine callers use one-time-visible, hashed API keys. `anchor:read` covers
-settings, rules, and occurrence reads; `anchor:manage` covers settings,
-Pushover credentials and tests, rule management, and occurrence actions; and
-`rules:trigger` covers direct rule triggers. The actions are independent.
+settings, automations, and occurrence reads; `anchor:manage` covers settings,
+Pushover credentials and tests, automation management, and occurrence actions; and
+`automations:trigger` invokes API triggers. The actions are independent.
 Mobile response links carry an expiring, single-occurrence capability in the
 URL fragment; the frontend moves it to an `X-Anchor-Response-Token` header and
 removes the fragment without writing browser storage.
@@ -48,7 +48,7 @@ Post-deploy smoke:
 1. verify `/health`, sign-in, CSRF-protected settings reads, and API docs;
 2. confirm scheduler/dispatcher logs have no repeated errors or excessive lag;
 3. send a Pushover test notification;
-4. trigger one routine rule and complete its expected response;
+4. trigger one Routine reminder and complete its expected response;
 5. restart the backend and confirm active work resumes without duplication.
 
 ## Scheduled authentication cleanup
@@ -62,7 +62,7 @@ does not start HTTP workers or contact Pushover.
 Alert on repeated failures or `*_limit_reached=true`. A limit reached on one run
 is safe—the next run continues—but repeated limits indicate that the schedule or
 batch bounds are not keeping pace. Active authentication records and all Anchor
-rule, occurrence, delivery, API-key, and response-token history are outside this
+automation, occurrence, delivery, API-key, and response-token history are outside this
 maintenance command.
 
 ## PostgreSQL backup and tested restore
@@ -79,12 +79,12 @@ Test restoration regularly into an isolated empty database:
 ```bash
 createdb anchor_restore_test
 pg_restore --exit-on-error --no-owner --dbname=anchor_restore_test anchor-2026-07-24.dump
-psql anchor_restore_test -c 'select count(*) from notification_rules'
+psql anchor_restore_test -c 'select count(*) from automations'
 psql anchor_restore_test -c 'select count(*) from notification_occurrences'
 dropdb anchor_restore_test
 ```
 
-The restore is accepted only when migrations, owner/settings counts, rules,
+The restore is accepted only when migrations, owner/settings counts, automations,
 occurrences, deliveries, attempts, and response-token rows are readable and a
 test backend can start against the restored database. Never run the restore
 test against production. Separately back up the exact data-encryption key and
@@ -94,7 +94,7 @@ Pushover credentials.
 Restore verification record: on 2026-07-24, migrations 001–004 were applied to
 PostgreSQL 17, a custom-format dump was listed and restored into an empty
 database with `--exit-on-error`, the seeded owner survived, and all five Anchor
-rule/occurrence/delivery tables were present.
+automation/occurrence/delivery tables were present.
 
 For SQLite development, stop the process and use SQLite's online backup command:
 
@@ -129,9 +129,9 @@ at-least-once submission means an ambiguous timeout can create a duplicate.
 ### Global pause
 
 Use the Settings or Dashboard control. Routine and Important occurrences are
-suppressed while paused; explicitly configured Emergency rules bypass it.
+suppressed while paused; explicitly configured Emergency automations bypass it.
 Resuming affects future work and does not resurrect suppressed occurrences.
-Rule pause stops new occurrences but active occurrences continue.
+Automation pause stops new occurrences but active occurrences continue.
 
 ### Receipt reconciliation
 
@@ -155,9 +155,9 @@ the prior image, diagnose in an isolated copy, and only then retry.
 
 ### Incident-safe diagnostics
 
-Use bounded counts grouped by worker/state and narrow by rule, occurrence, or
+Use bounded counts grouped by worker/state and narrow by automation, occurrence, or
 delivery ID. Never dump request headers, arbitrary trigger bodies, response
 tokens, callback credentials, provider responses, or encrypted credential
-columns. Monitor due-rule count, scheduler lag, active occurrences, accepted and
+columns. Monitor due-automation count, scheduler lag, active occurrences, accepted and
 failed deliveries, retries, callback verification failures, and recovered
 leases.

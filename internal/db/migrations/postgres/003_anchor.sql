@@ -22,12 +22,12 @@ CREATE TABLE anchor_settings (
     updated_at TIMESTAMPTZ(0) NOT NULL
 );
 
-CREATE TABLE notification_rules (
+CREATE TABLE automations (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
     state TEXT NOT NULL,
-    trigger_source TEXT NOT NULL,
+    automation_type TEXT NOT NULL,
     response_requirement TEXT NOT NULL,
     initial_urgency TEXT NOT NULL,
     maximum_urgency TEXT NOT NULL,
@@ -52,27 +52,27 @@ CREATE TABLE notification_rules (
     created_at TIMESTAMPTZ(0) NOT NULL,
     updated_at TIMESTAMPTZ(0) NOT NULL
 );
-CREATE INDEX idx_notification_rules_due
-ON notification_rules(state, trigger_source, next_due_at);
-CREATE INDEX idx_notification_rules_owner
-ON notification_rules(user_id, state, updated_at);
+CREATE INDEX idx_automations_due
+ON automations(state, automation_type, next_due_at);
+CREATE INDEX idx_automations_owner
+ON automations(user_id, state, updated_at);
 
-CREATE TABLE notification_rule_exceptions (
+CREATE TABLE automation_exceptions (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    rule_id TEXT NOT NULL REFERENCES notification_rules(id) ON DELETE CASCADE,
+    automation_id TEXT NOT NULL REFERENCES automations(id) ON DELETE CASCADE,
     local_date TEXT NOT NULL,
     action TEXT NOT NULL DEFAULT 'skip',
     created_at TIMESTAMPTZ(0) NOT NULL,
-    UNIQUE(rule_id, local_date)
+    UNIQUE(automation_id, local_date)
 );
 
 CREATE TABLE notification_occurrences (
     id TEXT PRIMARY KEY,
     public_id TEXT UNIQUE NOT NULL,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    rule_id TEXT NOT NULL REFERENCES notification_rules(id) ON DELETE CASCADE,
-    trigger_source TEXT NOT NULL,
+    automation_id TEXT NOT NULL REFERENCES automations(id) ON DELETE CASCADE,
+    automation_type TEXT NOT NULL,
     is_test BOOLEAN NOT NULL DEFAULT FALSE,
     idempotency_key TEXT NULL,
     canonical_request_hash TEXT NULL,
@@ -109,7 +109,7 @@ CREATE TABLE notification_occurrences (
     next_prompt_at TIMESTAMPTZ(0) NULL,
     created_at TIMESTAMPTZ(0) NOT NULL,
     updated_at TIMESTAMPTZ(0) NOT NULL,
-    UNIQUE(user_id, rule_id, idempotency_key)
+    UNIQUE(user_id, automation_id, idempotency_key)
 );
 CREATE INDEX idx_notification_occurrences_owner_state
 ON notification_occurrences(user_id, state, created_at);
@@ -177,6 +177,6 @@ DROP TABLE occurrence_response_tokens;
 DROP TABLE notification_delivery_attempts;
 DROP TABLE notification_deliveries;
 DROP TABLE notification_occurrences;
-DROP TABLE notification_rule_exceptions;
-DROP TABLE notification_rules;
+DROP TABLE automation_exceptions;
+DROP TABLE automations;
 DROP TABLE anchor_settings;
