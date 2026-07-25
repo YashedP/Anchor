@@ -100,20 +100,6 @@ func (s *AnchorService) Automations(
 		return nil, fmt.Errorf("list automations: %w", err)
 	}
 
-	ids := make([]string, 0, len(result.Items))
-	for _, automation := range result.Items {
-		ids = append(ids, automation.ID)
-	}
-
-	exceptions, err := s.repo.AutomationExceptionsForIDs(ctx, userID, ids)
-	if err != nil {
-		return nil, fmt.Errorf("load automation exceptions: %w", err)
-	}
-
-	for _, automation := range result.Items {
-		automation.ExceptionDates = exceptions[automation.ID]
-	}
-
 	page := &AutomationListPage{
 		Items:      result.Items,
 		Limit:      input.Limit,

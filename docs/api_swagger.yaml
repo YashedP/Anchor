@@ -37,11 +37,6 @@ components:
           maximum: 100
           minimum: 2
           type: integer
-        exception_dates:
-          items:
-            type: string
-          type: array
-          uniqueItems: false
         important_escalation_threshold:
           maximum: 100
           minimum: 2
@@ -98,11 +93,6 @@ components:
           maximum: 100
           minimum: 2
           type: integer
-        exception_dates:
-          items:
-            type: string
-          type: array
-          uniqueItems: false
         important_escalation_threshold:
           maximum: 100
           minimum: 2
@@ -392,11 +382,6 @@ components:
           type: boolean
         emergency_escalation_threshold:
           type: integer
-        exception_dates:
-          items:
-            type: string
-          type: array
-          uniqueItems: false
         id:
           type: string
         important_escalation_threshold:

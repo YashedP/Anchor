@@ -74,7 +74,7 @@ func TestAccountDeletionCancelsProviderReceiptsBeforeCascade(t *testing.T) {
 	}
 }
 
-func TestSchedulerDuplicateTicksCatchUpAndExceptions(t *testing.T) {
+func TestSchedulerDuplicateTicksAndCatchUp(t *testing.T) {
 	database := newRepositoryTestDB(t)
 	seedUser(t, database, "owner-scheduler")
 	repo := repository.NewAnchorRepository(database)
@@ -121,19 +121,15 @@ func TestSchedulerDuplicateTicksCatchUpAndExceptions(t *testing.T) {
 		t.Fatalf("late notification state = %s, want missed", lateState)
 	}
 
-	excepted := createScheduledAutomation(t, anchor, "owner-scheduler", "Excepted")
-	if err := repo.UpdateAutomationNextDue(context.Background(), "owner-scheduler", excepted.ID, &dueNow, dueNow); err != nil {
-		t.Fatalf("set excepted due instant: %v", err)
-	}
-	if err := repo.ReplaceAutomationExceptions(context.Background(), "owner-scheduler", excepted.ID,
-		[]string{clock.now.Format(time.DateOnly)}, dueNow); err != nil {
-		t.Fatalf("save exception: %v", err)
+	additional := createScheduledAutomation(t, anchor, "owner-scheduler", "Additional")
+	if err := repo.UpdateAutomationNextDue(context.Background(), "owner-scheduler", additional.ID, &dueNow, dueNow); err != nil {
+		t.Fatalf("set additional due instant: %v", err)
 	}
 	if err := workers.RunScheduler(context.Background()); err != nil {
-		t.Fatalf("RunScheduler() exception error = %v", err)
+		t.Fatalf("RunScheduler() additional due error = %v", err)
 	}
-	if got := mustCount(t, database, "SELECT COUNT(*) FROM notifications WHERE automation_id='"+excepted.ID+"'"); got != 0 {
-		t.Fatalf("excepted notification count = %d, want 0", got)
+	if got := mustCount(t, database, "SELECT COUNT(*) FROM notifications WHERE automation_id='"+additional.ID+"'"); got != 1 {
+		t.Fatalf("additional scheduled notification count = %d, want 1", got)
 	}
 }
 

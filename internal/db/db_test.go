@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pressly/goose/v3"
 )
 
 func TestNormalizeConnectionSQLitePragmas(t *testing.T) {
@@ -196,9 +198,31 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 	assertSQLiteTextColumn(t, database, "users", "created_at")
 	assertSQLiteTextColumn(t, database, "sessions", "expires_at")
 	assertSQLiteTextColumn(t, database, "api_keys", "created_at")
+	assertSQLiteTableMissing(t, database, "automation_exceptions")
 	assertSQLiteTimestampTextOrdering(t, database)
 	assertSQLiteForeignKeysRejectOrphans(t, database)
 	assertSQLiteForeignKeysCascadeOwnedRows(t, database)
+}
+
+func TestRemoveAutomationExceptionsMigrationPreservesSQLiteData(t *testing.T) {
+	database := openSQLiteMigrationDB(t)
+	if err := setupGoose("sqlite"); err != nil {
+		t.Fatalf("setupGoose() error = %v", err)
+	}
+	if err := goose.UpTo(database, ".", 1); err != nil {
+		t.Fatalf("apply migration 001: %v", err)
+	}
+	seedAutomationExceptionMigrationFixture(t, database)
+	assertSQLiteObjectExists(t, database, "table", "automation_exceptions")
+
+	if err := RunMigrations(database, "sqlite"); err != nil {
+		t.Fatalf("apply migration 002: %v", err)
+	}
+	assertSQLiteTableMissing(t, database, "automation_exceptions")
+	assertMigrationFixturePreserved(t, database)
+	if err := RunMigrations(database, "sqlite"); err != nil {
+		t.Fatalf("repeat migration startup: %v", err)
+	}
 }
 
 func TestMigrateDownSQLiteBaselineAndBackUp(t *testing.T) {
@@ -209,9 +233,17 @@ func TestMigrateDownSQLiteBaselineAndBackUp(t *testing.T) {
 	}
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
 	assertSQLiteObjectExists(t, database, "table", "anchor_settings")
+	assertSQLiteTableMissing(t, database, "automation_exceptions")
 
 	if err := MigrateDown(database, "sqlite"); err != nil {
-		t.Fatalf("MigrateDown() error = %v", err)
+		t.Fatalf("MigrateDown() migration 002 error = %v", err)
+	}
+	assertSQLiteObjectExists(t, database, "table", "automation_exceptions")
+	assertSQLiteObjectExists(t, database, "table", "anchor_settings")
+	assertSQLiteObjectExists(t, database, "table", "api_keys")
+
+	if err := MigrateDown(database, "sqlite"); err != nil {
+		t.Fatalf("MigrateDown() migration 001 error = %v", err)
 	}
 	assertSQLiteTableMissing(t, database, "anchor_settings")
 	assertSQLiteTableMissing(t, database, "api_keys")
@@ -221,6 +253,7 @@ func TestMigrateDownSQLiteBaselineAndBackUp(t *testing.T) {
 	}
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
 	assertSQLiteObjectExists(t, database, "table", "anchor_settings")
+	assertSQLiteTableMissing(t, database, "automation_exceptions")
 }
 
 func TestInitialSchemaEnforcesCanonicalEmailAndAuthArtifactConstraints(t *testing.T) {
@@ -299,9 +332,20 @@ func TestRunMigrationsPostgresCompatibility(t *testing.T) {
 		t.Fatalf("set postgres search_path: %v", err)
 	}
 
-	if err := RunMigrations(database, "pgx"); err != nil {
-		t.Fatalf("RunMigrations(postgres) error = %v", err)
+	if err := setupGoose("pgx"); err != nil {
+		t.Fatalf("setupGoose(postgres) error = %v", err)
 	}
+	if err := goose.UpTo(database, ".", 1); err != nil {
+		t.Fatalf("apply postgres migration 001: %v", err)
+	}
+	seedAutomationExceptionMigrationFixture(t, database)
+	assertPostgresTableExists(t, database, schema, "automation_exceptions")
+
+	if err := RunMigrations(database, "pgx"); err != nil {
+		t.Fatalf("apply postgres migration 002: %v", err)
+	}
+	assertPostgresTableMissing(t, database, schema, "automation_exceptions")
+	assertMigrationFixturePreserved(t, database)
 
 	assertPostgresTableExists(t, database, schema, "users")
 	assertPostgresTableExists(t, database, schema, "api_keys")
@@ -314,6 +358,49 @@ func TestRunMigrationsPostgresCompatibility(t *testing.T) {
 	assertPostgresTableExists(t, database, schema, "anchor_settings")
 	assertPostgresTableExists(t, database, schema, "automations")
 	assertPostgresTableExists(t, database, schema, "notifications")
+}
+
+func seedAutomationExceptionMigrationFixture(t *testing.T, database *sql.DB) {
+	t.Helper()
+
+	if _, err := database.ExecContext(context.Background(), `
+		INSERT INTO users (id, email, created_at)
+		VALUES ('migration-owner', 'migration-owner@example.com', '2026-07-25T12:00:00Z');
+		INSERT INTO automations (
+			id, user_id, name, state, delivery_policy, title, message,
+			source_metadata, schedule_spec, created_at, updated_at
+		) VALUES (
+			'migration-automation', 'migration-owner', 'Migration fixture', 'active',
+			'{"version":1}', 'Migration fixture', 'Preserve this Automation.',
+			'{"version":1}', '{"version":1,"kind":"daily"}',
+			'2026-07-25T12:00:00Z', '2026-07-25T12:00:00Z'
+		);
+		INSERT INTO automation_exceptions (
+			id, user_id, automation_id, local_date, action, details, created_at
+		) VALUES (
+			'migration-exception', 'migration-owner', 'migration-automation',
+			'2026-07-26', 'skip', '{"version":1}', '2026-07-25T12:00:00Z'
+		);
+	`); err != nil {
+		t.Fatalf("seed migration fixture: %v", err)
+	}
+}
+
+func assertMigrationFixturePreserved(t *testing.T, database *sql.DB) {
+	t.Helper()
+
+	for table := range map[string]struct{}{"users": {}, "automations": {}} {
+		var got int
+		if err := database.QueryRowContext(
+			context.Background(),
+			"SELECT COUNT(*) FROM "+table+" WHERE id LIKE 'migration-%'",
+		).Scan(&got); err != nil {
+			t.Fatalf("count preserved %s fixture: %v", table, err)
+		}
+		if got != 1 {
+			t.Fatalf("preserved %s fixture count = %d, want 1", table, got)
+		}
+	}
 }
 
 func openSQLiteMigrationDB(t *testing.T) *sql.DB {
@@ -516,6 +603,15 @@ func assertPostgresTableExists(t *testing.T, database *sql.DB, schema, tableName
 	count := postgresTableCount(t, database, schema, tableName)
 	if count != 1 {
 		t.Fatalf("postgres table %s count = %d, want 1", tableName, count)
+	}
+}
+
+func assertPostgresTableMissing(t *testing.T, database *sql.DB, schema, tableName string) {
+	t.Helper()
+
+	count := postgresTableCount(t, database, schema, tableName)
+	if count != 0 {
+		t.Fatalf("postgres table %s count = %d, want 0", tableName, count)
 	}
 }
 

@@ -56,11 +56,6 @@ type SourceMetadata struct { //nolint:recvcheck // database/sql requires Valuer 
 	Attributes        map[string]any     `json:"attributes,omitempty"`
 }
 
-type AutomationExceptionDetails struct { //nolint:recvcheck // database/sql requires Valuer and Scanner on the same document type.
-	Version    int            `json:"version"`
-	Attributes map[string]any `json:"attributes,omitempty"`
-}
-
 type NotificationEventDetails struct { //nolint:recvcheck // database/sql requires Valuer and Scanner on the same document type.
 	Version      int            `json:"version"`
 	Note         *string        `json:"note,omitempty"`
@@ -268,10 +263,6 @@ func validateSourceMetadata(document SourceMetadata) error {
 	return validateVersion(document.Version)
 }
 
-func validateExceptionDetails(document AutomationExceptionDetails) error {
-	return validateVersion(document.Version)
-}
-
 func validateEventDetails(document NotificationEventDetails) error {
 	return validateVersion(document.Version)
 }
@@ -326,14 +317,6 @@ func (d SourceMetadata) Value() (driver.Value, error) {
 
 func (d *SourceMetadata) Scan(value any) error {
 	return scanDocument(value, d, validateSourceMetadata)
-}
-
-func (d AutomationExceptionDetails) Value() (driver.Value, error) {
-	return documentValue(d, validateExceptionDetails)
-}
-
-func (d *AutomationExceptionDetails) Scan(value any) error {
-	return scanDocument(value, d, validateExceptionDetails)
 }
 
 func (d NotificationEventDetails) Value() (driver.Value, error) {

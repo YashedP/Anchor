@@ -128,31 +128,20 @@ func (w *Workers) processDueAutomation(ctx context.Context, automation *model.Au
 	}
 
 	due := *automation.NextDueAt
-	location, err := time.LoadLocation(settings.HomeTimezone)
-	if err != nil {
-		return fmt.Errorf("scheduler load timezone: %w", err)
+	input := TriggerInput{
+		IdempotencyKey: "schedule:" + due.String(),
+		Scheduled:      true,
+		DueAt:          &due,
 	}
-
-	exception, err := w.repo.IsAutomationException(ctx, automation.UserID, automation.ID, due.In(location).Format(time.DateOnly))
-	if err != nil {
-		return err
+	notification, _, triggerErr := w.anchor.Trigger(ctx, automation.UserID, automation.ID, input)
+	if triggerErr != nil {
+		return fmt.Errorf("scheduler create notification: %w", triggerErr)
 	}
-	if !exception {
-		input := TriggerInput{
-			IdempotencyKey: "schedule:" + due.String(),
-			Scheduled:      true,
-			DueAt:          &due,
-		}
-		notification, _, triggerErr := w.anchor.Trigger(ctx, automation.UserID, automation.ID, input)
-		if triggerErr != nil {
-			return fmt.Errorf("scheduler create notification: %w", triggerErr)
-		}
-		catchUpDeadline := due.Add(time.Duration(settings.DefaultCatchUpGraceSeconds) * time.Second)
-		if now.After(catchUpDeadline.Time) {
-			if _, updateErr := w.repo.UpdateNotificationState(ctx, automation.UserID, notification.ID,
-				[]model.NotificationState{model.NotificationQueued}, model.NotificationMissed, now, nil, nil); updateErr != nil {
-				return fmt.Errorf("mark late scheduled notification missed: %w", updateErr)
-			}
+	catchUpDeadline := due.Add(time.Duration(settings.DefaultCatchUpGraceSeconds) * time.Second)
+	if now.After(catchUpDeadline.Time) {
+		if _, updateErr := w.repo.UpdateNotificationState(ctx, automation.UserID, notification.ID,
+			[]model.NotificationState{model.NotificationQueued}, model.NotificationMissed, now, nil, nil); updateErr != nil {
+			return fmt.Errorf("mark late scheduled notification missed: %w", updateErr)
 		}
 	}
 

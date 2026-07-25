@@ -93,11 +93,12 @@ test against production. Separately back up the exact data-encryption key and
 its version in a secret manager; a database backup alone cannot decrypt
 Pushover credentials.
 
-The Anchor v1 persistence reset requires one final database wipe. Back up the
-pre-reset database and encryption key, stop both applications, wipe the
-database, start one backend instance so it creates the schema, verify health,
-then start the frontend and reconfigure the owner and Pushover integration.
-After this reset, database wipes are not part of routine deployment.
+The Automation date-exception removal does not require a database wipe. Back up
+the database and encryption key, deploy the frontend first, then start one
+backend instance so permanent migration `002` removes only the obsolete
+exception table. Verify owner, Automation, Notification, delivery, and settings
+counts before scaling the backend normally. Former schedule-exclusion rows are
+intentionally deleted and can be recovered only from the pre-deploy backup.
 
 ### Forward-only migration policy
 

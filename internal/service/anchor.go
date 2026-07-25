@@ -400,11 +400,6 @@ func (s *AnchorService) CreateAutomation(ctx context.Context, userID string, aut
 	if err := s.repo.CreateAutomation(ctx, automation); err != nil {
 		return nil, fmt.Errorf("create automation: %w", err)
 	}
-	if err := s.repo.ReplaceAutomationExceptions(ctx, userID, automation.ID, automation.ExceptionDates, automation.CreatedAt); err != nil {
-		_ = s.repo.DeleteAutomation(ctx, userID, automation.ID)
-
-		return nil, fmt.Errorf("create automation exceptions: %w", err)
-	}
 
 	return automation, nil
 }
@@ -429,9 +424,8 @@ func (s *AnchorService) PreviewAutomation(
 		return nil, err
 	}
 
-	dueAt, err := nextPreviewRun(
+	dueAt, err := NextScheduleInstant(
 		automation.Schedule,
-		automation.ExceptionDates,
 		settings.HomeTimezone,
 		s.clock.Now().Add(-time.Second),
 	)
@@ -521,36 +515,6 @@ func (s *AnchorService) PreviewAutomation(
 	return preview, nil
 }
 
-func nextPreviewRun(
-	schedule model.ScheduleSpec,
-	exceptionDates []string,
-	timezone string,
-	after time.Time,
-) (time.Time, error) {
-	location, err := time.LoadLocation(timezone)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("%w: invalid timezone", ErrInvalidAutomation)
-	}
-	exceptions := make(map[string]struct{}, len(exceptionDates))
-	for _, date := range exceptionDates {
-		exceptions[date] = struct{}{}
-	}
-
-	cursor := after
-	for range 3700 {
-		next, nextErr := NextScheduleInstant(schedule, timezone, cursor)
-		if nextErr != nil || next.IsZero() {
-			return next, nextErr
-		}
-		if _, excluded := exceptions[next.In(location).Format(time.DateOnly)]; !excluded {
-			return next, nil
-		}
-		cursor = next
-	}
-
-	return time.Time{}, ErrAutomationPreviewNoRun
-}
-
 func previewDelayReason(
 	notification *model.Notification,
 	settings *model.AnchorSettings,
@@ -590,9 +554,6 @@ func (s *AnchorService) Automation(ctx context.Context, userID, automationID str
 	if err != nil {
 		return nil, fmt.Errorf("get automation: %w", err)
 	}
-	if err := s.hydrateAutomationExceptions(ctx, automation); err != nil {
-		return nil, err
-	}
 
 	return automation, nil
 }
@@ -624,10 +585,6 @@ func (s *AnchorService) UpdateAutomation(ctx context.Context, userID string, aut
 	if err != nil {
 		return nil, fmt.Errorf("update automation: %w", err)
 	}
-	if err := s.repo.ReplaceAutomationExceptions(ctx, userID, automation.ID, automation.ExceptionDates, automation.UpdatedAt); err != nil {
-		return nil, fmt.Errorf("update automation exceptions: %w", err)
-	}
-	updated.ExceptionDates = append([]string(nil), automation.ExceptionDates...)
 
 	return updated, nil
 }
@@ -1159,17 +1116,6 @@ func validateAutomation(automation *model.Automation) error {
 		return fmt.Errorf("%w: deadline must be positive", ErrInvalidAutomation)
 	}
 
-	seenExceptionDates := make(map[string]struct{}, len(automation.ExceptionDates))
-	for _, date := range automation.ExceptionDates {
-		if _, err := time.Parse(time.DateOnly, date); err != nil {
-			return fmt.Errorf("%w: exception_dates must use YYYY-MM-DD", ErrInvalidAutomation)
-		}
-		if _, exists := seenExceptionDates[date]; exists {
-			return fmt.Errorf("%w: duplicate exception date", ErrInvalidAutomation)
-		}
-		seenExceptionDates[date] = struct{}{}
-	}
-
 	if (automation.DeliveryWindowStart == nil) != (automation.DeliveryWindowEnd == nil) {
 		return fmt.Errorf("%w: complete delivery window is required", ErrInvalidAutomation)
 	}
@@ -1273,16 +1219,6 @@ func validateEscalationStages(
 	default:
 		return errInvalidEscalationStages
 	}
-
-	return nil
-}
-
-func (s *AnchorService) hydrateAutomationExceptions(ctx context.Context, automation *model.Automation) error {
-	dates, err := s.repo.AutomationExceptions(ctx, automation.UserID, automation.ID)
-	if err != nil {
-		return fmt.Errorf("load automation exceptions: %w", err)
-	}
-	automation.ExceptionDates = dates
 
 	return nil
 }

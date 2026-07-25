@@ -230,7 +230,6 @@ type Automation struct {
 	SourceMetadata               SourceMetadata      `db:"source_metadata" json:"-"`
 	ScheduleKind                 ScheduleKind        `db:"schedule_kind"                 json:"-"`
 	Schedule                     ScheduleSpec        `db:"schedule_spec"                 json:"schedule"`
-	ExceptionDates               []string            `db:"-"                             json:"exception_dates,omitempty"`
 	NextDueAt                    *timestamp.Time     `db:"next_due_at"                   json:"next_due_at,omitempty"`
 	CreatedAt                    timestamp.Time      `db:"created_at"                    json:"created_at"`
 	UpdatedAt                    timestamp.Time      `db:"updated_at"                    json:"updated_at"`

@@ -65,10 +65,6 @@ type AnchorRepository interface {
 	DeleteAutomation(ctx context.Context, userID, automationID string) error
 	DueAutomations(ctx context.Context, now timestamp.Time, limit int) ([]*model.Automation, error)
 	UpdateAutomationNextDue(ctx context.Context, userID, automationID string, nextDueAt *timestamp.Time, updatedAt timestamp.Time) error
-	ReplaceAutomationExceptions(ctx context.Context, userID, automationID string, dates []string, createdAt timestamp.Time) error
-	AutomationExceptions(ctx context.Context, userID, automationID string) ([]string, error)
-	AutomationExceptionsForIDs(ctx context.Context, userID string, automationIDs []string) (map[string][]string, error)
-	IsAutomationException(ctx context.Context, userID, automationID, localDate string) (bool, error)
 	CreateNotification(ctx context.Context, notification *model.Notification) error
 	Notification(ctx context.Context, userID, notificationID string) (*model.Notification, error)
 	NotificationByPublicID(ctx context.Context, publicID string) (*model.Notification, error)
@@ -415,107 +411,6 @@ func (r *anchorRepository) UpdateAutomationNextDue(ctx context.Context, userID, 
 	}
 
 	return requireAffectedRows(result, ErrAutomationNotFound)
-}
-
-func (r *anchorRepository) ReplaceAutomationExceptions(ctx context.Context, userID, automationID string, dates []string, createdAt timestamp.Time) error {
-	tx, err := r.db.BeginTxx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin automation exception replacement: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := tx.ExecContext(ctx, `DELETE FROM automation_exceptions
-		WHERE user_id=$1 AND automation_id=$2 AND EXISTS (
-			SELECT 1 FROM automations r WHERE r.id=$2 AND r.user_id=$1
-		)`, userID, automationID); err != nil {
-		return fmt.Errorf("clear automation exceptions: %w", err)
-	}
-
-	for _, date := range dates {
-		result, err := tx.ExecContext(ctx, `INSERT INTO automation_exceptions
-			(id,user_id,automation_id,local_date,action,details,created_at)
-			SELECT $1,$2,$3,$4,'skip',$5,$6
-			WHERE EXISTS (SELECT 1 FROM automations r WHERE r.id=$3 AND r.user_id=$2)`,
-			uuid.NewString(), userID, automationID, date,
-			model.AutomationExceptionDetails{Version: model.AnchorDocumentVersion}, createdAt)
-		if err != nil {
-			return fmt.Errorf("create automation exception: %w", err)
-		}
-		if err := requireAffectedRows(result, ErrAutomationNotFound); err != nil {
-			return err
-		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit automation exception replacement: %w", err)
-	}
-
-	return nil
-}
-
-func (r *anchorRepository) AutomationExceptions(ctx context.Context, userID, automationID string) ([]string, error) {
-	var dates []string
-	err := r.db.SelectContext(ctx, &dates, `SELECT e.local_date FROM automation_exceptions e
-		INNER JOIN automations r ON r.id=e.automation_id AND r.user_id=e.user_id
-		WHERE e.user_id=$1 AND e.automation_id=$2 ORDER BY e.local_date`, userID, automationID)
-	if err != nil {
-		return nil, fmt.Errorf("list automation exceptions: %w", err)
-	}
-
-	return dates, nil
-}
-
-func (r *anchorRepository) AutomationExceptionsForIDs(
-	ctx context.Context,
-	userID string,
-	automationIDs []string,
-) (map[string][]string, error) {
-	result := make(map[string][]string, len(automationIDs))
-	if len(automationIDs) == 0 {
-		return result, nil
-	}
-
-	query, args, err := sqlx.In(`SELECT exception.automation_id, exception.local_date
-		FROM automation_exceptions exception
-		INNER JOIN automations automation ON automation.id=exception.automation_id
-		WHERE automation.user_id=? AND exception.automation_id IN (?)
-		ORDER BY exception.automation_id, exception.local_date`, userID, automationIDs)
-	if err != nil {
-		return nil, fmt.Errorf("prepare automation exceptions query: %w", err)
-	}
-
-	rows, err := r.db.QueryxContext(ctx, r.db.Rebind(query), args...)
-	if err != nil {
-		return nil, fmt.Errorf("list automation exceptions: %w", err)
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var automationID, localDate string
-		if err := rows.Scan(&automationID, &localDate); err != nil {
-			return nil, fmt.Errorf("scan automation exception: %w", err)
-		}
-		result[automationID] = append(result[automationID], localDate)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate automation exceptions: %w", err)
-	}
-
-	return result, nil
-}
-
-func (r *anchorRepository) IsAutomationException(ctx context.Context, userID, automationID, localDate string) (bool, error) {
-	var exists bool
-	err := r.db.GetContext(ctx, &exists, `SELECT EXISTS (
-		SELECT 1 FROM automation_exceptions e
-		INNER JOIN automations r ON r.id=e.automation_id AND r.user_id=e.user_id
-		WHERE e.user_id=$1 AND e.automation_id=$2 AND e.local_date=$3
-	)`, userID, automationID, localDate)
-	if err != nil {
-		return false, fmt.Errorf("check automation exception: %w", err)
-	}
-
-	return exists, nil
 }
 
 func (r *anchorRepository) CreateNotification(ctx context.Context, notification *model.Notification) error {

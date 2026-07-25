@@ -434,24 +434,6 @@ func TestAnchorServicePreviewsMultiStageEscalation(t *testing.T) {
 		t.Fatalf("final Emergency prompt = %#v", preview.Prompts[3])
 	}
 
-	exceptionPreview, err := anchor.PreviewAutomation(context.Background(), "preview-owner", &model.Automation{
-		ResponseRequirement: model.ResponseInform,
-		InitialUrgency:      model.UrgencyRoutine,
-		MaximumUrgency:      model.UrgencyRoutine,
-		MaximumPrompts:      1,
-		Schedule: model.ScheduleSpec{
-			Version: 1, Kind: model.ScheduleDaily, ActiveStart: "2026-07-05",
-			Times: []string{"07:30"},
-		},
-		ExceptionDates: []string{"2026-07-05"},
-	})
-	if err != nil {
-		t.Fatalf("PreviewAutomation(exception) error = %v", err)
-	}
-	if got := exceptionPreview.DueAt.In(time.UTC).Format(time.DateOnly); got != "2026-07-06" {
-		t.Fatalf("exception preview due date = %s, want 2026-07-06", got)
-	}
-
 	deadlineSeconds := 3 * 60 * 60
 	deadlinePreview, err := anchor.PreviewAutomation(context.Background(), "preview-owner", &model.Automation{
 		ResponseRequirement: model.ResponseInform,

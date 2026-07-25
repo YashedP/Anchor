@@ -201,7 +201,7 @@ func TestGenerateAPIDocsKeepsOnlyBearerOperations(t *testing.T) {
 	for _, key := range []operationKey{
 		{Method: "GET", Path: "/v1/me"},
 		{Method: "GET", Path: "/v1/me"},
-		{Method: "DELETE", Path: "/v1/automations/{automation_id}/exceptions/{exception_date}"},
+		{Method: "POST", Path: "/v1/automations/{automation_id}/duplicate"},
 	} {
 		if _, err := getOperation(apiSpec, key); err != nil {
 			t.Fatalf("API docs missing bearer operation %s %s: %v", key.Method, key.Path, err)
@@ -592,11 +592,11 @@ func TestParseBrunoRequests(t *testing.T) {
 		wantPath   string
 	}{
 		{
-			name:       "automation exception aliases and query stripping",
-			method:     "delete",
-			path:       "/v1/automations/{{automation_id}}/exceptions/{{exception_date}}?include=debug",
-			wantMethod: "DELETE",
-			wantPath:   "/v1/automations/{automation_id}/exceptions/{exception_date}",
+			name:       "automation id alias and query stripping",
+			method:     "post",
+			path:       "/v1/automations/{{automation_id}}/duplicate?include=debug",
+			wantMethod: "POST",
+			wantPath:   "/v1/automations/{automation_id}/duplicate",
 		},
 		{
 			name:       "api key id alias",
@@ -840,7 +840,7 @@ func newContractFixture(t *testing.T) *contractFixture {
 		{Method: "POST", Path: "/v1/automations/{automation_id}/trigger"},
 		{Method: "POST", Path: "/v1/rule-validation"},
 		{Method: "POST", Path: "/v1/rule-import"},
-		{Method: "DELETE", Path: "/v1/automations/{automation_id}/exceptions/{exception_date}"},
+		{Method: "POST", Path: "/v1/automations/{automation_id}/duplicate"},
 		{Method: "POST", Path: "/webhooks/pushover/receipts/{delivery_public_id}"},
 	}
 
@@ -1021,10 +1021,9 @@ func addSharedVerifiedOperations(spec map[string]any) {
 	putOperation(spec, operationKey{Method: "DELETE", Path: "/v1/account/password"}, basicOperation("204"))
 	putOperation(spec, operationKey{Method: "POST", Path: "/v1/anchor-settings/pushover-test"}, basicOperation("200", "422"))
 	putOperation(spec, operationKey{Method: "POST", Path: "/v1/automations/{automation_id}/trigger"}, basicOperation("200"))
-	putOperation(spec, operationKey{Method: "DELETE", Path: "/v1/automations/{automation_id}/exceptions/{exception_date}"}, operationWithPathParameters(
-		bearerOperation("204"),
+	putOperation(spec, operationKey{Method: "POST", Path: "/v1/automations/{automation_id}/duplicate"}, operationWithPathParameters(
+		bearerOperation("200"),
 		"id",
-		"step",
 	))
 }
 
@@ -1359,7 +1358,7 @@ func writeRoutes(t *testing.T, path string, routes []operationKey) {
 	var builder strings.Builder
 	builder.WriteString("package routes\n\nfunc setup() {\n")
 	for _, route := range routes {
-		if route.Path == "/v1/me" || route.Path == "/v1/automations/{automation_id}/exceptions/{exception_date}" {
+		if route.Path == "/v1/me" || route.Path == "/v1/automations/{automation_id}/duplicate" {
 			builder.WriteString("\trouter.HandleAPIKey(\"")
 		} else {
 			builder.WriteString("\trouter.HandleAPI(\"")
@@ -1381,27 +1380,27 @@ func writeBrunoFixture(t *testing.T, root string) {
 		path   string
 		status string
 	}{
-		"anchor/update-automation.bru":        {"patch", "/v1/automations/{automation_id}", "200"},
-		"anchor/update-settings.bru":          {"patch", "/v1/anchor-settings", "200"},
-		"anchor/import-credentials.bru":       {"post", "/v1/anchor-settings/credentials", "200"},
-		"account/create-api-key.bru":          {"post", "/v1/account/api-keys", "201"},
-		"account/list-sessions.bru":           {"get", "/v1/account/sessions", "200"},
-		"account/delete-session.bru":          {"delete", "/v1/account/sessions/{{account_session_id}}", "204"},
-		"anchor/delete-credentials.bru":       {"delete", "/v1/anchor-settings/credentials", "204"},
-		"account/delete-password.bru":         {"delete", "/v1/account/password", "204"},
-		"account/get-me.bru":                  {"get", "/v1/me", "200"},
-		"anchor/get-settings.bru":             {"get", "/v1/anchor-settings", "200"},
-		"anchor/test-pushover.bru":            {"post", "/v1/anchor-settings/pushover-test", "200"},
-		"anchor/trigger-automation.bru":       {"post", "/v1/automations/{automation_id}/trigger", "200"},
-		"anchor/pushover-callback.bru":        {"post", "/webhooks/pushover/receipts/{{delivery_public_id}}", ""},
-		"anchor/rule-validation.bru":          {"post", "/v1/rule-validation", "200"},
-		"anchor/rule-import.bru":              {"post", "/v1/rule-import", "200"},
-		"docs/api-swagger-ui.bru":             {"get", "/docs/api", "200"},
-		"docs/api-openapi-json.bru":           {"get", "/docs/api/doc.json", "200"},
-		"docs/session-swagger-ui.bru":         {"get", "/docs/session", "200"},
-		"docs/session-openapi-json.bru":       {"get", "/docs/session/doc.json", "200"},
-		"anchor/delete-exception.bru":         {"delete", "/v1/automations/{{automation_id}}/exceptions/{{exception_date}}", "204"},
-		"anchor/delete-exception-api-key.bru": {"delete", "/v1/automations/{{automation_id}}/exceptions/{{exception_date}}", "204"},
+		"anchor/update-automation.bru":            {"patch", "/v1/automations/{automation_id}", "200"},
+		"anchor/update-settings.bru":              {"patch", "/v1/anchor-settings", "200"},
+		"anchor/import-credentials.bru":           {"post", "/v1/anchor-settings/credentials", "200"},
+		"account/create-api-key.bru":              {"post", "/v1/account/api-keys", "201"},
+		"account/list-sessions.bru":               {"get", "/v1/account/sessions", "200"},
+		"account/delete-session.bru":              {"delete", "/v1/account/sessions/{{account_session_id}}", "204"},
+		"anchor/delete-credentials.bru":           {"delete", "/v1/anchor-settings/credentials", "204"},
+		"account/delete-password.bru":             {"delete", "/v1/account/password", "204"},
+		"account/get-me.bru":                      {"get", "/v1/me", "200"},
+		"anchor/get-settings.bru":                 {"get", "/v1/anchor-settings", "200"},
+		"anchor/test-pushover.bru":                {"post", "/v1/anchor-settings/pushover-test", "200"},
+		"anchor/trigger-automation.bru":           {"post", "/v1/automations/{automation_id}/trigger", "200"},
+		"anchor/pushover-callback.bru":            {"post", "/webhooks/pushover/receipts/{{delivery_public_id}}", ""},
+		"anchor/rule-validation.bru":              {"post", "/v1/rule-validation", "200"},
+		"anchor/rule-import.bru":                  {"post", "/v1/rule-import", "200"},
+		"docs/api-swagger-ui.bru":                 {"get", "/docs/api", "200"},
+		"docs/api-openapi-json.bru":               {"get", "/docs/api/doc.json", "200"},
+		"docs/session-swagger-ui.bru":             {"get", "/docs/session", "200"},
+		"docs/session-openapi-json.bru":           {"get", "/docs/session/doc.json", "200"},
+		"anchor/duplicate-automation.bru":         {"post", "/v1/automations/{{automation_id}}/duplicate", "200"},
+		"anchor/duplicate-automation-api-key.bru": {"post", "/v1/automations/{{automation_id}}/duplicate", "200"},
 	}
 	for name, request := range requests {
 		writeBrunoRequest(t, root, name, request.method, request.path, request.status)

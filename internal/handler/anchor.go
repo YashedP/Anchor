@@ -143,7 +143,6 @@ type automationRequest struct {
 	SourceURL                    *string             `json:"source_url,omitempty"`
 	SourceLabel                  *string             `json:"source_label,omitempty"`
 	Schedule                     *model.ScheduleSpec `json:"schedule" validate:"required"`
-	ExceptionDates               []string            `json:"exception_dates,omitempty"`
 }
 
 type automationPreviewRequest struct {
@@ -160,7 +159,6 @@ type automationPreviewRequest struct {
 	DeliveryWindowStart          *string             `json:"delivery_window_start,omitempty"`
 	DeliveryWindowEnd            *string             `json:"delivery_window_end,omitempty"`
 	Schedule                     *model.ScheduleSpec `json:"schedule" validate:"required"`
-	ExceptionDates               []string            `json:"exception_dates,omitempty"`
 }
 
 func (r automationRequest) Validate() error {
@@ -954,7 +952,7 @@ func (r automationRequest) automation() *model.Automation {
 		DeliveryWindowStart: r.DeliveryWindowStart, DeliveryWindowEnd: r.DeliveryWindowEnd,
 		OverlapEnabled: r.OverlapEnabled,
 		Title:          r.Title, Message: r.Message, SourceURL: r.SourceURL, SourceLabel: r.SourceLabel,
-		Schedule: schedule, ExceptionDates: r.ExceptionDates,
+		Schedule: schedule,
 	}
 }
 
@@ -978,7 +976,6 @@ func (r automationPreviewRequest) automation() *model.Automation {
 		DeliveryWindowStart:          r.DeliveryWindowStart,
 		DeliveryWindowEnd:            r.DeliveryWindowEnd,
 		Schedule:                     schedule,
-		ExceptionDates:               r.ExceptionDates,
 	}
 }
 

@@ -53,13 +53,6 @@
                         "minimum": 2,
                         "type": "integer"
                     },
-                    "exception_dates": {
-                        "items": {
-                            "type": "string"
-                        },
-                        "type": "array",
-                        "uniqueItems": false
-                    },
                     "important_escalation_threshold": {
                         "maximum": 100,
                         "minimum": 2,
@@ -134,13 +127,6 @@
                         "maximum": 100,
                         "minimum": 2,
                         "type": "integer"
-                    },
-                    "exception_dates": {
-                        "items": {
-                            "type": "string"
-                        },
-                        "type": "array",
-                        "uniqueItems": false
                     },
                     "important_escalation_threshold": {
                         "maximum": 100,
@@ -547,13 +533,6 @@
                     },
                     "emergency_escalation_threshold": {
                         "type": "integer"
-                    },
-                    "exception_dates": {
-                        "items": {
-                            "type": "string"
-                        },
-                        "type": "array",
-                        "uniqueItems": false
                     },
                     "id": {
                         "type": "string"
