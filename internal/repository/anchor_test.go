@@ -324,6 +324,182 @@ func TestAnchorRepositoryAutomationListFilteringOrderingAndBoundaries(t *testing
 	}
 }
 
+func TestAnchorRepositoryNotificationListFilteringOrderingAndBoundaries(t *testing.T) {
+	t.Parallel()
+
+	database := newRepositoryTestDB(t)
+	seedUser(t, database, "notification-list-owner")
+	seedUser(t, database, "notification-list-foreign")
+	repo := repository.NewAnchorRepository(database)
+	now := timestamp.From(repositoryTestNow())
+	automation := seedListAutomation(
+		t,
+		repo,
+		"notification-list-owner",
+		"Skincare",
+		"Skincare",
+		model.AutomationStateActive,
+		model.ResponseComplete,
+		model.UrgencyRoutine,
+		model.ScheduleDaily,
+		&now,
+	)
+
+	completed := seedListNotification(
+		t, repo, "notification-list-owner", "Literal 100% _ result",
+		model.NotificationCompleted, model.NotificationOriginAutomation,
+		model.ResponseComplete, model.UrgencyRoutine, &automation.ID,
+		now, now.Add(30*time.Minute), nil, nil,
+	)
+	missed := seedListNotification(
+		t, repo, "notification-list-owner", "Missed payment",
+		model.NotificationMissed, model.NotificationOriginAPI,
+		model.ResponseAcknowledge, model.UrgencyEmergency, nil,
+		now.Add(time.Hour), now.Add(2*time.Hour), nil, nil,
+	)
+	activePrompt := now.Add(15 * time.Minute)
+	active := seedListNotification(
+		t, repo, "notification-list-owner", "Active medication",
+		model.NotificationActive, model.NotificationOriginAutomation,
+		model.ResponseAcknowledge, model.UrgencyImportant, &automation.ID,
+		now.Add(10*time.Minute), now.Add(5*time.Minute), &activePrompt, nil,
+	)
+	snoozedUntil := now.Add(45 * time.Minute)
+	snoozed := seedListNotification(
+		t, repo, "notification-list-owner", "Snoozed departure",
+		model.NotificationSnoozed, model.NotificationOriginAPI,
+		model.ResponseComplete, model.UrgencyRoutine, nil,
+		now.Add(20*time.Minute), now.Add(10*time.Minute), nil, &snoozedUntil,
+	)
+	seedListNotification(
+		t, repo, "notification-list-foreign", "Foreign result",
+		model.NotificationCompleted, model.NotificationOriginAPI,
+		model.ResponseInform, model.UrgencyRoutine, nil,
+		now, now.Add(3*time.Hour), nil, nil,
+	)
+
+	history, err := repo.Notifications(context.Background(), repository.NotificationListQuery{
+		UserID: "notification-list-owner", StatusGroup: "history",
+		Sort: "resolved_at", Direction: "desc", Limit: 10,
+	})
+	if err != nil {
+		t.Fatalf("Notifications(history) error = %v", err)
+	}
+	if history.Total != 2 || len(history.Items) != 2 ||
+		history.Items[0].ID != missed.ID || history.Items[1].ID != completed.ID {
+		t.Fatalf("Notifications(history) = total %d items %#v", history.Total, history.Items)
+	}
+
+	filtered, err := repo.Notifications(context.Background(), repository.NotificationListQuery{
+		UserID: "notification-list-owner", StatusGroup: "history",
+		Search: "100% _", State: model.NotificationCompleted,
+		Origin:              model.NotificationOriginAutomation,
+		ResponseRequirement: model.ResponseComplete,
+		Urgency:             model.UrgencyRoutine, AutomationID: automation.ID,
+		Sort: "resolved_at", Direction: "desc", Limit: 10,
+	})
+	if err != nil {
+		t.Fatalf("Notifications(filtered) error = %v", err)
+	}
+	if filtered.Total != 1 || len(filtered.Items) != 1 || filtered.Items[0].ID != completed.ID {
+		t.Fatalf("Notifications(filtered) = total %d items %#v", filtered.Total, filtered.Items)
+	}
+
+	attention, err := repo.Notifications(context.Background(), repository.NotificationListQuery{
+		UserID: "notification-list-owner", StatusGroup: "needs_attention",
+		Sort: "next_action", Direction: "asc", Limit: 10,
+	})
+	if err != nil {
+		t.Fatalf("Notifications(needs attention) error = %v", err)
+	}
+	if attention.Total != 2 || attention.Items[0].ID != active.ID || attention.Items[1].ID != snoozed.ID {
+		t.Fatalf("Notifications(needs attention) = total %d items %#v", attention.Total, attention.Items)
+	}
+
+	first, err := repo.Notifications(context.Background(), repository.NotificationListQuery{
+		UserID: "notification-list-owner", Sort: "title", Direction: "asc", Limit: 2,
+	})
+	if err != nil {
+		t.Fatalf("Notifications(first page) error = %v", err)
+	}
+	last := first.Items[len(first.Items)-1]
+	second, err := repo.Notifications(context.Background(), repository.NotificationListQuery{
+		UserID: "notification-list-owner", Sort: "title", Direction: "asc", Limit: 2,
+		Boundary: &repository.NotificationListBoundary{
+			PrimaryAt: last.StateChangedAt, DueAt: last.DueAt,
+			Title: strings.ToLower(last.Title), State: string(last.State), ID: last.ID,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Notifications(second page) error = %v", err)
+	}
+	backward, err := repo.Notifications(context.Background(), repository.NotificationListQuery{
+		UserID: "notification-list-owner", Sort: "title", Direction: "asc", Limit: 2, Backward: true,
+		Boundary: &repository.NotificationListBoundary{
+			PrimaryAt: second.Items[0].StateChangedAt, DueAt: second.Items[0].DueAt,
+			Title: strings.ToLower(second.Items[0].Title), State: string(second.Items[0].State), ID: second.Items[0].ID,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Notifications(previous page) error = %v", err)
+	}
+	if len(backward.Items) != len(first.Items) ||
+		backward.Items[0].ID != first.Items[0].ID ||
+		backward.Items[1].ID != first.Items[1].ID {
+		t.Fatalf("Notifications(previous page) = %#v, want %#v", backward.Items, first.Items)
+	}
+}
+
+func seedListNotification(
+	t *testing.T,
+	repo repository.AnchorRepository,
+	userID, title string,
+	state model.NotificationState,
+	origin model.NotificationOrigin,
+	response model.ResponseRequirement,
+	urgency model.Urgency,
+	automationID *string,
+	dueAt, stateChangedAt timestamp.Time,
+	nextPromptAt, snoozedUntil *timestamp.Time,
+) *model.Notification {
+	t.Helper()
+
+	id, publicID := repository.NewNotificationID()
+	key, requestHash := uuid.NewString(), uuid.NewString()
+	notification := &model.Notification{
+		ID: id, PublicID: publicID, UserID: userID, Origin: origin,
+		AutomationID: automationID, IdempotencyKey: &key, CanonicalRequestHash: &requestHash,
+		Title: title, Message: "Searchable body for " + title,
+		ResponseRequirement: response, InitialUrgency: urgency,
+		CurrentUrgency: urgency, MaximumUrgency: urgency,
+		SkipEnabled: true, SnoozeEnabled: true, RepeatSeconds: 300,
+		CompletionGraceSeconds: 300, MaximumPrompts: 5,
+		State: model.NotificationQueued, ConfiguredTimezone: "UTC",
+		DueAt: dueAt, NextPromptAt: nextPromptAt, CreatedAt: dueAt, UpdatedAt: dueAt,
+	}
+	if err := repo.CreateNotification(context.Background(), notification); err != nil {
+		t.Fatalf("CreateNotification(%s) error = %v", title, err)
+	}
+	if state != model.NotificationQueued {
+		updated, err := repo.UpdateNotificationState(
+			context.Background(),
+			userID,
+			notification.ID,
+			[]model.NotificationState{model.NotificationQueued},
+			state,
+			stateChangedAt,
+			snoozedUntil,
+			nil,
+		)
+		if err != nil {
+			t.Fatalf("UpdateNotificationState(%s) error = %v", title, err)
+		}
+		notification = updated
+	}
+
+	return notification
+}
+
 func seedListAutomation(
 	t *testing.T,
 	repo interface {

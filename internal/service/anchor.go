@@ -1127,15 +1127,6 @@ func (s *AnchorService) Notification(ctx context.Context, userID, notificationID
 	return notification, nil
 }
 
-func (s *AnchorService) Notifications(ctx context.Context, userID, state, origin, automationID string, limit, offset int) ([]*model.Notification, error) {
-	notifications, err := s.repo.Notifications(ctx, userID, state, origin, automationID, limit, offset)
-	if err != nil {
-		return nil, fmt.Errorf("list notifications: %w", err)
-	}
-
-	return notifications, nil
-}
-
 func (s *AnchorService) Respond(ctx context.Context, userID, notificationID, action string, snoozedUntil *timestamp.Time, note *string) (*model.Notification, error) {
 	notification, err := s.repo.Notification(ctx, userID, notificationID)
 	if err != nil {

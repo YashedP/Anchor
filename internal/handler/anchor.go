@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +21,12 @@ type AnchorHandler struct {
 	service    anchorService
 	connection pushoverConnectionService
 }
+
+const (
+	notificationGroupNeedsAttention = "needs_attention"
+	notificationGroupHistory        = "history"
+	notificationSortNextAction      = "next_action"
+)
 
 type pushoverConnectionService interface {
 	Test(ctx context.Context, userID string) error
@@ -41,7 +46,7 @@ type anchorService interface {
 	Trigger(ctx context.Context, userID, automationID string, input service.TriggerInput) (*model.Notification, bool, error)
 	CreateDirectNotification(ctx context.Context, userID string, input service.DirectNotificationInput) (*model.Notification, bool, error)
 	Notification(ctx context.Context, userID, notificationID string) (*model.Notification, error)
-	Notifications(ctx context.Context, userID, state, origin, automationID string, limit, offset int) ([]*model.Notification, error)
+	Notifications(ctx context.Context, userID string, input service.NotificationListInput) (*service.NotificationListPage, error)
 	Respond(ctx context.Context, userID, notificationID, action string, snoozedUntil *timestamp.Time, note *string) (*model.Notification, error)
 }
 
@@ -292,12 +297,69 @@ type responseRequest struct {
 	Note         *string         `json:"note,omitempty"`
 }
 
-type listAnchorRequest struct {
-	Limit        int    `query:"limit"          validate:"min=1,max=100"`
-	Cursor       int    `query:"cursor"         validate:"min=0"`
-	State        string `query:"state"`
-	Origin       string `query:"origin" validate:"omitempty,oneof=automation api"`
-	AutomationID string `query:"automation_id"`
+type notificationListRequest struct {
+	Limit               int    `query:"limit"                validate:"min=1,max=100"`
+	Cursor              string `query:"cursor"`
+	Search              string `query:"search"               validate:"max=120"`
+	StatusGroup         string `query:"status_group"         validate:"omitempty,oneof=needs_attention history"`
+	State               string `query:"state"                validate:"omitempty,oneof=queued active snoozed sent acknowledged completed skipped missed suppressed delivery_failed canceled"`
+	Origin              string `query:"origin"               validate:"omitempty,oneof=automation api"`
+	ResponseRequirement string `query:"response_requirement" validate:"omitempty,oneof=inform acknowledge complete"`
+	Urgency             string `query:"urgency"              validate:"omitempty,oneof=routine important emergency"`
+	AutomationID        string `query:"automation_id"`
+	DueFrom             string `query:"due_from"`
+	DueTo               string `query:"due_to"`
+	ResolvedFrom        string `query:"resolved_from"`
+	ResolvedTo          string `query:"resolved_to"`
+	Sort                string `query:"sort"                 validate:"oneof=next_action resolved_at due_at title state"`
+	Direction           string `query:"direction"            validate:"oneof=asc desc"`
+}
+
+func (r notificationListRequest) Validate() error {
+	fields := make(map[string]string)
+	for name, value := range map[string]string{
+		"due_from":      r.DueFrom,
+		"due_to":        r.DueTo,
+		"resolved_from": r.ResolvedFrom,
+		"resolved_to":   r.ResolvedTo,
+	} {
+		if value == "" {
+			continue
+		}
+		if _, err := time.Parse(time.DateOnly, value); err != nil {
+			fields[name] = "Use a valid date in YYYY-MM-DD format."
+		}
+	}
+	if r.DueFrom != "" && r.DueTo != "" && r.DueFrom > r.DueTo {
+		fields["due_to"] = "Choose a date on or after the start date."
+	}
+	if r.ResolvedFrom != "" && r.ResolvedTo != "" && r.ResolvedFrom > r.ResolvedTo {
+		fields["resolved_to"] = "Choose a date on or after the start date."
+	}
+
+	needsAttentionStates := map[string]bool{"queued": true, "active": true, "snoozed": true}
+	if r.State != "" {
+		if r.StatusGroup == notificationGroupNeedsAttention && !needsAttentionStates[r.State] {
+			fields["state"] = "Choose a state that needs attention."
+		}
+		if r.StatusGroup == notificationGroupHistory && needsAttentionStates[r.State] {
+			fields["state"] = "Choose a historical state."
+		}
+	}
+	if r.StatusGroup == notificationGroupNeedsAttention && (r.ResolvedFrom != "" || r.ResolvedTo != "") {
+		fields["resolved_from"] = "Use due dates for Notifications needing attention."
+	}
+	if r.StatusGroup == notificationGroupHistory && (r.DueFrom != "" || r.DueTo != "") {
+		fields["due_from"] = "Use resolved dates for Notification history."
+	}
+	if r.Sort == notificationSortNextAction && r.StatusGroup == notificationGroupHistory {
+		fields["sort"] = "Next action sorting is only available for Notifications needing attention."
+	}
+	if r.Sort == "resolved_at" && r.StatusGroup == notificationGroupNeedsAttention {
+		fields["sort"] = "Resolved sorting is only available for Notification history."
+	}
+
+	return validation.Fields(fields)
 }
 
 type automationListRequest struct {
@@ -322,9 +384,12 @@ type automationsListResponse struct {
 }
 
 type notificationsListResponse struct {
-	Items      []*model.Notification `json:"items"`
-	Limit      int                   `json:"limit"`
-	NextCursor string                `json:"next_cursor,omitempty"`
+	Items          []*model.Notification `json:"items"`
+	Limit          int                   `json:"limit"`
+	TotalCount     int                   `json:"total_count"`
+	PageStart      int                   `json:"page_start"`
+	NextCursor     string                `json:"next_cursor,omitempty"`
+	PreviousCursor string                `json:"previous_cursor,omitempty"`
 }
 
 // APISettings returns sanitized owner settings.
@@ -737,37 +802,85 @@ func (h *AnchorHandler) APIManualTriggerAutomation(w http.ResponseWriter, r *htt
 // APINotifications lists owner notifications.
 //
 //	@Summary		List notifications
-//	@Description	Lists owner-scoped notifications. Each response item is represented by a notification resource. API keys require the anchor:read action.
+//	@Description	Lists owner-scoped notifications with server-side search, filtering, stable sorting, and opaque cursor pagination. Date filters use the account home timezone. API keys require the anchor:read action.
 //	@Tags			notifications
 //	@Produce		json
 //	@Security		SessionCookie
 //	@Security		BearerAPIKey
-//	@Param			limit			query		int		false	"Page size"
-//	@Param			cursor			query		int		false	"Offset cursor"
-//	@Param			state			query		string	false	"Notification state"
-//	@Param			origin			query		string	false	"Notification origin"
-//	@Param			automation_id	query		string	false	"Automation ID"
-//	@Success		200				{object}	notificationsListResponse
+//	@Param			limit					query		int		false	"Page size from 1 to 100"	default(25)
+//	@Param			cursor					query		string	false	"Opaque pagination cursor"
+//	@Param			search					query		string	false	"Case-insensitive title and message search"
+//	@Param			status_group			query		string	false	"Lifecycle group"	Enums(needs_attention,history)
+//	@Param			state					query		string	false	"Exact Notification state"
+//	@Param			origin					query		string	false	"Notification origin"	Enums(automation,api)
+//	@Param			response_requirement	query		string	false	"Response requirement"	Enums(inform,acknowledge,complete)
+//	@Param			urgency					query		string	false	"Current urgency"		Enums(routine,important,emergency)
+//	@Param			automation_id			query		string	false	"Automation ID"
+//	@Param			due_from				query		string	false	"Inclusive due date in YYYY-MM-DD"
+//	@Param			due_to					query		string	false	"Inclusive due date in YYYY-MM-DD"
+//	@Param			resolved_from			query		string	false	"Inclusive resolved date in YYYY-MM-DD"
+//	@Param			resolved_to				query		string	false	"Inclusive resolved date in YYYY-MM-DD"
+//	@Param			sort					query		string	false	"Sort field"		Enums(next_action,resolved_at,due_at,title,state)
+//	@Param			direction				query		string	false	"Sort direction"	Enums(asc,desc)
+//	@Success		200						{object}	notificationsListResponse
+//	@Failure		400						{object}	api.Problem	"invalid_cursor when the cursor does not match the view"
+//	@Failure		422						{object}	api.Problem
 //	@Router			/v1/notifications [get]
 func (h *AnchorHandler) APINotifications(w http.ResponseWriter, r *http.Request) error {
-	request := listAnchorRequest{Limit: api.DefaultLimit}
+	request := notificationListRequest{Limit: 25}
 	if err := api.ParseQuery(r, &request); err != nil {
 		return err
+	}
+	request.Search = strings.TrimSpace(request.Search)
+	request.AutomationID = strings.TrimSpace(request.AutomationID)
+	if request.Sort == "" {
+		if request.StatusGroup == notificationGroupNeedsAttention {
+			request.Sort = notificationSortNextAction
+		} else {
+			request.Sort = "resolved_at"
+		}
+	}
+	if request.Direction == "" {
+		switch request.Sort {
+		case notificationSortNextAction, "title", "state":
+			request.Direction = "asc"
+		default:
+			request.Direction = "desc"
+		}
 	}
 	if err := api.Validate(request); err != nil {
 		return err
 	}
 
-	notifications, err := h.service.Notifications(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), request.State, request.Origin, request.AutomationID, request.Limit+1, request.Cursor)
+	page, err := h.service.Notifications(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), service.NotificationListInput{
+		Search:              request.Search,
+		StatusGroup:         request.StatusGroup,
+		State:               model.NotificationState(request.State),
+		Origin:              model.NotificationOrigin(request.Origin),
+		ResponseRequirement: model.ResponseRequirement(request.ResponseRequirement),
+		Urgency:             model.Urgency(request.Urgency),
+		AutomationID:        request.AutomationID,
+		DueFrom:             request.DueFrom,
+		DueTo:               request.DueTo,
+		ResolvedFrom:        request.ResolvedFrom,
+		ResolvedTo:          request.ResolvedTo,
+		Sort:                request.Sort,
+		Direction:           request.Direction,
+		Limit:               request.Limit,
+		Cursor:              request.Cursor,
+	})
 	if err != nil {
 		return mapAnchorAPIError(err)
 	}
 
-	next := nextCursor(request.Cursor, request.Limit, len(notifications))
-	if len(notifications) > request.Limit {
-		notifications = notifications[:request.Limit]
-	}
-	api.WriteJSON(r.Context(), w, http.StatusOK, notificationsListResponse{Items: notifications, Limit: request.Limit, NextCursor: next})
+	api.WriteJSON(r.Context(), w, http.StatusOK, notificationsListResponse{
+		Items:          page.Items,
+		Limit:          page.Limit,
+		TotalCount:     page.TotalCount,
+		PageStart:      page.PageStart,
+		NextCursor:     page.NextCursor,
+		PreviousCursor: page.PreviousCursor,
+	})
 
 	return nil
 }
@@ -1010,14 +1123,6 @@ func normalizeAutomationRequest(request *automationRequest) {
 	}
 }
 
-func nextCursor(cursor, limit, itemCount int) string {
-	if itemCount <= limit {
-		return ""
-	}
-
-	return strconv.Itoa(cursor + limit)
-}
-
 func mapAnchorAPIError(err error) error {
 	switch {
 	case errors.Is(err, repository.ErrAutomationNotFound), errors.Is(err, repository.ErrNotificationNotFound):
@@ -1042,6 +1147,8 @@ func mapAnchorAPIError(err error) error {
 		return api.Error(http.StatusUnprocessableEntity, "invalid_anchor_configuration", "Invalid configuration", "One or more Anchor fields are invalid.")
 	case errors.Is(err, service.ErrInvalidAutomationCursor):
 		return api.Error(http.StatusBadRequest, "invalid_cursor", "Invalid cursor", "The automation page cursor is invalid for this view.")
+	case errors.Is(err, service.ErrInvalidNotificationCursor):
+		return api.Error(http.StatusBadRequest, "invalid_cursor", "Invalid cursor", "The notification page cursor is invalid for this view.")
 	case errors.Is(err, pushover.ErrInvalidCredentials):
 		return api.Error(http.StatusUnprocessableEntity, "pushover_invalid_credentials", "Pushover credentials rejected", "Pushover rejected the configured credentials.")
 	case errors.Is(err, pushover.ErrInvalidContent):

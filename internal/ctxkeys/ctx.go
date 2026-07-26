@@ -1,4 +1,3 @@
-//nolint:ireturn // Generic typed keys intentionally return each key's concrete value type.
 package ctxkeys
 
 import (
@@ -29,6 +28,7 @@ func Set[T any](ctx context.Context, key Key[T], value T) context.Context {
 	return context.WithValue(ctx, key, value)
 }
 
+//nolint:ireturn // Generic typed keys intentionally return each key's concrete value type.
 func Get[T any](ctx context.Context, key Key[T]) T {
 	value, _ := ctx.Value(key).(T)
 

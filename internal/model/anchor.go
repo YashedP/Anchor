@@ -299,7 +299,7 @@ type Notification struct {
 	MaximumPrompts               int                      `db:"-" json:"maximum_prompts"`
 	PolicySnapshot               DeliveryPolicy           `db:"policy_snapshot" json:"-"`
 	State                        NotificationState        `db:"state"                    json:"state"`
-	StateChangedAt               timestamp.Time           `db:"state_changed_at"         json:"-"`
+	StateChangedAt               timestamp.Time           `db:"state_changed_at"         json:"state_changed_at"`
 	ConfiguredTimezone           string                   `db:"configured_timezone"      json:"configured_timezone"`
 	DueAt                        timestamp.Time           `db:"due_at"                  json:"due_at"`
 	DeadlineAt                   *timestamp.Time          `db:"deadline_at"             json:"deadline_at,omitempty"`

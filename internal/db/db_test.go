@@ -186,6 +186,8 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 		"idx_email_auth_challenges_expires_at",
 		"idx_delivery_integrations_default",
 		"idx_automations_owner_schedule",
+		"idx_notifications_owner_state_changed",
+		"idx_notifications_owner_due",
 		"idx_notification_events_timeline",
 		"idx_notification_events_type",
 	} {
@@ -216,7 +218,7 @@ func TestRemoveAutomationExceptionsMigrationPreservesSQLiteData(t *testing.T) {
 	assertSQLiteObjectExists(t, database, "table", "automation_exceptions")
 
 	if err := RunMigrations(database, "sqlite"); err != nil {
-		t.Fatalf("apply migration 002: %v", err)
+		t.Fatalf("apply migrations 002 and 003: %v", err)
 	}
 	assertSQLiteTableMissing(t, database, "automation_exceptions")
 	assertMigrationFixturePreserved(t, database)
@@ -233,6 +235,11 @@ func TestMigrateDownSQLiteBaselineAndBackUp(t *testing.T) {
 	}
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
 	assertSQLiteObjectExists(t, database, "table", "anchor_settings")
+	assertSQLiteTableMissing(t, database, "automation_exceptions")
+
+	if err := MigrateDown(database, "sqlite"); err != nil {
+		t.Fatalf("MigrateDown() migration 003 error = %v", err)
+	}
 	assertSQLiteTableMissing(t, database, "automation_exceptions")
 
 	if err := MigrateDown(database, "sqlite"); err != nil {
@@ -342,7 +349,7 @@ func TestRunMigrationsPostgresCompatibility(t *testing.T) {
 	assertPostgresTableExists(t, database, schema, "automation_exceptions")
 
 	if err := RunMigrations(database, "pgx"); err != nil {
-		t.Fatalf("apply postgres migration 002: %v", err)
+		t.Fatalf("apply postgres migrations 002 and 003: %v", err)
 	}
 	assertPostgresTableMissing(t, database, schema, "automation_exceptions")
 	assertMigrationFixturePreserved(t, database)
@@ -352,6 +359,8 @@ func TestRunMigrationsPostgresCompatibility(t *testing.T) {
 	assertPostgresColumnExists(t, database, schema, "users", "email")
 	assertPostgresIndexExists(t, database, schema, "idx_api_keys_user_status")
 	assertPostgresIndexExists(t, database, schema, "idx_email_auth_challenges_expires_at")
+	assertPostgresIndexExists(t, database, schema, "idx_notifications_owner_state_changed")
+	assertPostgresIndexExists(t, database, schema, "idx_notifications_owner_due")
 	assertPostgresTimestampColumn(t, database, schema, "users", "created_at")
 	assertPostgresTimestampColumn(t, database, schema, "sessions", "expires_at")
 	assertPostgresTimestampColumn(t, database, schema, "api_keys", "created_at")
@@ -381,6 +390,17 @@ func seedAutomationExceptionMigrationFixture(t *testing.T, database *sql.DB) {
 			'migration-exception', 'migration-owner', 'migration-automation',
 			'2026-07-26', 'skip', '{"version":1}', '2026-07-25T12:00:00Z'
 		);
+		INSERT INTO notifications (
+			id, public_id, user_id, origin, automation_id, title, message,
+			source_metadata, policy_snapshot, current_urgency, state,
+			state_changed_at, configured_timezone, due_at, created_at, updated_at
+		) VALUES (
+			'migration-notification', 'migration-public', 'migration-owner',
+			'automation', 'migration-automation', 'Migration Notification',
+			'Preserve this Notification.', '{"version":1}', '{"version":1}',
+			'routine', 'completed', '2026-07-25T12:30:00Z', 'UTC',
+			'2026-07-25T12:00:00Z', '2026-07-25T12:00:00Z', '2026-07-25T12:30:00Z'
+		);
 	`); err != nil {
 		t.Fatalf("seed migration fixture: %v", err)
 	}
@@ -389,7 +409,7 @@ func seedAutomationExceptionMigrationFixture(t *testing.T, database *sql.DB) {
 func assertMigrationFixturePreserved(t *testing.T, database *sql.DB) {
 	t.Helper()
 
-	for table := range map[string]struct{}{"users": {}, "automations": {}} {
+	for table := range map[string]struct{}{"users": {}, "automations": {}, "notifications": {}} {
 		var got int
 		if err := database.QueryRowContext(
 			context.Background(),

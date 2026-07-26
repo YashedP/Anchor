@@ -132,6 +132,46 @@ func TestAutomationListAndBulkRequestValidation(t *testing.T) {
 	}
 }
 
+func TestNotificationListRequestValidation(t *testing.T) {
+	t.Parallel()
+
+	if err := api.Validate(notificationListRequest{
+		Limit: 25, StatusGroup: "history", State: "completed",
+		Origin: "automation", ResponseRequirement: "complete",
+		Urgency: "important", ResolvedFrom: "2026-07-01",
+		ResolvedTo: "2026-07-31", Sort: "resolved_at", Direction: "desc",
+	}); err != nil {
+		t.Fatalf("Validate(notificationListRequest) error = %v", err)
+	}
+
+	err := (notificationListRequest{
+		Limit: 25, StatusGroup: "history", State: "active",
+		DueFrom: "2026-07-31", DueTo: "2026-07-01",
+		ResolvedFrom: "not-a-date", Sort: "next_action", Direction: "desc",
+	}).Validate()
+
+	var validationErr *validation.ValidationError
+	if !errors.As(err, &validationErr) {
+		t.Fatalf("Validate(notificationListRequest) error = %v, want validation error", err)
+	}
+
+	fields := validationErr.Fields()
+	for _, field := range []string{"state", "due_from", "due_to", "resolved_from", "sort"} {
+		if fields[field] == "" {
+			t.Errorf("Validate(notificationListRequest) missing field %q: %#v", field, fields)
+		}
+	}
+}
+
+func TestMapAnchorAPIErrorIdentifiesInvalidNotificationCursor(t *testing.T) {
+	t.Parallel()
+
+	err := mapAnchorAPIError(service.ErrInvalidNotificationCursor)
+	if !api.IsProblem(err, http.StatusBadRequest, "invalid_cursor") {
+		t.Fatalf("mapAnchorAPIError() = %v, want invalid_cursor problem", err)
+	}
+}
+
 func TestAutomationPreviewRequestReturnsFieldSpecificPolicyAndScheduleErrors(t *testing.T) {
 	t.Parallel()
 

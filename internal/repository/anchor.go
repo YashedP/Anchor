@@ -25,9 +25,10 @@ var (
 )
 
 const (
-	sortAscending  = "ASC"
-	sortDescending = "DESC"
-	directionAsc   = "asc"
+	sortAscending         = "ASC"
+	sortDescending        = "DESC"
+	directionAsc          = "asc"
+	notificationSortState = "state"
 )
 
 const settingsColumns = `user_id, home_timezone, quiet_enabled, quiet_start, quiet_end,
@@ -71,7 +72,7 @@ type AnchorRepository interface {
 	NotificationByPublicID(ctx context.Context, publicID string) (*model.Notification, error)
 	AutomationNotificationByIdempotency(ctx context.Context, userID, automationID, key string) (*model.Notification, error)
 	DirectNotificationByIdempotency(ctx context.Context, userID, key string) (*model.Notification, error)
-	Notifications(ctx context.Context, userID, state, origin, automationID string, limit, offset int) ([]*model.Notification, error)
+	Notifications(ctx context.Context, query NotificationListQuery) (*NotificationListResult, error)
 	LatestNotificationForAutomation(ctx context.Context, userID, automationID, excludedIdempotencyKey string) (*model.Notification, error)
 	UpdateNotificationState(ctx context.Context, userID, notificationID string, from []model.NotificationState, to model.NotificationState, at timestamp.Time, snoozedUntil *timestamp.Time, note *string) (*model.Notification, error)
 	SweepableNotifications(ctx context.Context, now timestamp.Time, limit int) ([]*model.Notification, error)
@@ -106,6 +107,39 @@ type AutomationListBoundary struct {
 
 type AutomationListResult struct {
 	Items []*model.Automation
+	Total int
+}
+
+type NotificationListQuery struct {
+	UserID              string
+	Search              string
+	StatusGroup         string
+	State               model.NotificationState
+	Origin              model.NotificationOrigin
+	ResponseRequirement model.ResponseRequirement
+	Urgency             model.Urgency
+	AutomationID        string
+	DueFrom             *timestamp.Time
+	DueTo               *timestamp.Time
+	ResolvedFrom        *timestamp.Time
+	ResolvedTo          *timestamp.Time
+	Sort                string
+	Direction           string
+	Limit               int
+	Backward            bool
+	Boundary            *NotificationListBoundary
+}
+
+type NotificationListBoundary struct {
+	PrimaryAt timestamp.Time
+	DueAt     timestamp.Time
+	Title     string
+	State     string
+	ID        string
+}
+
+type NotificationListResult struct {
+	Items []*model.Notification
 	Total int
 }
 
@@ -482,21 +516,36 @@ func (r *anchorRepository) notification(ctx context.Context, where string, args 
 	return notification, nil
 }
 
-func (r *anchorRepository) Notifications(ctx context.Context, userID, state, origin, automationID string, limit, offset int) ([]*model.Notification, error) {
+func (r *anchorRepository) Notifications(ctx context.Context, input NotificationListQuery) (*NotificationListResult, error) {
+	where, args := notificationListWhere(input, r.db.DriverName())
+
+	var total int
+	if err := r.db.GetContext(ctx, &total, r.db.Rebind(`SELECT COUNT(*) FROM notifications WHERE `+where), args...); err != nil {
+		return nil, fmt.Errorf("count notifications: %w", err)
+	}
+
+	boundary, boundaryArgs := notificationListBoundary(input)
+	if boundary != "" {
+		where += " AND (" + boundary + ")"
+		args = append(args, boundaryArgs...)
+	}
+
+	order := notificationListOrder(input.Sort, input.Direction, input.Backward)
+	args = append(args, input.Limit)
+	query := `SELECT ` + notificationColumns + ` FROM notifications WHERE ` + where + ` ORDER BY ` + order + ` LIMIT ?`
+
 	var notifications []*model.Notification
-	err := r.db.SelectContext(ctx, &notifications, `SELECT `+notificationColumns+` FROM notifications
-		WHERE user_id=$1 AND ($2='' OR state=$2) AND ($3='' OR origin=$3)
-		  AND ($4='' OR automation_id=$4)
-		ORDER BY created_at DESC, id ASC LIMIT $5 OFFSET $6`,
-		userID, state, origin, automationID, limit, offset)
-	if err != nil {
+	if err := r.db.SelectContext(ctx, &notifications, r.db.Rebind(query), args...); err != nil {
 		return nil, fmt.Errorf("list notifications: %w", err)
+	}
+	if input.Backward {
+		slices.Reverse(notifications)
 	}
 	if err := r.hydrateNotifications(ctx, notifications); err != nil {
 		return nil, err
 	}
 
-	return notifications, nil
+	return &NotificationListResult{Items: notifications, Total: total}, nil
 }
 
 func (r *anchorRepository) LatestNotificationForAutomation(
@@ -803,7 +852,7 @@ func automationListOrder(sortBy, direction string, backward bool) string {
 	switch sortBy {
 	case "name":
 		return "LOWER(name) " + nameDirection + ", id " + nameDirection
-	case "state":
+	case notificationSortState:
 		tieDirection := sortAscending
 		if backward {
 			tieDirection = sortDescending
@@ -833,7 +882,7 @@ func automationListBoundary(input AutomationListQuery) (string, []any) {
 		operator := orderedOperator(input.Direction, forward)
 		return `(LOWER(name) ` + operator + ` ? OR (LOWER(name)=? AND id ` + operator + ` ?))`,
 			[]any{input.Boundary.Name, input.Boundary.Name, input.Boundary.ID}
-	case "state":
+	case notificationSortState:
 		operator := orderedOperator(input.Direction, forward)
 		tieOperator := orderedOperator("asc", forward)
 		rank := automationStateRankExpression()
@@ -894,6 +943,130 @@ func escapeLike(value string) string {
 	value = strings.ReplaceAll(value, `\`, `\\`)
 	value = strings.ReplaceAll(value, `%`, `\%`)
 	return strings.ReplaceAll(value, `_`, `\_`)
+}
+
+func notificationListWhere(input NotificationListQuery, driverName string) (string, []any) {
+	conditions := []string{"user_id=?"}
+	args := []any{input.UserID}
+
+	switch input.StatusGroup {
+	case "needs_attention":
+		conditions = append(conditions, "state IN ('queued','active','snoozed')")
+	case "history":
+		conditions = append(conditions, "state IN ('sent','acknowledged','completed','skipped','missed','suppressed','delivery_failed','canceled')")
+	}
+	if input.Search != "" {
+		search := "%" + escapeLike(strings.ToLower(input.Search)) + "%"
+		conditions = append(conditions, `(LOWER(title) LIKE ? ESCAPE '\' OR LOWER(message) LIKE ? ESCAPE '\')`)
+		args = append(args, search, search)
+	}
+	if input.State != "" {
+		conditions = append(conditions, "state=?")
+		args = append(args, input.State)
+	}
+	if input.Origin != "" {
+		conditions = append(conditions, "origin=?")
+		args = append(args, input.Origin)
+	}
+	if input.ResponseRequirement != "" {
+		conditions = append(conditions, notificationResponseRequirementExpression(driverName)+"=?")
+		args = append(args, input.ResponseRequirement)
+	}
+	if input.Urgency != "" {
+		conditions = append(conditions, "current_urgency=?")
+		args = append(args, input.Urgency)
+	}
+	if input.AutomationID != "" {
+		conditions = append(conditions, "automation_id=?")
+		args = append(args, input.AutomationID)
+	}
+	if input.DueFrom != nil {
+		conditions = append(conditions, "due_at>=?")
+		args = append(args, input.DueFrom)
+	}
+	if input.DueTo != nil {
+		conditions = append(conditions, "due_at<?")
+		args = append(args, input.DueTo)
+	}
+	if input.ResolvedFrom != nil {
+		conditions = append(conditions, "state_changed_at>=?")
+		args = append(args, input.ResolvedFrom)
+	}
+	if input.ResolvedTo != nil {
+		conditions = append(conditions, "state_changed_at<?")
+		args = append(args, input.ResolvedTo)
+	}
+
+	return strings.Join(conditions, " AND "), args
+}
+
+func notificationResponseRequirementExpression(driverName string) string {
+	if driverName == "pgx" {
+		return "(policy_snapshot->>'response_requirement')"
+	}
+
+	return "json_extract(policy_snapshot, '$.response_requirement')"
+}
+
+func notificationListOrder(sortBy, direction string, backward bool) string {
+	primaryDirection := direction
+	tieDirection := direction
+	if backward {
+		primaryDirection = reverseDirection(primaryDirection)
+		tieDirection = reverseDirection(tieDirection)
+	}
+
+	switch sortBy {
+	case "title":
+		return "LOWER(title) " + primaryDirection + ", id " + tieDirection
+	case "state":
+		return "state " + primaryDirection + ", LOWER(title) " + tieDirection + ", id " + tieDirection
+	case "due_at":
+		return "due_at " + primaryDirection + ", LOWER(title) " + tieDirection + ", id " + tieDirection
+	case "next_action":
+		return notificationNextActionExpression() + " " + primaryDirection +
+			", due_at " + primaryDirection + ", LOWER(title) " + tieDirection + ", id " + tieDirection
+	default:
+		return "state_changed_at " + primaryDirection + ", LOWER(title) " + tieDirection + ", id " + tieDirection
+	}
+}
+
+func notificationListBoundary(input NotificationListQuery) (string, []any) {
+	if input.Boundary == nil {
+		return "", nil
+	}
+
+	forward := !input.Backward
+	operator := orderedOperator(input.Direction, forward)
+	boundary := input.Boundary
+
+	switch input.Sort {
+	case "title":
+		return `(LOWER(title) ` + operator + ` ? OR (LOWER(title)=? AND id ` + operator + ` ?))`,
+			[]any{boundary.Title, boundary.Title, boundary.ID}
+	case "state":
+		return `(state ` + operator + ` ? OR (state=? AND
+			(LOWER(title) ` + operator + ` ? OR (LOWER(title)=? AND id ` + operator + ` ?))))`,
+			[]any{boundary.State, boundary.State, boundary.Title, boundary.Title, boundary.ID}
+	case "next_action":
+		primary := notificationNextActionExpression()
+		return `(` + primary + ` ` + operator + ` ? OR (` + primary + `=? AND
+			(due_at ` + operator + ` ? OR (due_at=? AND
+			(LOWER(title) ` + operator + ` ? OR (LOWER(title)=? AND id ` + operator + ` ?))))))`,
+			[]any{boundary.PrimaryAt, boundary.PrimaryAt, boundary.DueAt, boundary.DueAt, boundary.Title, boundary.Title, boundary.ID}
+	case "due_at":
+		return `(due_at ` + operator + ` ? OR (due_at=? AND
+			(LOWER(title) ` + operator + ` ? OR (LOWER(title)=? AND id ` + operator + ` ?))))`,
+			[]any{boundary.PrimaryAt, boundary.PrimaryAt, boundary.Title, boundary.Title, boundary.ID}
+	default:
+		return `(state_changed_at ` + operator + ` ? OR (state_changed_at=? AND
+			(LOWER(title) ` + operator + ` ? OR (LOWER(title)=? AND id ` + operator + ` ?))))`,
+			[]any{boundary.PrimaryAt, boundary.PrimaryAt, boundary.Title, boundary.Title, boundary.ID}
+	}
+}
+
+func notificationNextActionExpression() string {
+	return "COALESCE(snoozed_until, next_prompt_at, due_at)"
 }
 
 func notificationArgs(notification *model.Notification) []any {

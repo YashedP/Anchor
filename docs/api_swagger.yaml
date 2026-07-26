@@ -276,6 +276,12 @@ components:
           type: integer
         next_cursor:
           type: string
+        page_start:
+          type: integer
+        previous_cursor:
+          type: string
+        total_count:
+          type: integer
       type: object
     handler.responseRequest:
       properties:
@@ -612,6 +618,8 @@ components:
           type: string
         state:
           $ref: '#/components/schemas/model.NotificationState'
+        state_changed_at:
+          type: string
         suppressed_at:
           type: string
         title:
@@ -1252,20 +1260,35 @@ paths:
       - account
   /v1/notifications:
     get:
-      description: Lists owner-scoped notifications. Each response item is represented
-        by a notification resource. API keys require the anchor:read action.
+      description: Lists owner-scoped notifications with server-side search, filtering,
+        stable sorting, and opaque cursor pagination. Date filters use the account
+        home timezone. API keys require the anchor:read action.
       parameters:
-      - description: Page size
+      - description: Page size from 1 to 100
         in: query
         name: limit
         schema:
+          default: 25
           type: integer
-      - description: Offset cursor
+      - description: Opaque pagination cursor
         in: query
         name: cursor
         schema:
-          type: integer
-      - description: Notification state
+          type: string
+      - description: Case-insensitive title and message search
+        in: query
+        name: search
+        schema:
+          type: string
+      - description: Lifecycle group
+        in: query
+        name: status_group
+        schema:
+          enum:
+          - needs_attention
+          - history
+          type: string
+      - description: Exact Notification state
         in: query
         name: state
         schema:
@@ -1274,11 +1297,71 @@ paths:
         in: query
         name: origin
         schema:
+          enum:
+          - automation
+          - api
+          type: string
+      - description: Response requirement
+        in: query
+        name: response_requirement
+        schema:
+          enum:
+          - inform
+          - acknowledge
+          - complete
+          type: string
+      - description: Current urgency
+        in: query
+        name: urgency
+        schema:
+          enum:
+          - routine
+          - important
+          - emergency
           type: string
       - description: Automation ID
         in: query
         name: automation_id
         schema:
+          type: string
+      - description: Inclusive due date in YYYY-MM-DD
+        in: query
+        name: due_from
+        schema:
+          type: string
+      - description: Inclusive due date in YYYY-MM-DD
+        in: query
+        name: due_to
+        schema:
+          type: string
+      - description: Inclusive resolved date in YYYY-MM-DD
+        in: query
+        name: resolved_from
+        schema:
+          type: string
+      - description: Inclusive resolved date in YYYY-MM-DD
+        in: query
+        name: resolved_to
+        schema:
+          type: string
+      - description: Sort field
+        in: query
+        name: sort
+        schema:
+          enum:
+          - next_action
+          - resolved_at
+          - due_at
+          - title
+          - state
+          type: string
+      - description: Sort direction
+        in: query
+        name: direction
+        schema:
+          enum:
+          - asc
+          - desc
           type: string
       responses:
         "200":
@@ -1287,6 +1370,18 @@ paths:
               schema:
                 $ref: '#/components/schemas/handler.notificationsListResponse'
           description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: invalid_cursor when the cursor does not match the view
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
       security:
       - SessionCookie: []
       - BearerAPIKey: []

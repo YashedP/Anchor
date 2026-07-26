@@ -4,14 +4,21 @@ meta {
   seq: 12
 }
 get {
-  url: {{base_url}}/v1/notifications?limit=25
+  url: {{base_url}}/v1/notifications?limit=25&status_group=needs_attention&search={{notification_search}}&origin=automation&response_requirement=complete&urgency=important&sort=next_action&direction=asc
   body: none
   auth: none
 }
 headers {
   Authorization: Bearer {{api_key}}
 }
+
+vars:pre-request {
+  notification_search: reminder
+}
+
 assert {
   res.status: eq 200
   res.body.items: isArray
+  res.body.total_count: isNumber
+  res.body.page_start: eq 0
 }

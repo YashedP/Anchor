@@ -23,6 +23,8 @@ var ErrInvalidAutomationCursor = errors.New("invalid automation cursor")
 const (
 	automationCursorVersion = 1
 	automationTierPaused    = 2
+	cursorMoveNext          = "next"
+	cursorMovePrevious      = "previous"
 )
 
 type AutomationListInput struct {
@@ -85,7 +87,7 @@ func (s *AnchorService) Automations(
 	pageStart := 0
 	if hasCursor {
 		pageStart = cursor.PageStart
-		query.Backward = cursor.Move == "previous"
+		query.Backward = cursor.Move == cursorMovePrevious
 		query.Boundary = &repository.AutomationListBoundary{
 			Tier:      cursor.Tier,
 			Name:      cursor.Name,
@@ -114,7 +116,7 @@ func (s *AnchorService) Automations(
 		previousStart := max(0, pageStart-input.Limit)
 
 		page.PreviousCursor, err = encodeAutomationCursor(
-			"previous",
+			cursorMovePrevious,
 			previousStart,
 			result.Items[0],
 			fingerprint,
@@ -126,7 +128,7 @@ func (s *AnchorService) Automations(
 
 	if pageStart+len(result.Items) < result.Total {
 		page.NextCursor, err = encodeAutomationCursor(
-			"next",
+			cursorMoveNext,
 			pageStart+len(result.Items),
 			result.Items[len(result.Items)-1],
 			fingerprint,
@@ -171,7 +173,7 @@ func decodeAutomationCursor(encoded, fingerprint string) (automationCursor, bool
 	}
 
 	if cursor.Version != automationCursorVersion ||
-		(cursor.Move != "next" && cursor.Move != "previous") ||
+		(cursor.Move != cursorMoveNext && cursor.Move != cursorMovePrevious) ||
 		cursor.Fingerprint != fingerprint ||
 		cursor.PageStart < 0 ||
 		cursor.Name == "" ||
