@@ -27,11 +27,12 @@ Useful commands:
 
 ```bash
 make help
-make test
-make build
-make docs
-make lint
+make verify
 ```
+
+`make verify` runs the complete release gate, including tests, race detection,
+coverage, vulnerability scanning, linting, generated API contract checks, every
+shipped binary build, Compose validation, and the production Docker image build.
 
 ## Dokploy Deployment
 

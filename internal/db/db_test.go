@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pressly/goose/v3"
 )
 
 func TestNormalizeConnectionSQLitePragmas(t *testing.T) {
@@ -203,6 +205,25 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 	assertSQLiteForeignKeysCascadeOwnedRows(t, database)
 }
 
+func TestPaymentProviderMigrationPreservesSQLiteData(t *testing.T) {
+	database := openSQLiteMigrationDB(t)
+	if err := setupGoose("sqlite"); err != nil {
+		t.Fatalf("setupGoose() error = %v", err)
+	}
+	if err := goose.UpTo(database, ".", 1); err != nil {
+		t.Fatalf("apply migration 001: %v", err)
+	}
+	seedPaymentProviderMigrationFixture(t, database)
+
+	if err := RunMigrations(database, "sqlite"); err != nil {
+		t.Fatalf("apply migration 002: %v", err)
+	}
+	assertPaymentProviderMigrationFixture(t, database)
+	if err := RunMigrations(database, "sqlite"); err != nil {
+		t.Fatalf("repeat migration startup: %v", err)
+	}
+}
+
 func TestMigrateDownSQLiteLatestMigrationAndBackUp(t *testing.T) {
 	database := openSQLiteMigrationDB(t)
 
@@ -342,9 +363,17 @@ func TestRunMigrationsPostgresCompatibility(t *testing.T) {
 		t.Fatalf("set postgres search_path: %v", err)
 	}
 
+	if err := setupGoose("pgx"); err != nil {
+		t.Fatalf("setupGoose(postgres) error = %v", err)
+	}
+	if err := goose.UpTo(database, ".", 1); err != nil {
+		t.Fatalf("apply postgres migration 001: %v", err)
+	}
+	seedPaymentProviderMigrationFixture(t, database)
 	if err := RunMigrations(database, "pgx"); err != nil {
 		t.Fatalf("RunMigrations(postgres) error = %v", err)
 	}
+	assertPaymentProviderMigrationFixture(t, database)
 
 	assertPostgresTableExists(t, database, schema, "users")
 	assertPostgresTableExists(t, database, schema, "api_keys")
@@ -361,6 +390,45 @@ func TestRunMigrationsPostgresCompatibility(t *testing.T) {
 	assertPostgresTimestampColumn(t, database, schema, "api_keys", "created_at")
 	assertPostgresTimestampColumn(t, database, schema, "checkout_reservations", "expires_at")
 	assertPostgresTimestampColumn(t, database, schema, "object_cleanup_jobs", "next_attempt_at")
+}
+
+func seedPaymentProviderMigrationFixture(t *testing.T, database *sql.DB) {
+	t.Helper()
+
+	if _, err := database.ExecContext(context.Background(), `
+		INSERT INTO users (id, email, created_at)
+		VALUES ('migration-user', 'migration@example.com', '2026-07-25T12:00:00Z');
+		INSERT INTO subscriptions (id, user_id, created_at, updated_at)
+		VALUES (
+			'migration-subscription',
+			'migration-user',
+			'2026-07-25T12:00:00Z',
+			'2026-07-25T12:00:00Z'
+		);
+	`); err != nil {
+		t.Fatalf("seed migration fixture: %v", err)
+	}
+}
+
+func assertPaymentProviderMigrationFixture(t *testing.T, database *sql.DB) {
+	t.Helper()
+
+	var planID, status, provider string
+	if err := database.QueryRowContext(
+		context.Background(),
+		`SELECT plan_id,status,provider FROM subscriptions WHERE id=$1`,
+		"migration-subscription",
+	).Scan(&planID, &status, &provider); err != nil {
+		t.Fatalf("load migrated subscription: %v", err)
+	}
+	if planID != "free" || status != "active" || provider != "none" {
+		t.Fatalf(
+			"migrated subscription = plan %q, status %q, provider %q; want free, active, none",
+			planID,
+			status,
+			provider,
+		)
+	}
 }
 
 func openSQLiteMigrationDB(t *testing.T) *sql.DB {
