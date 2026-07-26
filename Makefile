@@ -10,7 +10,6 @@ BATCH_SIZE ?= 500
 MAX_BATCHES ?= 10
 COMPOSE_PRODUCTION ?= docker compose -f compose.yaml
 COMPOSE ?= $(COMPOSE_PRODUCTION) -f compose.development.yaml
-VERIFY_ENV_FILE ?= .env.example
 VERIFY_IMAGE ?= go-boilerplate:verify
 
 .DEFAULT_GOAL := help
@@ -149,8 +148,8 @@ build: ## Build every shipped binary
 
 compose-check: ## Validate production and development Compose configurations
 	@command -v docker >/dev/null || { echo "docker is required"; exit 1; }
-	APP_ENV_FILE=$(VERIFY_ENV_FILE) $(COMPOSE_PRODUCTION) config --quiet
-	APP_ENV_FILE=$(VERIFY_ENV_FILE) $(COMPOSE) config --quiet
+	$(COMPOSE_PRODUCTION) config --quiet --no-env-resolution
+	$(COMPOSE) config --quiet --no-env-resolution
 
 container-build: ## Build the production container image
 	@command -v docker >/dev/null || { echo "docker is required"; exit 1; }
