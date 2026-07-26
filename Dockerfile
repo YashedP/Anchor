@@ -17,7 +17,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -o /out/server ./cmd/server && \
 FROM alpine:3.20.2
 WORKDIR /app
 
-# Install runtime certificates and sqlite for backups/debugging.
+# Install ca-certificates and sqlite for backups/debugging
 RUN apk add --no-cache ca-certificates sqlite && \
     adduser -D -u 10001 app
 
