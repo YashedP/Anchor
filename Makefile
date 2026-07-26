@@ -4,14 +4,17 @@ GOVULNCHECK_VERSION ?= v1.6.0
 SWAG ?= $(shell $(GO) env GOPATH)/bin/swag
 GOLANGCI_LINT ?= $(shell $(GO) env GOPATH)/bin/golangci-lint
 APP_BIN ?= server
+DB_CLEANUP_BIN ?= dbcleanup
 AWS ?= aws
 BATCH_SIZE ?= 500
 MAX_BATCHES ?= 10
-COMPOSE ?= docker compose -f compose.yaml -f compose.development.yaml
+COMPOSE_PRODUCTION ?= docker compose -f compose.yaml
+COMPOSE ?= $(COMPOSE_PRODUCTION) -f compose.development.yaml
+VERIFY_IMAGE ?= go-boilerplate:verify
 
 .DEFAULT_GOAL := help
 
-.PHONY: help setup create-bucket deps tools run run-native db-cleanup test race coverage build docs govuln verify lint lint-interfaces
+.PHONY: help setup create-bucket deps tools run run-native db-cleanup test race coverage build docs govuln verify lint lint-interfaces compose-check container-build
 
 help: ## Show available commands
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make <target>\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*##/ {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -139,8 +142,18 @@ coverage: ## Generate and print Go coverage summary
 	@test -f coverage.out || $(GO) test -coverprofile=coverage.out ./...
 	$(GO) tool cover -func=coverage.out
 
-build: ## Build the server binary
+build: ## Build every shipped binary
 	$(GO) build -o $(APP_BIN) ./cmd/server
+	$(GO) build -o $(DB_CLEANUP_BIN) ./cmd/dbcleanup
+
+compose-check: ## Validate production and development Compose configurations
+	@command -v docker >/dev/null || { echo "docker is required"; exit 1; }
+	$(COMPOSE_PRODUCTION) config --quiet --no-env-resolution
+	$(COMPOSE) config --quiet --no-env-resolution
+
+container-build: ## Build the production container image
+	@command -v docker >/dev/null || { echo "docker is required"; exit 1; }
+	docker build --tag $(VERIFY_IMAGE) .
 
 docs: ## Regenerate Swagger docs
 	$(SWAG) --version | grep 'v2\.'
@@ -161,10 +174,10 @@ govuln: ## Scan reachable Go code for known vulnerabilities
 verify: ## Run the local release verification gate
 	git diff --check
 	$(MAKE) govuln
-	$(GO) test ./...
-	$(GO) test -race ./...
+	$(MAKE) test
+	$(MAKE) race
 	$(GO) test -coverprofile=coverage.out ./...
-	$(GO) build -o $(APP_BIN) ./cmd/server
+	$(MAKE) build
 	$(MAKE) docs
 	@before_file="$$(mktemp)"; after_file="$$(mktemp)"; \
 	shasum docs/session_swagger.json docs/session_swagger.yaml docs/api_swagger.json docs/api_swagger.yaml > "$$before_file"; \
@@ -182,3 +195,5 @@ verify: ## Run the local release verification gate
 	@test -s coverage.out
 	@grep -q '^mode:' coverage.out
 	@grep -qv '^mode:' coverage.out
+	$(MAKE) compose-check
+	$(MAKE) container-build
