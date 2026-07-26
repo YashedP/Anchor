@@ -48,7 +48,7 @@ func TestParseQueryContract(t *testing.T) {
 			rawQuery: "limit=NaN",
 			initial:  queryRequest{Limit: DefaultLimit, Sort: "recent"},
 			wantFields: map[string]string{
-				"limit": "must be a valid value",
+				"limit": "Must be a valid value.",
 			},
 		},
 		{
@@ -56,8 +56,8 @@ func TestParseQueryContract(t *testing.T) {
 			rawQuery: "limit=NaN&cursor=bad",
 			initial:  queryRequest{Limit: DefaultLimit, Sort: "recent"},
 			wantFields: map[string]string{
-				"limit":  "must be a valid value",
-				"cursor": "must be a valid value",
+				"limit":  "Must be a valid value.",
+				"cursor": "Must be a valid value.",
 			},
 		},
 	}

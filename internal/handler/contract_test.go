@@ -532,7 +532,7 @@ func TestAccountHandlerContracts(t *testing.T) {
 		response := serveAPI(request, accountHandler.APIStartEmailChangeChallenge)
 
 		assertProblemResponse(t, response, http.StatusUnprocessableEntity, "validation_error")
-		assertJSONPath(t, response, "fields.email", "email already exists")
+		assertJSONPath(t, response, "fields.email", "Email already exists.")
 	})
 
 	t.Run("email change verification is bound to current user and session", func(t *testing.T) {
@@ -701,12 +701,13 @@ func TestPasswordRequestByteLimitContracts(t *testing.T) {
 	}
 
 	tests := []struct {
-		name       string
-		password   string
-		wantStatus int
-		serve      func(string) *httptest.ResponseRecorder
+		name        string
+		password    string
+		wantStatus  int
+		wantMessage string
+		serve       func(string) *httptest.ResponseRecorder
 	}{
-		{name: "change rejects multibyte over limit", password: overLimit, wantStatus: http.StatusUnprocessableEntity, serve: func(password string) *httptest.ResponseRecorder {
+		{name: "change rejects multibyte over limit", password: overLimit, wantStatus: http.StatusUnprocessableEntity, wantMessage: "Password must be at most 72 bytes.", serve: func(password string) *httptest.ResponseRecorder {
 			h := handler.NewAccountHandler(newContractAuthService(), newContractUserReader(), &contractFileService{}, contractAuthCookies())
 
 			return serveAPI(newAPIRequest(contractCtx(), http.MethodPost, "/v1/account/password", requestBody("old", password), api.JSONContentType), h.APIChangePassword)
@@ -716,7 +717,12 @@ func TestPasswordRequestByteLimitContracts(t *testing.T) {
 
 			return serveAPI(newAPIRequest(contractCtx(), http.MethodPost, "/v1/account/password", requestBody("old", password), api.JSONContentType), h.APIChangePassword)
 		}},
-		{name: "set rejects multibyte over limit", password: overLimit, wantStatus: http.StatusUnprocessableEntity, serve: func(password string) *httptest.ResponseRecorder {
+		{name: "set rejects multibyte over limit", password: overLimit, wantStatus: http.StatusUnprocessableEntity, wantMessage: "Password must be at most 72 bytes.", serve: func(password string) *httptest.ResponseRecorder {
+			h := handler.NewAccountHandler(newContractAuthService(), newContractUserReader(), &contractFileService{}, contractAuthCookies())
+
+			return serveAPI(newAPIRequest(contractCtx(), http.MethodPost, "/v1/account/password/set", requestBody("", password), api.JSONContentType), h.APISetPassword)
+		}},
+		{name: "set rejects common password with polished message", password: "password1234", wantStatus: http.StatusUnprocessableEntity, wantMessage: "Password is too common.", serve: func(password string) *httptest.ResponseRecorder {
 			h := handler.NewAccountHandler(newContractAuthService(), newContractUserReader(), &contractFileService{}, contractAuthCookies())
 
 			return serveAPI(newAPIRequest(contractCtx(), http.MethodPost, "/v1/account/password/set", requestBody("", password), api.JSONContentType), h.APISetPassword)
@@ -726,7 +732,7 @@ func TestPasswordRequestByteLimitContracts(t *testing.T) {
 
 			return serveAPI(newAPIRequest(contractCtx(), http.MethodPost, "/v1/account/password/set", requestBody("", password), api.JSONContentType), h.APISetPassword)
 		}},
-		{name: "reset rejects multibyte over limit", password: overLimit, wantStatus: http.StatusUnprocessableEntity, serve: func(password string) *httptest.ResponseRecorder {
+		{name: "reset rejects multibyte over limit", password: overLimit, wantStatus: http.StatusUnprocessableEntity, wantMessage: "Password must be at most 72 bytes.", serve: func(password string) *httptest.ResponseRecorder {
 			h := newContractAuthHandler(newContractAuthService(), newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
 			request := newAPIRequest(context.Background(), http.MethodPost, "/v1/auth/reset-password", requestBody("", password), api.JSONContentType)
 			request.AddCookie(&http.Cookie{Name: "password_reset_grant", Value: "reset-grant-secret"})
@@ -748,7 +754,7 @@ func TestPasswordRequestByteLimitContracts(t *testing.T) {
 			response := test.serve(test.password)
 			if test.wantStatus == http.StatusUnprocessableEntity {
 				assertProblemResponse(t, response, test.wantStatus, "validation_error")
-				assertJSONPath(t, response, "fields.new_password", "password must be at most 72 bytes")
+				assertJSONPath(t, response, "fields.new_password", test.wantMessage)
 
 				return
 			}
@@ -1105,7 +1111,7 @@ func TestBillingHandlerContracts(t *testing.T) {
 		response := serveAPI(request, billingHandler.APICreateCheckout)
 
 		assertProblemResponse(t, response, http.StatusUnprocessableEntity, "validation_error")
-		assertJSONPath(t, response, "fields.provider", "unsupported payment provider")
+		assertJSONPath(t, response, "fields.provider", "Unsupported payment provider.")
 	})
 
 	t.Run("checkout maps an existing reservation to checkout pending", func(t *testing.T) {

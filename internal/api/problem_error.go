@@ -3,6 +3,8 @@ package api
 import (
 	"errors"
 	"net/http"
+	"strings"
+	"unicode"
 )
 
 const ProblemContentType = "application/problem+json"
@@ -64,8 +66,34 @@ func ValidationProblem(fields map[string]string) Problem {
 		Status: http.StatusUnprocessableEntity,
 		Detail: "One or more fields are invalid.",
 		Code:   "validation_error",
-		Fields: fields,
+		Fields: formatValidationFields(fields),
 	}
+}
+
+func formatValidationFields(fields map[string]string) map[string]string {
+	formatted := make(map[string]string, len(fields))
+	for field, message := range fields {
+		formatted[field] = formatValidationMessage(message)
+	}
+
+	return formatted
+}
+
+func formatValidationMessage(message string) string {
+	message = strings.TrimSpace(message)
+	if message == "" {
+		return "Invalid value."
+	}
+
+	runes := []rune(message)
+	runes[0] = unicode.ToUpper(runes[0])
+	message = string(runes)
+
+	if !strings.ContainsRune(".!?", runes[len(runes)-1]) {
+		message += "."
+	}
+
+	return message
 }
 
 func Unauthorized() error {

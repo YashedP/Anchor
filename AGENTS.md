@@ -11,19 +11,22 @@
 
 ### Project-specific implementation rules
 
+- Before specializing this boilerplate, inventory each existing subsystem as keep, replace, or remove. Trace code, commands, runtime assets, Docker/Compose references, migrations, public content, OpenAPI, and Bruno before deleting anything. A product requirement's silence is not authorization to remove reusable platform or operational capabilities.
+- Before schema or API implementation, define the canonical product glossary, concrete user scenarios, and route access matrix across session, API-key, capability-token, and webhook trust boundaries. Do not persist speculative resources, states, enums, or policy controls without a concrete user or operational purpose.
 - Keep Handler -> Service -> Repository responsibilities strict: handlers parse HTTP input, normalize request values, validate DTOs, and write responses; services own business workflows and invariants; repositories own SQL scoping and persistence behavior.
 - Propagate `context.Context` through handlers, services, repositories, providers, and storage operations. Use context-aware database and logging APIs; do not replace a request context with `context.Background()` inside a request flow.
 - Normalize request data before validation, then use the same normalized value downstream. Do not validate one value and persist, authenticate, or query with another.
+- Keep defaults and cross-field normalization backend-authoritative. Clients may omit values they do not intend to override; services resolve complete final state and enforce invariants before persistence.
 - Use the shared API infrastructure instead of hand-rolling request and response behavior: `api.Handle` for error-returning API handlers; `api.DecodeJSON`, `api.ParseQuery`, `api.MergePatch`, and `api.Validate` for input; and `api.WriteJSON`, `api.WriteNoContent`, and Problem Details for output.
 - Define request validation with DTO tags and optional `Validate() error` methods for cross-field or domain checks. Public validation fields must use JSON/query names and safe client-facing messages.
 - Keep public reusable API response/resource structs in `internal/model`, colocated with the matching domain model when possible. Avoid generic catch-all response files unless the shape is genuinely cross-domain. Handlers own request DTOs and endpoint-specific validation shapes, while services own workflow structs only when they are not serialized API resources.
 - For RFC 7396 merge-patch endpoints, use `api.MergePatch[T, V](r, current)`: `T` is the resource/model being patched, `V` is the API request DTO that constrains allowed patch fields, and callers validate the returned `V` for request contract validation.
 - Keep merge-patch semantics in handlers/API helpers, not services. Services should receive final domain state or explicit final values.
 - Use PATCH with `application/merge-patch+json` only when partial update semantics are intended. If an endpoint expects full JSON, document and test it as `application/json`.
-- Keep routes, Swagger annotations, generated docs, and Bruno requests in sync whenever endpoint methods, content types, status codes, or response shapes change. After API contract changes, run `make docs` and review the generated diff.
+- Keep routes, Swagger annotations, generated docs, and Bruno requests in sync whenever endpoint methods, content types, status codes, or response shapes change. `make verify` regenerates and validates these contracts; review its generated diff.
 - Prefer returning updated domain objects from mutation services when the service already has updated state. Reuse known state instead of reloading the same resource just to build a response.
 - Wrap internal errors with `%w`, preserve sentinel errors for `errors.Is`, and translate them into API errors at handler boundaries. Do not compare error strings or expose wrapped internal errors to clients.
-- Keep repository SQL explicit and predictable: use context-aware `sqlx` methods, select explicit column lists instead of `SELECT *`, translate `sql.ErrNoRows` and zero affected rows into sentinel errors, and wrap other database failures with operation context.
+- Keep repository SQL explicit and predictable: use context-aware `sqlx` methods, select explicit column lists instead of `SELECT *`, qualify shared columns in joined queries, translate `sql.ErrNoRows` and zero affected rows into sentinel errors, and wrap other database failures with operation context.
 - Scope child-resource repository operations through parent ownership. Use joins or `EXISTS` checks against the parent owner instead of yielding another user's data.
 - Ownership matters at the persistence boundary. Repository methods that read, update, or delete owned data should accept the owner/user scope when possible and enforce it in SQL.
 - Avoid preflight ownership reads before mutations when the repository method already scopes by owner and checks rows affected.
@@ -33,14 +36,16 @@
 - Sanitize data at exposure boundaries: put only `Config.Sanitized()` into request context, mark sensitive model fields with `json:"-"`, and prepare account models before returning them so credentials cannot serialize.
 - Treat onboarding as frontend/account UX state, not backend route authorization. The canonical onboarding flag is `users.onboarded_at`; never infer onboarding from profile fields, store onboarding truth in request context, or add generic backend onboarding gates to boilerplate routes. Keep `requires_onboarding` from `/v1/session` as frontend routing state only.
 - Treat middleware order as application behavior. Preserve dependencies such as request correlation before logging, sanitized config before consumers, CSRF before protected handlers, and authentication context before authorization checks.
+- Whenever browser code introduces a custom request header, update the CORS allowlist and add a preflight regression test that sends it through `Access-Control-Request-Headers`.
 - Client IP resolution must be deployment-explicit: default to generic forwarded headers, never globally trust provider-specific headers for every deployment, and keep all forwarded/provider header strategies gated by trusted proxy CIDRs.
 - Keep webhooks defensive: `/webhooks/*` is a reserved server-to-server namespace that bypasses CSRF by convention; never place browser/session/API routes there, verify provider signatures or equivalent authentication before processing, handle duplicate or out-of-order events idempotently when safe, and document intentionally ignored errors with narrow lint comments.
 - Keep environment-specific implementation selection in `internal/app/app.go`. Production wires real providers and required configuration; development wires explicit dev or disabled implementations without leaking concrete infrastructure through service APIs.
 - Keep migrations and repository SQL compatible with both SQLite and PostgreSQL unless a change explicitly narrows database support.
+- Determine migration mutability from deployment reality, not release labels. Once a migration has run against any retained database, never edit, delete, renumber, or fold it into another file; append a permanent forward migration. Preserve embedded Goose migrations during server startup unless the user explicitly changes that architecture.
+- Model asynchronous provider acceptance, acknowledgment, expiration, retries, and cancellation as distinct lifecycle events. Verify provider semantics against official documentation and cover the complete lifecycle with fakes or local test servers.
 - Do not add DB enum/check constraints for app-owned constants by default; validate user-controlled values at app boundaries.
 - Client-facing bad-request errors should be generic enough to avoid leaking parser or internal details; keep detailed wrapped errors internal for logs/debugging.
 - Do not log sensitive values. Never log raw tokens, secrets, credentials, auth headers, or arbitrary unsanitized request-derived values. Normalized account and recipient email addresses are the sole intentional PII exception for authentication and email-delivery diagnostics; production log access and retention must reflect that exposure. Dev-only workflow logs must be intentional and must not leak into production behavior; internal IDs may be logged only when needed for diagnostics or audit trails.
-- Before relying on lint results, run `golangci-lint cache clean && make lint`; stale lint cache can hide or preserve old diagnostics.
 
 ### Testing methodology
 
@@ -50,7 +55,8 @@
 - Do not cargo-cult test helpers or fixtures from another package. Read the local package, callers, callees, routes, and migrations first; then shape the test around that boundary's actual invariant.
 - Use the smallest test tier that can catch the bug: unit tests for pure logic, `httptest` for HTTP/auth boundaries, migration-backed repository tests for SQL behavior, fake providers for external boundaries, and fixture/golden tests for contract tooling.
 - Repository tests should use real migrations by default. Optional Postgres compatibility tests must be gated behind `GOBOILERPLATE_POSTGRES_TEST_DSN` and skipped cleanly by default.
-- External provider tests must use fakes or local test servers only. Do not require live Stripe, Resend, S3, Docker, network credentials, or production services.
+- Every appended migration needs an upgrade test that starts at the immediately previous version with representative data, applies the migration, and proves unrelated data survives.
+- External provider tests must use fakes or local test servers only. Do not require live Stripe, Resend, S3, network credentials, or production services.
 - Robust test sets should cover the meaningful risk shape: success, denial, invalid input, missing/empty values, state transitions or idempotency, sentinel/API error mapping, and at least one regression case for the riskiest known failure mode.
 - Assert behavior and durable effects rather than incidental implementation details: authorization outcome, response contract, repository/service inputs, persisted state, wrapped sentinel errors, and absence of leaked secrets.
 - Test handoffs should summarize bug hypotheses covered, tests added, bugs found or production behavior changed, verification commands run, and known gaps intentionally deferred. Report baseline verification failures separately from failures introduced by the current change.
@@ -121,11 +127,9 @@ Everything is wired in `internal/app/app.go`; routes are registered in `internal
 ## Commands
 
 - `make run` starts the API server.
-- `make test` runs tests.
-- `make build` builds the server.
-- `make docs` regenerates Swagger docs.
-- `make lint` runs golangci-lint.
-Run `make test`, `make build`, `make docs`, and `make lint` before handing off code changes.
+- `make verify` is the single complete release gate: tests, race detection, coverage, vulnerability scanning, linting, generated API contracts, all shipped binaries, Compose configurations, and the production Docker image.
+
+Use targeted Make targets for fast iteration when useful, but before every commit or handoff run `make verify` and fix all introduced failures. Credential-dependent live provider smoke tests remain separate and require explicit user initiation.
 
 ## Where To Look
 
