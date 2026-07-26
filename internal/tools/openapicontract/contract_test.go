@@ -200,7 +200,6 @@ func TestGenerateAPIDocsKeepsOnlyBearerOperations(t *testing.T) {
 	apiSpec := readTestJSONSpec(t, apiJSON)
 	for _, key := range []operationKey{
 		{Method: "GET", Path: "/v1/me"},
-		{Method: "GET", Path: "/v1/me"},
 		{Method: "POST", Path: "/v1/automations/{automation_id}/duplicate"},
 	} {
 		if _, err := getOperation(apiSpec, key); err != nil {
@@ -506,6 +505,50 @@ func TestVerifyDetectsContractDrift(t *testing.T) {
 				t.Fatalf("Verify() error = %q, want substring %q", err.Error(), tt.want)
 			}
 		})
+	}
+}
+
+func TestVerifyDetectsAPIKeyRouteDrift(t *testing.T) {
+	t.Parallel()
+
+	t.Run("registered route is missing from public OpenAPI", func(t *testing.T) {
+		t.Parallel()
+
+		fixture := newContractFixture(t)
+		fixture.write(t)
+		replaceRouteRegistration(
+			t,
+			fixture.routesPath,
+			`router.HandleAPI("PATCH /v1/automations/{automation_id}"`,
+			`router.HandleAPIKey("PATCH /v1/automations/{automation_id}"`,
+		)
+		assertContractError(t, fixture, "PATCH /v1/automations/{automation_id} missing from api OpenAPI")
+	})
+
+	t.Run("public OpenAPI operation is not a registered route", func(t *testing.T) {
+		t.Parallel()
+
+		fixture := newContractFixture(t)
+		fixture.write(t)
+		replaceRouteRegistration(
+			t,
+			fixture.routesPath,
+			`router.HandleAPIKey("GET /v1/me"`,
+			`router.HandleAPI("GET /v1/me"`,
+		)
+		assertContractError(t, fixture, "GET /v1/me missing from API-key routes")
+	})
+}
+
+func assertContractError(t *testing.T, fixture *contractFixture, want string) {
+	t.Helper()
+
+	err := fixture.verify()
+	if err == nil {
+		t.Fatal("Verify() error = nil, want error")
+	}
+	if !strings.Contains(err.Error(), want) {
+		t.Fatalf("Verify() error = %q, want substring %q", err.Error(), want)
 	}
 }
 
@@ -1358,7 +1401,7 @@ func writeRoutes(t *testing.T, path string, routes []operationKey) {
 	var builder strings.Builder
 	builder.WriteString("package routes\n\nfunc setup() {\n")
 	for _, route := range routes {
-		if route.Path == "/v1/me" || route.Path == "/v1/automations/{automation_id}/duplicate" {
+		if fixtureAPIKeyRoute(route) {
 			builder.WriteString("\trouter.HandleAPIKey(\"")
 		} else {
 			builder.WriteString("\trouter.HandleAPI(\"")
@@ -1370,6 +1413,30 @@ func writeRoutes(t *testing.T, path string, routes []operationKey) {
 	}
 	builder.WriteString("}\n")
 	writeFile(t, path, builder.String())
+}
+
+func fixtureAPIKeyRoute(route operationKey) bool {
+	switch route {
+	case operationKey{Method: "GET", Path: "/v1/me"},
+		operationKey{Method: "POST", Path: "/v1/automations/{automation_id}/duplicate"}:
+		return true
+	default:
+		return false
+	}
+}
+
+func replaceRouteRegistration(t *testing.T, path, old, replacement string) {
+	t.Helper()
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read route fixture: %v", err)
+	}
+	updated := strings.Replace(string(data), old, replacement, 1)
+	if updated == string(data) {
+		t.Fatalf("route fixture does not contain %q", old)
+	}
+	writeFile(t, path, updated)
 }
 
 func writeBrunoFixture(t *testing.T, root string) {
