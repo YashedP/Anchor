@@ -27,7 +27,9 @@ notifications created by an automation.
 
 - **Acknowledge** confirms that you saw the notification.
 - **Complete** records that the requested work is finished.
-- **Snooze** moves the next delivery to a later time.
+- **Snooze** moves the next delivery to a later time without resetting its
+  escalation sequence. When a deadline exists, the selected time must be
+  strictly before it; snoozing never extends the deadline.
 - **Skip** closes the notification without completing it.
 - **Cancel** administratively stops an active notification from the authenticated app or API.
 

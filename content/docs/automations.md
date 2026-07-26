@@ -84,3 +84,7 @@ The Automation form previews the next no-action sequence, including quiet-hour
 delays, delivery windows, deadline truncation, urgency transitions, and the
 final Anchor delivery. Account defaults start Important at #10, Emergency at
 #20, and stop after #20 unless the Automation overrides them.
+
+“Stop trying after” is a fixed deadline for each Notification. Snoozing may
+postpone the next delivery only to a time before that deadline; it does not
+extend or restart the deadline.

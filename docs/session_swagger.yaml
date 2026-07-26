@@ -3375,6 +3375,8 @@ paths:
       - notification-responses
   /v1/notification-responses/{notification_public_id}/snooze:
     post:
+      description: Postpones a notification through its response capability. The requested
+        time must be in the future and strictly before its deadline.
       parameters:
       - description: Public notification ID
         in: path
@@ -3393,9 +3395,10 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/handler.responseRequest'
-              description: Action parameters
+              description: Snooze parameters
               summary: request
-        description: Action parameters
+        description: Snooze parameters
+        required: true
       responses:
         "200":
           content:
@@ -3427,7 +3430,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/api.Problem'
           description: Unprocessable Entity
-      summary: Respond through a notification capability
+      summary: Snooze through a notification capability
       tags:
       - notification-responses
   /v1/notifications:
@@ -3705,8 +3708,9 @@ paths:
       - notifications
   /v1/notifications/{notification_id}/snooze:
     post:
-      description: Applies an action to an owner-scoped notification. API keys require
-        the anchor:manage action.
+      description: Postpones an owner-scoped notification. The requested time must
+        be in the future and strictly before its deadline. API keys require the anchor:manage
+        action.
       parameters:
       - description: Notification ID
         in: path
@@ -3719,9 +3723,10 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/handler.responseRequest'
-              description: Action parameters
+              description: Snooze parameters
               summary: request
-        description: Action parameters
+        description: Snooze parameters
+        required: true
       responses:
         "200":
           content:
@@ -3735,11 +3740,17 @@ paths:
               schema:
                 $ref: '#/components/schemas/api.Problem'
           description: Conflict
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
       security:
       - CSRFToken: []
         SessionCookie: []
       - BearerAPIKey: []
-      summary: Respond to notification
+      summary: Snooze notification
       tags:
       - notifications
   /v1/profile/name:

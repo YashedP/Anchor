@@ -883,7 +883,6 @@ func (h *AnchorHandler) APINotification(w http.ResponseWriter, r *http.Request) 
 //	@Failure		409				{object}	api.Problem
 //	@Router			/v1/notifications/{notification_id}/acknowledge [post]
 //	@Router			/v1/notifications/{notification_id}/complete [post]
-//	@Router			/v1/notifications/{notification_id}/snooze [post]
 //	@Router			/v1/notifications/{notification_id}/skip [post]
 //	@Router			/v1/notifications/{notification_id}/cancel [post]
 func (h *AnchorHandler) APIRespondNotification(w http.ResponseWriter, r *http.Request) error {
@@ -915,6 +914,21 @@ func (h *AnchorHandler) APICompleteNotification(w http.ResponseWriter, r *http.R
 	return h.APIRespondNotification(w, r)
 }
 
+// APISnoozeNotification postpones the next delivery before its fixed deadline.
+//
+//	@Summary		Snooze notification
+//	@Description	Postpones an owner-scoped notification. The requested time must be in the future and strictly before its deadline. API keys require the anchor:manage action.
+//	@Tags			notifications
+//	@Accept			json
+//	@Produce		json
+//	@Security		SessionCookie && CSRFToken
+//	@Security		BearerAPIKey
+//	@Param			notification_id	path		string			true	"Notification ID"
+//	@Param			request			body		responseRequest	true	"Snooze parameters"
+//	@Success		200				{object}	model.Notification
+//	@Failure		409				{object}	api.Problem
+//	@Failure		422				{object}	api.Problem
+//	@Router			/v1/notifications/{notification_id}/snooze [post]
 func (h *AnchorHandler) APISnoozeNotification(w http.ResponseWriter, r *http.Request) error {
 	r.SetPathValue("action", "snooze")
 
@@ -1009,6 +1023,8 @@ func mapAnchorAPIError(err error) error {
 		return api.Error(http.StatusConflict, "automation_inactive", "Automation inactive", "The selected automation is not active.")
 	case errors.Is(err, repository.ErrIdempotencyConflict):
 		return api.Error(http.StatusConflict, "idempotency_conflict", "Idempotency conflict", "The idempotency key was already used with different content.")
+	case errors.Is(err, service.ErrSnoozeAfterDeadline):
+		return api.Error(http.StatusUnprocessableEntity, "snooze_after_deadline", "Snooze exceeds deadline", "Choose a snooze time before this Notification's deadline.")
 	case errors.Is(err, service.ErrInvalidSnoozeTime):
 		return api.Error(http.StatusUnprocessableEntity, "invalid_snooze_time", "Invalid snooze time", "Choose a snooze time later than the current time.")
 	case errors.Is(err, service.ErrInvalidNotificationAction), errors.Is(err, repository.ErrNotificationConflict):

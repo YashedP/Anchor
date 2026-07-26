@@ -96,6 +96,15 @@ func TestMapAnchorAPIErrorIdentifiesInvalidSnoozeTime(t *testing.T) {
 	}
 }
 
+func TestMapAnchorAPIErrorIdentifiesSnoozeAfterDeadline(t *testing.T) {
+	t.Parallel()
+
+	err := mapAnchorAPIError(service.ErrSnoozeAfterDeadline)
+	if !api.IsProblem(err, http.StatusUnprocessableEntity, "snooze_after_deadline") {
+		t.Fatalf("mapAnchorAPIError() = %v, want snooze_after_deadline problem", err)
+	}
+}
+
 func TestAutomationListAndBulkRequestValidation(t *testing.T) {
 	t.Parallel()
 

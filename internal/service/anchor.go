@@ -28,6 +28,7 @@ var (
 	ErrInvalidAutomation           = errors.New("invalid automation")
 	ErrInvalidNotification         = errors.New("invalid notification")
 	ErrInvalidNotificationAction   = errors.New("invalid notification action")
+	ErrSnoozeAfterDeadline         = errors.New("snooze time is not before deadline")
 	ErrInvalidSnoozeTime           = errors.New("invalid snooze time")
 	errInvalidEscalationStages     = errors.New("invalid escalation stages")
 	ErrPushoverUnavailable         = errors.New("Pushover provider is unavailable") //nolint:staticcheck // Pushover is a proper noun.
@@ -1055,6 +1056,9 @@ func (s *AnchorService) Respond(ctx context.Context, userID, notificationID, act
 		}
 		if snoozedUntil == nil || !snoozedUntil.After(now.Time) {
 			return nil, ErrInvalidSnoozeTime
+		}
+		if notification.DeadlineAt != nil && !snoozedUntil.Before(notification.DeadlineAt.Time) {
+			return nil, ErrSnoozeAfterDeadline
 		}
 		target = model.NotificationSnoozed
 	case "skip":

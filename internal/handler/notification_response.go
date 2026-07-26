@@ -78,7 +78,6 @@ func (h *NotificationResponseHandler) APIView(w http.ResponseWriter, r *http.Req
 //	@Failure	422						{object}	api.Problem
 //	@Router		/v1/notification-responses/{notification_public_id}/acknowledge [post]
 //	@Router		/v1/notification-responses/{notification_public_id}/complete [post]
-//	@Router		/v1/notification-responses/{notification_public_id}/snooze [post]
 //	@Router		/v1/notification-responses/{notification_public_id}/skip [post]
 func (h *NotificationResponseHandler) APIRespond(w http.ResponseWriter, r *http.Request) error {
 	var body responseRequest
@@ -120,6 +119,22 @@ func (h *NotificationResponseHandler) APIComplete(w http.ResponseWriter, r *http
 	return h.APIRespond(w, r)
 }
 
+// APISnooze postpones the next delivery through a response capability.
+//
+//	@Summary		Snooze through a notification capability
+//	@Description	Postpones a notification through its response capability. The requested time must be in the future and strictly before its deadline.
+//	@Tags			notification-responses
+//	@Accept			json
+//	@Produce		json
+//	@Param			notification_public_id	path		string			true	"Public notification ID"
+//	@Param			X-Anchor-Response-Token	header		string			true	"Opaque response token"
+//	@Param			request					body		responseRequest	true	"Snooze parameters"
+//	@Success		200						{object}	model.Notification
+//	@Failure		409						{object}	api.Problem
+//	@Failure		404						{object}	api.Problem
+//	@Failure		410						{object}	api.Problem
+//	@Failure		422						{object}	api.Problem
+//	@Router			/v1/notification-responses/{notification_public_id}/snooze [post]
 func (h *NotificationResponseHandler) APISnooze(w http.ResponseWriter, r *http.Request) error {
 	r.SetPathValue("action", "snooze")
 

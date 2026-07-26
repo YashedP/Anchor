@@ -320,6 +320,125 @@ func TestAnchorServiceValidatesSnoozeTimeSeparatelyFromActionConflicts(t *testin
 	}
 }
 
+func TestAnchorServiceRejectsSnoozeAtOrAfterDeadline(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	seedUser(t, database, "snooze-deadline-owner")
+	repo := repository.NewAnchorRepository(database)
+	clock := &fixedClock{now: repositoryTestNow()}
+	cipher, err := service.NewCredentialCipher(bytes.Repeat([]byte{8}, 32), 1)
+	if err != nil {
+		t.Fatalf("NewCredentialCipher() error = %v", err)
+	}
+	anchor := service.NewAnchorService(repo, cipher, clock)
+	if _, err := anchor.UpdateSettings(context.Background(), "snooze-deadline-owner", service.SettingsUpdate{
+		HomeTimezone: "UTC", QuietStart: "22:00", QuietEnd: "07:00",
+		DefaultImportantEscalationThreshold: intPointer(3),
+		DefaultEmergencyEscalationThreshold: intPointer(10),
+		DefaultMaximumPrompts:               intPointer(10),
+	}); err != nil {
+		t.Fatalf("UpdateSettings() error = %v", err)
+	}
+
+	title, message := "Deadline snooze", "Snooze before the deadline."
+	deadlineSeconds := int(time.Hour / time.Second)
+	automation, err := anchor.CreateAutomation(context.Background(), "snooze-deadline-owner", &model.Automation{
+		Name: "Deadline snooze", State: model.AutomationStateActive,
+		ResponseRequirement: model.ResponseAcknowledge,
+		InitialUrgency:      model.UrgencyRoutine, MaximumUrgency: model.UrgencyRoutine,
+		SkipEnabled: true, SnoozeEnabled: true, RepeatSeconds: 300,
+		CompletionGraceSeconds: 300, MaximumPrompts: 10, DeadlineSeconds: &deadlineSeconds,
+		Title: &title, Message: &message, Schedule: testSchedule(),
+	})
+	if err != nil {
+		t.Fatalf("CreateAutomation() error = %v", err)
+	}
+
+	notification, _, err := anchor.Trigger(
+		context.Background(),
+		"snooze-deadline-owner",
+		automation.ID,
+		service.TriggerInput{IdempotencyKey: "deadline-boundary"},
+	)
+	if err != nil {
+		t.Fatalf("Trigger() error = %v", err)
+	}
+	if notification.DeadlineAt == nil {
+		t.Fatal("Trigger() deadline = nil, want configured deadline")
+	}
+
+	atDeadline := *notification.DeadlineAt
+	afterDeadline := notification.DeadlineAt.Add(time.Minute)
+	for name, snoozedUntil := range map[string]*timestamp.Time{
+		"equal": &atDeadline,
+		"after": &afterDeadline,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, respondErr := anchor.Respond(
+				context.Background(),
+				"snooze-deadline-owner",
+				notification.ID,
+				"snooze",
+				snoozedUntil,
+				nil,
+			)
+			if !errors.Is(respondErr, service.ErrSnoozeAfterDeadline) {
+				t.Fatalf("Respond(snooze) error = %v, want ErrSnoozeAfterDeadline", respondErr)
+			}
+		})
+	}
+
+	responseTokens := service.NewResponseTokenService(repo, anchor, clock)
+	responseToken, err := responseTokens.Issue(context.Background(), notification)
+	if err != nil {
+		t.Fatalf("Issue(response token) error = %v", err)
+	}
+	if _, err := responseTokens.Respond(
+		context.Background(),
+		notification.PublicID,
+		responseToken,
+		"snooze",
+		&afterDeadline,
+		nil,
+	); !errors.Is(err, service.ErrSnoozeAfterDeadline) {
+		t.Fatalf("Respond(capability after deadline) error = %v, want ErrSnoozeAfterDeadline", err)
+	}
+
+	beforeDeadline := notification.DeadlineAt.Add(-time.Second)
+	snoozed, err := anchor.Respond(
+		context.Background(),
+		"snooze-deadline-owner",
+		notification.ID,
+		"snooze",
+		&beforeDeadline,
+		nil,
+	)
+	if err != nil || snoozed.State != model.NotificationSnoozed {
+		t.Fatalf("Respond(before deadline) state/error = %s/%v, want snoozed/nil", snoozed.State, err)
+	}
+
+	elapsedNotification, _, err := anchor.Trigger(
+		context.Background(),
+		"snooze-deadline-owner",
+		automation.ID,
+		service.TriggerInput{IdempotencyKey: "elapsed-deadline"},
+	)
+	if err != nil {
+		t.Fatalf("Trigger(elapsed deadline) error = %v", err)
+	}
+	clock.now = clock.now.Add(2 * time.Hour)
+	afterElapsedDeadline := timestamp.From(clock.now.Add(time.Minute))
+	if _, err := anchor.Respond(
+		context.Background(),
+		"snooze-deadline-owner",
+		elapsedNotification.ID,
+		"snooze",
+		&afterElapsedDeadline,
+		nil,
+	); !errors.Is(err, service.ErrSnoozeAfterDeadline) {
+		t.Fatalf("Respond(elapsed deadline) error = %v, want ErrSnoozeAfterDeadline", err)
+	}
+}
+
 func TestAnchorServiceAppliesBackendDeliveryDefaults(t *testing.T) {
 	database := newRepositoryTestDB(t)
 	seedUser(t, database, "defaults-owner")
