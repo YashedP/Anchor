@@ -6,9 +6,16 @@ order: 50
 
 ## Credentials
 
-Anchor requires a Pushover application API token and the user or group key that should receive notifications. Credentials are owner-specific and encrypted at rest.
+Anchor requires a Pushover application API token and the user or group key before it can deliver Notifications.
+Credentials are optional during onboarding, owner-specific, and encrypted at rest.
 
-You can replace credentials from Settings. Anchor never returns the stored secrets through its API.
+Without credentials, you can browse Anchor, preview schedules, and create paused Automation drafts.
+Connect both credentials from Settings before activating Automations, using Trigger now, or creating direct Notifications.
+
+You can replace or clear credentials from Settings.
+Every Automation must be paused before credentials can be cleared.
+Clearing credentials cancels current Notifications and provider work while preserving Automation definitions and delivery history.
+Anchor never returns the stored secrets through its API.
 
 ## Configure sounds on iPhone
 
@@ -49,7 +56,8 @@ Important and Emergency still depend on the device being online, permitted to re
 
 ## Verify the setup
 
-Use **Send test notification** in Anchor Settings first. This confirms the credentials and delivery path, but it does not verify Important or Emergency sound behavior.
+Use **Send test notification** in Anchor Settings after saving credentials.
+This confirms the credentials and delivery path, but testing is recommended rather than required and does not verify Important or Emergency sound behavior.
 
 To verify sound behavior, create temporary Important and Emergency automations and use **Trigger now**:
 

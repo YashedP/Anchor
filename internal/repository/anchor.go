@@ -61,6 +61,7 @@ type AnchorRepository interface {
 	Automation(ctx context.Context, userID, automationID string) (*model.Automation, error)
 	Automations(ctx context.Context, query AutomationListQuery) (*AutomationListResult, error)
 	AutomationsForRecompute(ctx context.Context, userID string, limit, offset int) ([]*model.Automation, error)
+	HasActiveAutomations(ctx context.Context, userID string) (bool, error)
 	UpdateAutomation(ctx context.Context, automation *model.Automation) (*model.Automation, error)
 	DeleteAutomation(ctx context.Context, userID, automationID string) error
 	DueAutomations(ctx context.Context, now timestamp.Time, limit int) ([]*model.Automation, error)
@@ -71,14 +72,14 @@ type AnchorRepository interface {
 	AutomationNotificationByIdempotency(ctx context.Context, userID, automationID, key string) (*model.Notification, error)
 	DirectNotificationByIdempotency(ctx context.Context, userID, key string) (*model.Notification, error)
 	Notifications(ctx context.Context, userID, state, origin, automationID string, limit, offset int) ([]*model.Notification, error)
-	LatestNotificationForAutomation(ctx context.Context, userID, automationID string) (*model.Notification, error)
+	LatestNotificationForAutomation(ctx context.Context, userID, automationID, excludedIdempotencyKey string) (*model.Notification, error)
 	UpdateNotificationState(ctx context.Context, userID, notificationID string, from []model.NotificationState, to model.NotificationState, at timestamp.Time, snoozedUntil *timestamp.Time, note *string) (*model.Notification, error)
 	SweepableNotifications(ctx context.Context, now timestamp.Time, limit int) ([]*model.Notification, error)
-	AdvanceNotificationPrompt(ctx context.Context, userID, notificationID string, urgency model.Urgency, nextPromptAt timestamp.Time, updatedAt timestamp.Time) (*model.Notification, error)
 	MarkConnectionHealth(ctx context.Context, userID string, health model.ConnectionHealth, testedAt timestamp.Time) error
 	RecordProviderAcknowledgment(ctx context.Context, userID, notificationID string, terminal bool, acknowledgedAt, nextPromptAt timestamp.Time) (*model.Notification, error)
 	DeferNotification(ctx context.Context, userID, notificationID string, nextPromptAt, updatedAt timestamp.Time) error
 	SuppressActiveForPause(ctx context.Context, userID string, pausedAt timestamp.Time) ([]string, error)
+	CancelActiveNotifications(ctx context.Context, userID string, canceledAt timestamp.Time) ([]string, error)
 }
 
 type AutomationListQuery struct {
@@ -359,6 +360,18 @@ func (r *anchorRepository) AutomationsForRecompute(
 	return automations, nil
 }
 
+func (r *anchorRepository) HasActiveAutomations(ctx context.Context, userID string) (bool, error) {
+	var exists bool
+	if err := r.db.GetContext(ctx, &exists,
+		`SELECT EXISTS(SELECT 1 FROM automations WHERE user_id=$1 AND state=$2)`,
+		userID, model.AutomationStateActive,
+	); err != nil {
+		return false, fmt.Errorf("check active automations: %w", err)
+	}
+
+	return exists, nil
+}
+
 func (r *anchorRepository) UpdateAutomation(ctx context.Context, automation *model.Automation) (*model.Automation, error) {
 	automation.PrepareDocuments()
 	query := `UPDATE automations SET name=$1,state=$2,delivery_policy=$3,
@@ -486,8 +499,18 @@ func (r *anchorRepository) Notifications(ctx context.Context, userID, state, ori
 	return notifications, nil
 }
 
-func (r *anchorRepository) LatestNotificationForAutomation(ctx context.Context, userID, automationID string) (*model.Notification, error) {
-	return r.notification(ctx, `user_id=$1 AND automation_id=$2 ORDER BY created_at DESC LIMIT 1`, userID, automationID)
+func (r *anchorRepository) LatestNotificationForAutomation(
+	ctx context.Context,
+	userID, automationID, excludedIdempotencyKey string,
+) (*model.Notification, error) {
+	return r.notification(
+		ctx,
+		`user_id=$1 AND automation_id=$2 AND (idempotency_key IS NULL OR idempotency_key<>$3)
+		 ORDER BY created_at DESC LIMIT 1`,
+		userID,
+		automationID,
+		excludedIdempotencyKey,
+	)
 }
 
 func (r *anchorRepository) UpdateNotificationState(
@@ -587,45 +610,6 @@ func (r *anchorRepository) SweepableNotifications(ctx context.Context, now times
 	return notifications, nil
 }
 
-func (r *anchorRepository) AdvanceNotificationPrompt(
-	ctx context.Context,
-	userID, notificationID string,
-	urgency model.Urgency,
-	nextPromptAt timestamp.Time,
-	updatedAt timestamp.Time,
-) (*model.Notification, error) {
-	tx, err := r.db.BeginTxx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("begin notification prompt advance: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	notification := &model.Notification{}
-	err = tx.GetContext(ctx, notification, `UPDATE notifications
-		SET state=$1,current_urgency=$2,prompt_count=prompt_count+1,
-			next_prompt_at=$3,snoozed_until=NULL,state_changed_at=$4,updated_at=$4
-		WHERE id=$5 AND user_id=$6 AND state IN ($7,$8,$9)
-		RETURNING `+notificationColumns,
-		model.NotificationActive, urgency, nextPromptAt, updatedAt, notificationID, userID,
-		model.NotificationQueued, model.NotificationActive, model.NotificationSnoozed)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return nil, ErrNotificationConflict
-	case err != nil:
-		return nil, fmt.Errorf("advance notification prompt: %w", err)
-	}
-	if err := insertNotificationEvent(ctx, tx, notificationID, userID, "prompted", "system", updatedAt, &model.NotificationEventDetails{
-		Version:    model.AnchorDocumentVersion,
-		Attributes: map[string]any{"urgency": urgency},
-	}); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit notification prompt advance: %w", err)
-	}
-	notification.HydrateDocuments()
-	return notification, nil
-}
-
 func (r *anchorRepository) MarkConnectionHealth(ctx context.Context, userID string, health model.ConnectionHealth, testedAt timestamp.Time) error {
 	result, err := r.db.ExecContext(ctx, `UPDATE delivery_integrations SET connection_health=$1,
 		connection_last_tested_at=$2,updated_at=$2 WHERE user_id=$3 AND provider='pushover'
@@ -714,6 +698,52 @@ func (r *anchorRepository) SuppressActiveForPause(ctx context.Context, userID st
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit notification suppression: %w", err)
 	}
+	return ids, nil
+}
+
+func (r *anchorRepository) CancelActiveNotifications(
+	ctx context.Context,
+	userID string,
+	canceledAt timestamp.Time,
+) ([]string, error) {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin active notification cancellation: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `UPDATE notification_deliveries SET state=$1,
+		canceled_at=$2,lease_owner=NULL,lease_expires_at=NULL,updated_at=$2
+		WHERE user_id=$3 AND state IN ($4,$5,$6)
+		  AND notification_id IN (
+			SELECT id FROM notifications
+			WHERE user_id=$3 AND state IN ($7,$8,$9)
+		  )`,
+		model.DeliveryCanceled, canceledAt, userID,
+		model.DeliveryQueued, model.DeliveryClaimed, model.DeliveryAccepted,
+		model.NotificationQueued, model.NotificationActive, model.NotificationSnoozed,
+	); err != nil {
+		return nil, fmt.Errorf("cancel active notification deliveries: %w", err)
+	}
+
+	var ids []string
+	err = tx.SelectContext(ctx, &ids, `UPDATE notifications SET state=$1,
+		state_changed_at=$2,next_prompt_at=NULL,snoozed_until=NULL,updated_at=$2
+		WHERE user_id=$3 AND state IN ($4,$5,$6)
+		RETURNING id`, model.NotificationCanceled, canceledAt, userID,
+		model.NotificationQueued, model.NotificationActive, model.NotificationSnoozed)
+	if err != nil {
+		return nil, fmt.Errorf("cancel active notifications: %w", err)
+	}
+	for _, id := range ids {
+		if err := insertNotificationEvent(ctx, tx, id, userID, "canceled", "system", canceledAt, nil); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit active notification cancellation: %w", err)
+	}
+
 	return ids, nil
 }
 

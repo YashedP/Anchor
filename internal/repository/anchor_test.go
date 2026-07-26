@@ -113,15 +113,15 @@ func TestAnchorRepositoryOwnerScopingAndHardDeleteCascade(t *testing.T) {
 	if _, err := repo.Notification(context.Background(), "owner-b", notification.ID); !errors.Is(err, repository.ErrNotificationNotFound) {
 		t.Fatalf("cross-owner Notification() error = %v, want ErrNotificationNotFound", err)
 	}
+	assertLatestNotificationExcludesIdempotencyKey(t, repo, notification)
 
 	delivery := &model.NotificationDelivery{
 		ID: uuid.NewString(), PublicID: uuid.NewString(), NotificationID: notification.ID,
 		UserID: "owner-a", IntegrationID: integration.ID, Cycle: 1, Provider: "pushover", Priority: 0,
 		State: model.DeliveryQueued, NextAttemptAt: now, CreatedAt: now, UpdatedAt: now,
 	}
-	if err := repo.CreateDelivery(context.Background(), delivery); err != nil {
-		t.Fatalf("CreateDelivery() error = %v", err)
-	}
+	queueFirstDelivery(t, repo, notification, delivery, now)
+
 	claimed, err := repo.ClaimDelivery(context.Background(), "worker-a", now, now.Add(30*time.Second))
 	if err != nil {
 		t.Fatalf("ClaimDelivery() first error = %v", err)
@@ -185,6 +185,44 @@ func TestAnchorRepositoryOwnerScopingAndHardDeleteCascade(t *testing.T) {
 		if got := mustCount(t, database, "SELECT COUNT(*) FROM "+table); got != count {
 			t.Fatalf("%s count = %d, want %d", table, got, count)
 		}
+	}
+}
+
+func queueFirstDelivery(
+	t *testing.T,
+	repo repository.AnchorDeliveryRepository,
+	notification *model.Notification,
+	delivery *model.NotificationDelivery,
+	now timestamp.Time,
+) {
+	t.Helper()
+
+	if _, err := repo.QueueDeliveryAndAdvancePrompt(
+		context.Background(),
+		delivery,
+		notification.PromptCount,
+		model.UrgencyRoutine,
+		now,
+		now,
+	); err != nil {
+		t.Fatalf("QueueDeliveryAndAdvancePrompt() error = %v", err)
+	}
+}
+
+func assertLatestNotificationExcludesIdempotencyKey(
+	t *testing.T,
+	repo repository.AnchorRepository,
+	notification *model.Notification,
+) {
+	t.Helper()
+
+	if _, err := repo.LatestNotificationForAutomation(
+		context.Background(),
+		notification.UserID,
+		*notification.AutomationID,
+		*notification.IdempotencyKey,
+	); !errors.Is(err, repository.ErrNotificationNotFound) {
+		t.Fatalf("excluded current scheduled notification error = %v, want ErrNotificationNotFound", err)
 	}
 }
 

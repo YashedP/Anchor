@@ -61,6 +61,12 @@ func TestBulkAutomationErrorDoesNotLeakInternalFailures(t *testing.T) {
 		t.Fatalf("bulkAutomationError(not found) = %q/%q", code, message)
 	}
 
+	code, message = bulkAutomationError(ErrDeliveryIntegrationRequired)
+	if code != "delivery_integration_required" ||
+		message != "Connect Pushover before resuming this Automation." {
+		t.Fatalf("bulkAutomationError(delivery integration) = %q/%q", code, message)
+	}
+
 	code, message = bulkAutomationError(errTestProviderResponse)
 	if code != "automation_action_failed" ||
 		message != "The Automation action could not be completed." {

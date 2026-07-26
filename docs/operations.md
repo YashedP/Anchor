@@ -123,6 +123,16 @@ Pause non-Emergency delivery globally, replace both owner credentials in
 Settings, run Test Notification, then resume. Existing encrypted values are
 replaced atomically; never paste credentials into logs or support tickets.
 
+### Missing or cleared Pushover credentials
+
+Owners may finish onboarding and create paused Automation drafts without a Pushover integration.
+Delivery-producing actions return `delivery_integration_required` until both credentials are saved.
+A provider test is recommended but is not an activation prerequisite.
+
+Before clearing credentials, pause every Automation.
+Credential clearing cancels active provider receipts, nonterminal Notifications, and queued deliveries while preserving Automation definitions and historical records.
+Workers treat missing credentials as an owner-specific configuration condition: they do not consume prompt counters or create deliveries, and they continue processing other owners.
+
 ### Data-encryption-key rotation
 
 Create a database backup and retain the old key. Deploy code/config supporting

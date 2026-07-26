@@ -353,7 +353,7 @@ func (h *AnchorHandler) APISettings(w http.ResponseWriter, r *http.Request) erro
 // APIUpdateSettings creates or updates owner settings.
 //
 //	@Summary		Update Anchor settings
-//	@Description	Updates Anchor settings, including Pushover credentials. Omitted delivery defaults use backend defaults for initial settings and retain saved values afterward. API keys require the anchor:manage action.
+//	@Description	Updates Anchor settings, including optional Pushover credentials. Clearing credentials requires every Automation to be paused. Omitted delivery defaults use backend defaults for initial settings and retain saved values afterward. API keys require the anchor:manage action.
 //	@Tags			settings
 //	@Accept			json
 //	@Produce		json
@@ -363,6 +363,7 @@ func (h *AnchorHandler) APISettings(w http.ResponseWriter, r *http.Request) erro
 //	@Success		200		{object}	model.AnchorSettings
 //	@Failure		400		{object}	api.Problem
 //	@Failure		401		{object}	api.Problem
+//	@Failure		409		{object}	api.Problem	"active_automations_require_delivery when credential clearing is blocked"
 //	@Failure		422		{object}	api.Problem
 //	@Router			/v1/anchor-settings [patch]
 func (h *AnchorHandler) APIUpdateSettings(w http.ResponseWriter, r *http.Request) error {
@@ -403,6 +404,7 @@ func (h *AnchorHandler) APIUpdateSettings(w http.ResponseWriter, r *http.Request
 //	@Security		SessionCookie && CSRFToken
 //	@Security		BearerAPIKey
 //	@Success		204
+//	@Failure		409	{object}	api.Problem	"delivery_integration_required when Pushover is not connected"
 //	@Failure		422	{object}	api.Problem
 //	@Failure		503	{object}	api.Problem
 //	@Router			/v1/anchor-settings/pushover-test [post]
@@ -479,7 +481,7 @@ type bulkAutomationRequest struct {
 // APIBulkAutomationAction applies one lifecycle action to owner-scoped automations.
 //
 //	@Summary		Bulk automation action
-//	@Description	Pauses, resumes, or deletes up to 100 owner-scoped automations. Valid batches return per-item results. API keys require anchor:manage.
+//	@Description	Pauses, resumes, or deletes up to 100 owner-scoped automations. Resume results fail safely when Pushover is not connected. Valid batches return per-item results. API keys require anchor:manage.
 //	@Tags			automations
 //	@Accept			json
 //	@Produce		json
@@ -538,6 +540,7 @@ func uniqueNonemptyStrings(values []string) []string {
 //	@Security		BearerAPIKey
 //	@Param			request	body		automationRequest	true	"Automation"
 //	@Success		201		{object}	model.Automation
+//	@Failure		409		{object}	api.Problem	"delivery_integration_required for an Active Automation without Pushover"
 //	@Failure		422		{object}	api.Problem
 //	@Router			/v1/automations [post]
 func (h *AnchorHandler) APICreateAutomation(w http.ResponseWriter, r *http.Request) error {
@@ -636,6 +639,7 @@ func (h *AnchorHandler) APIAutomation(w http.ResponseWriter, r *http.Request) er
 //	@Param			request			body		automationRequest	true	"Automation merge patch"
 //	@Success		200				{object}	model.Automation
 //	@Failure		404				{object}	api.Problem
+//	@Failure		409				{object}	api.Problem	"delivery_integration_required when activating without Pushover"
 //	@Failure		422				{object}	api.Problem
 //	@Router			/v1/automations/{automation_id} [patch]
 func (h *AnchorHandler) APIUpdateAutomation(w http.ResponseWriter, r *http.Request) error {
@@ -713,6 +717,7 @@ func (h *AnchorHandler) APIDuplicateAutomation(w http.ResponseWriter, r *http.Re
 //	@Security		BearerAPIKey
 //	@Param			automation_id	path		string	true	"Automation ID"
 //	@Success		201				{object}	model.Notification
+//	@Failure		409				{object}	api.Problem	"delivery_integration_required when Pushover is not connected"
 //	@Router			/v1/automations/{automation_id}/trigger [post]
 func (h *AnchorHandler) APIManualTriggerAutomation(w http.ResponseWriter, r *http.Request) error {
 	notification, _, err := h.service.Trigger(
@@ -779,7 +784,7 @@ func (h *AnchorHandler) APINotifications(w http.ResponseWriter, r *http.Request)
 //	@Param			request	body		notificationRequest	true	"Notification"
 //	@Success		201		{object}	model.Notification
 //	@Success		200		{object}	model.Notification
-//	@Failure		409		{object}	api.Problem
+//	@Failure		409		{object}	api.Problem	"delivery_integration_required or idempotency_conflict"
 //	@Failure		422		{object}	api.Problem
 //	@Router			/v1/notifications [post]
 func (h *AnchorHandler) APICreateNotification(w http.ResponseWriter, r *http.Request) error {
@@ -1021,6 +1026,10 @@ func mapAnchorAPIError(err error) error {
 		return api.Error(http.StatusNotFound, "anchor_settings_required", "Settings required", "Complete Anchor onboarding first.")
 	case errors.Is(err, service.ErrAutomationInactive):
 		return api.Error(http.StatusConflict, "automation_inactive", "Automation inactive", "The selected automation is not active.")
+	case errors.Is(err, service.ErrDeliveryIntegrationRequired):
+		return api.Error(http.StatusConflict, "delivery_integration_required", "Pushover connection required", "Connect Pushover in Anchor Settings before enabling delivery.")
+	case errors.Is(err, service.ErrActiveAutomationsRequireDelivery):
+		return api.Error(http.StatusConflict, "active_automations_require_delivery", "Pause active Automations", "Pause every active Automation before clearing Pushover credentials.")
 	case errors.Is(err, repository.ErrIdempotencyConflict):
 		return api.Error(http.StatusConflict, "idempotency_conflict", "Idempotency conflict", "The idempotency key was already used with different content.")
 	case errors.Is(err, service.ErrSnoozeAfterDeadline):

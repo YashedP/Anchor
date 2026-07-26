@@ -110,6 +110,11 @@ func (w *Workers) RunScheduler(ctx context.Context) error {
 
 	for _, automation := range automations {
 		if err := w.processDueAutomation(ctx, automation, now); err != nil {
+			if errors.Is(err, ErrDeliveryIntegrationRequired) {
+				slog.WarnContext(ctx, "Anchor scheduled delivery deferred because no integration is configured",
+					"automation_id", automation.ID, "user_id", automation.UserID)
+				continue
+			}
 			return err
 		}
 	}
@@ -209,24 +214,35 @@ func (w *Workers) RunSweeper(ctx context.Context) error {
 
 		integration, integrationErr := w.repo.DefaultDeliveryIntegration(ctx, notification.UserID, "pushover")
 		if integrationErr != nil {
+			if errors.Is(integrationErr, repository.ErrAnchorSettingsNotFound) {
+				slog.WarnContext(ctx, "Anchor notification delivery deferred because no integration is configured",
+					"automation_id", notification.AutomationID,
+					"notification_id", notification.ID,
+					"user_id", notification.UserID)
+				continue
+			}
 			return integrationErr
 		}
 		delivery := newDelivery(notification, integration.ID, nextPromptNumber, urgency, now)
-		if err := w.repo.CreateDelivery(ctx, delivery); err != nil {
+		nextPromptAt := now.Add(time.Duration(notification.RepeatSeconds) * time.Second)
+		if urgency == model.UrgencyEmergency {
+			nextPromptAt = now.Add(30 * time.Minute)
+		}
+		if _, err := w.repo.QueueDeliveryAndAdvancePrompt(
+			ctx,
+			delivery,
+			notification.PromptCount,
+			urgency,
+			nextPromptAt,
+			now,
+		); errors.Is(err, repository.ErrNotificationConflict) {
+			continue
+		} else if err != nil {
 			return err
 		}
 		slog.InfoContext(ctx, "Anchor delivery queued",
 			"automation_id", notification.AutomationID, "notification_id", notification.ID,
 			"delivery_id", delivery.ID, "cycle", delivery.Cycle, "urgency", urgency)
-
-		nextPromptAt := now.Add(time.Duration(notification.RepeatSeconds) * time.Second)
-		if urgency == model.UrgencyEmergency {
-			nextPromptAt = now.Add(30 * time.Minute)
-		}
-		if _, err := w.repo.AdvanceNotificationPrompt(ctx, notification.UserID, notification.ID, urgency, nextPromptAt, now); err != nil &&
-			!errors.Is(err, repository.ErrNotificationConflict) {
-			return err
-		}
 	}
 
 	return nil
@@ -286,6 +302,13 @@ func (w *Workers) RunDispatcher(ctx context.Context) error {
 
 	token, userKey, err := w.anchor.PushoverCredentials(ctx, delivery.UserID)
 	if err != nil {
+		if errors.Is(err, ErrDeliveryIntegrationRequired) {
+			slog.WarnContext(ctx, "Anchor queued delivery deferred because no integration is configured",
+				"automation_id", notification.AutomationID,
+				"notification_id", notification.ID,
+				"delivery_id", delivery.ID,
+				"user_id", delivery.UserID)
+		}
 		return w.repo.RetryDelivery(ctx, delivery.ID, now.Add(time.Minute), now)
 	}
 

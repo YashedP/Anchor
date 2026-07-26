@@ -311,6 +311,8 @@ func bulkAutomationError(err error) (string, string) {
 		return "not_found", "The Automation could not be found."
 	case errors.Is(err, ErrInvalidAutomation):
 		return "invalid_automation", "The Automation could not be updated."
+	case errors.Is(err, ErrDeliveryIntegrationRequired):
+		return "delivery_integration_required", "Connect Pushover before resuming this Automation."
 	case errors.Is(err, ErrAutomationProviderCancel):
 		return "provider_cancellation_failed", "The Automation could not be deleted yet."
 	default:

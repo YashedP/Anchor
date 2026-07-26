@@ -115,10 +115,7 @@ func (s *ResponseTokenService) authorize(ctx context.Context, publicID, rawToken
 		if subtle.ConstantTimeCompare([]byte(candidate), []byte(token.TokenHash)) != 1 {
 			continue
 		}
-		if notification.Terminal() {
-			return notification, nil
-		}
-		if token.RevokedAt != nil || !token.ExpiresAt.After(now) {
+		if token.RevokedAt != nil || !token.ExpiresAt.After(now) || notification.Terminal() {
 			matchedExpired = true
 			continue
 		}

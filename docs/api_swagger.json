@@ -1142,7 +1142,7 @@
                 ]
             },
             "patch": {
-                "description": "Updates Anchor settings, including Pushover credentials. Omitted delivery defaults use backend defaults for initial settings and retain saved values afterward. API keys require the anchor:manage action.",
+                "description": "Updates Anchor settings, including optional Pushover credentials. Clearing credentials requires every Automation to be paused. Omitted delivery defaults use backend defaults for initial settings and retain saved values afterward. API keys require the anchor:manage action.",
                 "requestBody": {
                     "content": {
                         "application/json": {
@@ -1187,6 +1187,16 @@
                         },
                         "description": "Unauthorized"
                     },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "active_automations_require_delivery when credential clearing is blocked"
+                    },
                     "422": {
                         "content": {
                             "application/json": {
@@ -1219,6 +1229,16 @@
                 "responses": {
                     "204": {
                         "description": "No Content"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "delivery_integration_required when Pushover is not connected"
                     },
                     "422": {
                         "content": {
@@ -1384,6 +1404,16 @@
                         },
                         "description": "Created"
                     },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "delivery_integration_required for an Active Automation without Pushover"
+                    },
                     "422": {
                         "content": {
                             "application/json": {
@@ -1412,7 +1442,7 @@
         },
         "/v1/automations/bulk-actions": {
             "post": {
-                "description": "Pauses, resumes, or deletes up to 100 owner-scoped automations. Valid batches return per-item results. API keys require anchor:manage.",
+                "description": "Pauses, resumes, or deletes up to 100 owner-scoped automations. Resume results fail safely when Pushover is not connected. Valid batches return per-item results. API keys require anchor:manage.",
                 "requestBody": {
                     "content": {
                         "application/json": {
@@ -1652,6 +1682,16 @@
                         },
                         "description": "Not Found"
                     },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "delivery_integration_required when activating without Pushover"
+                    },
                     "422": {
                         "content": {
                             "application/json": {
@@ -1743,6 +1783,16 @@
                             }
                         },
                         "description": "Created"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "delivery_integration_required when Pushover is not connected"
                     }
                 },
                 "security": [
@@ -1933,7 +1983,7 @@
                                 }
                             }
                         },
-                        "description": "Conflict"
+                        "description": "delivery_integration_required or idempotency_conflict"
                     },
                     "422": {
                         "content": {

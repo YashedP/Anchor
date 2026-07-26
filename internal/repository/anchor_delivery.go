@@ -27,7 +27,13 @@ const attemptColumns = `id, delivery_id, user_id, attempt_number, started_at,
 // AnchorDeliveryRepository owns durable provider work, attempts, and capability tokens.
 // consumeriface:ignore
 type AnchorDeliveryRepository interface {
-	CreateDelivery(ctx context.Context, delivery *model.NotificationDelivery) error
+	QueueDeliveryAndAdvancePrompt(
+		ctx context.Context,
+		delivery *model.NotificationDelivery,
+		expectedPromptCount int,
+		urgency model.Urgency,
+		nextPromptAt, updatedAt timestamp.Time,
+	) (*model.Notification, error)
 	Delivery(ctx context.Context, deliveryID string) (*model.NotificationDelivery, error)
 	DeliveryByPublicID(ctx context.Context, publicID string) (*model.NotificationDelivery, error)
 	ClaimDelivery(ctx context.Context, workerID string, now, leaseUntil timestamp.Time) (*model.NotificationDelivery, error)
@@ -79,11 +85,41 @@ func (r *anchorRepository) DeliveryByPublicID(ctx context.Context, publicID stri
 	return delivery, nil
 }
 
-func (r *anchorRepository) CreateDelivery(ctx context.Context, delivery *model.NotificationDelivery) error {
+func (r *anchorRepository) QueueDeliveryAndAdvancePrompt(
+	ctx context.Context,
+	delivery *model.NotificationDelivery,
+	expectedPromptCount int,
+	urgency model.Urgency,
+	nextPromptAt, updatedAt timestamp.Time,
+) (*model.Notification, error) {
 	delivery.PrepareDocuments()
-	_, err := r.db.ExecContext(ctx, `INSERT INTO notification_deliveries (`+deliveryColumns+`)
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin delivery queue and prompt advance: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	notification := &model.Notification{}
+	err = tx.GetContext(ctx, notification, `UPDATE notifications
+		SET state=$1,current_urgency=$2,prompt_count=prompt_count+1,
+			next_prompt_at=$3,snoozed_until=NULL,state_changed_at=$4,updated_at=$4
+		WHERE id=$5 AND user_id=$6 AND state IN ($7,$8,$9) AND prompt_count=$10
+		RETURNING `+notificationColumns,
+		model.NotificationActive, urgency, nextPromptAt, updatedAt,
+		delivery.NotificationID, delivery.UserID,
+		model.NotificationQueued, model.NotificationActive, model.NotificationSnoozed,
+		expectedPromptCount,
+	)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, ErrNotificationConflict
+	case err != nil:
+		return nil, fmt.Errorf("advance notification prompt for delivery: %w", err)
+	}
+
+	_, err = tx.ExecContext(ctx, `INSERT INTO notification_deliveries (`+deliveryColumns+`)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
-		ON CONFLICT(notification_id,cycle) DO NOTHING`,
+		`,
 		delivery.ID, delivery.PublicID, delivery.NotificationID, delivery.UserID, delivery.IntegrationID,
 		delivery.Cycle, delivery.Provider, delivery.ProviderOptions, delivery.ProviderState, delivery.State, delivery.LeaseOwner,
 		delivery.LeaseExpiresAt, delivery.NextAttemptAt, delivery.ProviderRequestID,
@@ -92,10 +128,31 @@ func (r *anchorRepository) CreateDelivery(ctx context.Context, delivery *model.N
 		delivery.UpdatedAt,
 	)
 	if err != nil {
-		return fmt.Errorf("create notification delivery: %w", err)
+		return nil, fmt.Errorf("create notification delivery: %w", err)
 	}
 
-	return nil
+	if err := insertNotificationEvent(
+		ctx,
+		tx,
+		delivery.NotificationID,
+		delivery.UserID,
+		"prompted",
+		"system",
+		updatedAt,
+		&model.NotificationEventDetails{
+			Version:    model.AnchorDocumentVersion,
+			Attributes: map[string]any{"urgency": urgency},
+		},
+	); err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit delivery queue and prompt advance: %w", err)
+	}
+	notification.HydrateDocuments()
+
+	return notification, nil
 }
 
 func (r *anchorRepository) ClaimDelivery(ctx context.Context, workerID string, now, leaseUntil timestamp.Time) (*model.NotificationDelivery, error) {

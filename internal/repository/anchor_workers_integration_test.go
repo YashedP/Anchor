@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -74,6 +75,123 @@ func TestAccountDeletionCancelsProviderReceiptsBeforeCascade(t *testing.T) {
 	}
 }
 
+func TestSweeperIsolatesOwnersWithoutDeliveryIntegration(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	seedUser(t, database, "owner-unconfigured")
+	seedUser(t, database, "owner-configured")
+	repo := repository.NewAnchorRepository(database)
+	clock := &mutableClock{now: repositoryTestNow()}
+	cipher, err := service.NewCredentialCipher(bytes.Repeat([]byte{4}, 32), 1)
+	if err != nil {
+		t.Fatalf("NewCredentialCipher() error = %v", err)
+	}
+	anchor := service.NewAnchorService(repo, cipher, clock)
+	provider := &fakePushoverProvider{}
+	tokens := service.NewResponseTokenService(repo, anchor, clock)
+	workers := service.NewWorkers(
+		repo,
+		anchor,
+		tokens,
+		provider,
+		clock,
+		"https://anchor.example",
+		"https://anchor-api.example",
+	)
+	configureAnchorOwner(t, anchor, "owner-unconfigured")
+	configureAnchorOwner(t, anchor, "owner-configured")
+
+	unconfiguredAutomation := createTestAutomation(
+		t,
+		anchor,
+		"owner-unconfigured",
+		model.ResponseAcknowledge,
+	)
+	unconfiguredNotification, _, err := anchor.Trigger(
+		context.Background(),
+		"owner-unconfigured",
+		unconfiguredAutomation.ID,
+		service.TriggerInput{IdempotencyKey: "unconfigured-worker"},
+	)
+	if err != nil {
+		t.Fatalf("Trigger(unconfigured owner) error = %v", err)
+	}
+	configuredAutomation := createTestAutomation(
+		t,
+		anchor,
+		"owner-configured",
+		model.ResponseAcknowledge,
+	)
+	configuredNotification, _, err := anchor.Trigger(
+		context.Background(),
+		"owner-configured",
+		configuredAutomation.ID,
+		service.TriggerInput{IdempotencyKey: "configured-worker"},
+	)
+	if err != nil {
+		t.Fatalf("Trigger(configured owner) error = %v", err)
+	}
+	if _, err := database.Exec(
+		"DELETE FROM delivery_integrations WHERE user_id=$1",
+		"owner-unconfigured",
+	); err != nil {
+		t.Fatalf("delete unconfigured owner integration: %v", err)
+	}
+
+	if err := workers.RunSweeper(context.Background()); err != nil {
+		t.Fatalf("RunSweeper() error = %v", err)
+	}
+
+	unconfiguredNotification, err = repo.Notification(
+		context.Background(),
+		"owner-unconfigured",
+		unconfiguredNotification.ID,
+	)
+	if err != nil {
+		t.Fatalf("reload unconfigured notification: %v", err)
+	}
+	if unconfiguredNotification.State != model.NotificationQueued ||
+		unconfiguredNotification.PromptCount != 0 {
+		t.Fatalf(
+			"unconfigured notification = state %s prompts %d, want queued/0",
+			unconfiguredNotification.State,
+			unconfiguredNotification.PromptCount,
+		)
+	}
+	if got := mustCount(
+		t,
+		database,
+		"SELECT COUNT(*) FROM notification_deliveries WHERE notification_id='"+
+			unconfiguredNotification.ID+"'",
+	); got != 0 {
+		t.Fatalf("unconfigured delivery count = %d, want 0", got)
+	}
+
+	configuredNotification, err = repo.Notification(
+		context.Background(),
+		"owner-configured",
+		configuredNotification.ID,
+	)
+	if err != nil {
+		t.Fatalf("reload configured notification: %v", err)
+	}
+	if configuredNotification.State != model.NotificationActive ||
+		configuredNotification.PromptCount != 1 {
+		t.Fatalf(
+			"configured notification = state %s prompts %d, want active/1",
+			configuredNotification.State,
+			configuredNotification.PromptCount,
+		)
+	}
+	if got := mustCount(
+		t,
+		database,
+		"SELECT COUNT(*) FROM notification_deliveries WHERE notification_id='"+
+			configuredNotification.ID+"'",
+	); got != 1 {
+		t.Fatalf("configured delivery count = %d, want 1", got)
+	}
+}
+
 func TestSchedulerDuplicateTicksAndCatchUp(t *testing.T) {
 	database := newRepositoryTestDB(t)
 	seedUser(t, database, "owner-scheduler")
@@ -91,21 +209,43 @@ func TestSchedulerDuplicateTicksAndCatchUp(t *testing.T) {
 	configureAnchorOwner(t, anchor, "owner-scheduler")
 
 	dueNow := timestamp.From(clock.now)
-	current := createScheduledAutomation(t, anchor, "owner-scheduler", "Current")
+	current := createScheduledAutomation(t, anchor, "Current")
 	if err := repo.UpdateAutomationNextDue(context.Background(), "owner-scheduler", current.ID, &dueNow, dueNow); err != nil {
 		t.Fatalf("set current due instant: %v", err)
 	}
-	if err := workers.RunScheduler(context.Background()); err != nil {
-		t.Fatalf("RunScheduler() first error = %v", err)
+	secondWorkers := service.NewWorkers(repo, anchor, tokens, provider, clock,
+		"https://anchor.example", "https://anchor-api.example")
+	startSchedulers := make(chan struct{})
+	schedulerErrors := make(chan error, 2)
+	var schedulerWaitGroup sync.WaitGroup
+	for _, scheduler := range []*service.Workers{workers, secondWorkers} {
+		schedulerWaitGroup.Add(1)
+		go func() {
+			defer schedulerWaitGroup.Done()
+			<-startSchedulers
+			schedulerErrors <- scheduler.RunScheduler(context.Background())
+		}()
 	}
-	if err := workers.RunScheduler(context.Background()); err != nil {
-		t.Fatalf("RunScheduler() duplicate error = %v", err)
+	close(startSchedulers)
+	schedulerWaitGroup.Wait()
+	close(schedulerErrors)
+	for schedulerErr := range schedulerErrors {
+		if schedulerErr != nil {
+			t.Fatalf("concurrent RunScheduler() error = %v", schedulerErr)
+		}
 	}
 	if got := mustCount(t, database, "SELECT COUNT(*) FROM notifications WHERE automation_id='"+current.ID+"'"); got != 1 {
 		t.Fatalf("duplicate scheduler notification count = %d, want 1", got)
 	}
+	var currentState string
+	if err := database.Get(&currentState, "SELECT state FROM notifications WHERE automation_id=$1", current.ID); err != nil {
+		t.Fatalf("read concurrent scheduler notification: %v", err)
+	}
+	if currentState != string(model.NotificationQueued) {
+		t.Fatalf("concurrent scheduler notification state = %s, want queued", currentState)
+	}
 
-	late := createScheduledAutomation(t, anchor, "owner-scheduler", "Late")
+	late := createScheduledAutomation(t, anchor, "Late")
 	lateDue := timestamp.From(clock.now.Add(-10 * time.Minute))
 	if err := repo.UpdateAutomationNextDue(context.Background(), "owner-scheduler", late.ID, &lateDue, dueNow); err != nil {
 		t.Fatalf("set late due instant: %v", err)
@@ -121,7 +261,55 @@ func TestSchedulerDuplicateTicksAndCatchUp(t *testing.T) {
 		t.Fatalf("late notification state = %s, want missed", lateState)
 	}
 
-	additional := createScheduledAutomation(t, anchor, "owner-scheduler", "Additional")
+	deadlineBound := createScheduledAutomation(t, anchor, "Deadline bound")
+	deadlineSeconds := 60
+	deadlineBound.DeadlineSeconds = &deadlineSeconds
+	deadlineBound, err = anchor.UpdateAutomation(context.Background(), "owner-scheduler", deadlineBound)
+	if err != nil {
+		t.Fatalf("UpdateAutomation(deadline bound) error = %v", err)
+	}
+	deadlineDue := timestamp.From(clock.now.Add(-2 * time.Minute))
+	if err := repo.UpdateAutomationNextDue(
+		context.Background(),
+		"owner-scheduler",
+		deadlineBound.ID,
+		&deadlineDue,
+		dueNow,
+	); err != nil {
+		t.Fatalf("set deadline-bound due instant: %v", err)
+	}
+	if err := workers.RunScheduler(context.Background()); err != nil {
+		t.Fatalf("RunScheduler(deadline bound) error = %v", err)
+	}
+	deadlineNotification, err := repo.LatestNotificationForAutomation(
+		context.Background(),
+		"owner-scheduler",
+		deadlineBound.ID,
+		"",
+	)
+	if err != nil {
+		t.Fatalf("load deadline-bound notification: %v", err)
+	}
+	wantDeadline := deadlineDue.Add(time.Minute)
+	if deadlineNotification.DeadlineAt == nil || !deadlineNotification.DeadlineAt.Equal(wantDeadline.Time) {
+		t.Fatalf("scheduled deadline = %v, want %s", deadlineNotification.DeadlineAt, wantDeadline)
+	}
+	if err := workers.RunSweeper(context.Background()); err != nil {
+		t.Fatalf("RunSweeper(deadline bound) error = %v", err)
+	}
+	deadlineNotification, err = repo.Notification(
+		context.Background(),
+		"owner-scheduler",
+		deadlineNotification.ID,
+	)
+	if err != nil {
+		t.Fatalf("reload deadline-bound notification: %v", err)
+	}
+	if deadlineNotification.State != model.NotificationMissed {
+		t.Fatalf("deadline-bound notification state = %s, want missed", deadlineNotification.State)
+	}
+
+	additional := createScheduledAutomation(t, anchor, "Additional")
 	if err := repo.UpdateAutomationNextDue(context.Background(), "owner-scheduler", additional.ID, &dueNow, dueNow); err != nil {
 		t.Fatalf("set additional due instant: %v", err)
 	}
@@ -692,9 +880,12 @@ func TestAnchorWorkersCompleteLifecycleAndReceiptCancellation(t *testing.T) {
 		t.Fatalf("active receipts after completion = %d, want 0", len(activeReceipts))
 	}
 
-	replayed, err := tokens.View(context.Background(), notification.PublicID, rawToken)
-	if err != nil || replayed.State != model.NotificationCompleted {
-		t.Fatalf("terminal replay = %s/%v", replayed.State, err)
+	if _, err := tokens.View(
+		context.Background(),
+		notification.PublicID,
+		rawToken,
+	); !errors.Is(err, service.ErrResponseTokenExpired) {
+		t.Fatalf("terminal capability error = %v, want expired", err)
 	}
 	if _, err := tokens.View(context.Background(), notification.PublicID, "wrong-owner-capability"); !errors.Is(err, service.ErrResponseTokenInvalid) {
 		t.Fatalf("wrong capability error = %v", err)
@@ -719,6 +910,162 @@ func TestAnchorWorkersCompleteLifecycleAndReceiptCancellation(t *testing.T) {
 	}
 	if _, err := tokens.View(context.Background(), expiring.PublicID, expiringToken); !errors.Is(err, service.ErrResponseTokenExpired) {
 		t.Fatalf("expired capability error = %v, want expired", err)
+	}
+}
+
+func TestResponseCapabilitiesRejectRevokedAndTerminalTokens(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	seedUser(t, database, "owner-response-capability")
+	repo := repository.NewAnchorRepository(database)
+	clock := &mutableClock{now: repositoryTestNow()}
+	cipher, err := service.NewCredentialCipher(bytes.Repeat([]byte{3}, 32), 1)
+	if err != nil {
+		t.Fatalf("NewCredentialCipher() error = %v", err)
+	}
+	anchor := service.NewAnchorService(repo, cipher, clock)
+	tokens := service.NewResponseTokenService(repo, anchor, clock)
+	configureAnchorOwner(t, anchor, "owner-response-capability")
+	automation := createTestAutomation(
+		t,
+		anchor,
+		"owner-response-capability",
+		model.ResponseComplete,
+	)
+
+	revoked, _, err := anchor.Trigger(
+		context.Background(),
+		"owner-response-capability",
+		automation.ID,
+		service.TriggerInput{IdempotencyKey: "response-capability-revoked"},
+	)
+	if err != nil {
+		t.Fatalf("Trigger(revoked) error = %v", err)
+	}
+	revokedToken, err := tokens.Issue(context.Background(), revoked)
+	if err != nil {
+		t.Fatalf("Issue(revoked) error = %v", err)
+	}
+	if err := repo.RevokeResponseTokens(
+		context.Background(),
+		revoked.UserID,
+		revoked.ID,
+		timestamp.From(clock.now),
+	); err != nil {
+		t.Fatalf("RevokeResponseTokens() error = %v", err)
+	}
+	if _, err := tokens.View(
+		context.Background(),
+		revoked.PublicID,
+		revokedToken,
+	); !errors.Is(err, service.ErrResponseTokenExpired) {
+		t.Fatalf("revoked capability error = %v, want expired", err)
+	}
+
+	terminal, _, err := anchor.Trigger(
+		context.Background(),
+		"owner-response-capability",
+		automation.ID,
+		service.TriggerInput{IdempotencyKey: "response-capability-terminal"},
+	)
+	if err != nil {
+		t.Fatalf("Trigger(terminal) error = %v", err)
+	}
+	terminalToken, err := tokens.Issue(context.Background(), terminal)
+	if err != nil {
+		t.Fatalf("Issue(terminal) error = %v", err)
+	}
+	if _, err := anchor.Respond(
+		context.Background(),
+		terminal.UserID,
+		terminal.ID,
+		"complete",
+		nil,
+		nil,
+	); err != nil {
+		t.Fatalf("Respond(terminal) error = %v", err)
+	}
+	if _, err := tokens.View(
+		context.Background(),
+		terminal.PublicID,
+		terminalToken,
+	); !errors.Is(err, service.ErrResponseTokenExpired) {
+		t.Fatalf("terminal capability error = %v, want expired", err)
+	}
+}
+
+func TestConcurrentSweepersQueueOneDeliveryCycle(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	seedUser(t, database, "owner-concurrent-sweeper")
+	repo := repository.NewAnchorRepository(database)
+	clock := &mutableClock{now: repositoryTestNow()}
+	cipher, err := service.NewCredentialCipher(bytes.Repeat([]byte{4}, 32), 1)
+	if err != nil {
+		t.Fatalf("NewCredentialCipher() error = %v", err)
+	}
+	anchor := service.NewAnchorService(repo, cipher, clock)
+	provider := &fakePushoverProvider{}
+	tokens := service.NewResponseTokenService(repo, anchor, clock)
+	configureAnchorOwner(t, anchor, "owner-concurrent-sweeper")
+	automation := createTestAutomation(
+		t,
+		anchor,
+		"owner-concurrent-sweeper",
+		model.ResponseAcknowledge,
+	)
+	notification, _, err := anchor.Trigger(
+		context.Background(),
+		"owner-concurrent-sweeper",
+		automation.ID,
+		service.TriggerInput{IdempotencyKey: "concurrent-sweeper"},
+	)
+	if err != nil {
+		t.Fatalf("Trigger() error = %v", err)
+	}
+
+	first := service.NewWorkers(repo, anchor, tokens, provider, clock,
+		"https://anchor.example", "https://anchor-api.example")
+	second := service.NewWorkers(repo, anchor, tokens, provider, clock,
+		"https://anchor.example", "https://anchor-api.example")
+	startSweepers := make(chan struct{})
+	sweeperErrors := make(chan error, 2)
+	var sweeperWaitGroup sync.WaitGroup
+	for _, sweeper := range []*service.Workers{first, second} {
+		sweeperWaitGroup.Add(1)
+		go func() {
+			defer sweeperWaitGroup.Done()
+			<-startSweepers
+			sweeperErrors <- sweeper.RunSweeper(context.Background())
+		}()
+	}
+	close(startSweepers)
+	sweeperWaitGroup.Wait()
+	close(sweeperErrors)
+	for sweeperErr := range sweeperErrors {
+		if sweeperErr != nil {
+			t.Fatalf("concurrent RunSweeper() error = %v", sweeperErr)
+		}
+	}
+
+	stored, err := repo.Notification(context.Background(), "owner-concurrent-sweeper", notification.ID)
+	if err != nil {
+		t.Fatalf("Notification() error = %v", err)
+	}
+	if stored.PromptCount != 1 {
+		t.Fatalf("prompt count = %d, want 1", stored.PromptCount)
+	}
+	if got := mustCount(
+		t,
+		database,
+		"SELECT COUNT(*) FROM notification_deliveries WHERE notification_id='"+notification.ID+"'",
+	); got != 1 {
+		t.Fatalf("delivery count = %d, want 1", got)
+	}
+	if got := mustCount(
+		t,
+		database,
+		"SELECT COUNT(*) FROM notification_events WHERE notification_id='"+notification.ID+"' AND event_type='prompted'",
+	); got != 1 {
+		t.Fatalf("prompted event count = %d, want 1", got)
 	}
 }
 
@@ -800,10 +1147,10 @@ func createUrgencyAutomation(
 	return automation
 }
 
-func createScheduledAutomation(t *testing.T, anchor *service.AnchorService, userID, name string) *model.Automation {
+func createScheduledAutomation(t *testing.T, anchor *service.AnchorService, name string) *model.Automation {
 	t.Helper()
 	title, message := name, "Scheduled notification."
-	automation, err := anchor.CreateAutomation(context.Background(), userID, &model.Automation{
+	automation, err := anchor.CreateAutomation(context.Background(), "owner-scheduler", &model.Automation{
 		Name: name, State: model.AutomationStateActive, ResponseRequirement: model.ResponseAcknowledge, InitialUrgency: model.UrgencyRoutine,
 		MaximumUrgency: model.UrgencyImportant, SkipEnabled: true, SnoozeEnabled: true,
 		RepeatSeconds: 60, CompletionGraceSeconds: 60,

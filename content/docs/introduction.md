@@ -8,11 +8,12 @@ Anchor turns automations into persistent notifications that remain actionable un
 
 ## The core workflow
 
-1. Connect a Pushover application token and user key.
-2. Create a scheduled Automation, or let another system create a Notification directly.
-3. Anchor creates and delivers a notification.
-4. Acknowledge, complete, snooze, skip, or cancel the notification as allowed by the automation.
-5. Anchor keeps automation-created history until you delete its automation and
+1. Complete onboarding and optionally explore Anchor with paused Automation drafts.
+2. Connect a Pushover application token and user key when you are ready to enable delivery.
+3. Create and activate a scheduled Automation, or let another system create a Notification directly.
+4. Anchor creates and delivers a notification.
+5. Acknowledge, complete, snooze, skip, or cancel the notification as allowed by the automation.
+6. Anchor keeps automation-created history until you delete its automation and
    direct API history until you delete your account.
 
 ## Response requirements

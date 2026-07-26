@@ -17,8 +17,159 @@ type fixedClock struct {
 	now time.Time
 }
 
+const (
+	testPushoverToken   = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	testPushoverUserKey = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+)
+
 func (c fixedClock) Now() time.Time {
 	return c.now
+}
+
+func TestAnchorServiceSupportsCredentialFreeDraftMode(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	seedUser(t, database, "draft-owner")
+	repo := repository.NewAnchorRepository(database)
+	clock := fixedClock{now: repositoryTestNow()}
+	cipher, err := service.NewCredentialCipher(bytes.Repeat([]byte{4}, 32), 1)
+	if err != nil {
+		t.Fatalf("NewCredentialCipher() error = %v", err)
+	}
+	anchor := service.NewAnchorService(repo, cipher, clock)
+	settings, err := anchor.UpdateSettings(context.Background(), "draft-owner", service.SettingsUpdate{
+		HomeTimezone: "UTC", QuietStart: "22:00", QuietEnd: "07:00",
+	})
+	if err != nil {
+		t.Fatalf("UpdateSettings() error = %v", err)
+	}
+	if settings.HasPushoverCredentials {
+		t.Fatal("credential-free settings unexpectedly report Pushover credentials")
+	}
+	partialToken := testPushoverToken
+	if _, err := anchor.UpdateSettings(context.Background(), "draft-owner", service.SettingsUpdate{
+		HomeTimezone: "UTC", QuietStart: "22:00", QuietEnd: "07:00",
+		PushoverApplicationToken: &partialToken,
+	}); !errors.Is(err, service.ErrInvalidAutomation) {
+		t.Fatalf("UpdateSettings(partial credentials) error = %v, want ErrInvalidAutomation", err)
+	}
+
+	title, message := "Draft", "Draft notification"
+	draft := &model.Automation{
+		Name: "Draft", State: model.AutomationStatePaused,
+		ResponseRequirement: model.ResponseInform,
+		InitialUrgency:      model.UrgencyRoutine,
+		MaximumUrgency:      model.UrgencyRoutine,
+		SkipEnabled:         true, SnoozeEnabled: true,
+		RepeatSeconds: 300, CompletionGraceSeconds: 300, MaximumPrompts: 20,
+		Title: &title, Message: &message, Schedule: testSchedule(),
+	}
+	created, err := anchor.CreateAutomation(context.Background(), "draft-owner", draft)
+	if err != nil {
+		t.Fatalf("CreateAutomation(paused) error = %v", err)
+	}
+	active := *draft
+	active.ID = ""
+	active.Name = "Active"
+	active.State = model.AutomationStateActive
+	if _, err := anchor.CreateAutomation(context.Background(), "draft-owner", &active); !errors.Is(err, service.ErrDeliveryIntegrationRequired) {
+		t.Fatalf("CreateAutomation(active) error = %v, want ErrDeliveryIntegrationRequired", err)
+	}
+	if _, _, err := anchor.CreateDirectNotification(
+		context.Background(),
+		"draft-owner",
+		service.DirectNotificationInput{
+			IdempotencyKey: "draft-direct", Title: "Direct", Message: "Blocked",
+		},
+	); !errors.Is(err, service.ErrDeliveryIntegrationRequired) {
+		t.Fatalf("CreateDirectNotification() error = %v, want ErrDeliveryIntegrationRequired", err)
+	}
+
+	token := testPushoverToken
+	userKey := testPushoverUserKey
+	if _, err := anchor.UpdateSettings(context.Background(), "draft-owner", service.SettingsUpdate{
+		HomeTimezone: "UTC", QuietStart: "22:00", QuietEnd: "07:00",
+		PushoverApplicationToken: &token, PushoverUserKey: &userKey,
+	}); err != nil {
+		t.Fatalf("connect Pushover UpdateSettings() error = %v", err)
+	}
+	created.State = model.AutomationStateActive
+	created, err = anchor.UpdateAutomation(context.Background(), "draft-owner", created)
+	if err != nil {
+		t.Fatalf("UpdateAutomation(active) error = %v", err)
+	}
+	if _, err := anchor.UpdateSettings(context.Background(), "draft-owner", service.SettingsUpdate{
+		HomeTimezone: "UTC", QuietStart: "22:00", QuietEnd: "07:00",
+		ClearPushoverCredentials: true,
+	}); !errors.Is(err, service.ErrActiveAutomationsRequireDelivery) {
+		t.Fatalf("clear with active Automation error = %v, want ErrActiveAutomationsRequireDelivery", err)
+	}
+
+	created.State = model.AutomationStatePaused
+	if _, err := anchor.UpdateAutomation(context.Background(), "draft-owner", created); err != nil {
+		t.Fatalf("UpdateAutomation(paused) error = %v", err)
+	}
+	directInput := service.DirectNotificationInput{
+		IdempotencyKey: "connected-direct", Title: "Direct", Message: "Queued",
+	}
+	direct, replay, err := anchor.CreateDirectNotification(
+		context.Background(), "draft-owner", directInput,
+	)
+	if err != nil || replay {
+		t.Fatalf("CreateDirectNotification() replay/error = %v/%v", replay, err)
+	}
+	integration, err := repo.DefaultDeliveryIntegration(
+		context.Background(),
+		"draft-owner",
+		"pushover",
+	)
+	if err != nil {
+		t.Fatalf("DefaultDeliveryIntegration() error = %v", err)
+	}
+	now := timestamp.From(clock.Now())
+	delivery := &model.NotificationDelivery{
+		ID: "draft-delivery", PublicID: "draft-delivery-public",
+		NotificationID: direct.ID, UserID: "draft-owner",
+		IntegrationID: integration.ID, Cycle: 1, Provider: "pushover",
+		State: model.DeliveryQueued, NextAttemptAt: now, CreatedAt: now, UpdatedAt: now,
+	}
+	if _, err := repo.QueueDeliveryAndAdvancePrompt(
+		context.Background(),
+		delivery,
+		0,
+		model.UrgencyRoutine,
+		now.Add(5*time.Minute),
+		now,
+	); err != nil {
+		t.Fatalf("QueueDeliveryAndAdvancePrompt() error = %v", err)
+	}
+	cleared, err := anchor.UpdateSettings(context.Background(), "draft-owner", service.SettingsUpdate{
+		HomeTimezone: "UTC", QuietStart: "22:00", QuietEnd: "07:00",
+		ClearPushoverCredentials: true,
+	})
+	if err != nil {
+		t.Fatalf("clear credentials UpdateSettings() error = %v", err)
+	}
+	if cleared.HasPushoverCredentials {
+		t.Fatal("cleared settings still report Pushover credentials")
+	}
+	canceled, err := anchor.Notification(context.Background(), "draft-owner", direct.ID)
+	if err != nil || canceled.State != model.NotificationCanceled {
+		t.Fatalf("cleared active Notification state/error = %s/%v, want canceled/nil", canceled.State, err)
+	}
+	var deliveryState model.DeliveryState
+	if err := database.Get(
+		&deliveryState,
+		"SELECT state FROM notification_deliveries WHERE id=$1",
+		delivery.ID,
+	); err != nil || deliveryState != model.DeliveryCanceled {
+		t.Fatalf("cleared delivery state/error = %s/%v, want canceled/nil", deliveryState, err)
+	}
+	replayed, replay, err := anchor.CreateDirectNotification(
+		context.Background(), "draft-owner", directInput,
+	)
+	if err != nil || !replay || replayed.ID != direct.ID {
+		t.Fatalf("credential-free replay = %s/%v/%v, want %s/true/nil", replayed.ID, replay, err, direct.ID)
+	}
 }
 
 func TestAnchorServiceCredentialsAndDirectNotificationIdempotency(t *testing.T) {
@@ -32,8 +183,8 @@ func TestAnchorServiceCredentialsAndDirectNotificationIdempotency(t *testing.T) 
 		t.Fatalf("NewCredentialCipher() error = %v", err)
 	}
 	anchor := service.NewAnchorService(repo, cipher, clock)
-	token := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	userKey := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	token := testPushoverToken
+	userKey := testPushoverUserKey
 	_, err = anchor.UpdateSettings(context.Background(), "owner-a", service.SettingsUpdate{
 		HomeTimezone: "UTC", QuietEnabled: true, QuietStart: "22:00", QuietEnd: "07:00",
 		PushoverApplicationToken: &token, PushoverUserKey: &userKey,
@@ -104,6 +255,7 @@ func TestAnchorServiceCredentialsAndDirectNotificationIdempotency(t *testing.T) 
 	}
 	if _, err := anchor.UpdateSettings(context.Background(), "owner-b", service.SettingsUpdate{
 		HomeTimezone: "UTC", QuietStart: "22:00", QuietEnd: "07:00",
+		PushoverApplicationToken: &token, PushoverUserKey: &userKey,
 	}); err != nil {
 		t.Fatalf("owner-b UpdateSettings() error = %v", err)
 	}
@@ -161,8 +313,11 @@ func TestAnchorServiceDirectNotificationPolicyOverrides(t *testing.T) {
 		t.Fatalf("NewCredentialCipher() error = %v", err)
 	}
 	anchor := service.NewAnchorService(repo, cipher, clock)
+	token := testPushoverToken
+	userKey := testPushoverUserKey
 	if _, err := anchor.UpdateSettings(context.Background(), "policy-owner", service.SettingsUpdate{
 		HomeTimezone: "UTC", QuietStart: "22:00", QuietEnd: "07:00",
+		PushoverApplicationToken: &token, PushoverUserKey: &userKey,
 	}); err != nil {
 		t.Fatalf("UpdateSettings() error = %v", err)
 	}
@@ -228,8 +383,11 @@ func TestAnchorServiceValidatesSnoozeTimeSeparatelyFromActionConflicts(t *testin
 		t.Fatalf("NewCredentialCipher() error = %v", err)
 	}
 	anchor := service.NewAnchorService(repo, cipher, clock)
+	token := testPushoverToken
+	userKey := testPushoverUserKey
 	if _, err := anchor.UpdateSettings(context.Background(), "snooze-owner", service.SettingsUpdate{
 		HomeTimezone: "UTC", QuietStart: "22:00", QuietEnd: "07:00",
+		PushoverApplicationToken: &token, PushoverUserKey: &userKey,
 		DefaultImportantEscalationThreshold: intPointer(3),
 		DefaultEmergencyEscalationThreshold: intPointer(10),
 		DefaultMaximumPrompts:               intPointer(10),
@@ -330,8 +488,11 @@ func TestAnchorServiceRejectsSnoozeAtOrAfterDeadline(t *testing.T) {
 		t.Fatalf("NewCredentialCipher() error = %v", err)
 	}
 	anchor := service.NewAnchorService(repo, cipher, clock)
+	token := testPushoverToken
+	userKey := testPushoverUserKey
 	if _, err := anchor.UpdateSettings(context.Background(), "snooze-deadline-owner", service.SettingsUpdate{
 		HomeTimezone: "UTC", QuietStart: "22:00", QuietEnd: "07:00",
+		PushoverApplicationToken: &token, PushoverUserKey: &userKey,
 		DefaultImportantEscalationThreshold: intPointer(3),
 		DefaultEmergencyEscalationThreshold: intPointer(10),
 		DefaultMaximumPrompts:               intPointer(10),

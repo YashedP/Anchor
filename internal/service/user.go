@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -114,9 +115,12 @@ func (s *UserService) DeleteAccount(ctx context.Context, userID string) error {
 		return fmt.Errorf("failed to delete user: %w", err)
 	}
 
-	err = s.emailService.SendAccountDeletedEmail(ctx, deleted.Email, deleted.DisplayName)
-	if err != nil {
-		return fmt.Errorf("send account deleted email: %w", err)
+	if err := s.emailService.SendAccountDeletedEmail(ctx, deleted.Email, deleted.DisplayName); err != nil {
+		slog.WarnContext(ctx, "failed to send account deleted email",
+			"user_id", userID,
+			"email", deleted.Email,
+			"error", err,
+		)
 	}
 
 	return nil

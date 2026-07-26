@@ -799,9 +799,10 @@ paths:
       tags:
       - settings
     patch:
-      description: Updates Anchor settings, including Pushover credentials. Omitted
-        delivery defaults use backend defaults for initial settings and retain saved
-        values afterward. API keys require the anchor:manage action.
+      description: Updates Anchor settings, including optional Pushover credentials.
+        Clearing credentials requires every Automation to be paused. Omitted delivery
+        defaults use backend defaults for initial settings and retain saved values
+        afterward. API keys require the anchor:manage action.
       requestBody:
         content:
           application/json:
@@ -830,6 +831,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/api.Problem'
           description: Unauthorized
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: active_automations_require_delivery when credential clearing
+            is blocked
         "422":
           content:
             application/json:
@@ -850,6 +858,12 @@ paths:
       responses:
         "204":
           description: No Content
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: delivery_integration_required when Pushover is not connected
         "422":
           content:
             application/json:
@@ -952,6 +966,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/model.Automation'
           description: Created
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: delivery_integration_required for an Active Automation without
+            Pushover
         "422":
           content:
             application/json:
@@ -1051,6 +1072,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/api.Problem'
           description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: delivery_integration_required when activating without Pushover
         "422":
           content:
             application/json:
@@ -1107,6 +1134,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/model.Notification'
           description: Created
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: delivery_integration_required when Pushover is not connected
       security:
       - CSRFToken: []
         SessionCookie: []
@@ -1117,7 +1150,8 @@ paths:
   /v1/automations/bulk-actions:
     post:
       description: Pauses, resumes, or deletes up to 100 owner-scoped automations.
-        Valid batches return per-item results. API keys require anchor:manage.
+        Resume results fail safely when Pushover is not connected. Valid batches return
+        per-item results. API keys require anchor:manage.
       requestBody:
         content:
           application/json:
@@ -1289,7 +1323,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/api.Problem'
-          description: Conflict
+          description: delivery_integration_required or idempotency_conflict
         "422":
           content:
             application/json:
