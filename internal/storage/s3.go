@@ -49,7 +49,7 @@ var _ Storage = (*S3Storage)(nil)
 // Supports: Cloudflare R2 (recommended), AWS S3, DigitalOcean Spaces, Backblaze B2, etc.
 // Use separate buckets for dev and prod.
 //
-//nolint:ireturn,nolintlint // The app owns storage through this interface so local/dev backends can swap cleanly.
+//nolint:ireturn // The app owns storage through this interface so local/dev backends can swap cleanly.
 func NewS3Storage(ctx context.Context, c *cfg.Config) (Storage, error) {
 	slog.Info("initializing S3 storage",
 		"bucket", c.S3Bucket,
