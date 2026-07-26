@@ -16,6 +16,8 @@ Users create named keys, choose what the key can do, and may optionally limit
 when or where it can be used. The raw key is shown once at creation time. After
 that, only metadata is visible.
 
+The credentials list supports server-side search, effective-availability filtering, stable sorting, and opaque cursor pagination for accounts with many integrations.
+
 ## Security Model
 
 Keys are stored as hashes, not recoverable secrets. A small public identifier

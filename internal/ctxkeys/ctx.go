@@ -1,4 +1,4 @@
-//nolint:ireturn // Generic typed keys intentionally return each key's concrete value type.
+//nolint:ireturn,nolintlint // Generic typed keys intentionally return each key's concrete value type.
 package ctxkeys
 
 import (

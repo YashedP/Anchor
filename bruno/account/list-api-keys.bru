@@ -5,7 +5,7 @@ meta {
 }
 
 get {
-  url: {{base_url}}/v1/account/api-keys?limit=25&cursor=0&status=active
+  url: {{base_url}}/v1/account/api-keys?limit=25&availability=active&search=&sort=created_at&direction=desc
   body: none
   auth: none
 }
@@ -14,6 +14,8 @@ assert {
   res.status: eq 200
   res.body.items: isArray
   res.body.limit: eq 25
+  res.body.total_count: isNumber
+  res.body.page_start: eq 0
 }
 
 docs {
@@ -24,7 +26,12 @@ docs {
 
   Query examples:
 
-  - `status=active` for usable keys
+  - `availability=active` for credentials that can authenticate now
+  - `availability=expired` for credentials past their validity window
   - `status=revoked` for revoked-key history
-  - `status=all` for all key statuses
+  - `search=worker` to match a name or safe key identifier
+  - `sort=last_used_at&direction=desc` for operational recency
+
+  Follow `next_cursor` and `previous_cursor` exactly as returned. Cursors are
+  opaque and tied to the current filters, sorting, direction, and page size.
 }
