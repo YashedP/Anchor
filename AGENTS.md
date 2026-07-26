@@ -13,7 +13,6 @@
 
 - Before specializing this boilerplate, inventory each existing subsystem as keep, replace, or remove. Trace code, commands, runtime assets, Docker/Compose references, migrations, public content, OpenAPI, and Bruno before deleting anything. A product requirement's silence is not authorization to remove reusable platform or operational capabilities.
 - Before schema or API implementation, define the canonical product glossary, concrete user scenarios, and route access matrix across session, API-key, capability-token, and webhook trust boundaries. Do not persist speculative resources, states, enums, or policy controls without a concrete user or operational purpose.
-- For large changes, work in reviewable phases and avoid commits that combine unrelated application, deployment, and operational changes.
 - Keep Handler -> Service -> Repository responsibilities strict: handlers parse HTTP input, normalize request values, validate DTOs, and write responses; services own business workflows and invariants; repositories own SQL scoping and persistence behavior.
 - Propagate `context.Context` through handlers, services, repositories, providers, and storage operations. Use context-aware database and logging APIs; do not replace a request context with `context.Background()` inside a request flow.
 - Normalize request data before validation, then use the same normalized value downstream. Do not validate one value and persist, authenticate, or query with another.
