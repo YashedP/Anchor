@@ -501,6 +501,93 @@ components:
       - ConnectionUntested
       - ConnectionHealthy
       - ConnectionUnhealthy
+    model.DashboardAutomationCounts:
+      properties:
+        active:
+          type: integer
+        paused:
+          type: integer
+      type: object
+    model.DashboardDeliveryCounts:
+      properties:
+        accepted:
+          type: integer
+        failed:
+          type: integer
+        finalized:
+          type: integer
+        notification_failures:
+          type: integer
+      type: object
+    model.DashboardNotificationCounts:
+      properties:
+        awaiting_response:
+          type: integer
+        open:
+          $ref: '#/components/schemas/model.DashboardOpenNotificationCounts'
+      type: object
+    model.DashboardOpenNotificationCounts:
+      properties:
+        active:
+          type: integer
+        queued:
+          type: integer
+        snoozed:
+          type: integer
+        total:
+          type: integer
+      type: object
+    model.DashboardPeriod:
+      properties:
+        bucket_granularity:
+          type: string
+        end_date:
+          type: string
+        preset:
+          type: string
+        start_date:
+          type: string
+        timezone:
+          type: string
+      type: object
+    model.DashboardResponseOutcomeBucket:
+      properties:
+        delivery_failed:
+          type: integer
+        end_date:
+          type: string
+        missed:
+          type: integer
+        resolved_after_snooze:
+          type: integer
+        resolved_without_snooze:
+          type: integer
+        start_date:
+          type: string
+      type: object
+    model.DashboardResponseOutcomes:
+      properties:
+        buckets:
+          items:
+            $ref: '#/components/schemas/model.DashboardResponseOutcomeBucket'
+          type: array
+          uniqueItems: false
+        median_resolution_seconds:
+          type: integer
+      type: object
+    model.DashboardSummary:
+      properties:
+        automations:
+          $ref: '#/components/schemas/model.DashboardAutomationCounts'
+        delivery:
+          $ref: '#/components/schemas/model.DashboardDeliveryCounts'
+        notifications:
+          $ref: '#/components/schemas/model.DashboardNotificationCounts'
+        period:
+          $ref: '#/components/schemas/model.DashboardPeriod'
+        response_outcomes:
+          $ref: '#/components/schemas/model.DashboardResponseOutcomes'
+      type: object
     model.DeliveryAttemptSummary:
       properties:
         attempt_number:
@@ -564,6 +651,8 @@ components:
             $ref: '#/components/schemas/model.DeliveryAttemptSummary'
           type: array
           uniqueItems: false
+        delivery_retry_expires_at:
+          type: string
         delivery_window_end:
           type: string
         delivery_window_start:
@@ -582,6 +671,8 @@ components:
           $ref: '#/components/schemas/model.Urgency'
         is_test:
           type: boolean
+        last_delivery_error_code:
+          type: string
         maximum_prompts:
           type: integer
         maximum_urgency:
@@ -589,6 +680,8 @@ components:
         message:
           type: string
         missed_at:
+          type: string
+        next_delivery_attempt_at:
           type: string
         next_prompt_at:
           type: string
@@ -1223,6 +1316,39 @@ paths:
       summary: Preview automation delivery sequence
       tags:
       - automations
+  /v1/dashboard:
+    get:
+      description: Returns point-in-time operational counts and account-timezone response
+        and delivery analytics. API keys require the anchor:read action.
+      parameters:
+      - description: Analytics period
+        in: query
+        name: period
+        schema:
+          default: 7d
+          enum:
+          - 7d
+          - 30d
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.DashboardSummary'
+          description: OK
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+      security:
+      - SessionCookie: []
+      - BearerAPIKey: []
+      summary: Get Dashboard analytics
+      tags:
+      - dashboard
   /v1/me:
     get:
       description: Returns stable user and profile data for browser sessions or API

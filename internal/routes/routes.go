@@ -78,6 +78,7 @@ func SetupRoutes(app *app.App) http.Handler {
 	router.HandleAPI("PATCH /v1/account/api-keys/{id}", apiKey.APIUpdate, requireRecentAuth)
 	router.HandleAPI("DELETE /v1/account/api-keys/{id}", apiKey.APIRevoke, requireRecentAuth)
 	router.HandleAPIKey("GET /v1/anchor-settings", model.APIActionAnchorRead, anchor.APISettings, middleware.RequireAPIAuth)
+	router.HandleAPIKey("GET /v1/dashboard", model.APIActionAnchorRead, anchor.APIDashboard, middleware.RequireAPIAuth)
 	router.HandleAPIKey("PATCH /v1/anchor-settings", model.APIActionAnchorManage, anchor.APIUpdateSettings, requireRecentSessionOrAPIKey)
 	router.HandleAPIKey("POST /v1/anchor-settings/pushover-test", model.APIActionAnchorManage, anchor.APITestPushover, anchorRateLimiter.LimitOwnerAction, middleware.RequireAPIAuth)
 	router.HandleAPIKey("GET /v1/automations", model.APIActionAnchorRead, anchor.APIAutomations, middleware.RequireAPIAuth)

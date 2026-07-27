@@ -313,6 +313,9 @@ type Notification struct {
 	PromptCount                  int                      `db:"prompt_count"             json:"prompt_count"`
 	AttemptCount                 int                      `db:"attempt_count"            json:"attempt_count"`
 	NextPromptAt                 *timestamp.Time          `db:"next_prompt_at"           json:"next_prompt_at,omitempty"`
+	NextDeliveryAttemptAt        *timestamp.Time          `db:"-" json:"next_delivery_attempt_at,omitempty"`
+	DeliveryRetryExpiresAt       *timestamp.Time          `db:"-" json:"delivery_retry_expires_at,omitempty"`
+	LastDeliveryErrorCode        *string                  `db:"-" json:"last_delivery_error_code,omitempty"`
 	CreatedAt                    timestamp.Time           `db:"created_at"               json:"created_at"`
 	UpdatedAt                    timestamp.Time           `db:"updated_at"               json:"updated_at"`
 	DeliveryAttempts             []DeliveryAttemptSummary `db:"-"                      json:"delivery_attempts,omitempty"`
@@ -372,6 +375,60 @@ type NotificationEvent struct {
 	OccurredAt     timestamp.Time           `db:"occurred_at"`
 	Details        NotificationEventDetails `db:"details"`
 	CreatedAt      timestamp.Time           `db:"created_at"`
+}
+
+type DashboardPeriod struct {
+	Preset            string `json:"preset"`
+	Timezone          string `json:"timezone"`
+	StartDate         string `json:"start_date"`
+	EndDate           string `json:"end_date"`
+	BucketGranularity string `json:"bucket_granularity"`
+}
+
+type DashboardAutomationCounts struct {
+	Active int `json:"active"`
+	Paused int `json:"paused"`
+}
+
+type DashboardOpenNotificationCounts struct {
+	Active  int `json:"active"`
+	Snoozed int `json:"snoozed"`
+	Queued  int `json:"queued"`
+	Total   int `json:"total"`
+}
+
+type DashboardNotificationCounts struct {
+	AwaitingResponse int                             `json:"awaiting_response"`
+	Open             DashboardOpenNotificationCounts `json:"open"`
+}
+
+type DashboardDeliveryCounts struct {
+	Accepted             int `json:"accepted"`
+	Failed               int `json:"failed"`
+	Finalized            int `json:"finalized"`
+	NotificationFailures int `json:"notification_failures"`
+}
+
+type DashboardResponseOutcomeBucket struct {
+	StartDate             string `json:"start_date"`
+	EndDate               string `json:"end_date"`
+	ResolvedWithoutSnooze int    `json:"resolved_without_snooze"`
+	ResolvedAfterSnooze   int    `json:"resolved_after_snooze"`
+	Missed                int    `json:"missed"`
+	DeliveryFailed        int    `json:"delivery_failed"`
+}
+
+type DashboardResponseOutcomes struct {
+	MedianResolutionSeconds *int64                           `json:"median_resolution_seconds,omitempty"`
+	Buckets                 []DashboardResponseOutcomeBucket `json:"buckets"`
+}
+
+type DashboardSummary struct {
+	Period        DashboardPeriod             `json:"period"`
+	Automations   DashboardAutomationCounts   `json:"automations"`
+	Notifications DashboardNotificationCounts `json:"notifications"`
+	Delivery      DashboardDeliveryCounts     `json:"delivery"`
+	Response      DashboardResponseOutcomes   `json:"response_outcomes"`
 }
 
 type NotificationDeliveryAttempt struct {

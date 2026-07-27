@@ -131,6 +131,15 @@ A provider test is recommended but is not an activation prerequisite.
 
 Before clearing credentials, pause every Automation.
 Credential clearing cancels active provider receipts, nonterminal Notifications, and queued deliveries while preserving Automation definitions and historical records.
+
+Temporary Pushover network and server failures remain queued durably for up to
+24 hours from the delivery cycle's creation.
+Retries use increasing delays and stop sooner when the Notification has a
+deadline.
+Reaching the deadline marks the Notification Missed, while exhausting the
+provider-recovery window marks it Delivery Failed.
+Anchor intentionally uses at-least-once delivery, so an ambiguous provider
+timeout can produce a duplicate rather than silently losing a Notification.
 Workers treat missing credentials as an owner-specific configuration condition: they do not consume prompt counters or create deliveries, and they continue processing other owners.
 
 ### Data-encryption-key rotation

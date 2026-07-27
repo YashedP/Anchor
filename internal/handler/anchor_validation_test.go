@@ -163,6 +163,20 @@ func TestNotificationListRequestValidation(t *testing.T) {
 	}
 }
 
+func TestDashboardRequestValidation(t *testing.T) {
+	t.Parallel()
+
+	for _, period := range []string{"7d", "30d"} {
+		if err := api.Validate(dashboardRequest{Period: period}); err != nil {
+			t.Fatalf("Validate(dashboardRequest{%q}) error = %v", period, err)
+		}
+	}
+
+	if err := api.Validate(dashboardRequest{Period: "90d"}); err == nil {
+		t.Fatal("Validate(dashboardRequest{90d}) error = nil")
+	}
+}
+
 func TestMapAnchorAPIErrorIdentifiesInvalidNotificationCursor(t *testing.T) {
 	t.Parallel()
 

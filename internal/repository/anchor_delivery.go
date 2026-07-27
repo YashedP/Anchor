@@ -38,9 +38,25 @@ type AnchorDeliveryRepository interface {
 	DeliveryByPublicID(ctx context.Context, publicID string) (*model.NotificationDelivery, error)
 	ClaimDelivery(ctx context.Context, workerID string, now, leaseUntil timestamp.Time) (*model.NotificationDelivery, error)
 	RecordAttempt(ctx context.Context, attempt *model.NotificationDeliveryAttempt) error
-	AcceptDelivery(ctx context.Context, deliveryID string, requestID, receipt *string, acceptedAt timestamp.Time, expiresAt *timestamp.Time) error
-	RetryDelivery(ctx context.Context, deliveryID string, nextAttemptAt, updatedAt timestamp.Time) error
-	FailDelivery(ctx context.Context, deliveryID string, updatedAt timestamp.Time) error
+	AcceptDelivery(
+		ctx context.Context,
+		deliveryID, userID, notificationID string,
+		requestID, receipt *string,
+		acceptedAt timestamp.Time,
+		expiresAt, nextPromptAt *timestamp.Time,
+	) error
+	RetryDelivery(
+		ctx context.Context,
+		deliveryID string,
+		nextAttemptAt, updatedAt timestamp.Time,
+		providerState model.ProviderState,
+	) error
+	FailDelivery(
+		ctx context.Context,
+		deliveryID string,
+		updatedAt timestamp.Time,
+		providerState model.ProviderState,
+	) error
 	CancelNotificationDeliveries(ctx context.Context, userID, notificationID string, canceledAt timestamp.Time) ([]string, error)
 	ExpiredReceipts(ctx context.Context, now timestamp.Time, limit int) ([]*model.NotificationDelivery, error)
 	ActiveReceipts(ctx context.Context, now timestamp.Time, limit int) ([]*model.NotificationDelivery, error)
@@ -216,31 +232,72 @@ func (r *anchorRepository) RecordAttempt(ctx context.Context, attempt *model.Not
 	return nil
 }
 
-func (r *anchorRepository) AcceptDelivery(ctx context.Context, deliveryID string, requestID, receipt *string, acceptedAt timestamp.Time, expiresAt *timestamp.Time) error {
-	result, err := r.db.ExecContext(ctx, `UPDATE notification_deliveries SET state=$1,
+func (r *anchorRepository) AcceptDelivery(
+	ctx context.Context,
+	deliveryID, userID, notificationID string,
+	requestID, receipt *string,
+	acceptedAt timestamp.Time,
+	expiresAt, nextPromptAt *timestamp.Time,
+) error {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin notification delivery acceptance: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	result, err := tx.ExecContext(ctx, `UPDATE notification_deliveries SET state=$1,
 		provider_request_id=$2,provider_receipt=$3,accepted_at=$4,expires_at=$5,
 		lease_owner=NULL,lease_expires_at=NULL,updated_at=$4 WHERE id=$6 AND state=$7`,
 		model.DeliveryAccepted, requestID, receipt, acceptedAt, expiresAt, deliveryID, model.DeliveryClaimed)
 	if err != nil {
 		return fmt.Errorf("accept notification delivery: %w", err)
 	}
-	return requireAffectedRows(result, ErrNotificationConflict)
+	if err := requireAffectedRows(result, ErrNotificationConflict); err != nil {
+		return err
+	}
+	if nextPromptAt != nil {
+		result, err = tx.ExecContext(ctx, `UPDATE notifications SET next_prompt_at=$1,updated_at=$2
+			WHERE id=$3 AND user_id=$4 AND state=$5`,
+			nextPromptAt, acceptedAt, notificationID, userID, model.NotificationActive)
+		if err != nil {
+			return fmt.Errorf("rebase notification prompt after provider acceptance: %w", err)
+		}
+		if err := requireAffectedRows(result, ErrNotificationConflict); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit notification delivery acceptance: %w", err)
+	}
+
+	return nil
 }
 
-func (r *anchorRepository) RetryDelivery(ctx context.Context, deliveryID string, nextAttemptAt, updatedAt timestamp.Time) error {
+func (r *anchorRepository) RetryDelivery(
+	ctx context.Context,
+	deliveryID string,
+	nextAttemptAt, updatedAt timestamp.Time,
+	providerState model.ProviderState,
+) error {
 	result, err := r.db.ExecContext(ctx, `UPDATE notification_deliveries SET state=$1,
-		next_attempt_at=$2,lease_owner=NULL,lease_expires_at=NULL,updated_at=$3
-		WHERE id=$4 AND state=$5`, model.DeliveryQueued, nextAttemptAt, updatedAt, deliveryID, model.DeliveryClaimed)
+		next_attempt_at=$2,provider_state=$3,lease_owner=NULL,lease_expires_at=NULL,updated_at=$4
+		WHERE id=$5 AND state=$6`,
+		model.DeliveryQueued, nextAttemptAt, providerState, updatedAt, deliveryID, model.DeliveryClaimed)
 	if err != nil {
 		return fmt.Errorf("retry notification delivery: %w", err)
 	}
 	return requireAffectedRows(result, ErrNotificationConflict)
 }
 
-func (r *anchorRepository) FailDelivery(ctx context.Context, deliveryID string, updatedAt timestamp.Time) error {
+func (r *anchorRepository) FailDelivery(
+	ctx context.Context,
+	deliveryID string,
+	updatedAt timestamp.Time,
+	providerState model.ProviderState,
+) error {
 	result, err := r.db.ExecContext(ctx, `UPDATE notification_deliveries SET state=$1,
-		lease_owner=NULL,lease_expires_at=NULL,updated_at=$2 WHERE id=$3 AND state=$4`,
-		model.DeliveryFailed, updatedAt, deliveryID, model.DeliveryClaimed)
+		provider_state=$2,lease_owner=NULL,lease_expires_at=NULL,updated_at=$3 WHERE id=$4 AND state=$5`,
+		model.DeliveryFailed, providerState, updatedAt, deliveryID, model.DeliveryClaimed)
 	if err != nil {
 		return fmt.Errorf("fail notification delivery: %w", err)
 	}

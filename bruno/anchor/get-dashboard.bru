@@ -1,0 +1,25 @@
+meta {
+  name: Get Dashboard Analytics
+  type: http
+  seq: 4
+}
+
+get {
+  url: {{base_url}}/v1/dashboard?period={{dashboard_period}}
+  body: none
+  auth: none
+}
+
+headers {
+  Authorization: Bearer {{api_key}}
+}
+
+vars:pre-request {
+  dashboard_period: 7d
+}
+
+assert {
+  res.status: eq 200
+  res.body.period.preset: eq 7d
+  res.body.response_outcomes.buckets: isArray
+}

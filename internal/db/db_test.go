@@ -190,6 +190,10 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 		"idx_notifications_owner_due",
 		"idx_notification_events_timeline",
 		"idx_notification_events_type",
+		"idx_notification_events_owner_type_time",
+		"idx_notification_deliveries_owner_accepted",
+		"idx_notification_deliveries_owner_failed",
+		"idx_notifications_owner_response_changed",
 	} {
 		assertSQLiteObjectExists(t, database, "index", index)
 	}
@@ -218,12 +222,40 @@ func TestRemoveAutomationExceptionsMigrationPreservesSQLiteData(t *testing.T) {
 	assertSQLiteObjectExists(t, database, "table", "automation_exceptions")
 
 	if err := RunMigrations(database, "sqlite"); err != nil {
-		t.Fatalf("apply migrations 002 and 003: %v", err)
+		t.Fatalf("apply migrations 002 through 004: %v", err)
 	}
 	assertSQLiteTableMissing(t, database, "automation_exceptions")
 	assertMigrationFixturePreserved(t, database)
 	if err := RunMigrations(database, "sqlite"); err != nil {
 		t.Fatalf("repeat migration startup: %v", err)
+	}
+}
+
+func TestDashboardAnalyticsMigrationPreservesSQLiteData(t *testing.T) {
+	database := openSQLiteMigrationDB(t)
+	if err := setupGoose("sqlite"); err != nil {
+		t.Fatalf("setupGoose() error = %v", err)
+	}
+	if err := goose.UpTo(database, ".", 1); err != nil {
+		t.Fatalf("apply migration 001: %v", err)
+	}
+	seedAutomationExceptionMigrationFixture(t, database)
+	if err := goose.UpTo(database, ".", 3); err != nil {
+		t.Fatalf("apply through migration 003: %v", err)
+	}
+	assertMigrationFixturePreserved(t, database)
+
+	if err := goose.UpTo(database, ".", 4); err != nil {
+		t.Fatalf("apply migration 004: %v", err)
+	}
+	assertMigrationFixturePreserved(t, database)
+	for _, index := range []string{
+		"idx_notification_events_owner_type_time",
+		"idx_notification_deliveries_owner_accepted",
+		"idx_notification_deliveries_owner_failed",
+		"idx_notifications_owner_response_changed",
+	} {
+		assertSQLiteObjectExists(t, database, "index", index)
 	}
 }
 
@@ -235,6 +267,11 @@ func TestMigrateDownSQLiteBaselineAndBackUp(t *testing.T) {
 	}
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
 	assertSQLiteObjectExists(t, database, "table", "anchor_settings")
+	assertSQLiteTableMissing(t, database, "automation_exceptions")
+
+	if err := MigrateDown(database, "sqlite"); err != nil {
+		t.Fatalf("MigrateDown() migration 004 error = %v", err)
+	}
 	assertSQLiteTableMissing(t, database, "automation_exceptions")
 
 	if err := MigrateDown(database, "sqlite"); err != nil {

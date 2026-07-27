@@ -139,10 +139,13 @@ func TestAnchorRepositoryOwnerScopingAndHardDeleteCascade(t *testing.T) {
 	if err := repo.AcceptDelivery(
 		context.Background(),
 		recovered.ID,
+		"owner-a",
+		notification.ID,
 		&providerRequestID,
 		&providerReceipt,
 		recoveredAt,
 		&expiresAt,
+		nil,
 	); err != nil {
 		t.Fatalf("AcceptDelivery() error = %v", err)
 	}

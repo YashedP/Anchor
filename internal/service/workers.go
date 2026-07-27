@@ -45,7 +45,7 @@ type Workers struct {
 	waitGroup   sync.WaitGroup
 }
 
-var errRetryAttemptOutsideRange = errors.New("retry attempt outside configured range")
+const providerRecoveryWindow = 24 * time.Hour
 
 func NewWorkers(
 	repo anchorWorkerRepository,
@@ -270,8 +270,21 @@ func newDelivery(notification *model.Notification, integrationID string, cycle i
 		UserID: notification.UserID, IntegrationID: integrationID, Cycle: cycle, Provider: "pushover",
 		Priority: priority, Sound: sound, State: model.DeliveryQueued,
 		NextAttemptAt: now, CallbackCredentialHash: &callbackCredentialHash,
+		ProviderState: model.ProviderState{
+			Version:        model.AnchorDocumentVersion,
+			RetryExpiresAt: providerRetryExpiry(notification, now),
+		},
 		CreatedAt: now, UpdatedAt: now,
 	}
+}
+
+func providerRetryExpiry(notification *model.Notification, createdAt timestamp.Time) *timestamp.Time {
+	expiresAt := createdAt.Add(providerRecoveryWindow)
+	if notification.DeadlineAt != nil && notification.DeadlineAt.Before(expiresAt.Time) {
+		expiresAt = *notification.DeadlineAt
+	}
+
+	return &expiresAt
 }
 
 func (w *Workers) RunDispatcher(ctx context.Context) error {
@@ -287,17 +300,55 @@ func (w *Workers) RunDispatcher(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	preparation, err := w.prepareDeliveryDispatch(ctx, delivery, notification, now)
+	if err != nil || preparation == nil {
+		return err
+	}
+
+	return w.sendClaimedDelivery(ctx, delivery, notification, preparation, now)
+}
+
+type deliveryDispatchPreparation struct {
+	token          string
+	userKey        string
+	retryExpiresAt *timestamp.Time
+}
+
+func (w *Workers) prepareDeliveryDispatch(
+	ctx context.Context,
+	delivery *model.NotificationDelivery,
+	notification *model.Notification,
+	now timestamp.Time,
+) (*deliveryDispatchPreparation, error) {
 	if notification.Terminal() {
 		_, err := w.repo.CancelNotificationDeliveries(ctx, notification.UserID, notification.ID, now)
-		return err
+		return nil, err
+	}
+	retryExpiresAt := delivery.ProviderState.RetryExpiresAt
+	if retryExpiresAt == nil {
+		retryExpiresAt = providerRetryExpiry(notification, delivery.CreatedAt)
+		delivery.ProviderState.Version = model.AnchorDocumentVersion
+		delivery.ProviderState.RetryExpiresAt = retryExpiresAt
+	}
+	if notification.DeadlineAt != nil && !notification.DeadlineAt.After(now.Time) {
+		if _, err := w.repo.UpdateNotificationState(ctx, notification.UserID, notification.ID,
+			[]model.NotificationState{model.NotificationActive, model.NotificationQueued, model.NotificationSnoozed},
+			model.NotificationMissed, now, nil, nil); err != nil {
+			return nil, err
+		}
+
+		return nil, w.cleanupNotification(ctx, notification, now)
+	}
+	if delivery.ProviderState.RecoveryActive && retryExpiresAt != nil && !retryExpiresAt.After(now.Time) {
+		return nil, w.exhaustDeliveryRecovery(ctx, notification, delivery, now)
 	}
 
 	settings, err := w.repo.Settings(ctx, delivery.UserID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if settings.ConnectionHealth == model.ConnectionUnhealthy {
-		return w.repo.RetryDelivery(ctx, delivery.ID, now.Add(time.Minute), now)
+		return nil, w.repo.RetryDelivery(ctx, delivery.ID, now.Add(time.Minute), now, delivery.ProviderState)
 	}
 
 	token, userKey, err := w.anchor.PushoverCredentials(ctx, delivery.UserID)
@@ -309,9 +360,21 @@ func (w *Workers) RunDispatcher(ctx context.Context) error {
 				"delivery_id", delivery.ID,
 				"user_id", delivery.UserID)
 		}
-		return w.repo.RetryDelivery(ctx, delivery.ID, now.Add(time.Minute), now)
+		return nil, w.repo.RetryDelivery(ctx, delivery.ID, now.Add(time.Minute), now, delivery.ProviderState)
 	}
 
+	return &deliveryDispatchPreparation{
+		token: token, userKey: userKey, retryExpiresAt: retryExpiresAt,
+	}, nil
+}
+
+func (w *Workers) sendClaimedDelivery(
+	ctx context.Context,
+	delivery *model.NotificationDelivery,
+	notification *model.Notification,
+	preparation *deliveryDispatchPreparation,
+	now timestamp.Time,
+) error {
 	responseToken, err := w.tokens.Issue(ctx, notification)
 	if err != nil {
 		return err
@@ -325,7 +388,7 @@ func (w *Workers) RunDispatcher(ctx context.Context) error {
 		expire = min(expire, max(60, remaining))
 	}
 	sendRequest := buildPushoverSendRequest(
-		delivery, notification, token, userKey, responseURL, callbackURL, expire,
+		delivery, notification, preparation.token, preparation.userKey, responseURL, callbackURL, expire,
 	)
 	result, sendErr := w.provider.Send(ctx, sendRequest)
 	finished := timestamp.From(w.clock.Now())
@@ -342,40 +405,102 @@ func (w *Workers) RunDispatcher(ctx context.Context) error {
 	if result.RequestID != "" {
 		attempt.ProviderRequestID = &result.RequestID
 	}
-
-	if sendErr == nil {
-		attempt.Outcome = "accepted"
-		if err := w.repo.RecordAttempt(ctx, attempt); err != nil {
-			return err
-		}
-		var requestID, receipt *string
-		if result.RequestID != "" {
-			requestID = &result.RequestID
-		}
-		if delivery.Priority == 2 && result.Receipt != "" {
-			receipt = &result.Receipt
-		}
-		var expiresAt *timestamp.Time
-		if delivery.Priority == 2 {
-			expiresAt = timestamp.Ptr(finished.Add(time.Duration(expire) * time.Second).Time)
-		}
-		if err := w.repo.AcceptDelivery(ctx, delivery.ID, requestID, receipt, finished, expiresAt); err != nil {
-			return err
-		}
-		slog.InfoContext(ctx, "Anchor delivery accepted",
-			"automation_id", notification.AutomationID, "notification_id", notification.ID,
-			"delivery_id", delivery.ID, "cycle", delivery.Cycle)
-
-		_ = w.repo.MarkConnectionHealth(ctx, delivery.UserID, model.ConnectionHealthy, finished)
-		if notification.ResponseRequirement == model.ResponseInform {
-			return w.finishInformDelivery(ctx, notification, delivery, receipt, finished)
-		}
-
-		return nil
+	if result.HTTPStatus != 0 {
+		attempt.HTTPStatus = &result.HTTPStatus
+	}
+	if status, ok := pushover.HTTPStatus(sendErr); ok {
+		attempt.HTTPStatus = &status
 	}
 
+	if sendErr == nil {
+		return w.acceptProviderDelivery(ctx, delivery, notification, attempt, result, finished, expire)
+	}
+
+	return w.handleProviderDeliveryFailure(
+		ctx,
+		delivery,
+		notification,
+		attempt,
+		sendErr,
+		attemptNumber,
+		finished,
+		preparation.retryExpiresAt,
+	)
+}
+
+func (w *Workers) acceptProviderDelivery(
+	ctx context.Context,
+	delivery *model.NotificationDelivery,
+	notification *model.Notification,
+	attempt *model.NotificationDeliveryAttempt,
+	result pushover.SendResult,
+	finished timestamp.Time,
+	expire int,
+) error {
+	attempt.Outcome = "accepted"
+	if err := w.repo.RecordAttempt(ctx, attempt); err != nil {
+		return err
+	}
+	var requestID, receipt *string
+	if result.RequestID != "" {
+		requestID = &result.RequestID
+	}
+	if delivery.Priority == 2 && result.Receipt != "" {
+		receipt = &result.Receipt
+	}
+	var expiresAt *timestamp.Time
+	if delivery.Priority == 2 {
+		expiresAt = timestamp.Ptr(finished.Add(time.Duration(expire) * time.Second).Time)
+	}
+	var nextPromptAt *timestamp.Time
+	if notification.ResponseRequirement != model.ResponseInform {
+		next := finished.Add(time.Duration(notification.RepeatSeconds) * time.Second)
+		if expiresAt != nil {
+			next = *expiresAt
+		}
+		nextPromptAt = &next
+	}
+	if err := w.repo.AcceptDelivery(
+		ctx,
+		delivery.ID,
+		notification.UserID,
+		notification.ID,
+		requestID,
+		receipt,
+		finished,
+		expiresAt,
+		nextPromptAt,
+	); err != nil {
+		return err
+	}
+	slog.InfoContext(ctx, "Anchor delivery accepted",
+		"automation_id", notification.AutomationID, "notification_id", notification.ID,
+		"delivery_id", delivery.ID, "cycle", delivery.Cycle)
+
+	_ = w.repo.MarkConnectionHealth(ctx, delivery.UserID, model.ConnectionHealthy, finished)
+	if notification.ResponseRequirement == model.ResponseInform {
+		return w.finishInformDelivery(ctx, notification, delivery, receipt, finished)
+	}
+
+	return nil
+}
+
+func (w *Workers) handleProviderDeliveryFailure(
+	ctx context.Context,
+	delivery *model.NotificationDelivery,
+	notification *model.Notification,
+	attempt *model.NotificationDeliveryAttempt,
+	sendErr error,
+	attemptNumber int,
+	finished timestamp.Time,
+	retryExpiresAt *timestamp.Time,
+) error {
 	attempt.Outcome = "failed"
 	safeCode := deliveryFailureCode(sendErr)
+	delivery.ProviderState.LastErrorCode = &safeCode
+	if errors.Is(sendErr, pushover.ErrTemporary) {
+		delivery.ProviderState.RecoveryActive = true
+	}
 	if errors.Is(sendErr, pushover.ErrInvalidCredentials) {
 		_ = w.repo.MarkConnectionHealth(ctx, delivery.UserID, model.ConnectionUnhealthy, finished)
 	}
@@ -388,10 +513,18 @@ func (w *Workers) RunDispatcher(ctx context.Context) error {
 		slog.WarnContext(ctx, "Anchor delivery suspended for invalid credentials",
 			"automation_id", notification.AutomationID, "notification_id", notification.ID,
 			"delivery_id", delivery.ID, "safe_error", safeCode)
-		return w.repo.RetryDelivery(ctx, delivery.ID, finished.Add(time.Minute), finished)
+		return w.repo.RetryDelivery(
+			ctx,
+			delivery.ID,
+			finished.Add(time.Minute),
+			finished,
+			delivery.ProviderState,
+		)
 	}
-	if errors.Is(sendErr, pushover.ErrInvalidContent) || attemptNumber >= 5 {
-		if err := w.repo.FailDelivery(ctx, delivery.ID, finished); err != nil {
+	if errors.Is(sendErr, pushover.ErrInvalidContent) ||
+		errors.Is(sendErr, pushover.ErrRateLimited) ||
+		errors.Is(sendErr, pushover.ErrMissingReceipt) && attemptNumber >= 5 {
+		if err := w.repo.FailDelivery(ctx, delivery.ID, finished, delivery.ProviderState); err != nil {
 			return err
 		}
 		_, err := w.repo.UpdateNotificationState(ctx, notification.UserID, notification.ID,
@@ -403,26 +536,73 @@ func (w *Workers) RunDispatcher(ctx context.Context) error {
 		return err
 	}
 
-	var retryDelay time.Duration
-	switch attemptNumber {
-	case 1:
-		retryDelay = 5 * time.Second
-	case 2:
-		retryDelay = 30 * time.Second
-	case 3:
-		retryDelay = 2 * time.Minute
-	case 4:
-		retryDelay = 5 * time.Minute
-	default:
-		return errRetryAttemptOutsideRange
-	}
+	retryDelay := providerRetryDelay(delivery.ID, attemptNumber)
 	nextAttempt := finished.Add(retryDelay)
+	if retryExpiresAt != nil && nextAttempt.After(retryExpiresAt.Time) {
+		nextAttempt = *retryExpiresAt
+	}
 	slog.InfoContext(ctx, "Anchor delivery retry scheduled",
 		"automation_id", notification.AutomationID, "notification_id", notification.ID,
 		"delivery_id", delivery.ID, "attempt", attemptNumber,
 		"next_attempt_at", nextAttempt.String(), "safe_error", safeCode)
 
-	return w.repo.RetryDelivery(ctx, delivery.ID, nextAttempt, finished)
+	return w.repo.RetryDelivery(ctx, delivery.ID, nextAttempt, finished, delivery.ProviderState)
+}
+
+func providerRetryDelay(deliveryID string, attemptNumber int) time.Duration {
+	var base time.Duration
+	switch attemptNumber {
+	case 1:
+		return 5 * time.Second
+	case 2:
+		return 30 * time.Second
+	case 3:
+		return 2 * time.Minute
+	case 4:
+		return 5 * time.Minute
+	case 5:
+		base = 15 * time.Minute
+	case 6:
+		base = 30 * time.Minute
+	default:
+		base = time.Hour
+	}
+
+	sum := sha256.Sum256([]byte(deliveryID + ":" + strconv.Itoa(attemptNumber)))
+	bucket := int(sum[0])<<8 | int(sum[1])
+	jitter := time.Duration(bucket%1001) * base / 10000
+
+	return base + jitter
+}
+
+func (w *Workers) exhaustDeliveryRecovery(
+	ctx context.Context,
+	notification *model.Notification,
+	delivery *model.NotificationDelivery,
+	now timestamp.Time,
+) error {
+	safeCode := "provider_temporary_exhausted"
+	delivery.ProviderState.LastErrorCode = &safeCode
+	if err := w.repo.FailDelivery(ctx, delivery.ID, now, delivery.ProviderState); err != nil {
+		return err
+	}
+	_, err := w.repo.UpdateNotificationState(
+		ctx,
+		notification.UserID,
+		notification.ID,
+		[]model.NotificationState{model.NotificationActive, model.NotificationQueued},
+		model.NotificationDeliveryFailed,
+		now,
+		nil,
+		nil,
+	)
+	slog.WarnContext(ctx, "Anchor delivery recovery window exhausted",
+		"automation_id", notification.AutomationID,
+		"notification_id", notification.ID,
+		"delivery_id", delivery.ID,
+		"safe_error", "provider_temporary_exhausted")
+
+	return err
 }
 
 func buildPushoverSendRequest(
@@ -483,6 +663,8 @@ func deliveryFailureCode(err error) string {
 		return "invalid_content"
 	case errors.Is(err, pushover.ErrMissingReceipt):
 		return "provider_missing_receipt"
+	case errors.Is(err, pushover.ErrRateLimited):
+		return "provider_rate_limited"
 	default:
 		return "provider_temporary"
 	}

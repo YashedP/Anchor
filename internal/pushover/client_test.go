@@ -168,6 +168,7 @@ func TestClientClassifiesFailuresWithoutReturningProviderBodies(t *testing.T) {
 	}{
 		{name: "invalid credentials", status: 400, body: map[string]any{"status": 0, "errors": []string{"user identifier is invalid"}}, want: ErrInvalidCredentials},
 		{name: "invalid content", status: 400, body: map[string]any{"status": 0, "errors": []string{"message too long"}}, want: ErrInvalidContent},
+		{name: "rate limited", status: 429, body: map[string]any{"status": 0}, want: ErrRateLimited},
 		{name: "temporary server", status: 503, body: map[string]any{"status": 0}, want: ErrTemporary},
 	}
 	for _, test := range tests {
@@ -184,6 +185,9 @@ func TestClientClassifiesFailuresWithoutReturningProviderBodies(t *testing.T) {
 			})
 			if !errors.Is(err, test.want) {
 				t.Fatalf("Send() error = %v, want %v", err, test.want)
+			}
+			if status, ok := HTTPStatus(err); !ok || status != test.status {
+				t.Fatalf("HTTPStatus(error) = %d/%t, want %d/true", status, ok, test.status)
 			}
 		})
 	}

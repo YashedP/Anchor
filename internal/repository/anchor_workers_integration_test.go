@@ -130,7 +130,8 @@ func TestSweeperIsolatesOwnersWithoutDeliveryIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Trigger(configured owner) error = %v", err)
 	}
-	if _, err := database.Exec(
+	if _, err := database.ExecContext(
+		context.Background(),
 		"DELETE FROM delivery_integrations WHERE user_id=$1",
 		"owner-unconfigured",
 	); err != nil {
@@ -338,9 +339,10 @@ func TestDispatcherAmbiguousTimeoutAndInvalidCredentials(t *testing.T) {
 		"https://anchor.example", "https://anchor-api.example")
 	configureAnchorOwner(t, anchor, "owner-retry")
 	automation := createTestAutomation(t, anchor, "owner-retry", model.ResponseAcknowledge)
-	if _, _, err := anchor.Trigger(context.Background(), "owner-retry", automation.ID, service.TriggerInput{
+	notification, _, err := anchor.Trigger(context.Background(), "owner-retry", automation.ID, service.TriggerInput{
 		IdempotencyKey: "ambiguous-timeout",
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("Trigger() error = %v", err)
 	}
 	if err := workers.RunSweeper(context.Background()); err != nil {
@@ -348,6 +350,18 @@ func TestDispatcherAmbiguousTimeoutAndInvalidCredentials(t *testing.T) {
 	}
 	if err := workers.RunDispatcher(context.Background()); err != nil {
 		t.Fatalf("temporary RunDispatcher() error = %v", err)
+	}
+	retrying, err := repo.Notification(context.Background(), "owner-retry", notification.ID)
+	if err != nil {
+		t.Fatalf("Notification(retrying) error = %v", err)
+	}
+	if retrying.NextDeliveryAttemptAt == nil ||
+		!retrying.NextDeliveryAttemptAt.Equal(clock.now.Add(5*time.Second)) ||
+		retrying.DeliveryRetryExpiresAt == nil ||
+		!retrying.DeliveryRetryExpiresAt.Equal(notification.CreatedAt.Add(24*time.Hour).Time) ||
+		retrying.LastDeliveryErrorCode == nil ||
+		*retrying.LastDeliveryErrorCode != "provider_temporary" {
+		t.Fatalf("retry metadata = %#v", retrying)
 	}
 	clock.now = clock.now.Add(5 * time.Second)
 	provider.sendErr = nil
@@ -357,6 +371,18 @@ func TestDispatcherAmbiguousTimeoutAndInvalidCredentials(t *testing.T) {
 	}
 	if provider.sendCount != 2 {
 		t.Fatalf("at-least-once send count = %d, want 2", provider.sendCount)
+	}
+	accepted, err := repo.Notification(context.Background(), "owner-retry", notification.ID)
+	if err != nil {
+		t.Fatalf("Notification(accepted) error = %v", err)
+	}
+	wantNextPrompt := timestamp.From(clock.now.Add(time.Minute))
+	if accepted.NextPromptAt == nil || !accepted.NextPromptAt.Equal(wantNextPrompt.Time) {
+		t.Fatalf("next prompt after acceptance = %v, want %s", accepted.NextPromptAt, wantNextPrompt)
+	}
+	if accepted.NextDeliveryAttemptAt != nil || accepted.DeliveryRetryExpiresAt != nil ||
+		accepted.LastDeliveryErrorCode != nil {
+		t.Fatalf("accepted retry metadata = %#v, want cleared computed fields", accepted)
 	}
 
 	if _, _, err := anchor.Trigger(context.Background(), "owner-retry", automation.ID, service.TriggerInput{
@@ -391,6 +417,98 @@ func TestDispatcherAmbiguousTimeoutAndInvalidCredentials(t *testing.T) {
 	}
 	if provider.sendCount != 4 {
 		t.Fatalf("delivery did not resume after credential replacement: count = %d, want 4", provider.sendCount)
+	}
+}
+
+func TestDispatcherKeepsTemporaryProviderFailuresRetryableForRecoveryWindow(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	seedUser(t, database, "owner-outage-recovery")
+	repo := repository.NewAnchorRepository(database)
+	clock := &mutableClock{now: repositoryTestNow()}
+	cipher, err := service.NewCredentialCipher(bytes.Repeat([]byte{6}, 32), 1)
+	if err != nil {
+		t.Fatalf("NewCredentialCipher() error = %v", err)
+	}
+	anchor := service.NewAnchorService(repo, cipher, clock)
+	provider := &fakePushoverProvider{sendErr: pushover.ErrTemporary}
+	anchor.SetPushoverProvider(provider)
+	workers := service.NewWorkers(
+		repo,
+		anchor,
+		service.NewResponseTokenService(repo, anchor, clock),
+		provider,
+		clock,
+		"https://anchor.example",
+		"https://anchor-api.example",
+	)
+	configureAnchorOwner(t, anchor, "owner-outage-recovery")
+	automation := createTestAutomation(t, anchor, "owner-outage-recovery", model.ResponseAcknowledge)
+	notification, _, err := anchor.Trigger(
+		context.Background(),
+		"owner-outage-recovery",
+		automation.ID,
+		service.TriggerInput{IdempotencyKey: "extended-provider-outage"},
+	)
+	if err != nil {
+		t.Fatalf("Trigger() error = %v", err)
+	}
+	if err := workers.RunSweeper(context.Background()); err != nil {
+		t.Fatalf("RunSweeper() error = %v", err)
+	}
+
+	retryBases := []time.Duration{
+		5 * time.Second,
+		30 * time.Second,
+		2 * time.Minute,
+		5 * time.Minute,
+		15 * time.Minute,
+		30 * time.Minute,
+		time.Hour,
+	}
+	var retrying *model.Notification
+	for attempt, base := range retryBases {
+		if err := workers.RunDispatcher(context.Background()); err != nil {
+			t.Fatalf("RunDispatcher() attempt %d error = %v", attempt+1, err)
+		}
+		retrying, err = repo.Notification(context.Background(), "owner-outage-recovery", notification.ID)
+		if err != nil {
+			t.Fatalf("Notification(retrying attempt %d) error = %v", attempt+1, err)
+		}
+		if retrying.NextDeliveryAttemptAt == nil {
+			t.Fatalf("next delivery attempt is missing after temporary failure %d", attempt+1)
+		}
+		delay := retrying.NextDeliveryAttemptAt.Sub(clock.now)
+		maximumDelay := base
+		if attempt >= 4 {
+			maximumDelay += base / 10
+		}
+		if delay < base || delay > maximumDelay {
+			t.Fatalf("retry delay %d = %s, want [%s,%s]", attempt+1, delay, base, maximumDelay)
+		}
+		clock.now = retrying.NextDeliveryAttemptAt.Time
+	}
+	if retrying.State != model.NotificationActive || retrying.LastDeliveryErrorCode == nil {
+		t.Fatalf("state during temporary recovery = %s/%v, want active retry", retrying.State, retrying.LastDeliveryErrorCode)
+	}
+
+	clock.now = notification.CreatedAt.Add(24 * time.Hour).Time
+	sendCount := provider.sendCount
+	if err := workers.RunDispatcher(context.Background()); err != nil {
+		t.Fatalf("RunDispatcher(recovery exhausted) error = %v", err)
+	}
+	exhausted, err := repo.Notification(context.Background(), "owner-outage-recovery", notification.ID)
+	if err != nil {
+		t.Fatalf("Notification(exhausted) error = %v", err)
+	}
+	if exhausted.State != model.NotificationDeliveryFailed {
+		t.Fatalf("state after recovery window = %s, want delivery_failed", exhausted.State)
+	}
+	if exhausted.LastDeliveryErrorCode == nil ||
+		*exhausted.LastDeliveryErrorCode != "provider_temporary_exhausted" {
+		t.Fatalf("recovery exhaustion code = %v, want provider_temporary_exhausted", exhausted.LastDeliveryErrorCode)
+	}
+	if provider.sendCount != sendCount {
+		t.Fatalf("provider sends after recovery window = %d, want %d", provider.sendCount, sendCount)
 	}
 }
 
@@ -904,7 +1022,7 @@ func TestAnchorWorkersCompleteLifecycleAndReceiptCancellation(t *testing.T) {
 	if _, err := tokens.View(context.Background(), expiring.PublicID, rawToken); !errors.Is(err, service.ErrResponseTokenInvalid) {
 		t.Fatalf("cross-notification capability error = %v, want invalid", err)
 	}
-	if _, err := database.Exec(`UPDATE notification_response_tokens SET expires_at=$1 WHERE notification_id=$2`,
+	if _, err := database.ExecContext(context.Background(), `UPDATE notification_response_tokens SET expires_at=$1 WHERE notification_id=$2`,
 		timestamp.From(clock.now.Add(-time.Second)), expiring.ID); err != nil {
 		t.Fatalf("expire response token: %v", err)
 	}

@@ -47,6 +47,7 @@ type anchorService interface {
 	CreateDirectNotification(ctx context.Context, userID string, input service.DirectNotificationInput) (*model.Notification, bool, error)
 	Notification(ctx context.Context, userID, notificationID string) (*model.Notification, error)
 	Notifications(ctx context.Context, userID string, input service.NotificationListInput) (*service.NotificationListPage, error)
+	Dashboard(ctx context.Context, userID, period string) (*model.DashboardSummary, error)
 	Respond(ctx context.Context, userID, notificationID, action string, snoozedUntil *timestamp.Time, note *string) (*model.Notification, error)
 }
 
@@ -313,6 +314,10 @@ type notificationListRequest struct {
 	ResolvedTo          string `query:"resolved_to"`
 	Sort                string `query:"sort"                 validate:"oneof=next_action resolved_at due_at title state"`
 	Direction           string `query:"direction"            validate:"oneof=asc desc"`
+}
+
+type dashboardRequest struct {
+	Period string `query:"period" validate:"oneof=7d 30d"`
 }
 
 func (r notificationListRequest) Validate() error {
@@ -881,6 +886,40 @@ func (h *AnchorHandler) APINotifications(w http.ResponseWriter, r *http.Request)
 		NextCursor:     page.NextCursor,
 		PreviousCursor: page.PreviousCursor,
 	})
+
+	return nil
+}
+
+// APIDashboard returns owner-scoped operational Dashboard analytics.
+//
+//	@Summary		Get Dashboard analytics
+//	@Description	Returns point-in-time operational counts and account-timezone response and delivery analytics. API keys require the anchor:read action.
+//	@Tags			dashboard
+//	@Produce		json
+//	@Security		SessionCookie
+//	@Security		BearerAPIKey
+//	@Param			period	query		string	false	"Analytics period"	Enums(7d,30d)	default(7d)
+//	@Success		200		{object}	model.DashboardSummary
+//	@Failure		422		{object}	api.Problem
+//	@Router			/v1/dashboard [get]
+func (h *AnchorHandler) APIDashboard(w http.ResponseWriter, r *http.Request) error {
+	request := dashboardRequest{Period: service.DashboardPeriodSevenDays}
+	if err := api.ParseQuery(r, &request); err != nil {
+		return err
+	}
+	if err := api.Validate(request); err != nil {
+		return err
+	}
+
+	summary, err := h.service.Dashboard(
+		r.Context(),
+		ctxkeys.Get(r.Context(), ctxkeys.UserID),
+		request.Period,
+	)
+	if err != nil {
+		return mapAnchorAPIError(err)
+	}
+	api.WriteJSON(r.Context(), w, http.StatusOK, summary)
 
 	return nil
 }

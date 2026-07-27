@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+
+	"github.com/YashedP/Anchor/internal/timestamp"
 )
 
 const (
@@ -72,8 +74,11 @@ type ProviderOptions struct { //nolint:recvcheck // database/sql requires Valuer
 }
 
 type ProviderState struct { //nolint:recvcheck // database/sql requires Valuer and Scanner on the same document type.
-	Version    int            `json:"version"`
-	Attributes map[string]any `json:"attributes,omitempty"`
+	Version        int             `json:"version"`
+	RecoveryActive bool            `json:"recovery_active,omitempty"`
+	RetryExpiresAt *timestamp.Time `json:"retry_expires_at,omitempty"`
+	LastErrorCode  *string         `json:"last_error_code,omitempty"`
+	Attributes     map[string]any  `json:"attributes,omitempty"`
 }
 
 type IntegrationConfiguration struct { //nolint:recvcheck // database/sql requires Valuer and Scanner on the same document type.
@@ -483,7 +488,9 @@ func (d *NotificationDelivery) PrepareDocuments() {
 		RetrySeconds:  retrySeconds,
 		ExpireSeconds: expireSeconds,
 	}
-	d.ProviderState = ProviderState{Version: AnchorDocumentVersion}
+	if d.ProviderState.Version == 0 {
+		d.ProviderState.Version = AnchorDocumentVersion
+	}
 }
 
 func (d *NotificationDelivery) HydrateDocuments() {

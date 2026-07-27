@@ -73,6 +73,7 @@ type AnchorRepository interface {
 	AutomationNotificationByIdempotency(ctx context.Context, userID, automationID, key string) (*model.Notification, error)
 	DirectNotificationByIdempotency(ctx context.Context, userID, key string) (*model.Notification, error)
 	Notifications(ctx context.Context, query NotificationListQuery) (*NotificationListResult, error)
+	DashboardAnalytics(ctx context.Context, query DashboardAnalyticsQuery) (*DashboardAnalyticsResult, error)
 	LatestNotificationForAutomation(ctx context.Context, userID, automationID, excludedIdempotencyKey string) (*model.Notification, error)
 	UpdateNotificationState(ctx context.Context, userID, notificationID string, from []model.NotificationState, to model.NotificationState, at timestamp.Time, snoozedUntil *timestamp.Time, note *string) (*model.Notification, error)
 	SweepableNotifications(ctx context.Context, now timestamp.Time, limit int) ([]*model.Notification, error)
@@ -1066,7 +1067,10 @@ func notificationListBoundary(input NotificationListQuery) (string, []any) {
 }
 
 func notificationNextActionExpression() string {
-	return "COALESCE(snoozed_until, next_prompt_at, due_at)"
+	return `COALESCE(
+		(SELECT MIN(delivery.next_attempt_at) FROM notification_deliveries AS delivery
+			WHERE delivery.notification_id=notifications.id AND delivery.state IN ('queued','claimed')),
+		snoozed_until, next_prompt_at, due_at)`
 }
 
 func notificationArgs(notification *model.Notification) []any {
@@ -1087,6 +1091,19 @@ type notificationEventRow struct {
 	EventType      string                         `db:"event_type"`
 	OccurredAt     timestamp.Time                 `db:"occurred_at"`
 	Details        model.NotificationEventDetails `db:"details"`
+}
+
+type notificationRetryRow struct {
+	ID             string              `db:"id"`
+	NotificationID string              `db:"notification_id"`
+	State          model.DeliveryState `db:"state"`
+	NextAttemptAt  timestamp.Time      `db:"next_attempt_at"`
+	ProviderState  model.ProviderState `db:"provider_state"`
+}
+
+type deliveryErrorRow struct {
+	DeliveryID    string  `db:"delivery_id"`
+	SafeErrorCode *string `db:"safe_error_code"`
 }
 
 func (r *anchorRepository) hydrateNotifications(ctx context.Context, notifications []*model.Notification) error {
@@ -1132,6 +1149,72 @@ func (r *anchorRepository) hydrateNotifications(ctx context.Context, notificatio
 			notification.SuppressedAt = &value
 		}
 	}
+
+	retryQuery, retryArgs, err := sqlx.In(`SELECT id,notification_id,state,next_attempt_at,provider_state
+		FROM notification_deliveries
+		WHERE notification_id IN (?) AND state IN (?,?,?)
+		ORDER BY notification_id,cycle DESC`,
+		ids, model.DeliveryQueued, model.DeliveryClaimed, model.DeliveryFailed)
+	if err != nil {
+		return fmt.Errorf("build notification retry hydration query: %w", err)
+	}
+	var retries []notificationRetryRow
+	if err := r.db.SelectContext(ctx, &retries, r.db.Rebind(retryQuery), retryArgs...); err != nil {
+		return fmt.Errorf("hydrate notification delivery retries: %w", err)
+	}
+	deliveryIDs := make([]string, 0, len(retries))
+	seenNotifications := make(map[string]struct{}, len(retries))
+	retryByDeliveryID := make(map[string]notificationRetryRow, len(retries))
+	for _, retry := range retries {
+		if _, seen := seenNotifications[retry.NotificationID]; seen {
+			continue
+		}
+		seenNotifications[retry.NotificationID] = struct{}{}
+		if retry.State == model.DeliveryQueued || retry.State == model.DeliveryClaimed {
+			nextAttemptAt := retry.NextAttemptAt
+			byID[retry.NotificationID].NextDeliveryAttemptAt = &nextAttemptAt
+		}
+		if retry.ProviderState.LastErrorCode != nil {
+			byID[retry.NotificationID].LastDeliveryErrorCode = retry.ProviderState.LastErrorCode
+		}
+		deliveryIDs = append(deliveryIDs, retry.ID)
+		retryByDeliveryID[retry.ID] = retry
+	}
+	if len(deliveryIDs) == 0 {
+		return nil
+	}
+
+	errorQuery, errorArgs, err := sqlx.In(`SELECT delivery_id,safe_error_code
+		FROM notification_delivery_attempts
+		WHERE delivery_id IN (?) AND safe_error_code IS NOT NULL
+		ORDER BY delivery_id,attempt_number DESC`, deliveryIDs)
+	if err != nil {
+		return fmt.Errorf("build notification retry error hydration query: %w", err)
+	}
+	var deliveryErrors []deliveryErrorRow
+	if err := r.db.SelectContext(ctx, &deliveryErrors, r.db.Rebind(errorQuery), errorArgs...); err != nil {
+		return fmt.Errorf("hydrate notification retry errors: %w", err)
+	}
+	seenDeliveries := make(map[string]struct{}, len(deliveryErrors))
+	for _, deliveryError := range deliveryErrors {
+		if _, seen := seenDeliveries[deliveryError.DeliveryID]; seen {
+			continue
+		}
+		seenDeliveries[deliveryError.DeliveryID] = struct{}{}
+		retry, ok := retryByDeliveryID[deliveryError.DeliveryID]
+		if !ok {
+			continue
+		}
+		if notification := byID[retry.NotificationID]; notification != nil {
+			if retry.ProviderState.RecoveryActive {
+				notification.DeliveryRetryExpiresAt = retry.ProviderState.RetryExpiresAt
+			}
+			if notification.LastDeliveryErrorCode == nil {
+				notification.LastDeliveryErrorCode = deliveryError.SafeErrorCode
+			}
+		}
+	}
+
 	return nil
 }
 

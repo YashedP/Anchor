@@ -17,9 +17,36 @@ var (
 	ErrInvalidCredentials = errors.New("Pushover credentials are invalid")       //nolint:staticcheck // Pushover is a proper noun.
 	ErrInvalidContent     = errors.New("Pushover rejected notification content") //nolint:staticcheck // Pushover is a proper noun.
 	ErrTemporary          = errors.New("temporary Pushover failure")
+	ErrRateLimited        = errors.New("Pushover rate or quota limit reached")            //nolint:staticcheck // Pushover is a proper noun.
 	ErrReceiptNotFound    = errors.New("Pushover receipt not found")                      //nolint:staticcheck // Pushover is a proper noun.
 	ErrMissingReceipt     = errors.New("Pushover emergency response omitted its receipt") //nolint:staticcheck // Pushover is a proper noun.
 )
+
+type providerError struct {
+	cause  error
+	status int
+}
+
+func (e *providerError) Error() string { return e.cause.Error() }
+func (e *providerError) Unwrap() error { return e.cause }
+
+func withHTTPStatus(err error, status int) error {
+	if err == nil || status == 0 {
+		return err
+	}
+
+	return &providerError{cause: err, status: status}
+}
+
+// HTTPStatus returns the provider response status carried by a classified error.
+func HTTPStatus(err error) (int, bool) {
+	var providerErr *providerError
+	if !errors.As(err, &providerErr) {
+		return 0, false
+	}
+
+	return providerErr.status, true
+}
 
 type SendRequest struct {
 	Token       string
@@ -36,8 +63,9 @@ type SendRequest struct {
 }
 
 type SendResult struct {
-	RequestID string
-	Receipt   string
+	RequestID  string
+	Receipt    string
+	HTTPStatus int
 }
 
 type ReceiptResult struct {
@@ -96,10 +124,14 @@ func (c *Client) Send(ctx context.Context, request SendRequest) (SendResult, err
 		return SendResult{}, err
 	}
 	if response.Status != 1 {
-		return SendResult{}, classify(status, response.Errors)
+		return SendResult{}, withHTTPStatus(classify(status, response.Errors), status)
 	}
 
-	result := SendResult{RequestID: response.Request, Receipt: response.Receipt}
+	result := SendResult{
+		RequestID:  response.Request,
+		Receipt:    response.Receipt,
+		HTTPStatus: status,
+	}
 	if request.Priority == 2 && result.Receipt == "" {
 		return result, ErrMissingReceipt
 	}
@@ -124,7 +156,7 @@ func (c *Client) Receipt(ctx context.Context, token, receipt string) (ReceiptRes
 			return ReceiptResult{}, ErrReceiptNotFound
 		}
 
-		return ReceiptResult{}, classify(status, nil)
+		return ReceiptResult{}, withHTTPStatus(classify(status, nil), status)
 	}
 
 	return ReceiptResult{
@@ -144,7 +176,7 @@ func (c *Client) Cancel(ctx context.Context, token, receipt string) error {
 		return err
 	}
 	if response.Status != 1 && status != http.StatusNotFound {
-		return classify(status, nil)
+		return withHTTPStatus(classify(status, nil), status)
 	}
 
 	return nil
@@ -186,14 +218,19 @@ func (c *Client) do(request *http.Request, destination any) (int, error) {
 	body := io.LimitReader(response.Body, 64<<10)
 	if err := json.NewDecoder(body).Decode(destination); err != nil {
 		if response.StatusCode >= 500 {
-			return response.StatusCode, ErrTemporary
+			return response.StatusCode, withHTTPStatus(ErrTemporary, response.StatusCode)
 		}
 
 		return response.StatusCode, fmt.Errorf("decode sanitized Pushover response: %w", err)
 	}
 
 	if response.StatusCode >= 500 || response.StatusCode == http.StatusTooManyRequests {
-		return response.StatusCode, ErrTemporary
+		cause := ErrTemporary
+		if response.StatusCode == http.StatusTooManyRequests {
+			cause = ErrRateLimited
+		}
+
+		return response.StatusCode, withHTTPStatus(cause, response.StatusCode)
 	}
 
 	return response.StatusCode, nil
@@ -201,7 +238,10 @@ func (c *Client) do(request *http.Request, destination any) (int, error) {
 
 func classify(status int, messages []string) error {
 	joined := strings.ToLower(strings.Join(messages, " "))
-	if status >= 500 || status == http.StatusTooManyRequests {
+	if status == http.StatusTooManyRequests {
+		return ErrRateLimited
+	}
+	if status >= 500 {
 		return ErrTemporary
 	}
 	if strings.Contains(joined, "user") || strings.Contains(joined, "token") {
