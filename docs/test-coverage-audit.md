@@ -2,14 +2,11 @@
 
 ## Purpose
 
-This document describes where boilerplate-level tests are worth maintaining.
-The goal is to protect reusable product behavior without turning the test suite
-into a mirror of implementation details.
+Protect reusable behavior without mirroring implementation details.
 
 ## What Deserves Strong Tests
 
-Add robust tests when a regression would affect most products built from this
-boilerplate:
+Use robust tests where regressions would affect most derived products:
 
 - browser authentication and account safety
 - CSRF, CORS, cookies, rate limits, and request security boundaries
@@ -22,23 +19,27 @@ boilerplate:
 
 ## What Should Stay Light
 
-Keep tests minimal for plain data containers, thin command wrappers, simple
-framework wiring, provider SDK adapters with no meaningful local behavior, and
-product-specific behavior that downstream apps are expected to change.
+Keep plain DTOs, getters, thin commands, framework glue, behavior-free SDK adapters, and downstream product behavior to smoke tests or no test.
 
-## Testing Style
+## Method
 
-Start each test from a bug hypothesis: account takeover, ownership leak,
-incorrect entitlement, duplicate provider event, unsafe cookie, invalid state
-transition, or contract drift. Prefer the smallest test that can catch that
-failure.
+- Start from a named bug hypothesis such as takeover, ownership leak, forbidden persistence, cross-database mismatch, duplicate events, rate-limit bypass, unsafe cookies, invalid transitions, or contract drift.
+- If no meaningful reusable failure can be named, use a smoke test or skip it.
+- Do not copy helpers or fixtures from another package before reading the package, callers, callees, routes, and migrations.
+- Use the smallest effective tier: unit tests for pure logic, `httptest` for HTTP and auth, migration-backed repository tests for SQL, fakes or local servers for providers, and fixtures or goldens for contract tooling.
+- Where relevant, cover success, denial, invalid, missing, and empty input, transitions, idempotency, sentinel and API mapping, and the highest-risk regression.
+- Assert authorization, contracts, dependency inputs, persisted state, wrapped sentinels, and absence of leaked secrets rather than implementation details.
 
-Use fakes for external providers. Do not require live payment, email, storage,
-or network credentials for normal test runs.
+## Databases And Migrations
+
+- Use real migrations for repository tests; gate optional PostgreSQL coverage behind `GOBOILERPLATE_POSTGRES_TEST_DSN` and skip cleanly without it.
+- For each appended migration, upgrade representative data from the immediately previous version and prove unrelated data survives.
+- Use fakes or local servers for Stripe, email, storage, and other providers; normal tests must not require live services, external network access, or credentials.
+
+## Handoff Evidence
+
+Report hypotheses, tests, discovered behavior changes, verification results, intentional gaps, and baseline failures separately from introduced failures.
 
 ## Priority
 
-Test the request security boundary first, then public API contracts, then
-business workflows, then persistence and provider integration behavior. Generated
-contract tooling should be tested enough to prevent silent drift, but narrative
-docs should stay product-focused and short.
+Prioritize request security, public contracts, workflows, persistence, then providers; test generated contracts enough to prevent silent drift.

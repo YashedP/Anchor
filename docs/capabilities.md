@@ -1,12 +1,14 @@
 ---
-title: "Branch Improvements"
-description: "Developer-facing summary of backend improvements compared to main"
+title: "Capability Inventory"
+description: "Developer-facing inventory of reusable backend capabilities"
 order: 2
 ---
 
-# Branch Improvements
+# Capability Inventory
 
-This branch turns the original project into a production-oriented SaaS API boilerplate. The changes below describe what downstream developers gain compared with `main`.
+Use this inventory before specializing the boilerplate.
+Classify each subsystem as keep, replace, or remove; trace its code, commands, runtime assets, deployment references, migrations, content, OpenAPI, and Bruno coverage before deletion.
+A product requirement's silence is not authorization to remove reusable platform or operational capabilities.
 
 ## Authentication And Identity
 
@@ -101,4 +103,4 @@ This branch turns the original project into a production-oriented SaaS API boile
 - Validates production configuration for OAuth, cookies, CORS, API-key hashing, Stripe, email, storage, and secrets.
 - Keeps storage private behind backend routes and supports conditional avatar responses for efficient caching.
 - Provides structured logging with optional Sentry error tracking while sanitizing exposed configuration and logs.
-- Documents durable testing and architecture rules in `AGENTS.md` so future changes preserve these invariants.
+- Routes `AGENTS.md` to scoped implementation and operational guidance.

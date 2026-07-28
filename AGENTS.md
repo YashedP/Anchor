@@ -9,76 +9,39 @@
 
 ## Custom rules
 
-### Project-specific implementation rules
+### Documentation contract
 
-- Before specializing this boilerplate, inventory each existing subsystem as keep, replace, or remove. Trace code, commands, runtime assets, Docker/Compose references, migrations, public content, OpenAPI, and Bruno before deleting anything. A product requirement's silence is not authorization to remove reusable platform or operational capabilities.
-- Before schema or API implementation, define the canonical product glossary, concrete user scenarios, and route access matrix across session, API-key, capability-token, and webhook trust boundaries. Do not persist speculative resources, states, enums, or policy controls without a concrete user or operational purpose.
-- Keep Handler -> Service -> Repository responsibilities strict: handlers parse HTTP input, normalize request values, validate DTOs, and write responses; services own business workflows and invariants; repositories own SQL scoping and persistence behavior.
-- Propagate `context.Context` through handlers, services, repositories, providers, and storage operations. Use context-aware database and logging APIs; do not replace a request context with `context.Background()` inside a request flow.
-- Normalize request data before validation, then use the same normalized value downstream. Do not validate one value and persist, authenticate, or query with another.
-- Keep defaults and cross-field normalization backend-authoritative. Clients may omit values they do not intend to override; services resolve complete final state and enforce invariants before persistence.
-- Use the shared API infrastructure instead of hand-rolling request and response behavior: `api.Handle` for error-returning API handlers; `api.DecodeJSON`, `api.ParseQuery`, `api.MergePatch`, and `api.Validate` for input; and `api.WriteJSON`, `api.WriteNoContent`, and Problem Details for output.
-- Define request validation with DTO tags and optional `Validate() error` methods for cross-field or domain checks. Public validation fields must use JSON/query names and safe client-facing messages.
-- Keep public reusable API response/resource structs in `internal/model`, colocated with the matching domain model when possible. Avoid generic catch-all response files unless the shape is genuinely cross-domain. Handlers own request DTOs and endpoint-specific validation shapes, while services own workflow structs only when they are not serialized API resources.
-- For RFC 7396 merge-patch endpoints, use `api.MergePatch[T, V](r, current)`: `T` is the resource/model being patched, `V` is the API request DTO that constrains allowed patch fields, and callers validate the returned `V` for request contract validation.
-- Keep merge-patch semantics in handlers/API helpers, not services. Services should receive final domain state or explicit final values.
-- Use PATCH with `application/merge-patch+json` only when partial update semantics are intended. If an endpoint expects full JSON, document and test it as `application/json`.
-- Keep routes, Swagger annotations, generated docs, and Bruno requests in sync whenever endpoint methods, content types, status codes, or response shapes change. `make verify` regenerates and validates these contracts; review its generated diff.
-- Prefer returning updated domain objects from mutation services when the service already has updated state. Reuse known state instead of reloading the same resource just to build a response.
-- Wrap internal errors with `%w`, preserve sentinel errors for `errors.Is`, and translate them into API errors at handler boundaries. Do not compare error strings or expose wrapped internal errors to clients.
-- Keep repository SQL explicit and predictable: use context-aware `sqlx` methods, select explicit column lists instead of `SELECT *`, qualify shared columns in joined queries, translate `sql.ErrNoRows` and zero affected rows into sentinel errors, and wrap other database failures with operation context.
-- Scope child-resource repository operations through parent ownership. Use joins or `EXISTS` checks against the parent owner instead of yielding another user's data.
-- Ownership matters at the persistence boundary. Repository methods that read, update, or delete owned data should accept the owner/user scope when possible and enforce it in SQL.
-- Avoid preflight ownership reads before mutations when the repository method already scopes by owner and checks rows affected.
-- Make one-time credential consumption and state transitions atomic. Prefer conditional `UPDATE ... RETURNING` operations over separate read-then-write steps.
-- Store opaque session and browser-handoff secrets as hashes, keep raw secrets limited to the client cookie or link that needs them, and use constant-time comparisons for security tokens where applicable.
-- API and DB timestamps controlled by this app must use `internal/timestamp`: emit RFC 3339 UTC second-precision strings such as `2026-07-05T15:19:23Z`, never expose timezone offsets or fractional seconds in API responses, and never rely on DB `CURRENT_TIMESTAMP` for app-owned timestamps. Use `timestamp.Time`/`*timestamp.Time` for serialized or persisted model, DTO, and service-boundary timestamp values; keep plain `time.Time` for internal clocks, durations, request timing, rate-limit windows, HTTP cache metadata, and other values that are not part of the API/DB timestamp contract. SQLite timestamp columns use `TEXT`; Postgres timestamp columns use `TIMESTAMPTZ(0)`. Date-only domains such as blog publish dates, sitemap `lastmod`, and legal display dates stay date-only.
-- Sanitize data at exposure boundaries: put only `Config.Sanitized()` into request context, mark sensitive model fields with `json:"-"`, and prepare account models before returning them so credentials cannot serialize.
-- Treat onboarding as frontend/account UX state, not backend route authorization. The canonical onboarding flag is `users.onboarded_at`; never infer onboarding from profile fields, store onboarding truth in request context, or add generic backend onboarding gates to boilerplate routes. Keep `requires_onboarding` from `/v1/session` as frontend routing state only.
-- Treat middleware order as application behavior. Preserve dependencies such as request correlation before logging, sanitized config before consumers, CSRF before protected handlers, and authentication context before authorization checks.
-- Whenever browser code introduces a custom request header, update the CORS allowlist and add a preflight regression test that sends it through `Access-Control-Request-Headers`.
-- Client IP resolution must be deployment-explicit: default to generic forwarded headers, never globally trust provider-specific headers for every deployment, and keep all forwarded/provider header strategies gated by trusted proxy CIDRs.
-- Keep webhooks defensive: `/webhooks/*` is a reserved server-to-server namespace that bypasses CSRF by convention; never place browser/session/API routes there, verify provider signatures or equivalent authentication before processing, handle duplicate or out-of-order events idempotently when safe, and document intentionally ignored errors with narrow lint comments.
-- Keep environment-specific implementation selection in `internal/app/app.go`. Production wires real providers and required configuration; development wires explicit dev or disabled implementations without leaking concrete infrastructure through service APIs.
-- Keep migrations and repository SQL compatible with both SQLite and PostgreSQL unless a change explicitly narrows database support.
-- Determine migration mutability from deployment reality, not release labels. Once a migration has run against any retained database, never edit, delete, renumber, or fold it into another file; append a permanent forward migration. Preserve embedded Goose migrations during server startup unless the user explicitly changes that architecture.
-- Model asynchronous provider acceptance, acknowledgment, expiration, retries, and cancellation as distinct lifecycle events. Verify provider semantics against official documentation and cover the complete lifecycle with fakes or local test servers.
-- Do not add DB enum/check constraints for app-owned constants by default; validate user-controlled values at app boundaries.
-- Client-facing bad-request errors should be generic enough to avoid leaking parser or internal details; keep detailed wrapped errors internal for logs/debugging.
-- Do not log sensitive values. Never log raw tokens, secrets, credentials, auth headers, or arbitrary unsanitized request-derived values. Normalized account and recipient email addresses are the sole intentional PII exception for authentication and email-delivery diagnostics; production log access and retention must reflect that exposure. Dev-only workflow logs must be intentional and must not leak into production behavior; internal IDs may be logged only when needed for diagnostics or audit trails.
+- Before editing, match the work to every routing row and read the union of matching documents completely.
+- Linked documents are mandatory for their scope; `AGENTS.md` wins conflicts, which must be reconciled in the same change.
+- Update this manifest when adding or renaming a subsystem or guide.
+- Regenerate and review OpenAPI files through repository tooling; never edit them manually.
 
-### Spin-off Git workflow
+### Documentation routing
 
-- New projects that should receive future boilerplate updates must clone this repository, rename its remote to `boilerplate`, and add the product repository as `origin`. Never copy the files into a new `git init` repository.
-- When asked to sync a spin-off, require a clean worktree, fetch `boilerplate/main`, record the original branch and SHA, create a temporary sync branch, and merge with `git merge --no-ff boilerplate/main`. Do not cherry-pick or manually recreate upstream changes.
-- Resolve only actual conflicts while preserving product behavior. Prove ancestry with `git merge-base --is-ancestor boilerplate/main HEAD`, review the complete diff, and run `make verify` before fast-forwarding and pushing the original branch and deleting only the temporary local branch.
-- Use `--allow-unrelated-histories` only for the first repair of a legacy copied repository so the merge permanently records upstream ancestry.
+| Work involving | Required reading |
+| --- | --- |
+| Understanding or specializing the boilerplate, inventorying capabilities, or removing/replacing subsystems | [`docs/introduction.md`](docs/introduction.md), [`docs/capabilities.md`](docs/capabilities.md), [`docs/philosophy.md`](docs/philosophy.md) |
+| Backend architecture, handlers, services, repositories, API contracts, validation, contexts, timestamps, migrations, or dependency interfaces | [`docs/architecture.md`](docs/architecture.md) |
+| Local setup, configuration, environment variables, secrets, or provider wiring | [`docs/installation.md`](docs/installation.md), [`docs/configuration.md`](docs/configuration.md), [`docs/features/security.md`](docs/features/security.md) |
+| Authentication, OAuth, email codes, passwords, onboarding, sessions, or recent auth | [`docs/features/authentication.md`](docs/features/authentication.md), [`docs/features/sessions.md`](docs/features/sessions.md), [`docs/features/security.md`](docs/features/security.md) |
+| Cookies, CSRF, CORS, middleware, client IPs, rate limits, or webhooks | [`docs/features/security.md`](docs/features/security.md) |
+| API credentials or machine authorization | [`docs/features/api-credentials.md`](docs/features/api-credentials.md), [`docs/features/security.md`](docs/features/security.md) |
+| Billing, subscriptions, entitlements, Checkout, Portal, or Stripe webhooks | [`docs/features/subscriptions.md`](docs/features/subscriptions.md), [`docs/guides/stripe.md`](docs/guides/stripe.md), [`docs/features/security.md`](docs/features/security.md) |
+| Transactional email or newsletters | [`docs/features/email-system.md`](docs/features/email-system.md), [`docs/features/security.md`](docs/features/security.md) |
+| Object storage, avatars, uploads, downloads, or SeaweedFS | [`docs/features/storage.md`](docs/features/storage.md), [`docs/guides/seaweedfs.md`](docs/guides/seaweedfs.md), [`docs/features/security.md`](docs/features/security.md) |
+| Markdown content, documentation APIs, legal content, or SEO | [`docs/features/markdown-content.md`](docs/features/markdown-content.md), [`docs/features/legal-pages.md`](docs/features/legal-pages.md), [`docs/features/seo.md`](docs/features/seo.md) |
+| Logging, observability, Sentry, redaction, or operational PII | [`docs/features/logging.md`](docs/features/logging.md), [`docs/features/security.md`](docs/features/security.md) |
+| SQLite, PostgreSQL, repository SQL, or database migrations | [`docs/architecture.md`](docs/architecture.md), [`docs/guides/postgresql.md`](docs/guides/postgresql.md) |
+| Deployment, containers, proxies, cleanup, runtime dependencies, or timezones | [`docs/guides/deployment.md`](docs/guides/deployment.md), [`docs/configuration.md`](docs/configuration.md), [`docs/features/security.md`](docs/features/security.md) |
+| Creating a spin-off or synchronizing boilerplate changes into one | [`docs/guides/updating.md`](docs/guides/updating.md) |
+| Tests, fixtures, provider fakes, migration verification, or coverage decisions | [`docs/test-coverage-audit.md`](docs/test-coverage-audit.md) |
 
-### Testing methodology
+### Always-on project rules
 
-- Start every robust test from a concrete bug hypothesis: an auth bypass, ownership leak, forbidden field persistence, cross-database mismatch, duplicate webhook application, rate-limit bypass, or similar reusable failure mode.
-- Test reusable boilerplate behavior, not coverage for coverage's sake. If no meaningful bug can be named, use a light smoke test or skip the test.
-- Use `docs/test-coverage-audit.md` as the package-level yes/no map for where robust tests belong. Avoid robust tests for plain DTO fields, simple getters, thin command wrappers, framework glue, and downstream product-specific behavior.
-- Do not cargo-cult test helpers or fixtures from another package. Read the local package, callers, callees, routes, and migrations first; then shape the test around that boundary's actual invariant.
-- Use the smallest test tier that can catch the bug: unit tests for pure logic, `httptest` for HTTP/auth boundaries, migration-backed repository tests for SQL behavior, fake providers for external boundaries, and fixture/golden tests for contract tooling.
-- Repository tests should use real migrations by default. Optional Postgres compatibility tests must be gated behind `GOBOILERPLATE_POSTGRES_TEST_DSN` and skipped cleanly by default.
-- Every appended migration needs an upgrade test that starts at the immediately previous version with representative data, applies the migration, and proves unrelated data survives.
-- External provider tests must use fakes or local test servers only. Do not require live Stripe, Resend, S3, network credentials, or production services.
-- Robust test sets should cover the meaningful risk shape: success, denial, invalid input, missing/empty values, state transitions or idempotency, sentinel/API error mapping, and at least one regression case for the riskiest known failure mode.
-- Assert behavior and durable effects rather than incidental implementation details: authorization outcome, response contract, repository/service inputs, persisted state, wrapped sentinel errors, and absence of leaked secrets.
-- Test handoffs should summarize bug hypotheses covered, tests added, bugs found or production behavior changed, verification commands run, and known gaps intentionally deferred. Report baseline verification failures separately from failures introduced by the current change.
-
-## Repo conventions
-
-- Consumers own dependency interfaces. Define interfaces in the package/type that consumes the dependency, not next to the concrete implementation.
-- Keep dependency interfaces narrow. Include only the methods the consumer calls.
-- Constructors that accept dependencies should accept the consumer-owned interface, not the concrete implementation.
-- Concrete implementations remain structs and satisfy interfaces implicitly. Add explicit compile-time assertions only for important cross-package contracts or where breakage would be easy to miss; avoid boilerplate assertions for every local fake or trivial helper.
-- `internal/app/app.go` is the composition root. It constructs concrete implementations and wires them into interface-accepting constructors.
-- Handlers define service interfaces they consume. Middleware defines service interfaces it consumes. Services define narrow interfaces for other services they consume.
-- Repositories are the persistence boundary exception: `internal/repository` owns cohesive `*Repository` interfaces, and concrete SQL repositories assert they satisfy them. Services should depend on `repository.*Repository` for database access.
-- Avoid broad producer-owned interfaces such as exported "all methods" service contracts unless the package is defining a true infrastructure or provider boundary, such as repositories or `payment.Provider`.
-- Mark intentional producer-owned repository, storage, or provider contracts with `//consumeriface:ignore` directly above the interface declaration. Do not add package-path or interface-name exceptions to the analyzer.
+- Before schema or API work, define the product glossary, user scenarios, and route access matrix across session, API-key, capability-token, and webhook trust; persist no speculative resources, states, enums, or policy without a concrete product or operational need.
+- Keep routes, Swagger annotations, generated docs, and Bruno synchronized.
+- Before every commit or handoff, run `make verify`, review generated diffs, and fix introduced failures.
+- Never log or expose raw tokens, secrets, credentials, authorization headers, provider secrets, or arbitrary unsanitized request values.
 
 <!-- ============================================================================ -->
 <!-- END CUSTOM RULES. boilerplate-maintained content below.                      -->

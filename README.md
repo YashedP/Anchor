@@ -4,8 +4,7 @@ Backend-only Go API boilerplate for SaaS applications.
 
 This service owns authentication, account management, billing, content APIs, storage, email, observability, and example product data. Any frontend stack can live outside this repo and call the backend through a same-site proxy.
 
-For a developer-facing summary of the current branch overhaul, see
-[`docs/Improvements.md`](docs/Improvements.md).
+See [`docs/capabilities.md`](docs/capabilities.md) for the reusable backend inventory.
 
 ## Quick Start
 
