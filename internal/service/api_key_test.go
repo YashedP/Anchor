@@ -410,23 +410,21 @@ func (r *memoryAPIKeyRepo) ByKeyID(_ context.Context, keyID string) (*model.APIK
 	return nil, repository.ErrAPIKeyNotFound
 }
 
-func (r *memoryAPIKeyRepo) ListByUserID(_ context.Context, userID, status string, limit, offset int) ([]*model.APIKey, error) {
+func (r *memoryAPIKeyRepo) ListByUserID(_ context.Context, input repository.APIKeyListQuery) (*repository.APIKeyListResult, error) {
 	var keys []*model.APIKey
 	for _, key := range r.keys {
-		if key.UserID == userID && (status == service.APIKeyListStatusAll || string(key.Status) == status) {
+		if key.UserID == input.UserID && (input.Status == service.APIKeyListStatusAll || string(key.Status) == input.Status) {
 			keyCopy := *key
 			keys = append(keys, &keyCopy)
 		}
 	}
 
-	if offset >= len(keys) {
-		return []*model.APIKey{}, nil
-	}
-	if limit <= 0 || offset+limit > len(keys) {
-		return keys[offset:], nil
+	total := len(keys)
+	if input.Limit > 0 && input.Limit < len(keys) {
+		keys = keys[:input.Limit]
 	}
 
-	return keys[offset : offset+limit], nil
+	return &repository.APIKeyListResult{Items: keys, Total: total}, nil
 }
 
 func (r *memoryAPIKeyRepo) Update(_ context.Context, key *model.APIKey) (*model.APIKey, error) {

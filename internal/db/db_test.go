@@ -183,6 +183,11 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 		"idx_auth_identities_provider_subject",
 		"idx_auth_grants_user_type",
 		"idx_api_keys_user_status",
+		"idx_api_keys_user_created",
+		"idx_api_keys_user_status_created",
+		"idx_api_keys_user_name",
+		"idx_api_keys_user_last_used",
+		"idx_api_keys_user_expires",
 		"idx_email_auth_challenges_expires_at",
 		"idx_delivery_integrations_default",
 		"idx_automations_owner_schedule",
@@ -222,7 +227,7 @@ func TestRemoveAutomationExceptionsMigrationPreservesSQLiteData(t *testing.T) {
 	assertSQLiteObjectExists(t, database, "table", "automation_exceptions")
 
 	if err := RunMigrations(database, "sqlite"); err != nil {
-		t.Fatalf("apply migrations 002 through 004: %v", err)
+		t.Fatalf("apply migrations 002 through 005: %v", err)
 	}
 	assertSQLiteTableMissing(t, database, "automation_exceptions")
 	assertMigrationFixturePreserved(t, database)
@@ -259,6 +264,55 @@ func TestDashboardAnalyticsMigrationPreservesSQLiteData(t *testing.T) {
 	}
 }
 
+func TestAPIKeyListIndexesMigrationPreservesSQLiteData(t *testing.T) {
+	database := openSQLiteMigrationDB(t)
+	if err := setupGoose("sqlite"); err != nil {
+		t.Fatalf("setupGoose() error = %v", err)
+	}
+	if err := goose.UpTo(database, ".", 4); err != nil {
+		t.Fatalf("apply migrations through 004: %v", err)
+	}
+
+	if _, err := database.ExecContext(context.Background(), `
+		INSERT INTO users (id, email, created_at)
+		VALUES ('api-index-user', 'api-index@example.com', '2026-07-25T12:00:00Z');
+		INSERT INTO api_keys (
+			id, key_id, user_id, name, key_prefix, key_hash,
+			hash_version, actions, status, created_at, updated_at
+		) VALUES (
+			'api-index-key', 'akindex', 'api-index-user', 'Index Key',
+			'anchor_akindex', 'api-index-hash', 1, '["anchor:read"]',
+			'active', '2026-07-25T12:00:00Z', '2026-07-25T12:00:00Z'
+		);
+	`); err != nil {
+		t.Fatalf("seed API key index migration fixture: %v", err)
+	}
+
+	if err := goose.UpTo(database, ".", 5); err != nil {
+		t.Fatalf("apply migration 005: %v", err)
+	}
+
+	var name string
+	if err := database.QueryRowContext(
+		context.Background(),
+		`SELECT name FROM api_keys WHERE id='api-index-key'`,
+	).Scan(&name); err != nil {
+		t.Fatalf("load preserved API key: %v", err)
+	}
+	if name != "Index Key" {
+		t.Fatalf("preserved API key name = %q, want Index Key", name)
+	}
+	for _, index := range []string{
+		"idx_api_keys_user_created",
+		"idx_api_keys_user_status_created",
+		"idx_api_keys_user_name",
+		"idx_api_keys_user_last_used",
+		"idx_api_keys_user_expires",
+	} {
+		assertSQLiteObjectExists(t, database, "index", index)
+	}
+}
+
 func TestMigrateDownSQLiteBaselineAndBackUp(t *testing.T) {
 	database := openSQLiteMigrationDB(t)
 
@@ -267,6 +321,12 @@ func TestMigrateDownSQLiteBaselineAndBackUp(t *testing.T) {
 	}
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
 	assertSQLiteObjectExists(t, database, "table", "anchor_settings")
+	assertSQLiteTableMissing(t, database, "automation_exceptions")
+
+	if err := MigrateDown(database, "sqlite"); err != nil {
+		t.Fatalf("MigrateDown() migration 005 error = %v", err)
+	}
+	assertSQLiteObjectMissing(t, database, "index", "idx_api_keys_user_created")
 	assertSQLiteTableMissing(t, database, "automation_exceptions")
 
 	if err := MigrateDown(database, "sqlite"); err != nil {
@@ -298,6 +358,7 @@ func TestMigrateDownSQLiteBaselineAndBackUp(t *testing.T) {
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
 	assertSQLiteObjectExists(t, database, "table", "anchor_settings")
 	assertSQLiteTableMissing(t, database, "automation_exceptions")
+	assertSQLiteObjectExists(t, database, "index", "idx_api_keys_user_created")
 }
 
 func TestInitialSchemaEnforcesCanonicalEmailAndAuthArtifactConstraints(t *testing.T) {
@@ -386,7 +447,7 @@ func TestRunMigrationsPostgresCompatibility(t *testing.T) {
 	assertPostgresTableExists(t, database, schema, "automation_exceptions")
 
 	if err := RunMigrations(database, "pgx"); err != nil {
-		t.Fatalf("apply postgres migrations 002 and 003: %v", err)
+		t.Fatalf("apply postgres migrations 002 through 005: %v", err)
 	}
 	assertPostgresTableMissing(t, database, schema, "automation_exceptions")
 	assertMigrationFixturePreserved(t, database)
@@ -395,6 +456,11 @@ func TestRunMigrationsPostgresCompatibility(t *testing.T) {
 	assertPostgresTableExists(t, database, schema, "api_keys")
 	assertPostgresColumnExists(t, database, schema, "users", "email")
 	assertPostgresIndexExists(t, database, schema, "idx_api_keys_user_status")
+	assertPostgresIndexExists(t, database, schema, "idx_api_keys_user_created")
+	assertPostgresIndexExists(t, database, schema, "idx_api_keys_user_status_created")
+	assertPostgresIndexExists(t, database, schema, "idx_api_keys_user_name")
+	assertPostgresIndexExists(t, database, schema, "idx_api_keys_user_last_used")
+	assertPostgresIndexExists(t, database, schema, "idx_api_keys_user_expires")
 	assertPostgresIndexExists(t, database, schema, "idx_email_auth_challenges_expires_at")
 	assertPostgresIndexExists(t, database, schema, "idx_notifications_owner_state_changed")
 	assertPostgresIndexExists(t, database, schema, "idx_notifications_owner_due")
@@ -493,6 +559,24 @@ func assertSQLiteObjectExists(t *testing.T, database *sql.DB, objectType, name s
 	}
 	if count != 1 {
 		t.Fatalf("sqlite %s %s count = %d, want 1", objectType, name, count)
+	}
+}
+
+func assertSQLiteObjectMissing(t *testing.T, database *sql.DB, objectType, name string) {
+	t.Helper()
+
+	var count int
+	err := database.QueryRowContext(
+		context.Background(),
+		`SELECT COUNT(*) FROM sqlite_master WHERE type = ? AND name = ?`,
+		objectType,
+		name,
+	).Scan(&count)
+	if err != nil {
+		t.Fatalf("query sqlite_master for missing %s %s: %v", objectType, name, err)
+	}
+	if count != 0 {
+		t.Fatalf("sqlite %s %s count = %d, want 0", objectType, name, count)
 	}
 }
 

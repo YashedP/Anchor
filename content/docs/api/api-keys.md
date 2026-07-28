@@ -17,6 +17,10 @@ Accept: application/json
 
 Keys can have a not-before time, expiry, and IP allowlist. Revoke a key immediately if it may have been exposed.
 
+The credentials list supports server-side search, effective-availability
+filtering, stable sorting, and opaque cursor pagination for accounts with many
+integrations.
+
 ## Permissions
 
 - `account:read` reads the current account identity.

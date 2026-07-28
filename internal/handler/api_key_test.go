@@ -41,7 +41,6 @@ func TestAPIKeyManagementRequiresSessionAndRecentAuth(t *testing.T) {
 		wantListByUserID  string
 		wantListStatus    string
 		wantListLimit     int
-		wantListOffset    int
 		wantListCallCount int
 	}{
 		{
@@ -72,7 +71,7 @@ func TestAPIKeyManagementRequiresSessionAndRecentAuth(t *testing.T) {
 			wantRecentCalls:   1,
 			wantListByUserID:  handlerTestUserID,
 			wantListStatus:    string(model.APIKeyStatusActive),
-			wantListLimit:     api.DefaultLimit + 1,
+			wantListLimit:     api.DefaultLimit,
 			wantListCallCount: 1,
 		},
 	}
@@ -111,10 +110,6 @@ func TestAPIKeyManagementRequiresSessionAndRecentAuth(t *testing.T) {
 
 			if apiKeyService.listLimit != test.wantListLimit {
 				t.Fatalf("List limit = %d, want %d", apiKeyService.listLimit, test.wantListLimit)
-			}
-
-			if apiKeyService.listOffset != test.wantListOffset {
-				t.Fatalf("List offset = %d, want %d", apiKeyService.listOffset, test.wantListOffset)
 			}
 		})
 	}
@@ -310,48 +305,82 @@ func TestAPIKeyHandlerListPaginationAndStatusFilters(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name           string
-		path           string
-		listKeys       []*model.APIKey
-		wantStatusCode int
-		wantStatus     string
-		wantLimit      int
-		wantOffset     int
-		wantNextCursor string
-		wantItems      int
-		wantListCalls  int
+		name             string
+		path             string
+		listPage         *service.APIKeyListPage
+		listErr          error
+		wantStatusCode   int
+		wantStatus       string
+		wantAvailability string
+		wantSearch       string
+		wantSort         string
+		wantDirection    string
+		wantCursor       string
+		wantLimit        int
+		wantItems        int
+		wantTotal        int
+		wantPageStart    int
+		wantNextCursor   string
+		wantPrevious     string
+		wantListCalls    int
 	}{
 		{
-			name:           "defaults to active first page",
-			path:           "/v1/account/api-keys",
-			listKeys:       []*model.APIKey{apiKeyFixture()},
-			wantStatusCode: http.StatusOK,
-			wantStatus:     string(model.APIKeyStatusActive),
-			wantLimit:      api.DefaultLimit + 1,
-			wantItems:      1,
-			wantListCalls:  1,
+			name: "defaults to active first page",
+			path: "/v1/account/api-keys",
+			listPage: &service.APIKeyListPage{
+				Items:      []*model.APIKey{apiKeyFixture()},
+				Limit:      api.DefaultLimit,
+				TotalCount: 1,
+			},
+			wantStatusCode:   http.StatusOK,
+			wantStatus:       string(model.APIKeyStatusActive),
+			wantAvailability: service.APIKeyListStatusAll,
+			wantSort:         "created_at",
+			wantDirection:    "desc",
+			wantLimit:        api.DefaultLimit,
+			wantItems:        1,
+			wantTotal:        1,
+			wantListCalls:    1,
 		},
 		{
-			name:           "revoked filter and cursor",
-			path:           "/v1/account/api-keys?status=revoked&limit=2&cursor=4",
-			listKeys:       []*model.APIKey{apiKeyFixture(), apiKeyFixture(), apiKeyFixture()},
-			wantStatusCode: http.StatusOK,
-			wantStatus:     string(model.APIKeyStatusRevoked),
-			wantLimit:      3,
-			wantOffset:     4,
-			wantNextCursor: "6",
-			wantItems:      2,
-			wantListCalls:  1,
+			name: "availability search sort and cursor",
+			path: "/v1/account/api-keys?availability=expired&search=%20Worker%20&sort=name&direction=asc&limit=2&cursor=opaque",
+			listPage: &service.APIKeyListPage{
+				Items:          []*model.APIKey{apiKeyFixture(), apiKeyFixture()},
+				Limit:          2,
+				TotalCount:     8,
+				PageStart:      2,
+				NextCursor:     "next",
+				PreviousCursor: "previous",
+			},
+			wantStatusCode:   http.StatusOK,
+			wantStatus:       service.APIKeyListStatusAll,
+			wantAvailability: string(model.APIKeyAvailabilityExpired),
+			wantSearch:       "Worker",
+			wantSort:         "name",
+			wantDirection:    "asc",
+			wantCursor:       "opaque",
+			wantLimit:        2,
+			wantItems:        2,
+			wantTotal:        8,
+			wantPageStart:    2,
+			wantNextCursor:   "next",
+			wantPrevious:     "previous",
+			wantListCalls:    1,
 		},
 		{
-			name:           "all filter without next cursor",
-			path:           "/v1/account/api-keys?status=all&limit=2",
-			listKeys:       []*model.APIKey{apiKeyFixture(), apiKeyFixture()},
-			wantStatusCode: http.StatusOK,
-			wantStatus:     service.APIKeyListStatusAll,
-			wantLimit:      3,
-			wantItems:      2,
-			wantListCalls:  1,
+			name:             "revoked stored status",
+			path:             "/v1/account/api-keys?status=revoked",
+			listPage:         &service.APIKeyListPage{Items: []*model.APIKey{apiKeyFixture()}, Limit: api.DefaultLimit, TotalCount: 1},
+			wantStatusCode:   http.StatusOK,
+			wantStatus:       string(model.APIKeyStatusRevoked),
+			wantAvailability: service.APIKeyListStatusAll,
+			wantSort:         "created_at",
+			wantDirection:    "desc",
+			wantLimit:        api.DefaultLimit,
+			wantItems:        1,
+			wantTotal:        1,
+			wantListCalls:    1,
 		},
 		{
 			name:           "invalid status",
@@ -364,9 +393,21 @@ func TestAPIKeyHandlerListPaginationAndStatusFilters(t *testing.T) {
 			wantStatusCode: http.StatusUnprocessableEntity,
 		},
 		{
-			name:           "invalid cursor",
-			path:           "/v1/account/api-keys?cursor=-1",
+			name:           "invalid availability",
+			path:           "/v1/account/api-keys?availability=unknown",
 			wantStatusCode: http.StatusUnprocessableEntity,
+		},
+		{
+			name:           "search too long",
+			path:           "/v1/account/api-keys?search=" + strings.Repeat("a", 121),
+			wantStatusCode: http.StatusUnprocessableEntity,
+		},
+		{
+			name:           "filter-mismatched cursor",
+			path:           "/v1/account/api-keys?cursor=opaque",
+			listErr:        service.ErrInvalidAPIKeyCursor,
+			wantStatusCode: http.StatusUnprocessableEntity,
+			wantListCalls:  2,
 		},
 	}
 
@@ -374,7 +415,7 @@ func TestAPIKeyHandlerListPaginationAndStatusFilters(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			apiKeyService := &fakeAPIKeyHandlerService{listKeys: test.listKeys}
+			apiKeyService := &fakeAPIKeyHandlerService{listPage: test.listPage, listErr: test.listErr}
 			apiKeyHandler := handler.NewAPIKeyHandler(apiKeyService)
 			request := httptest.NewRequestWithContext(withUserID(context.Background(), handlerTestUserID), http.MethodGet, test.path, nil)
 			response := httptest.NewRecorder()
@@ -396,14 +437,22 @@ func TestAPIKeyHandlerListPaginationAndStatusFilters(t *testing.T) {
 				return
 			}
 
-			if apiKeyService.listStatus != test.wantStatus || apiKeyService.listLimit != test.wantLimit || apiKeyService.listOffset != test.wantOffset {
-				t.Fatalf("List inputs status/limit/offset = %q/%d/%d, want %q/%d/%d",
-					apiKeyService.listStatus,
-					apiKeyService.listLimit,
-					apiKeyService.listOffset,
+			if apiKeyService.listStatus != test.wantStatus ||
+				apiKeyService.listAvailability != test.wantAvailability ||
+				apiKeyService.listSearch != test.wantSearch ||
+				apiKeyService.listSort != test.wantSort ||
+				apiKeyService.listDirection != test.wantDirection ||
+				apiKeyService.listCursor != test.wantCursor ||
+				apiKeyService.listLimit != test.wantLimit {
+				t.Fatalf("List input = %#v, want status=%q availability=%q search=%q sort=%q direction=%q cursor=%q limit=%d",
+					apiKeyService,
 					test.wantStatus,
+					test.wantAvailability,
+					test.wantSearch,
+					test.wantSort,
+					test.wantDirection,
+					test.wantCursor,
 					test.wantLimit,
-					test.wantOffset,
 				)
 			}
 
@@ -412,14 +461,20 @@ func TestAPIKeyHandlerListPaginationAndStatusFilters(t *testing.T) {
 				t.Fatalf("decode response: %v", err)
 			}
 
-			if len(body.Items) != test.wantItems || body.Limit != test.wantLimit-1 || body.NextCursor != test.wantNextCursor {
-				t.Fatalf("response items/limit/next = %d/%d/%q, want %d/%d/%q",
-					len(body.Items),
-					body.Limit,
-					body.NextCursor,
+			if len(body.Items) != test.wantItems ||
+				body.Limit != test.wantLimit ||
+				body.TotalCount != test.wantTotal ||
+				body.PageStart != test.wantPageStart ||
+				body.NextCursor != test.wantNextCursor ||
+				body.PreviousCursor != test.wantPrevious {
+				t.Fatalf("response = %#v, want items=%d limit=%d total=%d page_start=%d next=%q previous=%q",
+					body,
 					test.wantItems,
-					test.wantLimit-1,
+					test.wantLimit,
+					test.wantTotal,
+					test.wantPageStart,
 					test.wantNextCursor,
+					test.wantPrevious,
 				)
 			}
 		})
@@ -627,19 +682,25 @@ func TestAPIKeyHandlerPatchPreservesOmittedNameAndRejectsEmptyFinalName(t *testi
 type fakeAPIKeyHandlerService struct {
 	apiKey       *model.APIKey
 	listKeys     []*model.APIKey
+	listPage     *service.APIKeyListPage
+	listErr      error
 	createSecret string
 	createErr    error
 	updateErr    error
 	revokeErr    error
 
-	createInput  service.APIKeyCreateInput
-	updateInput  service.APIKeyUpdateInput
-	listUserID   string
-	listStatus   string
-	listLimit    int
-	listOffset   int
-	revokeUserID string
-	revokeID     string
+	createInput      service.APIKeyCreateInput
+	updateInput      service.APIKeyUpdateInput
+	listUserID       string
+	listStatus       string
+	listAvailability string
+	listSearch       string
+	listSort         string
+	listDirection    string
+	listCursor       string
+	listLimit        int
+	revokeUserID     string
+	revokeID         string
 
 	createCalls int
 	listCalls   int
@@ -669,14 +730,30 @@ func (s *fakeAPIKeyHandlerService) Create(_ context.Context, input service.APIKe
 	return &service.APIKeyCreateResult{APIKey: key, Secret: secret}, nil
 }
 
-func (s *fakeAPIKeyHandlerService) List(_ context.Context, userID, status string, limit, offset int) ([]*model.APIKey, error) {
+func (s *fakeAPIKeyHandlerService) List(_ context.Context, userID string, input service.APIKeyListInput) (*service.APIKeyListPage, error) {
 	s.listCalls++
 	s.listUserID = userID
-	s.listStatus = status
-	s.listLimit = limit
-	s.listOffset = offset
+	s.listStatus = input.Status
+	s.listAvailability = input.Availability
+	s.listSearch = input.Search
+	s.listSort = input.Sort
+	s.listDirection = input.Direction
+	s.listCursor = input.Cursor
+	s.listLimit = input.Limit
 
-	return s.listKeys, nil
+	if s.listErr != nil {
+		return nil, s.listErr
+	}
+
+	if s.listPage != nil {
+		return s.listPage, nil
+	}
+
+	return &service.APIKeyListPage{
+		Items:      s.listKeys,
+		Limit:      input.Limit,
+		TotalCount: len(s.listKeys),
+	}, nil
 }
 
 func (s *fakeAPIKeyHandlerService) ByID(_ context.Context, userID, id string) (*model.APIKey, error) {

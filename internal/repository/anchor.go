@@ -28,6 +28,7 @@ const (
 	sortAscending         = "ASC"
 	sortDescending        = "DESC"
 	directionAsc          = "asc"
+	sortName              = "name"
 	notificationSortState = "state"
 )
 
@@ -851,7 +852,7 @@ func automationListOrder(sortBy, direction string, backward bool) string {
 	}
 
 	switch sortBy {
-	case "name":
+	case sortName:
 		return "LOWER(name) " + nameDirection + ", id " + nameDirection
 	case notificationSortState:
 		tieDirection := sortAscending
@@ -879,7 +880,7 @@ func automationListBoundary(input AutomationListQuery) (string, []any) {
 
 	forward := !input.Backward
 	switch input.Sort {
-	case "name":
+	case sortName:
 		operator := orderedOperator(input.Direction, forward)
 		return `(LOWER(name) ` + operator + ` ? OR (LOWER(name)=? AND id ` + operator + ` ?))`,
 			[]any{input.Boundary.Name, input.Boundary.Name, input.Boundary.ID}
