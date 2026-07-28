@@ -470,6 +470,9 @@
                         "type": "array",
                         "uniqueItems": false
                     },
+                    "availability": {
+                        "$ref": "#/components/schemas/model.APIKeyAvailability"
+                    },
                     "created_at": {
                         "type": "string"
                     },
@@ -522,6 +525,23 @@
                 },
                 "type": "object"
             },
+            "model.APIKeyAvailability": {
+                "enum": [
+                    "active",
+                    "not_yet_valid",
+                    "expired",
+                    "suspended",
+                    "revoked"
+                ],
+                "type": "string",
+                "x-enum-varnames": [
+                    "APIKeyAvailabilityActive",
+                    "APIKeyAvailabilityNotYetValid",
+                    "APIKeyAvailabilityExpired",
+                    "APIKeyAvailabilitySuspended",
+                    "APIKeyAvailabilityRevoked"
+                ]
+            },
             "model.APIKeyCreateResponse": {
                 "properties": {
                     "api_key": {
@@ -547,6 +567,15 @@
                     },
                     "next_cursor": {
                         "type": "string"
+                    },
+                    "page_start": {
+                        "type": "integer"
+                    },
+                    "previous_cursor": {
+                        "type": "string"
+                    },
+                    "total_count": {
+                        "type": "integer"
                     }
                 },
                 "type": "object"
@@ -1431,25 +1460,75 @@
                         }
                     },
                     {
-                        "description": "Offset cursor",
+                        "description": "Opaque pagination cursor",
                         "in": "query",
                         "name": "cursor",
                         "schema": {
-                            "default": 0,
-                            "minimum": 0,
-                            "type": "integer"
+                            "type": "string"
                         }
                     },
                     {
-                        "description": "Status filter",
+                        "description": "Stored lifecycle status filter",
                         "in": "query",
                         "name": "status",
                         "schema": {
-                            "default": "active",
                             "enum": [
                                 "active",
                                 "revoked",
                                 "all"
+                            ],
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Effective availability filter",
+                        "in": "query",
+                        "name": "availability",
+                        "schema": {
+                            "enum": [
+                                "active",
+                                "not_yet_valid",
+                                "expired",
+                                "suspended",
+                                "revoked",
+                                "all"
+                            ],
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Name or safe key identifier search",
+                        "in": "query",
+                        "name": "search",
+                        "schema": {
+                            "maxLength": 120,
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Sort field",
+                        "in": "query",
+                        "name": "sort",
+                        "schema": {
+                            "default": "created_at",
+                            "enum": [
+                                "created_at",
+                                "name",
+                                "last_used_at",
+                                "expires_at"
+                            ],
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Sort direction",
+                        "in": "query",
+                        "name": "direction",
+                        "schema": {
+                            "default": "desc",
+                            "enum": [
+                                "asc",
+                                "desc"
                             ],
                             "type": "string"
                         }

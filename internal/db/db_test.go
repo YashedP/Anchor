@@ -185,6 +185,11 @@ func TestRunMigrationsSQLiteIdempotentAndSchemaUsable(t *testing.T) {
 		"idx_subscriptions_provider_subscription",
 		"idx_checkout_reservations_provider_session",
 		"idx_api_keys_user_status",
+		"idx_api_keys_user_created",
+		"idx_api_keys_user_status_created",
+		"idx_api_keys_user_name",
+		"idx_api_keys_user_last_used",
+		"idx_api_keys_user_expires",
 		"idx_email_auth_challenges_expires_at",
 		"idx_object_cleanup_jobs_ready",
 	} {
@@ -224,6 +229,55 @@ func TestPaymentProviderMigrationPreservesSQLiteData(t *testing.T) {
 	}
 }
 
+func TestAPIKeyListIndexesMigrationPreservesSQLiteData(t *testing.T) {
+	database := openSQLiteMigrationDB(t)
+	if err := setupGoose("sqlite"); err != nil {
+		t.Fatalf("setupGoose() error = %v", err)
+	}
+	if err := goose.UpTo(database, ".", 2); err != nil {
+		t.Fatalf("apply migrations through 002: %v", err)
+	}
+
+	if _, err := database.ExecContext(context.Background(), `
+		INSERT INTO users (id, email, created_at)
+		VALUES ('api-index-user', 'api-index@example.com', '2026-07-25T12:00:00Z');
+		INSERT INTO api_keys (
+			id, key_id, user_id, name, key_prefix, key_hash,
+			hash_version, actions, status, created_at, updated_at
+		) VALUES (
+			'api-index-key', 'akindex', 'api-index-user', 'Index Key',
+			'gbp_akindex', 'api-index-hash', 1, '["goals:read"]',
+			'active', '2026-07-25T12:00:00Z', '2026-07-25T12:00:00Z'
+		);
+	`); err != nil {
+		t.Fatalf("seed API key index migration fixture: %v", err)
+	}
+
+	if err := RunMigrations(database, "sqlite"); err != nil {
+		t.Fatalf("apply migration 003: %v", err)
+	}
+
+	var name string
+	if err := database.QueryRowContext(
+		context.Background(),
+		`SELECT name FROM api_keys WHERE id='api-index-key'`,
+	).Scan(&name); err != nil {
+		t.Fatalf("load preserved API key: %v", err)
+	}
+	if name != "Index Key" {
+		t.Fatalf("preserved API key name = %q, want Index Key", name)
+	}
+	for _, index := range []string{
+		"idx_api_keys_user_created",
+		"idx_api_keys_user_status_created",
+		"idx_api_keys_user_name",
+		"idx_api_keys_user_last_used",
+		"idx_api_keys_user_expires",
+	} {
+		assertSQLiteObjectExists(t, database, "index", index)
+	}
+}
+
 func TestMigrateDownSQLiteLatestMigrationAndBackUp(t *testing.T) {
 	database := openSQLiteMigrationDB(t)
 
@@ -236,8 +290,9 @@ func TestMigrateDownSQLiteLatestMigrationAndBackUp(t *testing.T) {
 	if err := MigrateDown(database, "sqlite"); err != nil {
 		t.Fatalf("MigrateDown() error = %v", err)
 	}
-	assertSQLiteColumnMissing(t, database, "subscriptions", "provider")
+	assertSQLiteObjectMissing(t, database, "index", "idx_api_keys_user_created")
 	assertSQLiteObjectExists(t, database, "table", "object_cleanup_jobs")
+	assertSQLiteColumnExists(t, database, "subscriptions", "provider")
 	assertSQLiteColumnExists(t, database, "subscriptions", "latest_provider_event_id")
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
 
@@ -246,6 +301,7 @@ func TestMigrateDownSQLiteLatestMigrationAndBackUp(t *testing.T) {
 	}
 	assertSQLiteColumnExists(t, database, "subscriptions", "provider")
 	assertSQLiteColumnExists(t, database, "subscriptions", "latest_provider_event_id")
+	assertSQLiteObjectExists(t, database, "index", "idx_api_keys_user_created")
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
 	assertSQLiteObjectExists(t, database, "table", "object_cleanup_jobs")
 }
@@ -324,7 +380,7 @@ func TestMigrateDownSQLiteInitialSchemaWithChallengeAndSession(t *testing.T) {
 		t.Fatalf("seed challenge and session: %v", err)
 	}
 
-	for version := 2; version >= 1; version-- {
+	for version := 3; version >= 1; version-- {
 		if err := MigrateDown(database, "sqlite"); err != nil {
 			t.Fatalf("MigrateDown() version %d error = %v", version, err)
 		}
@@ -370,10 +426,35 @@ func TestRunMigrationsPostgresCompatibility(t *testing.T) {
 		t.Fatalf("apply postgres migration 001: %v", err)
 	}
 	seedPaymentProviderMigrationFixture(t, database)
+	if err := goose.UpTo(database, ".", 2); err != nil {
+		t.Fatalf("apply postgres migration 002: %v", err)
+	}
+	assertPaymentProviderMigrationFixture(t, database)
+	if _, err := database.ExecContext(context.Background(), `
+		INSERT INTO api_keys (
+			id, key_id, user_id, name, key_prefix, key_hash,
+			hash_version, actions, status, created_at, updated_at
+		) VALUES (
+			'postgres-api-index-key', 'akpgindex', 'migration-user', 'Postgres Index Key',
+			'gbp_akpgindex', 'postgres-api-index-hash', 1, '["goals:read"]',
+			'active', '2026-07-25T12:00:00Z', '2026-07-25T12:00:00Z'
+		)
+	`); err != nil {
+		t.Fatalf("seed postgres API key index migration fixture: %v", err)
+	}
 	if err := RunMigrations(database, "pgx"); err != nil {
 		t.Fatalf("RunMigrations(postgres) error = %v", err)
 	}
-	assertPaymentProviderMigrationFixture(t, database)
+	var preservedName string
+	if err := database.QueryRowContext(
+		context.Background(),
+		`SELECT name FROM api_keys WHERE id='postgres-api-index-key'`,
+	).Scan(&preservedName); err != nil {
+		t.Fatalf("load preserved postgres API key: %v", err)
+	}
+	if preservedName != "Postgres Index Key" {
+		t.Fatalf("preserved postgres API key name = %q, want Postgres Index Key", preservedName)
+	}
 
 	assertPostgresTableExists(t, database, schema, "users")
 	assertPostgresTableExists(t, database, schema, "api_keys")
@@ -382,6 +463,11 @@ func TestRunMigrationsPostgresCompatibility(t *testing.T) {
 	assertPostgresColumnExists(t, database, schema, "users", "email")
 	assertPostgresColumnExists(t, database, schema, "subscriptions", "latest_provider_event_id")
 	assertPostgresIndexExists(t, database, schema, "idx_api_keys_user_status")
+	assertPostgresIndexExists(t, database, schema, "idx_api_keys_user_created")
+	assertPostgresIndexExists(t, database, schema, "idx_api_keys_user_status_created")
+	assertPostgresIndexExists(t, database, schema, "idx_api_keys_user_name")
+	assertPostgresIndexExists(t, database, schema, "idx_api_keys_user_last_used")
+	assertPostgresIndexExists(t, database, schema, "idx_api_keys_user_expires")
 	assertPostgresIndexExists(t, database, schema, "idx_email_auth_challenges_expires_at")
 	assertPostgresIndexExists(t, database, schema, "idx_checkout_reservations_provider_session")
 	assertPostgresIndexExists(t, database, schema, "idx_object_cleanup_jobs_ready")
@@ -467,6 +553,24 @@ func assertSQLiteObjectExists(t *testing.T, database *sql.DB, objectType, name s
 	}
 }
 
+func assertSQLiteObjectMissing(t *testing.T, database *sql.DB, objectType, name string) {
+	t.Helper()
+
+	var count int
+	err := database.QueryRowContext(
+		context.Background(),
+		`SELECT COUNT(*) FROM sqlite_master WHERE type = ? AND name = ?`,
+		objectType,
+		name,
+	).Scan(&count)
+	if err != nil {
+		t.Fatalf("query sqlite_master for missing %s %s: %v", objectType, name, err)
+	}
+	if count != 0 {
+		t.Fatalf("sqlite %s %s count = %d, want 0", objectType, name, count)
+	}
+}
+
 func assertSQLiteTableMissing(t *testing.T, database *sql.DB, name string) {
 	t.Helper()
 
@@ -489,14 +593,6 @@ func assertSQLiteColumnExists(t *testing.T, database *sql.DB, tableName, columnN
 	t.Helper()
 
 	_ = sqliteColumnInfo(t, database, tableName, columnName)
-}
-
-func assertSQLiteColumnMissing(t *testing.T, database *sql.DB, tableName, columnName string) {
-	t.Helper()
-
-	if _, ok := sqliteColumnInfoIfExists(t, database, tableName, columnName); ok {
-		t.Fatalf("column %s.%s exists, want missing", tableName, columnName)
-	}
 }
 
 func assertSQLiteTextColumn(t *testing.T, database *sql.DB, tableName, columnName string) {
