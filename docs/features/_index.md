@@ -6,16 +6,16 @@ order: 10
 
 # Features
 
-These guides summarize product capabilities owned by the backend. They are
-written for quick understanding, not as implementation reference material.
+These guides summarize backend-owned product capabilities.
 
-- Authentication and sessions
-- API credentials
-- Subscriptions
-- Storage
-- Email
-- Markdown content
-- Security
-- SEO
-- Logging
-- Legal pages
+- [Authentication](authentication.md)
+- [Sessions](sessions.md)
+- [API credentials](api-credentials.md)
+- [Subscriptions](subscriptions.md)
+- [Storage](storage.md)
+- [Email](email-system.md)
+- [Markdown content](markdown-content.md)
+- [Security](security.md)
+- [SEO](seo.md)
+- [Logging](logging.md)
+- [Legal pages](legal-pages.md)

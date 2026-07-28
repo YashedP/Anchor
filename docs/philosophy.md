@@ -6,8 +6,7 @@ order: 5
 
 # Philosophy
 
-Boilerplate favors a small, explicit backend that can be copied into real
-products and changed directly.
+Boilerplate favors a small, explicit backend that products can specialize directly while preserving Git ancestry.
 
 ## Principles
 

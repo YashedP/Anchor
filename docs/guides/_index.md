@@ -6,11 +6,10 @@ order: 30
 
 # Guides
 
-These guides cover operational choices that affect how the backend is run,
-deployed, updated, and supported.
+These guides cover backend operation, deployment, updates, and support.
 
-- Deployment
-- PostgreSQL
-- SeaweedFS
-- Stripe
-- Updating
+- [Deployment](deployment.md)
+- [PostgreSQL](postgresql.md)
+- [SeaweedFS](seaweedfs.md)
+- [Stripe](stripe.md)
+- [Updating](updating.md)
