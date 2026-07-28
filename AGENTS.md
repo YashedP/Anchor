@@ -47,6 +47,13 @@
 - Client-facing bad-request errors should be generic enough to avoid leaking parser or internal details; keep detailed wrapped errors internal for logs/debugging.
 - Do not log sensitive values. Never log raw tokens, secrets, credentials, auth headers, or arbitrary unsanitized request-derived values. Normalized account and recipient email addresses are the sole intentional PII exception for authentication and email-delivery diagnostics; production log access and retention must reflect that exposure. Dev-only workflow logs must be intentional and must not leak into production behavior; internal IDs may be logged only when needed for diagnostics or audit trails.
 
+### Spin-off Git workflow
+
+- New projects that should receive future boilerplate updates must clone this repository, rename its remote to `boilerplate`, and add the product repository as `origin`. Never copy the files into a new `git init` repository.
+- When asked to sync a spin-off, require a clean worktree, fetch `boilerplate/main`, record the original branch and SHA, create a temporary sync branch, and merge with `git merge --no-ff boilerplate/main`. Do not cherry-pick or manually recreate upstream changes.
+- Resolve only actual conflicts while preserving product behavior. Prove ancestry with `git merge-base --is-ancestor boilerplate/main HEAD`, review the complete diff, and run `make verify` before fast-forwarding and pushing the original branch and deleting only the temporary local branch.
+- Use `--allow-unrelated-histories` only for the first repair of a legacy copied repository so the merge permanently records upstream ancestry.
+
 ### Testing methodology
 
 - Start every robust test from a concrete bug hypothesis: an auth bypass, ownership leak, forbidden field persistence, cross-database mismatch, duplicate webhook application, rate-limit bypass, or similar reusable failure mode.
