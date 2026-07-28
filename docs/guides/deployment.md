@@ -27,6 +27,12 @@ Instances sharing a database must use the same billing setting. Clear
 provider-linked subscriptions and pending or completed checkout reservations
 before disabling billing.
 
+The base server does not embed Go's IANA timezone database because its current
+features do not resolve named zones on the server. A derived product that calls
+`time.LoadLocation` with IANA names such as `America/New_York` must blank-import
+`time/tzdata` from its server main package so those zones remain available in
+minimal container images.
+
 ## Dokploy Compose
 
 Dokploy deploys the repository through its Compose definition and supplies
