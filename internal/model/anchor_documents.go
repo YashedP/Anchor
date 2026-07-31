@@ -421,6 +421,18 @@ func (a *Automation) HydrateDocuments() {
 	a.OverlapEnabled = a.DeliveryPolicy.OverlapEnabled
 	a.SourceURL = a.SourceMetadata.URL
 	a.SourceLabel = a.SourceMetadata.Label
+	a.RefreshStatus()
+}
+
+func (a *Automation) RefreshStatus() {
+	switch {
+	case a.State == AutomationStatePaused:
+		a.Status = AutomationStatusPaused
+	case a.NextDueAt == nil:
+		a.Status = AutomationStatusEnded
+	default:
+		a.Status = AutomationStatusActive
+	}
 }
 
 func (n *Notification) PrepareDocuments() {

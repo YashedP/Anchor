@@ -36,22 +36,21 @@ func (r *anchorRepository) DashboardAnalytics(
 ) (*DashboardAnalyticsResult, error) {
 	result := &DashboardAnalyticsResult{}
 
-	var automationRows []struct {
-		State string `db:"state"`
-		Count int    `db:"count"`
+	var automationCounts struct {
+		Active int `db:"active"`
+		Paused int `db:"paused"`
+		Ended  int `db:"ended"`
 	}
-	if err := r.db.SelectContext(ctx, &automationRows, `SELECT state,COUNT(*) AS count
-		FROM automations WHERE user_id=$1 GROUP BY state`, query.UserID); err != nil {
+	if err := r.db.GetContext(ctx, &automationCounts, `SELECT
+		COUNT(CASE WHEN state='active' AND next_due_at IS NOT NULL THEN 1 END) AS active,
+		COUNT(CASE WHEN state='paused' THEN 1 END) AS paused,
+		COUNT(CASE WHEN state='active' AND next_due_at IS NULL THEN 1 END) AS ended
+		FROM automations WHERE user_id=$1`, query.UserID); err != nil {
 		return nil, fmt.Errorf("count dashboard automations: %w", err)
 	}
-	for _, row := range automationRows {
-		switch model.AutomationState(row.State) {
-		case model.AutomationStateActive:
-			result.AutomationCounts.Active = row.Count
-		case model.AutomationStatePaused:
-			result.AutomationCounts.Paused = row.Count
-		}
-	}
+	result.AutomationCounts.Active = automationCounts.Active
+	result.AutomationCounts.Paused = automationCounts.Paused
+	result.AutomationCounts.Ended = automationCounts.Ended
 
 	responseExpression := notificationResponseRequirementExpression(r.db.DriverName())
 	var notificationRows []struct {

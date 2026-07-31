@@ -35,8 +35,9 @@ func TestDashboardAnalyticsUsesOwnerScopedFinalizedData(t *testing.T) {
 		}
 	}
 
-	createDashboardAutomation(t, repo, "owner-a", model.AutomationStateActive, now)
-	createDashboardAutomation(t, repo, "owner-a", model.AutomationStatePaused, now)
+	createDashboardAutomation(t, repo, "owner-a", model.AutomationStateActive, true, now)
+	createDashboardAutomation(t, repo, "owner-a", model.AutomationStateActive, false, now)
+	createDashboardAutomation(t, repo, "owner-a", model.AutomationStatePaused, false, now)
 	createDashboardNotification(t, database, "owner-a", "completed-after-snooze", model.NotificationCompleted, model.ResponseComplete, now)
 	createDashboardNotification(t, database, "owner-a", "missed", model.NotificationMissed, model.ResponseComplete, now.Add(time.Hour))
 	createDashboardNotification(t, database, "owner-a", "failed", model.NotificationDeliveryFailed, model.ResponseAcknowledge, now.Add(2*time.Hour))
@@ -73,7 +74,9 @@ func TestDashboardAnalyticsUsesOwnerScopedFinalizedData(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DashboardAnalytics(): %v", err)
 	}
-	if result.AutomationCounts.Active != 1 || result.AutomationCounts.Paused != 1 {
+	if result.AutomationCounts.Active != 1 ||
+		result.AutomationCounts.Paused != 1 ||
+		result.AutomationCounts.Ended != 1 {
 		t.Fatalf("Automation counts = %#v", result.AutomationCounts)
 	}
 	if result.NotificationCounts.AwaitingResponse != 1 ||
@@ -98,6 +101,7 @@ func createDashboardAutomation(
 	repo repository.AnchorRepository,
 	userID string,
 	state model.AutomationState,
+	hasNextDue bool,
 	now timestamp.Time,
 ) {
 	t.Helper()
@@ -113,6 +117,9 @@ func createDashboardAutomation(
 			Times: []string{"09:00"},
 		},
 		CreatedAt: now, UpdatedAt: now,
+	}
+	if hasNextDue {
+		automation.NextDueAt = timestamp.Ptr(now.Add(time.Hour).Time)
 	}
 	if err := repo.CreateAutomation(context.Background(), automation); err != nil {
 		t.Fatalf("CreateAutomation(): %v", err)

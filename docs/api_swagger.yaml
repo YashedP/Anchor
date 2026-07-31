@@ -422,6 +422,8 @@ components:
           type: string
         state:
           $ref: '#/components/schemas/model.AutomationState'
+        status:
+          $ref: '#/components/schemas/model.AutomationStatus'
         title:
           type: string
         updated_at:
@@ -468,6 +470,16 @@ components:
       x-enum-varnames:
       - AutomationStateActive
       - AutomationStatePaused
+    model.AutomationStatus:
+      enum:
+      - active
+      - paused
+      - ended
+      type: string
+      x-enum-varnames:
+      - AutomationStatusActive
+      - AutomationStatusPaused
+      - AutomationStatusEnded
     model.BulkAutomationResponse:
       properties:
         failed_count:
@@ -504,6 +516,8 @@ components:
     model.DashboardAutomationCounts:
       properties:
         active:
+          type: integer
+        ended:
           type: integer
         paused:
           type: integer
@@ -901,9 +915,9 @@ paths:
       - settings
     patch:
       description: Updates Anchor settings, including optional Pushover credentials.
-        Clearing credentials requires every Automation to be paused. Omitted delivery
-        defaults use backend defaults for initial settings and retain saved values
-        afterward. API keys require the anchor:manage action.
+        Clearing credentials requires no Active Automation with a future scheduled
+        run. Omitted delivery defaults use backend defaults for initial settings and
+        retain saved values afterward. API keys require the anchor:manage action.
       requestBody:
         content:
           application/json:
@@ -1009,6 +1023,11 @@ paths:
         name: state
         schema:
           type: string
+      - description: 'Derived schedule status: active, paused, or ended'
+        in: query
+        name: status
+        schema:
+          type: string
       - description: Response requirement
         in: query
         name: response_requirement
@@ -1024,7 +1043,7 @@ paths:
         name: schedule_kind
         schema:
           type: string
-      - description: 'Sort field: next_notification, name, or state'
+      - description: 'Sort field: next_notification, name, state, or status'
         in: query
         name: sort
         schema:

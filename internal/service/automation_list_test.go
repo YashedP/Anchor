@@ -22,7 +22,7 @@ func TestAutomationCursorRejectsDifferentViewAndPreservesBoundary(t *testing.T) 
 	dueAt := timestamp.From(time.Date(2026, time.July, 26, 11, 0, 0, 0, time.UTC))
 	automation := &model.Automation{
 		ID: "automation-1", Name: "Morning medication",
-		State: model.AutomationStateActive, NextDueAt: &dueAt,
+		State: model.AutomationStateActive, Status: model.AutomationStatusActive, NextDueAt: &dueAt,
 	}
 	fingerprint := automationListFingerprint(input)
 
@@ -46,7 +46,7 @@ func TestAutomationCursorRejectsDifferentViewAndPreservesBoundary(t *testing.T) 
 	}
 
 	changed := input
-	changed.State = model.AutomationStatePaused
+	changed.Status = model.AutomationStatusPaused
 
 	if _, _, err := decodeAutomationCursor(encoded, automationListFingerprint(changed)); !errors.Is(err, ErrInvalidAutomationCursor) {
 		t.Fatalf("decodeAutomationCursor(changed view) error = %v, want ErrInvalidAutomationCursor", err)
@@ -65,6 +65,12 @@ func TestBulkAutomationErrorDoesNotLeakInternalFailures(t *testing.T) {
 	if code != "delivery_integration_required" ||
 		message != "Connect Pushover before resuming this Automation." {
 		t.Fatalf("bulkAutomationError(delivery integration) = %q/%q", code, message)
+	}
+
+	code, message = bulkAutomationError(ErrAutomationEnded)
+	if code != "automation_ended" ||
+		message != "Update the Automation schedule before changing its lifecycle state." {
+		t.Fatalf("bulkAutomationError(ended) = %q/%q", code, message)
 	}
 
 	code, message = bulkAutomationError(errTestProviderResponse)

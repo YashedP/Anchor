@@ -372,10 +372,11 @@ type automationListRequest struct {
 	Cursor              string `query:"cursor"`
 	Search              string `query:"search"               validate:"max=120"`
 	State               string `query:"state"                validate:"omitempty,oneof=active paused"`
+	Status              string `query:"status"               validate:"omitempty,oneof=active paused ended"`
 	ResponseRequirement string `query:"response_requirement" validate:"omitempty,oneof=inform acknowledge complete"`
 	Urgency             string `query:"urgency"              validate:"omitempty,oneof=routine important emergency"`
 	ScheduleKind        string `query:"schedule_kind"        validate:"omitempty,oneof=one_time daily weekly monthly interval"`
-	Sort                string `query:"sort"                 validate:"oneof=next_notification name state"`
+	Sort                string `query:"sort"                 validate:"oneof=next_notification name state status"`
 	Direction           string `query:"direction"            validate:"oneof=asc desc"`
 }
 
@@ -423,7 +424,7 @@ func (h *AnchorHandler) APISettings(w http.ResponseWriter, r *http.Request) erro
 // APIUpdateSettings creates or updates owner settings.
 //
 //	@Summary		Update Anchor settings
-//	@Description	Updates Anchor settings, including optional Pushover credentials. Clearing credentials requires every Automation to be paused. Omitted delivery defaults use backend defaults for initial settings and retain saved values afterward. API keys require the anchor:manage action.
+//	@Description	Updates Anchor settings, including optional Pushover credentials. Clearing credentials requires no Active Automation with a future scheduled run. Omitted delivery defaults use backend defaults for initial settings and retain saved values afterward. API keys require the anchor:manage action.
 //	@Tags			settings
 //	@Accept			json
 //	@Produce		json
@@ -499,10 +500,11 @@ func (h *AnchorHandler) APITestPushover(w http.ResponseWriter, r *http.Request) 
 //	@Param			cursor					query		string	false	"Opaque pagination cursor"
 //	@Param			search					query		string	false	"Case-insensitive name or notification-title search"
 //	@Param			state					query		string	false	"Automation state"
+//	@Param			status					query		string	false	"Derived schedule status: active, paused, or ended"
 //	@Param			response_requirement	query		string	false	"Response requirement"
 //	@Param			urgency					query		string	false	"Initial urgency"
 //	@Param			schedule_kind			query		string	false	"Schedule kind"
-//	@Param			sort					query		string	false	"Sort field: next_notification, name, or state"
+//	@Param			sort					query		string	false	"Sort field: next_notification, name, state, or status"
 //	@Param			direction				query		string	false	"Sort direction: asc or desc"
 //	@Success		200						{object}	automationsListResponse
 //	@Router			/v1/automations [get]
@@ -519,6 +521,7 @@ func (h *AnchorHandler) APIAutomations(w http.ResponseWriter, r *http.Request) e
 	page, err := h.service.Automations(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), service.AutomationListInput{
 		Search:              request.Search,
 		State:               model.AutomationState(request.State),
+		Status:              model.AutomationStatus(request.Status),
 		ResponseRequirement: model.ResponseRequirement(request.ResponseRequirement),
 		Urgency:             model.Urgency(request.Urgency),
 		ScheduleKind:        model.ScheduleKind(request.ScheduleKind),
@@ -1170,10 +1173,12 @@ func mapAnchorAPIError(err error) error {
 		return api.Error(http.StatusNotFound, "anchor_settings_required", "Settings required", "Complete Anchor onboarding first.")
 	case errors.Is(err, service.ErrAutomationInactive):
 		return api.Error(http.StatusConflict, "automation_inactive", "Automation inactive", "The selected automation is not active.")
+	case errors.Is(err, service.ErrAutomationEnded):
+		return api.Error(http.StatusConflict, "automation_ended", "Automation schedule ended", "Update the Automation schedule before resuming it.")
 	case errors.Is(err, service.ErrDeliveryIntegrationRequired):
 		return api.Error(http.StatusConflict, "delivery_integration_required", "Pushover connection required", "Connect Pushover in Anchor Settings before enabling delivery.")
 	case errors.Is(err, service.ErrActiveAutomationsRequireDelivery):
-		return api.Error(http.StatusConflict, "active_automations_require_delivery", "Pause active Automations", "Pause every active Automation before clearing Pushover credentials.")
+		return api.Error(http.StatusConflict, "active_automations_require_delivery", "Pause active Automations", "Pause every Automation with a future scheduled run before clearing Pushover credentials.")
 	case errors.Is(err, repository.ErrIdempotencyConflict):
 		return api.Error(http.StatusConflict, "idempotency_conflict", "Idempotency conflict", "The idempotency key was already used with different content.")
 	case errors.Is(err, service.ErrSnoozeAfterDeadline):

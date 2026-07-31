@@ -110,7 +110,7 @@ func TestAutomationListAndBulkRequestValidation(t *testing.T) {
 
 	if err := api.Validate(automationListRequest{
 		Limit: 25, Sort: "next_notification", Direction: "asc",
-		State: "active", ResponseRequirement: "complete",
+		State: "active", Status: "ended", ResponseRequirement: "complete",
 		Urgency: "important", ScheduleKind: "weekly",
 	}); err != nil {
 		t.Fatalf("Validate(automationListRequest) error = %v", err)

@@ -289,6 +289,22 @@ func TestAnchorRepositoryAutomationListFilteringOrderingAndBoundaries(t *testing
 	if !slices.Equal(gotIDs, wantIDs) {
 		t.Fatalf("Automations(default) IDs = %v, want %v", gotIDs, wantIDs)
 	}
+	if page.Items[0].Status != model.AutomationStatusActive ||
+		page.Items[2].Status != model.AutomationStatusEnded ||
+		page.Items[3].Status != model.AutomationStatusPaused {
+		t.Fatalf("Automations(default) statuses = %q/%q/%q", page.Items[0].Status, page.Items[2].Status, page.Items[3].Status)
+	}
+
+	ended, err := repo.Automations(context.Background(), repository.AutomationListQuery{
+		UserID: "list-owner", Status: model.AutomationStatusEnded,
+		Sort: "status", Direction: "asc", Limit: 10,
+	})
+	if err != nil {
+		t.Fatalf("Automations(ended) error = %v", err)
+	}
+	if ended.Total != 1 || len(ended.Items) != 1 || ended.Items[0].ID != activeFinished.ID {
+		t.Fatalf("Automations(ended) = total %d items %#v, want active-finished", ended.Total, ended.Items)
+	}
 
 	filtered, err := repo.Automations(context.Background(), repository.AutomationListQuery{
 		UserID: "list-owner", Search: "100% _", ScheduleKind: model.ScheduleWeekly,
@@ -324,6 +340,34 @@ func TestAnchorRepositoryAutomationListFilteringOrderingAndBoundaries(t *testing
 	}
 	if len(backward.Items) != len(first.Items) || backward.Items[0].ID != first.Items[0].ID || backward.Items[1].ID != first.Items[1].ID {
 		t.Fatalf("Automations(previous page) = %#v, want %#v", backward.Items, first.Items)
+	}
+}
+
+func TestAnchorRepositoryEndedAutomationIsNotActiveDeliveryWork(t *testing.T) {
+	t.Parallel()
+
+	database := newRepositoryTestDB(t)
+	seedUser(t, database, "ended-owner")
+	repo := repository.NewAnchorRepository(database)
+	seedListAutomation(
+		t,
+		repo,
+		"ended-owner",
+		"Completed course",
+		"Completed course",
+		model.AutomationStateActive,
+		model.ResponseInform,
+		model.UrgencyRoutine,
+		model.ScheduleOneTime,
+		nil,
+	)
+
+	active, err := repo.HasActiveAutomations(context.Background(), "ended-owner")
+	if err != nil {
+		t.Fatalf("HasActiveAutomations() error = %v", err)
+	}
+	if active {
+		t.Fatal("HasActiveAutomations() = true, want false for ended Automation")
 	}
 }
 

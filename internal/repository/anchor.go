@@ -89,6 +89,7 @@ type AutomationListQuery struct {
 	UserID              string
 	Search              string
 	State               model.AutomationState
+	Status              model.AutomationStatus
 	ResponseRequirement model.ResponseRequirement
 	Urgency             model.Urgency
 	ScheduleKind        model.ScheduleKind
@@ -100,11 +101,12 @@ type AutomationListQuery struct {
 }
 
 type AutomationListBoundary struct {
-	Tier      int
-	Name      string
-	ID        string
-	StateRank int
-	NextDueAt *timestamp.Time
+	Tier       int
+	Name       string
+	ID         string
+	StateRank  int
+	StatusRank int
+	NextDueAt  *timestamp.Time
 }
 
 type AutomationListResult struct {
@@ -399,7 +401,7 @@ func (r *anchorRepository) AutomationsForRecompute(
 func (r *anchorRepository) HasActiveAutomations(ctx context.Context, userID string) (bool, error) {
 	var exists bool
 	if err := r.db.GetContext(ctx, &exists,
-		`SELECT EXISTS(SELECT 1 FROM automations WHERE user_id=$1 AND state=$2)`,
+		`SELECT EXISTS(SELECT 1 FROM automations WHERE user_id=$1 AND state=$2 AND next_due_at IS NOT NULL)`,
 		userID, model.AutomationStateActive,
 	); err != nil {
 		return false, fmt.Errorf("check active automations: %w", err)
@@ -825,6 +827,16 @@ func automationListWhere(input AutomationListQuery) (string, []any) {
 		conditions = append(conditions, "state=?")
 		args = append(args, input.State)
 	}
+	if input.Status != "" {
+		switch input.Status {
+		case model.AutomationStatusActive:
+			conditions = append(conditions, "state='active' AND next_due_at IS NOT NULL")
+		case model.AutomationStatusPaused:
+			conditions = append(conditions, "state='paused'")
+		case model.AutomationStatusEnded:
+			conditions = append(conditions, "state='active' AND next_due_at IS NULL")
+		}
+	}
 	if input.ResponseRequirement != "" {
 		conditions = append(conditions, "response_requirement=?")
 		args = append(args, input.ResponseRequirement)
@@ -861,6 +873,13 @@ func automationListOrder(sortBy, direction string, backward bool) string {
 		}
 		return automationStateRankExpression() + " " + stateDirection +
 			", LOWER(name) " + tieDirection + ", id " + tieDirection
+	case "status":
+		tieDirection := sortAscending
+		if backward {
+			tieDirection = sortDescending
+		}
+		return automationStatusRankExpression() + " " + stateDirection +
+			", LOWER(name) " + tieDirection + ", id " + tieDirection
 	default:
 		tierDirection := sortAscending
 		tieDirection := sortAscending
@@ -891,6 +910,13 @@ func automationListBoundary(input AutomationListQuery) (string, []any) {
 		return `(` + rank + ` ` + operator + ` ? OR (` + rank + `=? AND
 			(LOWER(name) ` + tieOperator + ` ? OR (LOWER(name)=? AND id ` + tieOperator + ` ?))))`,
 			[]any{input.Boundary.StateRank, input.Boundary.StateRank, input.Boundary.Name, input.Boundary.Name, input.Boundary.ID}
+	case "status":
+		operator := orderedOperator(input.Direction, forward)
+		tieOperator := orderedOperator("asc", forward)
+		rank := automationStatusRankExpression()
+		return `(` + rank + ` ` + operator + ` ? OR (` + rank + `=? AND
+			(LOWER(name) ` + tieOperator + ` ? OR (LOWER(name)=? AND id ` + tieOperator + ` ?))))`,
+			[]any{input.Boundary.StatusRank, input.Boundary.StatusRank, input.Boundary.Name, input.Boundary.Name, input.Boundary.ID}
 	default:
 		return automationNextBoundary(input, forward)
 	}
@@ -925,6 +951,14 @@ func automationNextTierExpression() string {
 
 func automationStateRankExpression() string {
 	return `CASE WHEN state='active' THEN 0 ELSE 1 END`
+}
+
+func automationStatusRankExpression() string {
+	return `CASE
+		WHEN state='active' AND next_due_at IS NOT NULL THEN 0
+		WHEN state='active' THEN 1
+		ELSE 2
+	END`
 }
 
 func orderedOperator(direction string, forward bool) string {

@@ -21,6 +21,7 @@ import (
 
 var (
 	ErrAnchorSettingsRequired           = errors.New("anchor settings are required")
+	ErrAutomationEnded                  = errors.New("automation schedule has ended")
 	ErrAutomationInactive               = errors.New("automation is not active")
 	ErrAutomationPreviewNoDelivery      = errors.New("automation preview has no reachable delivery")
 	ErrAutomationPreviewNoRun           = errors.New("automation preview has no future scheduled run")
@@ -485,6 +486,7 @@ func (s *AnchorService) CreateAutomation(ctx context.Context, userID string, aut
 	if !next.IsZero() {
 		automation.NextDueAt = timestamp.Ptr(next)
 	}
+	automation.RefreshStatus()
 
 	if err := s.repo.CreateAutomation(ctx, automation); err != nil {
 		return nil, fmt.Errorf("create automation: %w", err)
@@ -652,6 +654,7 @@ func (s *AnchorService) UpdateAutomation(ctx context.Context, userID string, aut
 	if err != nil {
 		return nil, fmt.Errorf("load automation for update: %w", err)
 	}
+	existing.RefreshStatus()
 
 	automation.UserID = userID
 	automation.CreatedAt = existing.CreatedAt
@@ -659,11 +662,9 @@ func (s *AnchorService) UpdateAutomation(ctx context.Context, userID string, aut
 	if err := validateAutomation(automation); err != nil {
 		return nil, err
 	}
-	if existing.State != model.AutomationStateActive &&
-		automation.State == model.AutomationStateActive {
-		if err := s.requireDeliveryIntegration(ctx, userID); err != nil {
-			return nil, err
-		}
+	if existing.Status == model.AutomationStatusEnded &&
+		automation.State == model.AutomationStatePaused {
+		return nil, ErrAutomationEnded
 	}
 
 	settings, settingsErr := s.Settings(ctx, userID)
@@ -675,6 +676,16 @@ func (s *AnchorService) UpdateAutomation(ctx context.Context, userID string, aut
 		return nil, nextErr
 	}
 	automation.NextDueAt = timestamp.PtrFrom(timePointer(next))
+	automation.RefreshStatus()
+	if existing.State != model.AutomationStateActive &&
+		automation.State == model.AutomationStateActive {
+		if automation.Status == model.AutomationStatusEnded {
+			return nil, ErrAutomationEnded
+		}
+		if err := s.requireDeliveryIntegration(ctx, userID); err != nil {
+			return nil, err
+		}
+	}
 
 	updated, err := s.repo.UpdateAutomation(ctx, automation)
 	if err != nil {

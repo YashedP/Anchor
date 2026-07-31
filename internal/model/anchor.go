@@ -16,6 +16,7 @@ var (
 
 type (
 	AutomationState     string
+	AutomationStatus    string
 	NotificationOrigin  string
 	ResponseRequirement string
 	Urgency             string
@@ -27,6 +28,10 @@ type (
 const (
 	AutomationStateActive AutomationState = "active"
 	AutomationStatePaused AutomationState = "paused"
+
+	AutomationStatusActive AutomationStatus = "active"
+	AutomationStatusPaused AutomationStatus = "paused"
+	AutomationStatusEnded  AutomationStatus = "ended"
 
 	NotificationOriginAutomation NotificationOrigin = "automation"
 	NotificationOriginAPI        NotificationOrigin = "api"
@@ -207,6 +212,7 @@ type Automation struct {
 	UserID                       string              `db:"user_id"                      json:"-"`
 	Name                         string              `db:"name"                         json:"name"`
 	State                        AutomationState     `db:"state"                        json:"state"`
+	Status                       AutomationStatus    `db:"-"                            json:"status"`
 	ResponseRequirement          ResponseRequirement `db:"response_requirement"         json:"response_requirement"`
 	InitialUrgency               Urgency             `db:"initial_urgency"              json:"initial_urgency"`
 	MaximumUrgency               Urgency             `db:"-" json:"maximum_urgency"`
@@ -388,6 +394,7 @@ type DashboardPeriod struct {
 type DashboardAutomationCounts struct {
 	Active int `json:"active"`
 	Paused int `json:"paused"`
+	Ended  int `json:"ended"`
 }
 
 type DashboardOpenNotificationCounts struct {

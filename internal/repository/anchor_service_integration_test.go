@@ -67,6 +67,21 @@ func TestAnchorServiceSupportsCredentialFreeDraftMode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateAutomation(paused) error = %v", err)
 	}
+	endedDraft := *draft
+	endedDraft.ID = ""
+	endedDraft.Name = "Ended draft"
+	endedDraft.Schedule = model.ScheduleSpec{
+		Version: 1, Kind: model.ScheduleOneTime,
+		ActiveStart: "2026-01-01", OneTimeAt: "2026-01-01T09:00",
+	}
+	ended, err := anchor.CreateAutomation(context.Background(), "draft-owner", &endedDraft)
+	if err != nil {
+		t.Fatalf("CreateAutomation(ended draft) error = %v", err)
+	}
+	ended.State = model.AutomationStateActive
+	if _, err := anchor.UpdateAutomation(context.Background(), "draft-owner", ended); !errors.Is(err, service.ErrAutomationEnded) {
+		t.Fatalf("UpdateAutomation(ended resume) error = %v, want ErrAutomationEnded", err)
+	}
 	active := *draft
 	active.ID = ""
 	active.Name = "Active"

@@ -129,7 +129,8 @@ Owners may finish onboarding and create paused Automation drafts without a Pusho
 Delivery-producing actions return `delivery_integration_required` until both credentials are saved.
 A provider test is recommended but is not an activation prerequisite.
 
-Before clearing credentials, pause every Automation.
+Before clearing credentials, pause every Automation that still has a future scheduled run.
+Automations whose schedules have ended do not block credential clearing.
 Credential clearing cancels active provider receipts, nonterminal Notifications, and queued deliveries while preserving Automation definitions and historical records.
 
 Temporary Pushover network and server failures remain queued durably for up to

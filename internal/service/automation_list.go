@@ -30,6 +30,7 @@ const (
 type AutomationListInput struct {
 	Search              string
 	State               model.AutomationState
+	Status              model.AutomationStatus
 	ResponseRequirement model.ResponseRequirement
 	Urgency             model.Urgency
 	ScheduleKind        model.ScheduleKind
@@ -55,6 +56,7 @@ type automationCursor struct {
 	PageStart   int             `json:"page_start"`
 	Tier        int             `json:"tier,omitempty"`
 	StateRank   int             `json:"state_rank,omitempty"`
+	StatusRank  int             `json:"status_rank,omitempty"`
 	NextDueAt   *timestamp.Time `json:"next_due_at,omitempty"`
 	Name        string          `json:"name"`
 	ID          string          `json:"id"`
@@ -76,6 +78,7 @@ func (s *AnchorService) Automations(
 		UserID:              userID,
 		Search:              input.Search,
 		State:               input.State,
+		Status:              input.Status,
 		ResponseRequirement: input.ResponseRequirement,
 		Urgency:             input.Urgency,
 		ScheduleKind:        input.ScheduleKind,
@@ -89,11 +92,12 @@ func (s *AnchorService) Automations(
 		pageStart = cursor.PageStart
 		query.Backward = cursor.Move == cursorMovePrevious
 		query.Boundary = &repository.AutomationListBoundary{
-			Tier:      cursor.Tier,
-			Name:      cursor.Name,
-			ID:        cursor.ID,
-			StateRank: cursor.StateRank,
-			NextDueAt: cursor.NextDueAt,
+			Tier:       cursor.Tier,
+			Name:       cursor.Name,
+			ID:         cursor.ID,
+			StateRank:  cursor.StateRank,
+			StatusRank: cursor.StatusRank,
+			NextDueAt:  cursor.NextDueAt,
 		}
 	}
 
@@ -145,6 +149,7 @@ func automationListFingerprint(input AutomationListInput) string {
 	value := strings.Join([]string{
 		input.Search,
 		string(input.State),
+		string(input.Status),
 		string(input.ResponseRequirement),
 		string(input.Urgency),
 		string(input.ScheduleKind),
@@ -197,6 +202,7 @@ func encodeAutomationCursor(
 		PageStart:   pageStart,
 		Tier:        automationListTier(automation),
 		StateRank:   automationStateRank(automation),
+		StatusRank:  automationStatusRank(automation),
 		NextDueAt:   automation.NextDueAt,
 		Name:        strings.ToLower(automation.Name),
 		ID:          automation.ID,
@@ -227,6 +233,17 @@ func automationStateRank(automation *model.Automation) int {
 	}
 
 	return 1
+}
+
+func automationStatusRank(automation *model.Automation) int {
+	switch automation.Status {
+	case model.AutomationStatusActive:
+		return 0
+	case model.AutomationStatusEnded:
+		return 1
+	default:
+		return automationTierPaused
+	}
 }
 
 type BulkAutomationAction string
@@ -313,6 +330,8 @@ func bulkAutomationError(err error) (string, string) {
 		return "not_found", "The Automation could not be found."
 	case errors.Is(err, ErrInvalidAutomation):
 		return "invalid_automation", "The Automation could not be updated."
+	case errors.Is(err, ErrAutomationEnded):
+		return "automation_ended", "Update the Automation schedule before changing its lifecycle state."
 	case errors.Is(err, ErrDeliveryIntegrationRequired):
 		return "delivery_integration_required", "Connect Pushover before resuming this Automation."
 	case errors.Is(err, ErrAutomationProviderCancel):
