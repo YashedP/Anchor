@@ -1019,6 +1019,17 @@ func TestAnchorWorkersCompleteLifecycleAndReceiptCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Issue(expiring) error = %v", err)
 	}
+	var capabilityExpiresAt timestamp.Time
+	if err := database.Get(
+		&capabilityExpiresAt,
+		`SELECT expires_at FROM notification_response_tokens WHERE notification_id=$1`,
+		expiring.ID,
+	); err != nil {
+		t.Fatalf("load response capability expiry: %v", err)
+	}
+	if want := clock.now.Add(7 * 24 * time.Hour); !capabilityExpiresAt.Equal(want) {
+		t.Fatalf("response capability expires at %s, want %s", capabilityExpiresAt, want)
+	}
 	if _, err := tokens.View(context.Background(), expiring.PublicID, rawToken); !errors.Is(err, service.ErrResponseTokenInvalid) {
 		t.Fatalf("cross-notification capability error = %v, want invalid", err)
 	}
@@ -1348,7 +1359,105 @@ func TestSnoozeBeforeFirstDeliveryStillStartsAtFirstEscalationStep(t *testing.T)
 	}
 }
 
-func TestFinalEmergencyStageSupportsRepeatedSnoozeReplaysThenMisses(t *testing.T) {
+func TestFinalCompleteAcknowledgmentGetsOneGraceReplayThenRemainsActionable(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	seedUser(t, database, "owner-final-complete")
+	repo := repository.NewAnchorRepository(database)
+	clock := &mutableClock{now: repositoryTestNow()}
+	cipher, err := service.NewCredentialCipher(bytes.Repeat([]byte{4}, 32), 1)
+	if err != nil {
+		t.Fatalf("NewCredentialCipher() error = %v", err)
+	}
+	anchor := service.NewAnchorService(repo, cipher, clock)
+	provider := &fakePushoverProvider{sendResult: pushover.SendResult{RequestID: "final-complete"}}
+	tokens := service.NewResponseTokenService(repo, anchor, clock)
+	workers := service.NewWorkers(repo, anchor, tokens, provider, clock,
+		"https://anchor.example", "https://anchor-api.example")
+	configureAnchorOwner(t, anchor, "owner-final-complete")
+	title, message := "Final Complete", "Complete after acknowledgement."
+	automation, err := anchor.CreateAutomation(context.Background(), "owner-final-complete", &model.Automation{
+		Name: "Final Complete", State: model.AutomationStateActive,
+		ResponseRequirement:    model.ResponseComplete,
+		InitialUrgency:         model.UrgencyImportant,
+		MaximumUrgency:         model.UrgencyImportant,
+		SkipEnabled:            true,
+		SnoozeEnabled:          true,
+		RepeatSeconds:          60,
+		CompletionGraceSeconds: 60,
+		MaximumPrompts:         1,
+		Title:                  &title,
+		Message:                &message,
+		Schedule:               testSchedule(),
+	})
+	if err != nil {
+		t.Fatalf("CreateAutomation() error = %v", err)
+	}
+	notification, _, err := anchor.Trigger(
+		context.Background(),
+		"owner-final-complete",
+		automation.ID,
+		service.TriggerInput{IdempotencyKey: "final-complete"},
+	)
+	if err != nil {
+		t.Fatalf("Trigger() error = %v", err)
+	}
+	if err := workers.RunSweeper(context.Background()); err != nil {
+		t.Fatalf("RunSweeper(initial) error = %v", err)
+	}
+	if err := workers.RunDispatcher(context.Background()); err != nil {
+		t.Fatalf("RunDispatcher(initial) error = %v", err)
+	}
+	if _, err := anchor.Respond(
+		context.Background(), notification.UserID, notification.ID, "acknowledge", nil, nil,
+	); err != nil {
+		t.Fatalf("Respond(acknowledge) error = %v", err)
+	}
+
+	clock.now = clock.now.Add(time.Minute)
+	if err := workers.RunSweeper(context.Background()); err != nil {
+		t.Fatalf("RunSweeper(completion grace) error = %v", err)
+	}
+	if err := workers.RunDispatcher(context.Background()); err != nil {
+		t.Fatalf("RunDispatcher(completion grace) error = %v", err)
+	}
+	clock.now = clock.now.Add(time.Minute)
+	if err := workers.RunSweeper(context.Background()); err != nil {
+		t.Fatalf("RunSweeper(exhaustion) error = %v", err)
+	}
+
+	exhausted, err := repo.Notification(context.Background(), notification.UserID, notification.ID)
+	if err != nil {
+		t.Fatalf("Notification(exhausted) error = %v", err)
+	}
+	if exhausted.State != model.NotificationActive || exhausted.PromptCount != 1 ||
+		exhausted.NextPromptAt != nil || exhausted.AutomaticRemindersEndedAt == nil {
+		t.Fatalf(
+			"exhausted completion = state %s prompts %d next %v ended %v",
+			exhausted.State,
+			exhausted.PromptCount,
+			exhausted.NextPromptAt,
+			exhausted.AutomaticRemindersEndedAt,
+		)
+	}
+	if got := mustCount(
+		t,
+		database,
+		"SELECT COUNT(*) FROM notification_deliveries WHERE notification_id='"+notification.ID+"'",
+	); got != 2 {
+		t.Fatalf("completion delivery count = %d, want 2", got)
+	}
+	completed, err := anchor.Respond(
+		context.Background(), notification.UserID, notification.ID, "complete", nil, nil,
+	)
+	if err != nil {
+		t.Fatalf("Respond(complete exhausted) error = %v", err)
+	}
+	if completed.State != model.NotificationCompleted {
+		t.Fatalf("completed exhausted state = %s, want completed", completed.State)
+	}
+}
+
+func TestFinalEmergencyStageSupportsRepeatedSnoozeReplaysThenRemainsActionable(t *testing.T) {
 	database := newRepositoryTestDB(t)
 	seedUser(t, database, "owner-final-snooze")
 	repo := repository.NewAnchorRepository(database)
@@ -1458,15 +1567,18 @@ func TestFinalEmergencyStageSupportsRepeatedSnoozeReplaysThenMisses(t *testing.T
 	if err := workers.RunSweeper(context.Background()); err != nil {
 		t.Fatalf("RunSweeper(final expiration) error = %v", err)
 	}
-	missed, err := repo.Notification(context.Background(), notification.UserID, notification.ID)
+	exhausted, err := repo.Notification(context.Background(), notification.UserID, notification.ID)
 	if err != nil {
-		t.Fatalf("Notification(missed) error = %v", err)
+		t.Fatalf("Notification(exhausted) error = %v", err)
 	}
-	if missed.State != model.NotificationMissed || missed.PromptCount != 1 {
+	if exhausted.State != model.NotificationActive || exhausted.PromptCount != 1 ||
+		exhausted.NextPromptAt != nil || exhausted.AutomaticRemindersEndedAt == nil {
 		t.Fatalf(
-			"final notification = state %s prompts %d, want missed/1",
-			missed.State,
-			missed.PromptCount,
+			"final notification = state %s prompts %d next %v ended %v, want active/1/nil/non-nil",
+			exhausted.State,
+			exhausted.PromptCount,
+			exhausted.NextPromptAt,
+			exhausted.AutomaticRemindersEndedAt,
 		)
 	}
 	if got := mustCount(
@@ -1475,6 +1587,24 @@ func TestFinalEmergencyStageSupportsRepeatedSnoozeReplaysThenMisses(t *testing.T
 		"SELECT COUNT(*) FROM notification_deliveries WHERE notification_id='"+notification.ID+"'",
 	); got != 3 {
 		t.Fatalf("final delivery count = %d, want 3", got)
+	}
+	rawToken := responseTokenFromURL(t, provider.lastRequest.URL)
+	if _, err := tokens.View(context.Background(), notification.PublicID, rawToken); err != nil {
+		t.Fatalf("View(exhausted capability) error = %v", err)
+	}
+	completed, err := tokens.Respond(
+		context.Background(),
+		notification.PublicID,
+		rawToken,
+		"acknowledge",
+		nil,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("Respond(acknowledge exhausted) error = %v", err)
+	}
+	if completed.State != model.NotificationAcknowledged {
+		t.Fatalf("acknowledged exhausted state = %s, want acknowledged", completed.State)
 	}
 }
 

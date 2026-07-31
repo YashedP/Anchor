@@ -10,6 +10,7 @@ Pushover credentials and tests, automation management, and notification actions;
 Mobile response links carry an expiring, single-notification capability in the
 URL fragment; the frontend moves it to an `X-Anchor-Response-Token` header and
 removes the fragment without writing browser storage.
+Capabilities expire at the Notification deadline when one exists, or seven days after issuance otherwise.
 
 The backend runs four durable database-backed loops: scheduler, dispatcher,
 notification sweeper, and Pushover receipt reconciler. Worker leases make claimed
@@ -139,6 +140,8 @@ Retries use increasing delays and stop sooner when the Notification has a
 deadline.
 Reaching the deadline marks the Notification Missed, while exhausting the
 provider-recovery window marks it Delivery Failed.
+Reaching the configured maximum prompt count only ends unattended automatic reminders.
+Response-required Notifications stay Active and actionable until the owner responds or a fixed deadline ends them.
 Anchor intentionally uses at-least-once delivery, so an ambiguous provider
 timeout can produce a duplicate rather than silently losing a Notification.
 Workers treat missing credentials as an owner-specific configuration condition: they do not consume prompt counters or create deliveries, and they continue processing other owners.

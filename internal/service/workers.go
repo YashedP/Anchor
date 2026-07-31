@@ -173,8 +173,7 @@ func (w *Workers) RunSweeper(ctx context.Context) error {
 	for _, notification := range notifications {
 		snoozedReplay := notification.State == model.NotificationSnoozed &&
 			notification.PromptCount > 0
-		if notification.DeadlineAt != nil && !notification.DeadlineAt.After(now.Time) ||
-			(!snoozedReplay && notification.PromptCount >= notification.MaximumPrompts) {
+		if notification.DeadlineAt != nil && !notification.DeadlineAt.After(now.Time) {
 			if _, err := w.repo.UpdateNotificationState(ctx, notification.UserID, notification.ID,
 				[]model.NotificationState{model.NotificationQueued, model.NotificationActive, model.NotificationSnoozed},
 				model.NotificationMissed, now, nil, nil); err != nil {
@@ -186,9 +185,31 @@ func (w *Workers) RunSweeper(ctx context.Context) error {
 			continue
 		}
 
+		completionGraceReplay := notification.FinalCompletionGraceReplayPending()
+		if !snoozedReplay && !completionGraceReplay &&
+			notification.PromptCount >= notification.MaximumPrompts {
+			if _, endErr := w.repo.EndAutomaticReminders(
+				ctx,
+				notification.UserID,
+				notification.ID,
+				notification.PromptCount,
+				now,
+			); errors.Is(endErr, repository.ErrNotificationConflict) {
+				continue
+			} else if endErr != nil {
+				return endErr
+			}
+			slog.InfoContext(ctx, "Anchor automatic reminders ended",
+				"automation_id", notification.AutomationID,
+				"notification_id", notification.ID,
+				"escalation_position", notification.PromptCount,
+				"urgency", notification.CurrentUrgency)
+			continue
+		}
+
 		nextPromptNumber := notification.PromptCount + 1
 		urgency := UrgencyForPrompt(notification, nextPromptNumber)
-		if snoozedReplay {
+		if snoozedReplay || completionGraceReplay {
 			nextPromptNumber = notification.PromptCount
 			urgency = notification.CurrentUrgency
 		}
@@ -245,6 +266,14 @@ func (w *Workers) RunSweeper(ctx context.Context) error {
 				nextPromptAt,
 				now,
 			)
+		} else if completionGraceReplay {
+			_, queueErr = w.repo.QueueCompletionGraceDelivery(
+				ctx,
+				delivery,
+				notification.PromptCount,
+				nextPromptAt,
+				now,
+			)
 		} else {
 			_, queueErr = w.repo.QueueDeliveryAndAdvancePrompt(
 				ctx,
@@ -263,7 +292,9 @@ func (w *Workers) RunSweeper(ctx context.Context) error {
 		slog.InfoContext(ctx, "Anchor delivery queued",
 			"automation_id", notification.AutomationID, "notification_id", notification.ID,
 			"delivery_id", delivery.ID, "cycle", delivery.Cycle,
-			"escalation_position", nextPromptNumber, "snooze_replay", snoozedReplay,
+			"escalation_position", nextPromptNumber,
+			"completion_grace_replay", completionGraceReplay,
+			"snooze_replay", snoozedReplay,
 			"urgency", urgency)
 	}
 
@@ -806,9 +837,14 @@ func (w *Workers) RunReceiptReconciler(ctx context.Context) error {
 		}
 		if result.Expired && notification.PromptCount >= notification.MaximumPrompts &&
 			notification.ResponseRequirement != model.ResponseInform {
-			if _, updateErr := w.repo.UpdateNotificationState(ctx, notification.UserID, notification.ID,
-				[]model.NotificationState{model.NotificationActive}, model.NotificationMissed, now, nil, nil); updateErr != nil {
-				return updateErr
+			if _, endErr := w.repo.EndAutomaticReminders(
+				ctx,
+				notification.UserID,
+				notification.ID,
+				notification.PromptCount,
+				now,
+			); endErr != nil && !errors.Is(endErr, repository.ErrNotificationConflict) {
+				return endErr
 			}
 		}
 	}

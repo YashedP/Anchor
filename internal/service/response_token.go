@@ -18,6 +18,8 @@ import (
 	"github.com/YashedP/Anchor/internal/timestamp"
 )
 
+const responseCapabilityLifetime = 7 * 24 * time.Hour
+
 var (
 	ErrResponseTokenInvalid = errors.New("response token is invalid")
 	ErrResponseTokenExpired = errors.New("response token is expired")
@@ -42,8 +44,7 @@ func (s *ResponseTokenService) Issue(ctx context.Context, notification *model.No
 	now := timestamp.From(s.clock.Now())
 	expiresAt := notification.DeadlineAt
 	if expiresAt == nil {
-		// Maximum prompts is mandatory, so this remains a bounded capability.
-		expiresAt = timestamp.Ptr(now.Add(time.Duration(notification.MaximumPrompts*notification.RepeatSeconds)*time.Second + 24*time.Hour).Time)
+		expiresAt = timestamp.Ptr(now.Add(responseCapabilityLifetime).Time)
 	}
 
 	token := base64.RawURLEncoding.EncodeToString(raw)

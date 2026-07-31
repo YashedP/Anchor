@@ -1013,6 +1013,8 @@ components:
           type: string
         attempt_count:
           type: integer
+        automatic_reminders_ended_at:
+          type: string
         automation_id:
           type: string
         completed_at:

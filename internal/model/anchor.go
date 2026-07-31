@@ -316,6 +316,8 @@ type Notification struct {
 	SkipNote                     *string                  `db:"-" json:"skip_note,omitempty"`
 	MissedAt                     *timestamp.Time          `db:"-" json:"missed_at,omitempty"`
 	SuppressedAt                 *timestamp.Time          `db:"-" json:"suppressed_at,omitempty"`
+	AutomaticRemindersEndedAt    *timestamp.Time          `db:"-" json:"automatic_reminders_ended_at,omitempty"`
+	LastPromptedAt               *timestamp.Time          `db:"-" json:"-"`
 	PromptCount                  int                      `db:"prompt_count"             json:"prompt_count"`
 	AttemptCount                 int                      `db:"attempt_count"            json:"attempt_count"`
 	NextPromptAt                 *timestamp.Time          `db:"next_prompt_at"           json:"next_prompt_at,omitempty"`
@@ -481,6 +483,17 @@ func (o Notification) Terminal() bool {
 	default:
 		return false
 	}
+}
+
+func (o Notification) FinalCompletionGraceReplayPending() bool {
+	if o.State != NotificationActive || o.ResponseRequirement != ResponseComplete || o.AcknowledgedAt == nil {
+		return false
+	}
+	if o.PromptCount < o.MaximumPrompts {
+		return false
+	}
+
+	return o.LastPromptedAt == nil || !o.AcknowledgedAt.Before(o.LastPromptedAt.Time)
 }
 
 var ErrInvalidAnchorState = errors.New("invalid Anchor state")

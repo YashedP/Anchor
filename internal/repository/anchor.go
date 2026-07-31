@@ -77,6 +77,7 @@ type AnchorRepository interface {
 	DashboardAnalytics(ctx context.Context, query DashboardAnalyticsQuery) (*DashboardAnalyticsResult, error)
 	LatestNotificationForAutomation(ctx context.Context, userID, automationID, excludedIdempotencyKey string) (*model.Notification, error)
 	UpdateNotificationState(ctx context.Context, userID, notificationID string, from []model.NotificationState, to model.NotificationState, at timestamp.Time, snoozedUntil *timestamp.Time, note *string) (*model.Notification, error)
+	EndAutomaticReminders(ctx context.Context, userID, notificationID string, expectedPromptCount int, at timestamp.Time) (*model.Notification, error)
 	SweepableNotifications(ctx context.Context, now timestamp.Time, limit int) ([]*model.Notification, error)
 	MarkConnectionHealth(ctx context.Context, userID string, health model.ConnectionHealth, testedAt timestamp.Time) error
 	RecordProviderAcknowledgment(ctx context.Context, userID, notificationID string, terminal bool, acknowledgedAt, nextPromptAt timestamp.Time) (*model.Notification, error)
@@ -603,6 +604,7 @@ func (r *anchorRepository) UpdateNotificationState(
 	err = tx.GetContext(ctx, updated, r.db.Rebind(query), args...)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
+		_ = tx.Rollback()
 		existing, lookupErr := r.Notification(ctx, userID, notificationID)
 		if lookupErr != nil {
 			return nil, lookupErr
@@ -627,6 +629,70 @@ func (r *anchorRepository) UpdateNotificationState(
 	if err := r.hydrateNotifications(ctx, []*model.Notification{updated}); err != nil {
 		return nil, err
 	}
+	return updated, nil
+}
+
+func (r *anchorRepository) EndAutomaticReminders(
+	ctx context.Context,
+	userID, notificationID string,
+	expectedPromptCount int,
+	at timestamp.Time,
+) (*model.Notification, error) {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin automatic reminder exhaustion: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	updated := &model.Notification{}
+	err = tx.GetContext(ctx, updated, `UPDATE notifications
+		SET next_prompt_at=NULL,snoozed_until=NULL,updated_at=$1
+		WHERE id=$2 AND user_id=$3 AND state=$4 AND prompt_count=$5
+			AND next_prompt_at IS NOT NULL AND next_prompt_at <= $1
+		RETURNING `+notificationColumns,
+		at, notificationID, userID, model.NotificationActive, expectedPromptCount,
+	)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		existing, lookupErr := r.Notification(ctx, userID, notificationID)
+		if lookupErr != nil {
+			return nil, lookupErr
+		}
+		if existing.State == model.NotificationActive && existing.NextPromptAt == nil &&
+			existing.PromptCount == expectedPromptCount {
+			return existing, nil
+		}
+
+		return nil, ErrNotificationConflict
+	case err != nil:
+		return nil, fmt.Errorf("end automatic reminders: %w", err)
+	}
+
+	if err := insertNotificationEvent(
+		ctx,
+		tx,
+		notificationID,
+		userID,
+		"automatic_reminders_ended",
+		"system",
+		at,
+		&model.NotificationEventDetails{
+			Version: model.AnchorDocumentVersion,
+			Attributes: map[string]any{
+				"escalation_position": expectedPromptCount,
+				"urgency":             updated.CurrentUrgency,
+			},
+		},
+	); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit automatic reminder exhaustion: %w", err)
+	}
+	if err := r.hydrateNotifications(ctx, []*model.Notification{updated}); err != nil {
+		return nil, err
+	}
+
 	return updated, nil
 }
 
@@ -1154,7 +1220,7 @@ func (r *anchorRepository) hydrateNotifications(ctx context.Context, notificatio
 	}
 	query, args, err := sqlx.In(`SELECT notification_id,event_type,occurred_at,details
 		FROM notification_events WHERE notification_id IN (?)
-		AND event_type IN ('acknowledged','provider_acknowledged','completed','skipped','missed','suppressed')
+		AND event_type IN ('prompted','acknowledged','provider_acknowledged','completed','skipped','missed','suppressed','automatic_reminders_ended')
 		ORDER BY occurred_at,id`, ids)
 	if err != nil {
 		return fmt.Errorf("build notification event hydration query: %w", err)
@@ -1166,6 +1232,9 @@ func (r *anchorRepository) hydrateNotifications(ctx context.Context, notificatio
 	for _, event := range events {
 		notification := byID[event.NotificationID]
 		switch event.EventType {
+		case "prompted":
+			value := event.OccurredAt
+			notification.LastPromptedAt = &value
 		case "acknowledged", "provider_acknowledged":
 			value := event.OccurredAt
 			notification.AcknowledgedAt = &value
@@ -1182,6 +1251,15 @@ func (r *anchorRepository) hydrateNotifications(ctx context.Context, notificatio
 		case "suppressed":
 			value := event.OccurredAt
 			notification.SuppressedAt = &value
+		case "automatic_reminders_ended":
+			value := event.OccurredAt
+			notification.AutomaticRemindersEndedAt = &value
+		}
+	}
+	for _, notification := range notifications {
+		if notification.State != model.NotificationActive || notification.NextPromptAt != nil ||
+			notification.SnoozedUntil != nil {
+			notification.AutomaticRemindersEndedAt = nil
 		}
 	}
 

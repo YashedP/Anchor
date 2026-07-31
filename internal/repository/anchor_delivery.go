@@ -42,6 +42,12 @@ type AnchorDeliveryRepository interface {
 		expectedPromptCount int,
 		nextPromptAt, updatedAt timestamp.Time,
 	) (*model.Notification, error)
+	QueueCompletionGraceDelivery(
+		ctx context.Context,
+		delivery *model.NotificationDelivery,
+		expectedPromptCount int,
+		nextPromptAt, updatedAt timestamp.Time,
+	) (*model.Notification, error)
 	Delivery(ctx context.Context, deliveryID string) (*model.NotificationDelivery, error)
 	DeliveryByPublicID(ctx context.Context, publicID string) (*model.NotificationDelivery, error)
 	ClaimDelivery(ctx context.Context, workerID string, now, leaseUntil timestamp.Time) (*model.NotificationDelivery, error)
@@ -233,6 +239,72 @@ func (r *anchorRepository) QueueSnoozedDelivery(
 
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit snoozed delivery queue: %w", err)
+	}
+	notification.HydrateDocuments()
+
+	return notification, nil
+}
+
+func (r *anchorRepository) QueueCompletionGraceDelivery(
+	ctx context.Context,
+	delivery *model.NotificationDelivery,
+	expectedPromptCount int,
+	nextPromptAt, updatedAt timestamp.Time,
+) (*model.Notification, error) {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin completion grace delivery queue: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	notification := &model.Notification{}
+	err = tx.GetContext(ctx, notification, `UPDATE notifications
+		SET next_prompt_at=$1,updated_at=$2
+		WHERE id=$3 AND user_id=$4 AND state=$5
+			AND prompt_count=$6 AND next_prompt_at IS NOT NULL AND next_prompt_at <= $2
+		RETURNING `+notificationColumns,
+		nextPromptAt, updatedAt,
+		delivery.NotificationID, delivery.UserID,
+		model.NotificationActive, expectedPromptCount,
+	)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, ErrNotificationConflict
+	case err != nil:
+		return nil, fmt.Errorf("queue completion grace delivery: %w", err)
+	}
+
+	if err := allocateDeliveryCycle(ctx, tx, delivery); err != nil {
+		return nil, err
+	}
+	if err := insertNotificationDelivery(ctx, tx, delivery); err != nil {
+		return nil, err
+	}
+
+	if err := insertNotificationEvent(
+		ctx,
+		tx,
+		delivery.NotificationID,
+		delivery.UserID,
+		"prompted",
+		"system",
+		updatedAt,
+		&model.NotificationEventDetails{
+			Version: model.AnchorDocumentVersion,
+			Attributes: map[string]any{
+				"completion_grace_replay": true,
+				"delivery_cycle":          delivery.Cycle,
+				"escalation_position":     expectedPromptCount,
+				"snooze_replay":           false,
+				"urgency":                 notification.CurrentUrgency,
+			},
+		},
+	); err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit completion grace delivery queue: %w", err)
 	}
 	notification.HydrateDocuments()
 
