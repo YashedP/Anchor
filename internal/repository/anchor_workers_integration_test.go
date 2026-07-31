@@ -1111,7 +1111,374 @@ func TestResponseCapabilitiesRejectRevokedAndTerminalTokens(t *testing.T) {
 	}
 }
 
-func TestConcurrentSweepersQueueOneDeliveryCycle(t *testing.T) {
+type snoozeReplayEventMetadata struct {
+	Cycle      int    `db:"cycle"`
+	Position   int    `db:"position"`
+	ReplayFlag int    `db:"replay_flag"`
+	Urgency    string `db:"urgency"`
+}
+
+func assertSnoozeReplayEventMetadata(
+	t *testing.T,
+	database repositoryGetter,
+	notificationID string,
+	want snoozeReplayEventMetadata,
+) {
+	t.Helper()
+
+	var got snoozeReplayEventMetadata
+	if err := database.GetContext(
+		context.Background(),
+		&got,
+		`SELECT
+			CAST(json_extract(details,'$.attributes.delivery_cycle') AS INTEGER) AS cycle,
+			CAST(json_extract(details,'$.attributes.escalation_position') AS INTEGER) AS position,
+			CAST(json_extract(details,'$.attributes.snooze_replay') AS INTEGER) AS replay_flag,
+			json_extract(details,'$.attributes.urgency') AS urgency
+		FROM notification_events
+		WHERE notification_id=$1 AND event_type='prompted'
+		ORDER BY occurred_at DESC,id DESC LIMIT 1`,
+		notificationID,
+	); err != nil {
+		t.Fatalf("load snoozed replay event metadata: %v", err)
+	}
+	if got != want {
+		t.Fatalf("snoozed replay event metadata = %#v, want %#v", got, want)
+	}
+}
+
+func TestSnoozeReplaysCurrentStageBeforeAutomaticEscalation(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	seedUser(t, database, "owner-snooze-stage")
+	repo := repository.NewAnchorRepository(database)
+	clock := &mutableClock{now: repositoryTestNow()}
+	cipher, err := service.NewCredentialCipher(bytes.Repeat([]byte{4}, 32), 1)
+	if err != nil {
+		t.Fatalf("NewCredentialCipher() error = %v", err)
+	}
+	anchor := service.NewAnchorService(repo, cipher, clock)
+	provider := &fakePushoverProvider{
+		sendResult: pushover.SendResult{RequestID: "request-snooze-stage"},
+	}
+	tokens := service.NewResponseTokenService(repo, anchor, clock)
+	workers := service.NewWorkers(repo, anchor, tokens, provider, clock,
+		"https://anchor.example", "https://anchor-api.example")
+	configureAnchorOwner(t, anchor, "owner-snooze-stage")
+	automation := createTestAutomation(t, anchor, "owner-snooze-stage", model.ResponseAcknowledge)
+	notification, _, err := anchor.Trigger(
+		context.Background(),
+		"owner-snooze-stage",
+		automation.ID,
+		service.TriggerInput{IdempotencyKey: "snooze-stage"},
+	)
+	if err != nil {
+		t.Fatalf("Trigger() error = %v", err)
+	}
+	if err := workers.RunSweeper(context.Background()); err != nil {
+		t.Fatalf("RunSweeper(initial) error = %v", err)
+	}
+	if err := workers.RunDispatcher(context.Background()); err != nil {
+		t.Fatalf("RunDispatcher(initial) error = %v", err)
+	}
+
+	snoozedUntil := timestamp.From(clock.now.Add(15 * time.Minute))
+	if _, err := anchor.Respond(
+		context.Background(),
+		notification.UserID,
+		notification.ID,
+		"snooze",
+		&snoozedUntil,
+		nil,
+	); err != nil {
+		t.Fatalf("Respond(snooze) error = %v", err)
+	}
+	if _, err := anchor.UpdateSettings(context.Background(), notification.UserID, service.SettingsUpdate{
+		HomeTimezone: "UTC",
+		QuietEnabled: true,
+		QuietStart:   "00:00",
+		QuietEnd:     "23:59",
+	}); err != nil {
+		t.Fatalf("UpdateSettings(quiet) error = %v", err)
+	}
+
+	clock.now = snoozedUntil.Time
+	if err := workers.RunSweeper(context.Background()); err != nil {
+		t.Fatalf("RunSweeper(replay) error = %v", err)
+	}
+	replayed, err := repo.Notification(context.Background(), notification.UserID, notification.ID)
+	if err != nil {
+		t.Fatalf("Notification(replayed) error = %v", err)
+	}
+	if replayed.PromptCount != 1 || replayed.CurrentUrgency != model.UrgencyRoutine {
+		t.Fatalf(
+			"replayed notification = prompts %d urgency %s, want 1/routine",
+			replayed.PromptCount,
+			replayed.CurrentUrgency,
+		)
+	}
+	if got := mustCount(
+		t,
+		database,
+		"SELECT COUNT(*) FROM notification_deliveries WHERE notification_id='"+notification.ID+"'",
+	); got != 2 {
+		t.Fatalf("delivery count after replay = %d, want 2", got)
+	}
+	assertSnoozeReplayEventMetadata(t, database, notification.ID, snoozeReplayEventMetadata{
+		Cycle:      2,
+		Position:   1,
+		ReplayFlag: 1,
+		Urgency:    string(model.UrgencyRoutine),
+	})
+	if err := workers.RunDispatcher(context.Background()); err != nil {
+		t.Fatalf("RunDispatcher(replay) error = %v", err)
+	}
+
+	if _, err := anchor.UpdateSettings(context.Background(), notification.UserID, service.SettingsUpdate{
+		HomeTimezone: "UTC",
+		QuietEnabled: false,
+		QuietStart:   "22:00",
+		QuietEnd:     "07:00",
+	}); err != nil {
+		t.Fatalf("UpdateSettings(delivery resumed) error = %v", err)
+	}
+	clock.now = clock.now.Add(time.Minute)
+	if err := workers.RunSweeper(context.Background()); err != nil {
+		t.Fatalf("RunSweeper(next escalation) error = %v", err)
+	}
+	escalated, err := repo.Notification(context.Background(), notification.UserID, notification.ID)
+	if err != nil {
+		t.Fatalf("Notification(escalated) error = %v", err)
+	}
+	if escalated.PromptCount != 2 || escalated.CurrentUrgency != model.UrgencyImportant {
+		t.Fatalf(
+			"escalated notification = prompts %d urgency %s, want 2/important",
+			escalated.PromptCount,
+			escalated.CurrentUrgency,
+		)
+	}
+	if got := mustCount(
+		t,
+		database,
+		"SELECT COUNT(*) FROM notification_deliveries WHERE notification_id='"+notification.ID+"'",
+	); got != 3 {
+		t.Fatalf("delivery count after escalation = %d, want 3", got)
+	}
+}
+
+func TestSnoozeBeforeFirstDeliveryStillStartsAtFirstEscalationStep(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	seedUser(t, database, "owner-snooze-before-first")
+	repo := repository.NewAnchorRepository(database)
+	clock := &mutableClock{now: repositoryTestNow()}
+	cipher, err := service.NewCredentialCipher(bytes.Repeat([]byte{4}, 32), 1)
+	if err != nil {
+		t.Fatalf("NewCredentialCipher() error = %v", err)
+	}
+	anchor := service.NewAnchorService(repo, cipher, clock)
+	provider := &fakePushoverProvider{
+		sendResult: pushover.SendResult{RequestID: "request-snooze-before-first"},
+	}
+	tokens := service.NewResponseTokenService(repo, anchor, clock)
+	workers := service.NewWorkers(repo, anchor, tokens, provider, clock,
+		"https://anchor.example", "https://anchor-api.example")
+	configureAnchorOwner(t, anchor, "owner-snooze-before-first")
+	automation := createTestAutomation(
+		t,
+		anchor,
+		"owner-snooze-before-first",
+		model.ResponseAcknowledge,
+	)
+	windowStart, windowEnd := "13:00", "13:05"
+	automation.DeliveryWindowStart = &windowStart
+	automation.DeliveryWindowEnd = &windowEnd
+	automation, err = anchor.UpdateAutomation(context.Background(), automation.UserID, automation)
+	if err != nil {
+		t.Fatalf("UpdateAutomation(delivery window) error = %v", err)
+	}
+	beforeFirst, _, err := anchor.Trigger(
+		context.Background(),
+		automation.UserID,
+		automation.ID,
+		service.TriggerInput{IdempotencyKey: "snooze-before-first"},
+	)
+	if err != nil {
+		t.Fatalf("Trigger(before first delivery) error = %v", err)
+	}
+	firstSnoozedUntil := timestamp.From(clock.now.Add(15 * time.Minute))
+	if _, err := anchor.Respond(
+		context.Background(),
+		beforeFirst.UserID,
+		beforeFirst.ID,
+		"snooze",
+		&firstSnoozedUntil,
+		nil,
+	); err != nil {
+		t.Fatalf("Respond(snooze before first delivery) error = %v", err)
+	}
+	clock.now = firstSnoozedUntil.Time
+	if err := workers.RunSweeper(context.Background()); err != nil {
+		t.Fatalf("RunSweeper(first delivery after snooze) error = %v", err)
+	}
+	firstDelivered, err := repo.Notification(
+		context.Background(),
+		beforeFirst.UserID,
+		beforeFirst.ID,
+	)
+	if err != nil {
+		t.Fatalf("Notification(first delivery after snooze) error = %v", err)
+	}
+	if firstDelivered.PromptCount != 1 ||
+		firstDelivered.CurrentUrgency != model.UrgencyRoutine {
+		t.Fatalf(
+			"first delivery after snooze = prompts %d urgency %s, want 1/routine",
+			firstDelivered.PromptCount,
+			firstDelivered.CurrentUrgency,
+		)
+	}
+	var firstCycle int
+	if err := database.Get(
+		&firstCycle,
+		`SELECT cycle FROM notification_deliveries WHERE notification_id=$1`,
+		beforeFirst.ID,
+	); err != nil {
+		t.Fatalf("load first delivery cycle after snooze: %v", err)
+	}
+	if firstCycle != 1 {
+		t.Fatalf("first delivery cycle after snooze = %d, want 1", firstCycle)
+	}
+}
+
+func TestFinalEmergencyStageSupportsRepeatedSnoozeReplaysThenMisses(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	seedUser(t, database, "owner-final-snooze")
+	repo := repository.NewAnchorRepository(database)
+	clock := &mutableClock{now: repositoryTestNow()}
+	cipher, err := service.NewCredentialCipher(bytes.Repeat([]byte{4}, 32), 1)
+	if err != nil {
+		t.Fatalf("NewCredentialCipher() error = %v", err)
+	}
+	anchor := service.NewAnchorService(repo, cipher, clock)
+	provider := &fakePushoverProvider{
+		sendResult: pushover.SendResult{
+			RequestID: "request-final-snooze",
+			Receipt:   "receipt-final-snooze",
+		},
+	}
+	tokens := service.NewResponseTokenService(repo, anchor, clock)
+	workers := service.NewWorkers(repo, anchor, tokens, provider, clock,
+		"https://anchor.example", "https://anchor-api.example")
+	configureAnchorOwner(t, anchor, "owner-final-snooze")
+	title, message := "Final Emergency", "Snooze the final escalation stage."
+	automation, err := anchor.CreateAutomation(context.Background(), "owner-final-snooze", &model.Automation{
+		Name: "Final Emergency", State: model.AutomationStateActive,
+		ResponseRequirement:    model.ResponseAcknowledge,
+		InitialUrgency:         model.UrgencyEmergency,
+		MaximumUrgency:         model.UrgencyEmergency,
+		SkipEnabled:            true,
+		SnoozeEnabled:          true,
+		RepeatSeconds:          60,
+		CompletionGraceSeconds: 60,
+		MaximumPrompts:         1,
+		Title:                  &title,
+		Message:                &message,
+		Schedule:               testSchedule(),
+	})
+	if err != nil {
+		t.Fatalf("CreateAutomation() error = %v", err)
+	}
+	notification, _, err := anchor.Trigger(
+		context.Background(),
+		"owner-final-snooze",
+		automation.ID,
+		service.TriggerInput{IdempotencyKey: "final-snooze"},
+	)
+	if err != nil {
+		t.Fatalf("Trigger() error = %v", err)
+	}
+	if err := workers.RunSweeper(context.Background()); err != nil {
+		t.Fatalf("RunSweeper(initial) error = %v", err)
+	}
+	if err := workers.RunDispatcher(context.Background()); err != nil {
+		t.Fatalf("RunDispatcher(initial) error = %v", err)
+	}
+
+	for replay := 1; replay <= 2; replay++ {
+		snoozedUntil := timestamp.From(clock.now.Add(10 * time.Minute))
+		if _, err := anchor.Respond(
+			context.Background(),
+			notification.UserID,
+			notification.ID,
+			"snooze",
+			&snoozedUntil,
+			nil,
+		); err != nil {
+			t.Fatalf("Respond(snooze %d) error = %v", replay, err)
+		}
+		clock.now = snoozedUntil.Time
+		if err := workers.RunSweeper(context.Background()); err != nil {
+			t.Fatalf("RunSweeper(replay %d) error = %v", replay, err)
+		}
+		replayed, reloadErr := repo.Notification(
+			context.Background(),
+			notification.UserID,
+			notification.ID,
+		)
+		if reloadErr != nil {
+			t.Fatalf("Notification(replay %d) error = %v", replay, reloadErr)
+		}
+		if replayed.PromptCount != 1 || replayed.CurrentUrgency != model.UrgencyEmergency {
+			t.Fatalf(
+				"replay %d = prompts %d urgency %s, want 1/emergency",
+				replay,
+				replayed.PromptCount,
+				replayed.CurrentUrgency,
+			)
+		}
+		if err := workers.RunDispatcher(context.Background()); err != nil {
+			t.Fatalf("RunDispatcher(replay %d) error = %v", replay, err)
+		}
+	}
+
+	var latestDeliveryID string
+	if err := database.Get(
+		&latestDeliveryID,
+		`SELECT id FROM notification_deliveries WHERE notification_id=$1 ORDER BY cycle DESC LIMIT 1`,
+		notification.ID,
+	); err != nil {
+		t.Fatalf("load latest delivery: %v", err)
+	}
+	clock.now = clock.now.Add(30 * time.Minute)
+	if err := repo.MarkReceiptExpired(
+		context.Background(),
+		latestDeliveryID,
+		timestamp.From(clock.now),
+	); err != nil {
+		t.Fatalf("MarkReceiptExpired() error = %v", err)
+	}
+	if err := workers.RunSweeper(context.Background()); err != nil {
+		t.Fatalf("RunSweeper(final expiration) error = %v", err)
+	}
+	missed, err := repo.Notification(context.Background(), notification.UserID, notification.ID)
+	if err != nil {
+		t.Fatalf("Notification(missed) error = %v", err)
+	}
+	if missed.State != model.NotificationMissed || missed.PromptCount != 1 {
+		t.Fatalf(
+			"final notification = state %s prompts %d, want missed/1",
+			missed.State,
+			missed.PromptCount,
+		)
+	}
+	if got := mustCount(
+		t,
+		database,
+		"SELECT COUNT(*) FROM notification_deliveries WHERE notification_id='"+notification.ID+"'",
+	); got != 3 {
+		t.Fatalf("final delivery count = %d, want 3", got)
+	}
+}
+
+func TestConcurrentSweepersQueueOneDeliveryPerAutomaticAndSnoozedCycle(t *testing.T) {
 	database := newRepositoryTestDB(t)
 	seedUser(t, database, "owner-concurrent-sweeper")
 	repo := repository.NewAnchorRepository(database)
@@ -1144,25 +1511,29 @@ func TestConcurrentSweepersQueueOneDeliveryCycle(t *testing.T) {
 		"https://anchor.example", "https://anchor-api.example")
 	second := service.NewWorkers(repo, anchor, tokens, provider, clock,
 		"https://anchor.example", "https://anchor-api.example")
-	startSweepers := make(chan struct{})
-	sweeperErrors := make(chan error, 2)
-	var sweeperWaitGroup sync.WaitGroup
-	for _, sweeper := range []*service.Workers{first, second} {
-		sweeperWaitGroup.Add(1)
-		go func() {
-			defer sweeperWaitGroup.Done()
-			<-startSweepers
-			sweeperErrors <- sweeper.RunSweeper(context.Background())
-		}()
-	}
-	close(startSweepers)
-	sweeperWaitGroup.Wait()
-	close(sweeperErrors)
-	for sweeperErr := range sweeperErrors {
-		if sweeperErr != nil {
-			t.Fatalf("concurrent RunSweeper() error = %v", sweeperErr)
+	runConcurrentSweepers := func() {
+		t.Helper()
+		startSweepers := make(chan struct{})
+		sweeperErrors := make(chan error, 2)
+		var sweeperWaitGroup sync.WaitGroup
+		for _, sweeper := range []*service.Workers{first, second} {
+			sweeperWaitGroup.Add(1)
+			go func() {
+				defer sweeperWaitGroup.Done()
+				<-startSweepers
+				sweeperErrors <- sweeper.RunSweeper(context.Background())
+			}()
+		}
+		close(startSweepers)
+		sweeperWaitGroup.Wait()
+		close(sweeperErrors)
+		for sweeperErr := range sweeperErrors {
+			if sweeperErr != nil {
+				t.Fatalf("concurrent RunSweeper() error = %v", sweeperErr)
+			}
 		}
 	}
+	runConcurrentSweepers()
 
 	stored, err := repo.Notification(context.Background(), "owner-concurrent-sweeper", notification.ID)
 	if err != nil {
@@ -1184,6 +1555,46 @@ func TestConcurrentSweepersQueueOneDeliveryCycle(t *testing.T) {
 		"SELECT COUNT(*) FROM notification_events WHERE notification_id='"+notification.ID+"' AND event_type='prompted'",
 	); got != 1 {
 		t.Fatalf("prompted event count = %d, want 1", got)
+	}
+
+	snoozedUntil := timestamp.From(clock.now.Add(15 * time.Minute))
+	if _, err := anchor.Respond(
+		context.Background(),
+		notification.UserID,
+		notification.ID,
+		"snooze",
+		&snoozedUntil,
+		nil,
+	); err != nil {
+		t.Fatalf("Respond(snooze) error = %v", err)
+	}
+	clock.now = snoozedUntil.Time
+	runConcurrentSweepers()
+
+	stored, err = repo.Notification(context.Background(), notification.UserID, notification.ID)
+	if err != nil {
+		t.Fatalf("Notification(replayed) error = %v", err)
+	}
+	if stored.PromptCount != 1 || stored.CurrentUrgency != model.UrgencyRoutine {
+		t.Fatalf(
+			"replayed notification = prompts %d urgency %s, want 1/routine",
+			stored.PromptCount,
+			stored.CurrentUrgency,
+		)
+	}
+	if got := mustCount(
+		t,
+		database,
+		"SELECT COUNT(*) FROM notification_deliveries WHERE notification_id='"+notification.ID+"'",
+	); got != 2 {
+		t.Fatalf("delivery count after replay = %d, want 2", got)
+	}
+	if got := mustCount(
+		t,
+		database,
+		"SELECT COUNT(*) FROM notification_events WHERE notification_id='"+notification.ID+"' AND event_type='prompted'",
+	); got != 2 {
+		t.Fatalf("prompted event count after replay = %d, want 2", got)
 	}
 }
 

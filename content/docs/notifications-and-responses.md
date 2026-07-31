@@ -27,9 +27,14 @@ notifications created by an automation.
 
 - **Acknowledge** confirms that you saw the notification.
 - **Complete** records that the requested work is finished.
-- **Snooze** moves the next delivery to a later time without resetting its
-  escalation sequence. When a deadline exists, the selected time must be
-  strictly before it; snoozing never extends the deadline.
+- **Snooze** pauses the current escalation step and replays it later at the same urgency.
+  The replay does not consume another escalation step.
+  If it is ignored, normal escalation continues after it.
+- An explicit Snooze time bypasses Anchor quiet hours and the Automation's delivery window.
+  When a deadline exists, the selected time must be strictly before it; snoozing never extends the deadline.
+- Snooze remains available at the final escalation step.
+  Without a deadline, that final step may be snoozed repeatedly.
+  If its replay is ignored, the Notification becomes Missed when the final cycle finishes.
 - **Skip** closes the notification without completing it.
 - **Cancel** administratively stops an active notification from the authenticated app or API.
 

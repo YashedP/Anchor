@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/jmoiron/sqlx"
+
 	"github.com/YashedP/Anchor/internal/model"
 	"github.com/YashedP/Anchor/internal/timestamp"
 )
@@ -32,6 +34,12 @@ type AnchorDeliveryRepository interface {
 		delivery *model.NotificationDelivery,
 		expectedPromptCount int,
 		urgency model.Urgency,
+		nextPromptAt, updatedAt timestamp.Time,
+	) (*model.Notification, error)
+	QueueSnoozedDelivery(
+		ctx context.Context,
+		delivery *model.NotificationDelivery,
+		expectedPromptCount int,
 		nextPromptAt, updatedAt timestamp.Time,
 	) (*model.Notification, error)
 	Delivery(ctx context.Context, deliveryID string) (*model.NotificationDelivery, error)
@@ -108,7 +116,6 @@ func (r *anchorRepository) QueueDeliveryAndAdvancePrompt(
 	urgency model.Urgency,
 	nextPromptAt, updatedAt timestamp.Time,
 ) (*model.Notification, error) {
-	delivery.PrepareDocuments()
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("begin delivery queue and prompt advance: %w", err)
@@ -133,18 +140,11 @@ func (r *anchorRepository) QueueDeliveryAndAdvancePrompt(
 		return nil, fmt.Errorf("advance notification prompt for delivery: %w", err)
 	}
 
-	_, err = tx.ExecContext(ctx, `INSERT INTO notification_deliveries (`+deliveryColumns+`)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
-		`,
-		delivery.ID, delivery.PublicID, delivery.NotificationID, delivery.UserID, delivery.IntegrationID,
-		delivery.Cycle, delivery.Provider, delivery.ProviderOptions, delivery.ProviderState, delivery.State, delivery.LeaseOwner,
-		delivery.LeaseExpiresAt, delivery.NextAttemptAt, delivery.ProviderRequestID,
-		delivery.ProviderReceipt, delivery.CallbackCredentialHash, delivery.AcceptedAt,
-		delivery.ExpiresAt, delivery.AcknowledgedAt, delivery.CanceledAt, delivery.CreatedAt,
-		delivery.UpdatedAt,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("create notification delivery: %w", err)
+	if err := allocateDeliveryCycle(ctx, tx, delivery); err != nil {
+		return nil, err
+	}
+	if err := insertNotificationDelivery(ctx, tx, delivery); err != nil {
+		return nil, err
 	}
 
 	if err := insertNotificationEvent(
@@ -156,8 +156,13 @@ func (r *anchorRepository) QueueDeliveryAndAdvancePrompt(
 		"system",
 		updatedAt,
 		&model.NotificationEventDetails{
-			Version:    model.AnchorDocumentVersion,
-			Attributes: map[string]any{"urgency": urgency},
+			Version: model.AnchorDocumentVersion,
+			Attributes: map[string]any{
+				"delivery_cycle":      delivery.Cycle,
+				"escalation_position": expectedPromptCount + 1,
+				"snooze_replay":       false,
+				"urgency":             urgency,
+			},
 		},
 	); err != nil {
 		return nil, err
@@ -169,6 +174,109 @@ func (r *anchorRepository) QueueDeliveryAndAdvancePrompt(
 	notification.HydrateDocuments()
 
 	return notification, nil
+}
+
+func (r *anchorRepository) QueueSnoozedDelivery(
+	ctx context.Context,
+	delivery *model.NotificationDelivery,
+	expectedPromptCount int,
+	nextPromptAt, updatedAt timestamp.Time,
+) (*model.Notification, error) {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin snoozed delivery queue: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	notification := &model.Notification{}
+	err = tx.GetContext(ctx, notification, `UPDATE notifications
+		SET state=$1,next_prompt_at=$2,snoozed_until=NULL,state_changed_at=$3,updated_at=$3
+		WHERE id=$4 AND user_id=$5 AND state=$6 AND prompt_count=$7
+		RETURNING `+notificationColumns,
+		model.NotificationActive, nextPromptAt, updatedAt,
+		delivery.NotificationID, delivery.UserID, model.NotificationSnoozed, expectedPromptCount,
+	)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, ErrNotificationConflict
+	case err != nil:
+		return nil, fmt.Errorf("activate snoozed notification for replay: %w", err)
+	}
+
+	if err := allocateDeliveryCycle(ctx, tx, delivery); err != nil {
+		return nil, err
+	}
+	if err := insertNotificationDelivery(ctx, tx, delivery); err != nil {
+		return nil, err
+	}
+
+	if err := insertNotificationEvent(
+		ctx,
+		tx,
+		delivery.NotificationID,
+		delivery.UserID,
+		"prompted",
+		"system",
+		updatedAt,
+		&model.NotificationEventDetails{
+			Version: model.AnchorDocumentVersion,
+			Attributes: map[string]any{
+				"delivery_cycle":      delivery.Cycle,
+				"escalation_position": expectedPromptCount,
+				"snooze_replay":       true,
+				"urgency":             notification.CurrentUrgency,
+			},
+		},
+	); err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit snoozed delivery queue: %w", err)
+	}
+	notification.HydrateDocuments()
+
+	return notification, nil
+}
+
+func allocateDeliveryCycle(
+	ctx context.Context,
+	tx *sqlx.Tx,
+	delivery *model.NotificationDelivery,
+) error {
+	if err := tx.GetContext(
+		ctx,
+		&delivery.Cycle,
+		`SELECT COALESCE(MAX(cycle),0)+1 FROM notification_deliveries WHERE notification_id=$1`,
+		delivery.NotificationID,
+	); err != nil {
+		return fmt.Errorf("allocate notification delivery cycle: %w", err)
+	}
+	delivery.PrepareDocuments()
+
+	return nil
+}
+
+func insertNotificationDelivery(
+	ctx context.Context,
+	tx *sqlx.Tx,
+	delivery *model.NotificationDelivery,
+) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO notification_deliveries (`+deliveryColumns+`)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
+		`,
+		delivery.ID, delivery.PublicID, delivery.NotificationID, delivery.UserID, delivery.IntegrationID,
+		delivery.Cycle, delivery.Provider, delivery.ProviderOptions, delivery.ProviderState, delivery.State, delivery.LeaseOwner,
+		delivery.LeaseExpiresAt, delivery.NextAttemptAt, delivery.ProviderRequestID,
+		delivery.ProviderReceipt, delivery.CallbackCredentialHash, delivery.AcceptedAt,
+		delivery.ExpiresAt, delivery.AcknowledgedAt, delivery.CanceledAt, delivery.CreatedAt,
+		delivery.UpdatedAt,
+	)
+	if err != nil {
+		return fmt.Errorf("create notification delivery: %w", err)
+	}
+
+	return nil
 }
 
 func (r *anchorRepository) ClaimDelivery(ctx context.Context, workerID string, now, leaseUntil timestamp.Time) (*model.NotificationDelivery, error) {

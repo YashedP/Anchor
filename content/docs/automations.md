@@ -74,16 +74,19 @@ Anchor then stops creating delivery cycles. The final Emergency cycle may still
 repeat inside Pushover for up to 30 minutes; those provider-managed alerts do
 not increase Anchor's notification count.
 
-Routine-to-Emergency escalation always passes through Important. Important must
-start before Emergency, and Emergency cannot start after the configured
-notification limit. Snoozing postpones the next cycle without resetting its
-place in the sequence. Acknowledging or completing the notification stops the
-remaining cycles according to its response behavior.
+Routine-to-Emergency escalation always passes through Important.
+Important must start before Emergency, and Emergency cannot start after the configured notification limit.
 
-The Automation form previews the next no-action sequence, including quiet-hour
-delays, delivery windows, deadline truncation, urgency transitions, and the
-final Anchor delivery. Account defaults start Important at #10, Emergency at
-#20, and stop after #20 unless the Automation overrides them.
+Snoozing pauses the current escalation step and replays it at the selected time with the same urgency.
+That explicit replay bypasses Anchor quiet hours and the Automation delivery window, does not consume another escalation step, and may be repeated at the final step.
+If the replay is ignored, normal escalation continues or the Notification becomes Missed after its final step.
+A fixed deadline still wins.
+Acknowledging or completing the notification stops the remaining cycles according to its response behavior.
+
+The Automation form previews the next no-action sequence, including quiet-hour delays, delivery windows, deadline truncation, urgency transitions, and the final Anchor delivery.
+User-requested Snooze replays are not included in that preview.
+Account defaults start Important at #10, Emergency at #20, and stop after #20 unless the Automation overrides them.
+The maximum limits unattended automatic escalation, not explicit Snooze replays.
 
 “Stop trying after” is a fixed deadline for each Notification. Snoozing may
 postpone the next delivery only to a time before that deadline; it does not

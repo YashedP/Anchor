@@ -5587,7 +5587,7 @@
         },
         "/v1/notification-responses/{notification_public_id}/snooze": {
             "post": {
-                "description": "Postpones a notification through its response capability. The requested time must be in the future and strictly before its deadline.",
+                "description": "Postpones a notification through its response capability and replays the same escalation step and urgency at the requested time. Explicit snooze times bypass quiet hours and delivery windows but must be in the future and strictly before the fixed deadline.",
                 "parameters": [
                     {
                         "description": "Public notification ID",
@@ -6255,7 +6255,7 @@
         },
         "/v1/notifications/{notification_id}/snooze": {
             "post": {
-                "description": "Postpones an owner-scoped notification. The requested time must be in the future and strictly before its deadline. API keys require the anchor:manage action.",
+                "description": "Postpones an owner-scoped notification and replays the same escalation step and urgency at the requested time. Explicit snooze times bypass quiet hours and delivery windows but must be in the future and strictly before the fixed deadline. API keys require the anchor:manage action.",
                 "parameters": [
                     {
                         "description": "Notification ID",

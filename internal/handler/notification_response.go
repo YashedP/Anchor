@@ -119,10 +119,10 @@ func (h *NotificationResponseHandler) APIComplete(w http.ResponseWriter, r *http
 	return h.APIRespond(w, r)
 }
 
-// APISnooze postpones the next delivery through a response capability.
+// APISnooze postpones the current escalation step through a response capability.
 //
 //	@Summary		Snooze through a notification capability
-//	@Description	Postpones a notification through its response capability. The requested time must be in the future and strictly before its deadline.
+//	@Description	Postpones a notification through its response capability and replays the same escalation step and urgency at the requested time. Explicit snooze times bypass quiet hours and delivery windows but must be in the future and strictly before the fixed deadline.
 //	@Tags			notification-responses
 //	@Accept			json
 //	@Produce		json

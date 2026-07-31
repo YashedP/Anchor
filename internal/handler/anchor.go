@@ -1071,10 +1071,10 @@ func (h *AnchorHandler) APICompleteNotification(w http.ResponseWriter, r *http.R
 	return h.APIRespondNotification(w, r)
 }
 
-// APISnoozeNotification postpones the next delivery before its fixed deadline.
+// APISnoozeNotification postpones the current escalation step before its fixed deadline.
 //
 //	@Summary		Snooze notification
-//	@Description	Postpones an owner-scoped notification. The requested time must be in the future and strictly before its deadline. API keys require the anchor:manage action.
+//	@Description	Postpones an owner-scoped notification and replays the same escalation step and urgency at the requested time. Explicit snooze times bypass quiet hours and delivery windows but must be in the future and strictly before the fixed deadline. API keys require the anchor:manage action.
 //	@Tags			notifications
 //	@Accept			json
 //	@Produce		json

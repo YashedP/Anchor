@@ -171,8 +171,10 @@ func (w *Workers) RunSweeper(ctx context.Context) error {
 	}
 
 	for _, notification := range notifications {
+		snoozedReplay := notification.State == model.NotificationSnoozed &&
+			notification.PromptCount > 0
 		if notification.DeadlineAt != nil && !notification.DeadlineAt.After(now.Time) ||
-			notification.PromptCount >= notification.MaximumPrompts {
+			(!snoozedReplay && notification.PromptCount >= notification.MaximumPrompts) {
 			if _, err := w.repo.UpdateNotificationState(ctx, notification.UserID, notification.ID,
 				[]model.NotificationState{model.NotificationQueued, model.NotificationActive, model.NotificationSnoozed},
 				model.NotificationMissed, now, nil, nil); err != nil {
@@ -186,30 +188,36 @@ func (w *Workers) RunSweeper(ctx context.Context) error {
 
 		nextPromptNumber := notification.PromptCount + 1
 		urgency := UrgencyForPrompt(notification, nextPromptNumber)
+		if snoozedReplay {
+			nextPromptNumber = notification.PromptCount
+			urgency = notification.CurrentUrgency
+		}
 
-		settings, settingsErr := w.repo.Settings(ctx, notification.UserID)
-		if settingsErr != nil {
-			return settingsErr
-		}
-		policyNotification := *notification
-		policyNotification.CurrentUrgency = urgency
-		allowedAt, policyErr := NextAllowedDelivery(&policyNotification, settings, now.Time)
-		if policyErr != nil {
-			return policyErr
-		}
-		if allowedAt.IsZero() {
-			if _, updateErr := w.repo.UpdateNotificationState(ctx, notification.UserID, notification.ID,
-				[]model.NotificationState{model.NotificationQueued, model.NotificationActive, model.NotificationSnoozed},
-				model.NotificationMissed, now, nil, nil); updateErr != nil {
-				return updateErr
+		if notification.State != model.NotificationSnoozed {
+			settings, settingsErr := w.repo.Settings(ctx, notification.UserID)
+			if settingsErr != nil {
+				return settingsErr
 			}
-			continue
-		}
-		if allowedAt.After(now.Time) {
-			if deferErr := w.repo.DeferNotification(ctx, notification.UserID, notification.ID, timestamp.From(allowedAt), now); deferErr != nil {
-				return deferErr
+			policyNotification := *notification
+			policyNotification.CurrentUrgency = urgency
+			allowedAt, policyErr := NextAllowedDelivery(&policyNotification, settings, now.Time)
+			if policyErr != nil {
+				return policyErr
 			}
-			continue
+			if allowedAt.IsZero() {
+				if _, updateErr := w.repo.UpdateNotificationState(ctx, notification.UserID, notification.ID,
+					[]model.NotificationState{model.NotificationQueued, model.NotificationActive, model.NotificationSnoozed},
+					model.NotificationMissed, now, nil, nil); updateErr != nil {
+					return updateErr
+				}
+				continue
+			}
+			if allowedAt.After(now.Time) {
+				if deferErr := w.repo.DeferNotification(ctx, notification.UserID, notification.ID, timestamp.From(allowedAt), now); deferErr != nil {
+					return deferErr
+				}
+				continue
+			}
 		}
 
 		integration, integrationErr := w.repo.DefaultDeliveryIntegration(ctx, notification.UserID, "pushover")
@@ -223,26 +231,40 @@ func (w *Workers) RunSweeper(ctx context.Context) error {
 			}
 			return integrationErr
 		}
-		delivery := newDelivery(notification, integration.ID, nextPromptNumber, urgency, now)
+		delivery := newDelivery(notification, integration.ID, 0, urgency, now)
 		nextPromptAt := now.Add(time.Duration(notification.RepeatSeconds) * time.Second)
 		if urgency == model.UrgencyEmergency {
 			nextPromptAt = now.Add(30 * time.Minute)
 		}
-		if _, err := w.repo.QueueDeliveryAndAdvancePrompt(
-			ctx,
-			delivery,
-			notification.PromptCount,
-			urgency,
-			nextPromptAt,
-			now,
-		); errors.Is(err, repository.ErrNotificationConflict) {
+		var queueErr error
+		if snoozedReplay {
+			_, queueErr = w.repo.QueueSnoozedDelivery(
+				ctx,
+				delivery,
+				notification.PromptCount,
+				nextPromptAt,
+				now,
+			)
+		} else {
+			_, queueErr = w.repo.QueueDeliveryAndAdvancePrompt(
+				ctx,
+				delivery,
+				notification.PromptCount,
+				urgency,
+				nextPromptAt,
+				now,
+			)
+		}
+		if errors.Is(queueErr, repository.ErrNotificationConflict) {
 			continue
-		} else if err != nil {
-			return err
+		} else if queueErr != nil {
+			return queueErr
 		}
 		slog.InfoContext(ctx, "Anchor delivery queued",
 			"automation_id", notification.AutomationID, "notification_id", notification.ID,
-			"delivery_id", delivery.ID, "cycle", delivery.Cycle, "urgency", urgency)
+			"delivery_id", delivery.ID, "cycle", delivery.Cycle,
+			"escalation_position", nextPromptNumber, "snooze_replay", snoozedReplay,
+			"urgency", urgency)
 	}
 
 	return nil
