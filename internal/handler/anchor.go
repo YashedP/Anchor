@@ -44,6 +44,7 @@ type anchorService interface {
 	DuplicateAutomation(ctx context.Context, userID, automationID string) (*model.Automation, error)
 	DeleteAutomation(ctx context.Context, userID, automationID string) error
 	Trigger(ctx context.Context, userID, automationID string, input service.TriggerInput) (*model.Notification, bool, error)
+	CompleteNextAutomation(ctx context.Context, userID, automationID string, input service.CompleteNextAutomationInput) (*model.CompleteNextAutomationResponse, bool, error)
 	CreateDirectNotification(ctx context.Context, userID string, input service.DirectNotificationInput) (*model.Notification, bool, error)
 	Notification(ctx context.Context, userID, notificationID string) (*model.Notification, error)
 	Notifications(ctx context.Context, userID string, input service.NotificationListInput) (*service.NotificationListPage, error)
@@ -551,6 +552,19 @@ type bulkAutomationRequest struct {
 	AutomationIDs []string `json:"automation_ids" validate:"required,min=1,max=100,dive,required"`
 }
 
+type completeNextAutomationRequest struct {
+	ExpectedDueAt timestamp.Time `json:"expected_due_at"`
+}
+
+func (r completeNextAutomationRequest) Validate() error {
+	if r.ExpectedDueAt.IsZero() {
+		return validation.Fields(map[string]string{
+			"expected_due_at": "Choose the scheduled run to complete.",
+		})
+	}
+	return nil
+}
+
 // APIBulkAutomationAction applies one lifecycle action to owner-scoped automations.
 //
 //	@Summary		Bulk automation action
@@ -803,6 +817,50 @@ func (h *AnchorHandler) APIManualTriggerAutomation(w http.ResponseWriter, r *htt
 		return mapAnchorAPIError(err)
 	}
 	api.WriteJSON(r.Context(), w, http.StatusCreated, notification)
+
+	return nil
+}
+
+// APICompleteNextAutomation completes the next scheduled run without delivery.
+//
+//	@Summary		Complete next automation run early
+//	@Description	Records the exact next scheduled run as completed without creating delivery work, then advances the Automation schedule. API keys require the anchor:manage action.
+//	@Tags			automations
+//	@Accept			json
+//	@Produce		json
+//	@Security		SessionCookie && CSRFToken
+//	@Security		BearerAPIKey
+//	@Param			automation_id	path		string							true	"Automation ID"
+//	@Param			request			body		completeNextAutomationRequest	true	"Expected next scheduled run"
+//	@Success		201				{object}	model.CompleteNextAutomationResponse
+//	@Success		200				{object}	model.CompleteNextAutomationResponse	"Idempotent replay"
+//	@Failure		404				{object}	api.Problem
+//	@Failure		409				{object}	api.Problem	"Run unavailable, already started, or blocked by an open Notification"
+//	@Failure		422				{object}	api.Problem
+//	@Router			/v1/automations/{automation_id}/complete-next [post]
+func (h *AnchorHandler) APICompleteNextAutomation(w http.ResponseWriter, r *http.Request) error {
+	var body completeNextAutomationRequest
+	if err := api.DecodeJSON(r, &body); err != nil {
+		return err
+	}
+	if err := api.Validate(body); err != nil {
+		return err
+	}
+
+	response, replayed, err := h.service.CompleteNextAutomation(
+		r.Context(),
+		ctxkeys.Get(r.Context(), ctxkeys.UserID),
+		r.PathValue("automation_id"),
+		service.CompleteNextAutomationInput{ExpectedDueAt: body.ExpectedDueAt},
+	)
+	if err != nil {
+		return mapAnchorAPIError(err)
+	}
+	status := http.StatusCreated
+	if replayed {
+		status = http.StatusOK
+	}
+	api.WriteJSON(r.Context(), w, status, response)
 
 	return nil
 }
@@ -1173,6 +1231,14 @@ func mapAnchorAPIError(err error) error {
 		return api.Error(http.StatusNotFound, "anchor_settings_required", "Settings required", "Complete Anchor onboarding first.")
 	case errors.Is(err, service.ErrAutomationInactive):
 		return api.Error(http.StatusConflict, "automation_inactive", "Automation inactive", "The selected automation is not active.")
+	case errors.Is(err, service.ErrAutomationNotCompletionRequired):
+		return api.Error(http.StatusConflict, "automation_not_completion_required", "Completion unavailable", "This Automation does not require completion.")
+	case errors.Is(err, service.ErrAutomationOpenNotification):
+		return api.Error(http.StatusConflict, "open_notification_requires_action", "Complete the current Notification", "This Automation already has an unresolved Notification. Complete it before completing the next run early.")
+	case errors.Is(err, service.ErrAutomationUpcomingRunStarted):
+		return api.Error(http.StatusConflict, "upcoming_run_started", "Notification already started", "This scheduled run has already created a Notification.")
+	case errors.Is(err, service.ErrAutomationCompleteNextUnavailable):
+		return api.Error(http.StatusConflict, "complete_next_unavailable", "Scheduled run changed", "The next scheduled run is no longer available to complete early.")
 	case errors.Is(err, service.ErrAutomationEnded):
 		return api.Error(http.StatusConflict, "automation_ended", "Automation schedule ended", "Update the Automation schedule before resuming it.")
 	case errors.Is(err, service.ErrDeliveryIntegrationRequired):

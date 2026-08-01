@@ -615,6 +615,152 @@ func TestAnchorServiceRejectsSnoozeAtOrAfterDeadline(t *testing.T) {
 	}
 }
 
+func TestAnchorServiceCompletesNextAutomationRunEarly(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	seedUser(t, database, "early-owner")
+	repo := repository.NewAnchorRepository(database)
+	now := repositoryTestNow()
+	clock := fixedClock{now: now}
+	cipher, err := service.NewCredentialCipher(bytes.Repeat([]byte{8}, 32), 1)
+	if err != nil {
+		t.Fatalf("NewCredentialCipher() error = %v", err)
+	}
+	anchor := service.NewAnchorService(repo, cipher, clock)
+	if _, err := anchor.UpdateSettings(context.Background(), "early-owner", service.SettingsUpdate{
+		HomeTimezone: "UTC", QuietStart: "22:00", QuietEnd: "07:00",
+	}); err != nil {
+		t.Fatalf("UpdateSettings() error = %v", err)
+	}
+
+	createAutomation := func(id string, schedule model.ScheduleSpec, dueAt timestamp.Time) *model.Automation {
+		t.Helper()
+		title, message := "Prepare early", "Complete this before it is due."
+		automation := &model.Automation{
+			ID: id, UserID: "early-owner", Name: title, State: model.AutomationStateActive,
+			ResponseRequirement: model.ResponseComplete,
+			InitialUrgency:      model.UrgencyRoutine,
+			MaximumUrgency:      model.UrgencyRoutine,
+			SkipEnabled:         true, SnoozeEnabled: true,
+			RepeatSeconds: 300, CompletionGraceSeconds: 300, MaximumPrompts: 3,
+			Title: &title, Message: &message, Schedule: schedule, NextDueAt: &dueAt,
+			CreatedAt: timestamp.From(now), UpdatedAt: timestamp.From(now),
+		}
+		if err := repo.CreateAutomation(context.Background(), automation); err != nil {
+			t.Fatalf("CreateAutomation(%s) error = %v", id, err)
+		}
+		return automation
+	}
+
+	t.Run("recurring run advances without delivery and replays idempotently", func(t *testing.T) {
+		dueAt := timestamp.From(now.Add(2 * time.Hour))
+		automation := createAutomation("early-daily", model.ScheduleSpec{
+			Version: 1, Kind: model.ScheduleDaily, ActiveStart: "2026-01-01", Times: []string{"14:00"},
+		}, dueAt)
+
+		response, replayed, err := anchor.CompleteNextAutomation(
+			context.Background(),
+			"early-owner",
+			automation.ID,
+			service.CompleteNextAutomationInput{ExpectedDueAt: dueAt},
+		)
+		if err != nil || replayed {
+			t.Fatalf("CompleteNextAutomation() replayed/error = %v/%v, want false/nil", replayed, err)
+		}
+		if response.Notification.State != model.NotificationCompleted || !response.Notification.CompletedEarly ||
+			response.Notification.PromptCount != 0 || response.Notification.AttemptCount != 0 {
+			t.Fatalf("early Notification = %#v", response.Notification)
+		}
+		wantNext := timestamp.From(dueAt.Add(24 * time.Hour).Time)
+		if response.Automation.NextDueAt == nil || !response.Automation.NextDueAt.Equal(wantNext.Time) {
+			t.Fatalf("next due = %v, want %s", response.Automation.NextDueAt, wantNext.String())
+		}
+
+		var deliveries int
+		if err := database.Get(&deliveries, `SELECT COUNT(*) FROM notification_deliveries WHERE notification_id=$1`, response.Notification.ID); err != nil {
+			t.Fatalf("count deliveries: %v", err)
+		}
+		if deliveries != 0 {
+			t.Fatalf("delivery count = %d, want 0", deliveries)
+		}
+
+		replayedResponse, replayed, err := anchor.CompleteNextAutomation(
+			context.Background(),
+			"early-owner",
+			automation.ID,
+			service.CompleteNextAutomationInput{ExpectedDueAt: dueAt},
+		)
+		if err != nil || !replayed || replayedResponse.Notification.ID != response.Notification.ID {
+			t.Fatalf("idempotent replay = %#v/%v/%v", replayedResponse, replayed, err)
+		}
+	})
+
+	t.Run("one-time run ends", func(t *testing.T) {
+		dueAt := timestamp.From(now.Add(3 * time.Hour))
+		automation := createAutomation("early-once", model.ScheduleSpec{
+			Version: 1, Kind: model.ScheduleOneTime, ActiveStart: "2026-07-04", OneTimeAt: "2026-07-04T15:00",
+		}, dueAt)
+		response, _, err := anchor.CompleteNextAutomation(
+			context.Background(),
+			"early-owner",
+			automation.ID,
+			service.CompleteNextAutomationInput{ExpectedDueAt: dueAt},
+		)
+		if err != nil {
+			t.Fatalf("CompleteNextAutomation(one-time) error = %v", err)
+		}
+		if response.Automation.NextDueAt != nil || response.Automation.Status != model.AutomationStatusEnded {
+			t.Fatalf("one-time Automation = %#v, want ended", response.Automation)
+		}
+	})
+
+	t.Run("open notification blocks the next run", func(t *testing.T) {
+		dueAt := timestamp.From(now.Add(4 * time.Hour))
+		automation := createAutomation("early-blocked", model.ScheduleSpec{
+			Version: 1, Kind: model.ScheduleDaily, ActiveStart: "2026-01-01", Times: []string{"16:00"},
+		}, dueAt)
+		automationID := automation.ID
+		open := &model.Notification{
+			ID: "early-open", PublicID: "early-open-public", UserID: "early-owner",
+			Origin: model.NotificationOriginAutomation, AutomationID: &automationID,
+			Title: "Already open", Message: "Complete this first.",
+			ResponseRequirement: model.ResponseComplete,
+			InitialUrgency:      model.UrgencyRoutine,
+			CurrentUrgency:      model.UrgencyRoutine,
+			MaximumUrgency:      model.UrgencyRoutine,
+			SkipEnabled:         true, SnoozeEnabled: true,
+			RepeatSeconds: 300, CompletionGraceSeconds: 300, MaximumPrompts: 3,
+			State: model.NotificationActive, ConfiguredTimezone: "UTC",
+			DueAt: timestamp.From(now), CreatedAt: timestamp.From(now), UpdatedAt: timestamp.From(now),
+		}
+		if err := repo.CreateNotification(context.Background(), open); err != nil {
+			t.Fatalf("CreateNotification(open) error = %v", err)
+		}
+		if _, _, err := anchor.CompleteNextAutomation(
+			context.Background(),
+			"early-owner",
+			automation.ID,
+			service.CompleteNextAutomationInput{ExpectedDueAt: dueAt},
+		); !errors.Is(err, service.ErrAutomationOpenNotification) {
+			t.Fatalf("CompleteNextAutomation(open) error = %v, want ErrAutomationOpenNotification", err)
+		}
+	})
+
+	t.Run("stale expected due time is rejected", func(t *testing.T) {
+		dueAt := timestamp.From(now.Add(5 * time.Hour))
+		automation := createAutomation("early-stale", model.ScheduleSpec{
+			Version: 1, Kind: model.ScheduleDaily, ActiveStart: "2026-01-01", Times: []string{"17:00"},
+		}, dueAt)
+		if _, _, err := anchor.CompleteNextAutomation(
+			context.Background(),
+			"early-owner",
+			automation.ID,
+			service.CompleteNextAutomationInput{ExpectedDueAt: timestamp.From(dueAt.Add(time.Minute).Time)},
+		); !errors.Is(err, service.ErrAutomationCompleteNextUnavailable) {
+			t.Fatalf("CompleteNextAutomation(stale) error = %v, want ErrAutomationCompleteNextUnavailable", err)
+		}
+	})
+}
+
 func TestAnchorServiceAppliesBackendDeliveryDefaults(t *testing.T) {
 	database := newRepositoryTestDB(t)
 	seedUser(t, database, "defaults-owner")

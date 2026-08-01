@@ -16,12 +16,13 @@ import (
 )
 
 var (
-	ErrAnchorSettingsNotFound = errors.New("anchor settings not found")
-	ErrAutomationNotFound     = errors.New("automation not found")
-	ErrNotificationNotFound   = errors.New("notification not found")
-	ErrIdempotencyConflict    = errors.New("idempotency key payload conflict")
-	ErrAutomationConflict     = errors.New("automation state conflict")
-	ErrNotificationConflict   = errors.New("notification state conflict")
+	ErrAnchorSettingsNotFound     = errors.New("anchor settings not found")
+	ErrAutomationNotFound         = errors.New("automation not found")
+	ErrNotificationNotFound       = errors.New("notification not found")
+	ErrIdempotencyConflict        = errors.New("idempotency key payload conflict")
+	ErrAutomationConflict         = errors.New("automation state conflict")
+	ErrAutomationOpenNotification = errors.New("automation has an open notification")
+	ErrNotificationConflict       = errors.New("notification state conflict")
 )
 
 const (
@@ -68,6 +69,7 @@ type AnchorRepository interface {
 	DeleteAutomation(ctx context.Context, userID, automationID string) error
 	DueAutomations(ctx context.Context, now timestamp.Time, limit int) ([]*model.Automation, error)
 	UpdateAutomationNextDue(ctx context.Context, userID, automationID string, nextDueAt *timestamp.Time, updatedAt timestamp.Time) error
+	CompleteNextAutomation(ctx context.Context, automation *model.Automation, notification *model.Notification, expectedDueAt, expectedUpdatedAt timestamp.Time, nextDueAt *timestamp.Time, completedAt timestamp.Time) (*model.Automation, error)
 	CreateNotification(ctx context.Context, notification *model.Notification) error
 	Notification(ctx context.Context, userID, notificationID string) (*model.Notification, error)
 	NotificationByPublicID(ctx context.Context, publicID string) (*model.Notification, error)
@@ -463,6 +465,76 @@ func (r *anchorRepository) UpdateAutomationNextDue(ctx context.Context, userID, 
 	}
 
 	return requireAffectedRows(result, ErrAutomationNotFound)
+}
+
+func (r *anchorRepository) CompleteNextAutomation(
+	ctx context.Context,
+	automation *model.Automation,
+	notification *model.Notification,
+	expectedDueAt, expectedUpdatedAt timestamp.Time,
+	nextDueAt *timestamp.Time,
+	completedAt timestamp.Time,
+) (*model.Automation, error) {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin early completion: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var hasOpenNotification bool
+	if err := tx.GetContext(ctx, &hasOpenNotification, `SELECT EXISTS(
+		SELECT 1 FROM notifications
+		WHERE user_id=$1 AND automation_id=$2 AND state IN ($3,$4,$5)
+	)`, automation.UserID, automation.ID, model.NotificationQueued, model.NotificationActive, model.NotificationSnoozed); err != nil {
+		return nil, fmt.Errorf("check early completion conflicts: %w", err)
+	}
+	if hasOpenNotification {
+		return nil, ErrAutomationOpenNotification
+	}
+
+	updated := &model.Automation{}
+	err = tx.GetContext(ctx, updated, `UPDATE automations
+		SET next_due_at=$1,updated_at=$2
+		WHERE id=$3 AND user_id=$4 AND state=$5 AND next_due_at=$6 AND updated_at=$7
+		RETURNING `+automationColumns,
+		nextDueAt, completedAt, automation.ID, automation.UserID, model.AutomationStateActive,
+		expectedDueAt, expectedUpdatedAt,
+	)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, ErrAutomationConflict
+	case err != nil:
+		return nil, fmt.Errorf("advance automation after early completion: %w", err)
+	}
+
+	notification.PrepareDocuments()
+	notification.StateChangedAt = completedAt
+	query := `INSERT INTO notifications (` + notificationColumns + `)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)`
+	if _, err := tx.ExecContext(ctx, query, notificationArgs(notification)...); err != nil {
+		return nil, fmt.Errorf("create early-completed notification: %w", err)
+	}
+	if err := insertNotificationEvent(ctx, tx, notification.ID, notification.UserID, "created", "system", notification.CreatedAt, nil); err != nil {
+		return nil, err
+	}
+	if err := insertNotificationEvent(ctx, tx, notification.ID, notification.UserID, "completed", "owner", completedAt, &model.NotificationEventDetails{
+		Version: model.AnchorDocumentVersion,
+		Attributes: map[string]any{
+			"completed_early": true,
+			"scheduled_for":   expectedDueAt.String(),
+		},
+	}); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit early completion: %w", err)
+	}
+
+	updated.HydrateDocuments()
+	notification.CompletedAt = &completedAt
+	notification.CompletedEarly = true
+
+	return updated, nil
 }
 
 func (r *anchorRepository) CreateNotification(ctx context.Context, notification *model.Notification) error {
@@ -1241,6 +1313,9 @@ func (r *anchorRepository) hydrateNotifications(ctx context.Context, notificatio
 		case "completed":
 			value := event.OccurredAt
 			notification.CompletedAt = &value
+			if completedEarly, ok := event.Details.Attributes["completed_early"].(bool); ok {
+				notification.CompletedEarly = completedEarly
+			}
 		case "skipped":
 			value := event.OccurredAt
 			notification.SkippedAt = &value

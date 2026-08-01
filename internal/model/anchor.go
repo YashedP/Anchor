@@ -272,6 +272,11 @@ type AutomationPreview struct {
 	StoppedAt *timestamp.Time           `json:"stopped_at,omitempty"`
 }
 
+type CompleteNextAutomationResponse struct {
+	Notification *Notification `json:"notification"`
+	Automation   *Automation   `json:"automation"`
+}
+
 type Notification struct {
 	ID                           string                   `db:"id"                      json:"id"`
 	PublicID                     string                   `db:"public_id"               json:"public_id"`
@@ -312,6 +317,7 @@ type Notification struct {
 	SnoozedUntil                 *timestamp.Time          `db:"snoozed_until"           json:"snoozed_until,omitempty"`
 	AcknowledgedAt               *timestamp.Time          `db:"-" json:"acknowledged_at,omitempty"`
 	CompletedAt                  *timestamp.Time          `db:"-" json:"completed_at,omitempty"`
+	CompletedEarly               bool                     `db:"-" json:"completed_early"`
 	SkippedAt                    *timestamp.Time          `db:"-" json:"skipped_at,omitempty"`
 	SkipNote                     *string                  `db:"-" json:"skip_note,omitempty"`
 	MissedAt                     *timestamp.Time          `db:"-" json:"missed_at,omitempty"`

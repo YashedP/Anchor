@@ -364,6 +364,11 @@ components:
       - action
       - automation_ids
       type: object
+    handler.completeNextAutomationRequest:
+      properties:
+        expected_due_at:
+          type: string
+      type: object
     handler.docsResponse:
       properties:
         next_page:
@@ -809,6 +814,13 @@ components:
         status:
           type: string
       type: object
+    model.CompleteNextAutomationResponse:
+      properties:
+        automation:
+          $ref: '#/components/schemas/model.Automation'
+        notification:
+          $ref: '#/components/schemas/model.Notification'
+      type: object
     model.ConnectionHealth:
       enum:
       - untested
@@ -1019,6 +1031,8 @@ components:
           type: string
         completed_at:
           type: string
+        completed_early:
+          type: boolean
         completion_grace_seconds:
           type: integer
         configured_timezone:
@@ -3115,6 +3129,65 @@ paths:
         SessionCookie: []
       - BearerAPIKey: []
       summary: Update automation
+      tags:
+      - automations
+  /v1/automations/{automation_id}/complete-next:
+    post:
+      description: Records the exact next scheduled run as completed without creating
+        delivery work, then advances the Automation schedule. API keys require the
+        anchor:manage action.
+      parameters:
+      - description: Automation ID
+        in: path
+        name: automation_id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/handler.completeNextAutomationRequest'
+              description: Expected next scheduled run
+              summary: request
+        description: Expected next scheduled run
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.CompleteNextAutomationResponse'
+          description: Idempotent replay
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/model.CompleteNextAutomationResponse'
+          description: Created
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Run unavailable, already started, or blocked by an open Notification
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unprocessable Entity
+      security:
+      - CSRFToken: []
+        SessionCookie: []
+      - BearerAPIKey: []
+      summary: Complete next automation run early
       tags:
       - automations
   /v1/automations/{automation_id}/duplicate:

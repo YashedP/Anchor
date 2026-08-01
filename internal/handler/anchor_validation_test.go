@@ -230,3 +230,29 @@ func TestMapAnchorAPIErrorIdentifiesInvalidAutomationCursor(t *testing.T) {
 		t.Fatalf("mapAnchorAPIError() = %v, want invalid_cursor problem", err)
 	}
 }
+
+func TestMapAnchorAPIErrorIdentifiesCompleteNextConflicts(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		err  error
+		code string
+	}{
+		{name: "response requirement", err: service.ErrAutomationNotCompletionRequired, code: "automation_not_completion_required"},
+		{name: "open notification", err: service.ErrAutomationOpenNotification, code: "open_notification_requires_action"},
+		{name: "run started", err: service.ErrAutomationUpcomingRunStarted, code: "upcoming_run_started"},
+		{name: "schedule changed", err: service.ErrAutomationCompleteNextUnavailable, code: "complete_next_unavailable"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := mapAnchorAPIError(test.err)
+			if !api.IsProblem(err, http.StatusConflict, test.code) {
+				t.Fatalf("mapAnchorAPIError() = %v, want %s problem", err, test.code)
+			}
+		})
+	}
+}

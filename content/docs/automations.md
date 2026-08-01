@@ -54,6 +54,14 @@ notifications directly with `notifications:create`.
 Duplicate an automation when you want a new independently editable definition
 with the same starting configuration.
 
+## Completing an upcoming run early
+
+An Active Automation that requires completion can have its exact next scheduled run marked complete before it is due.
+Use the check action in Upcoming scheduled, the Automation table menu, or the Automation detail page.
+Anchor records a Completed early Notification in history without sending a delivery.
+A recurring Automation advances to its following scheduled run, while a one-time Automation ends.
+The action is unavailable after the run starts or while the same Automation already has an unresolved Notification.
+
 ## Gradual urgency
 
 Automations that require acknowledgement or completion can increase urgency in

@@ -20,21 +20,25 @@ import (
 )
 
 var (
-	ErrAnchorSettingsRequired           = errors.New("anchor settings are required")
-	ErrAutomationEnded                  = errors.New("automation schedule has ended")
-	ErrAutomationInactive               = errors.New("automation is not active")
-	ErrAutomationPreviewNoDelivery      = errors.New("automation preview has no reachable delivery")
-	ErrAutomationPreviewNoRun           = errors.New("automation preview has no future scheduled run")
-	ErrAutomationProviderCancel         = errors.New("automation provider cancellation failed")
-	ErrActiveAutomationsRequireDelivery = errors.New("active automations require a delivery integration")
-	ErrDeliveryIntegrationRequired      = errors.New("delivery integration is required")
-	ErrInvalidAutomation                = errors.New("invalid automation")
-	ErrInvalidNotification              = errors.New("invalid notification")
-	ErrInvalidNotificationAction        = errors.New("invalid notification action")
-	ErrSnoozeAfterDeadline              = errors.New("snooze time is not before deadline")
-	ErrInvalidSnoozeTime                = errors.New("invalid snooze time")
-	errInvalidEscalationStages          = errors.New("invalid escalation stages")
-	ErrPushoverUnavailable              = errors.New("Pushover provider is unavailable") //nolint:staticcheck // Pushover is a proper noun.
+	ErrAnchorSettingsRequired            = errors.New("anchor settings are required")
+	ErrAutomationEnded                   = errors.New("automation schedule has ended")
+	ErrAutomationInactive                = errors.New("automation is not active")
+	ErrAutomationNotCompletionRequired   = errors.New("automation does not require completion")
+	ErrAutomationOpenNotification        = errors.New("automation has an open notification")
+	ErrAutomationUpcomingRunStarted      = errors.New("automation upcoming run has started")
+	ErrAutomationCompleteNextUnavailable = errors.New("automation next run cannot be completed")
+	ErrAutomationPreviewNoDelivery       = errors.New("automation preview has no reachable delivery")
+	ErrAutomationPreviewNoRun            = errors.New("automation preview has no future scheduled run")
+	ErrAutomationProviderCancel          = errors.New("automation provider cancellation failed")
+	ErrActiveAutomationsRequireDelivery  = errors.New("active automations require a delivery integration")
+	ErrDeliveryIntegrationRequired       = errors.New("delivery integration is required")
+	ErrInvalidAutomation                 = errors.New("invalid automation")
+	ErrInvalidNotification               = errors.New("invalid notification")
+	ErrInvalidNotificationAction         = errors.New("invalid notification action")
+	ErrSnoozeAfterDeadline               = errors.New("snooze time is not before deadline")
+	ErrInvalidSnoozeTime                 = errors.New("invalid snooze time")
+	errInvalidEscalationStages           = errors.New("invalid escalation stages")
+	ErrPushoverUnavailable               = errors.New("Pushover provider is unavailable") //nolint:staticcheck // Pushover is a proper noun.
 )
 
 const (
@@ -772,6 +776,112 @@ type TriggerInput struct {
 	DueAt          *timestamp.Time
 }
 
+type CompleteNextAutomationInput struct {
+	ExpectedDueAt timestamp.Time
+}
+
+func (s *AnchorService) CompleteNextAutomation(
+	ctx context.Context,
+	userID, automationID string,
+	input CompleteNextAutomationInput,
+) (*model.CompleteNextAutomationResponse, bool, error) {
+	automation, err := s.repo.Automation(ctx, userID, automationID)
+	if err != nil {
+		return nil, false, fmt.Errorf("load automation for early completion: %w", err)
+	}
+
+	idempotencyKey := "schedule:" + input.ExpectedDueAt.String()
+	existing, lookupErr := s.repo.AutomationNotificationByIdempotency(ctx, userID, automationID, idempotencyKey)
+	switch {
+	case lookupErr == nil && existing.CompletedEarly:
+		return &model.CompleteNextAutomationResponse{Notification: existing, Automation: automation}, true, nil
+	case lookupErr == nil:
+		return nil, false, ErrAutomationUpcomingRunStarted
+	case !errors.Is(lookupErr, repository.ErrNotificationNotFound):
+		return nil, false, fmt.Errorf("check early completion idempotency: %w", lookupErr)
+	}
+
+	now := timestamp.From(s.clock.Now())
+	if automation.State != model.AutomationStateActive || automation.NextDueAt == nil ||
+		!automation.NextDueAt.Equal(input.ExpectedDueAt.Time) || !input.ExpectedDueAt.After(now.Time) {
+		return nil, false, ErrAutomationCompleteNextUnavailable
+	}
+	if automation.ResponseRequirement != model.ResponseComplete {
+		return nil, false, ErrAutomationNotCompletionRequired
+	}
+	if automation.Title == nil || automation.Message == nil {
+		return nil, false, ErrInvalidAutomation
+	}
+
+	settings, err := s.Settings(ctx, userID)
+	if err != nil {
+		return nil, false, err
+	}
+	next, err := NextScheduleInstant(automation.Schedule, settings.HomeTimezone, input.ExpectedDueAt.Time)
+	if err != nil {
+		return nil, false, fmt.Errorf("compute schedule after early completion: %w", err)
+	}
+	var nextDueAt *timestamp.Time
+	if !next.IsZero() {
+		nextDueAt = timestamp.Ptr(next)
+	}
+
+	triggerInput := TriggerInput{
+		IdempotencyKey: idempotencyKey,
+		Scheduled:      true,
+		DueAt:          &input.ExpectedDueAt,
+	}
+	hash, err := canonicalAutomationTriggerHash(automation, triggerInput)
+	if err != nil {
+		return nil, false, fmt.Errorf("hash early completion: %w", err)
+	}
+	notification := newAutomationNotification(
+		automation,
+		settings,
+		triggerInput,
+		hash,
+		now,
+		model.NotificationCompleted,
+	)
+	notification.CompletedAt = &now
+	notification.CompletedEarly = true
+
+	updatedAutomation, err := s.repo.CompleteNextAutomation(
+		ctx,
+		automation,
+		notification,
+		input.ExpectedDueAt,
+		automation.UpdatedAt,
+		nextDueAt,
+		now,
+	)
+	if errors.Is(err, repository.ErrAutomationOpenNotification) {
+		return nil, false, ErrAutomationOpenNotification
+	}
+	if errors.Is(err, repository.ErrAutomationConflict) {
+		existing, lookupErr = s.repo.AutomationNotificationByIdempotency(ctx, userID, automationID, idempotencyKey)
+		if lookupErr == nil && existing.CompletedEarly {
+			current, currentErr := s.repo.Automation(ctx, userID, automationID)
+			if currentErr != nil {
+				return nil, false, fmt.Errorf("reload automation after early completion replay: %w", currentErr)
+			}
+			return &model.CompleteNextAutomationResponse{Notification: existing, Automation: current}, true, nil
+		}
+		if lookupErr == nil {
+			return nil, false, ErrAutomationUpcomingRunStarted
+		}
+		return nil, false, ErrAutomationCompleteNextUnavailable
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("complete automation next run: %w", err)
+	}
+
+	return &model.CompleteNextAutomationResponse{
+		Notification: notification,
+		Automation:   updatedAutomation,
+	}, false, nil
+}
+
 func (s *AnchorService) Trigger(ctx context.Context, userID, automationID string, input TriggerInput) (*model.Notification, bool, error) {
 	automation, err := s.repo.Automation(ctx, userID, automationID)
 	if err != nil {
@@ -839,46 +949,12 @@ func (s *AnchorService) Trigger(ctx context.Context, userID, automationID string
 		}
 	}
 
-	dueAt := now
-	if input.DueAt != nil {
-		dueAt = *input.DueAt
-	}
 	state := model.NotificationQueued
 	if settings.GlobalPauseUntil != nil && settings.GlobalPauseUntil.After(now.Time) && automation.InitialUrgency != model.UrgencyEmergency {
 		state = model.NotificationSuppressed
 	}
 
-	id, publicID := repository.NewNotificationID()
-	automationIDValue := automationID
-	notification := &model.Notification{
-		ID: id, PublicID: publicID, UserID: userID, Origin: model.NotificationOriginAutomation,
-		AutomationID: &automationIDValue, IsTest: input.IsTest,
-		Title: *automation.Title, Message: *automation.Message, SourceURL: automation.SourceURL,
-		SourceLabel:         automation.SourceLabel,
-		ResponseRequirement: automation.ResponseRequirement, InitialUrgency: automation.InitialUrgency,
-		CurrentUrgency: automation.InitialUrgency, MaximumUrgency: automation.MaximumUrgency,
-		EmergencyEscalationEnabled: automation.EmergencyEscalationEnabled,
-		DeliveryWindowStart:        automation.DeliveryWindowStart, DeliveryWindowEnd: automation.DeliveryWindowEnd,
-		DeadlineSeconds: automation.DeadlineSeconds, OverlapEnabled: automation.OverlapEnabled,
-		SkipEnabled: automation.SkipEnabled, SnoozeEnabled: automation.SnoozeEnabled,
-		RepeatSeconds: automation.RepeatSeconds, CompletionGraceSeconds: automation.CompletionGraceSeconds,
-		ImportantEscalationThreshold: automation.ImportantEscalationThreshold,
-		EmergencyEscalationThreshold: automation.EmergencyEscalationThreshold,
-		MaximumPrompts:               automation.MaximumPrompts,
-		State:                        state, ConfiguredTimezone: settings.HomeTimezone, DueAt: dueAt,
-		CreatedAt: now, UpdatedAt: now,
-	}
-
-	if input.IdempotencyKey != "" {
-		notification.IdempotencyKey = &input.IdempotencyKey
-		notification.CanonicalRequestHash = &hash
-	}
-
-	if automation.DeadlineSeconds != nil {
-		notification.DeadlineAt = timestamp.Ptr(
-			dueAt.Add(time.Duration(*automation.DeadlineSeconds) * time.Second).Time,
-		)
-	}
+	notification := newAutomationNotification(automation, settings, input, hash, now, state)
 
 	if state == model.NotificationSuppressed {
 		notification.SuppressedAt = &now
@@ -898,6 +974,50 @@ func (s *AnchorService) Trigger(ctx context.Context, userID, automationID string
 	}
 
 	return notification, false, nil
+}
+
+func newAutomationNotification(
+	automation *model.Automation,
+	settings *model.AnchorSettings,
+	input TriggerInput,
+	hash string,
+	now timestamp.Time,
+	state model.NotificationState,
+) *model.Notification {
+	dueAt := now
+	if input.DueAt != nil {
+		dueAt = *input.DueAt
+	}
+	id, publicID := repository.NewNotificationID()
+	automationID := automation.ID
+	notification := &model.Notification{
+		ID: id, PublicID: publicID, UserID: automation.UserID, Origin: model.NotificationOriginAutomation,
+		AutomationID: &automationID, IsTest: input.IsTest,
+		Title: *automation.Title, Message: *automation.Message, SourceURL: automation.SourceURL,
+		SourceLabel:         automation.SourceLabel,
+		ResponseRequirement: automation.ResponseRequirement, InitialUrgency: automation.InitialUrgency,
+		CurrentUrgency: automation.InitialUrgency, MaximumUrgency: automation.MaximumUrgency,
+		EmergencyEscalationEnabled: automation.EmergencyEscalationEnabled,
+		DeliveryWindowStart:        automation.DeliveryWindowStart, DeliveryWindowEnd: automation.DeliveryWindowEnd,
+		DeadlineSeconds: automation.DeadlineSeconds, OverlapEnabled: automation.OverlapEnabled,
+		SkipEnabled: automation.SkipEnabled, SnoozeEnabled: automation.SnoozeEnabled,
+		RepeatSeconds: automation.RepeatSeconds, CompletionGraceSeconds: automation.CompletionGraceSeconds,
+		ImportantEscalationThreshold: automation.ImportantEscalationThreshold,
+		EmergencyEscalationThreshold: automation.EmergencyEscalationThreshold,
+		MaximumPrompts:               automation.MaximumPrompts,
+		State:                        state, ConfiguredTimezone: settings.HomeTimezone, DueAt: dueAt,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	if input.IdempotencyKey != "" {
+		notification.IdempotencyKey = &input.IdempotencyKey
+		notification.CanonicalRequestHash = &hash
+	}
+	if automation.DeadlineSeconds != nil {
+		notification.DeadlineAt = timestamp.Ptr(
+			dueAt.Add(time.Duration(*automation.DeadlineSeconds) * time.Second).Time,
+		)
+	}
+	return notification
 }
 
 type DirectNotificationInput struct {

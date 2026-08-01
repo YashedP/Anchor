@@ -90,6 +90,7 @@ func SetupRoutes(app *app.App) http.Handler {
 	router.HandleAPIKey("DELETE /v1/automations/{automation_id}", model.APIActionAnchorManage, anchor.APIDeleteAutomation, middleware.RequireAPIAuth)
 	router.HandleAPIKey("POST /v1/automations/{automation_id}/duplicate", model.APIActionAnchorManage, anchor.APIDuplicateAutomation, middleware.RequireAPIAuth)
 	router.HandleAPIKey("POST /v1/automations/{automation_id}/trigger", model.APIActionAnchorManage, anchor.APIManualTriggerAutomation, anchorRateLimiter.LimitOwnerAction, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/automations/{automation_id}/complete-next", model.APIActionAnchorManage, anchor.APICompleteNextAutomation, anchorRateLimiter.LimitOwnerAction, middleware.RequireAPIAuth)
 	router.HandleAPIKey("GET /v1/notifications", model.APIActionAnchorRead, anchor.APINotifications, middleware.RequireAPIAuth)
 	router.HandleAPIKey("POST /v1/notifications", model.APIActionNotificationsCreate, anchor.APICreateNotification, anchorRateLimiter.LimitOwnerAction, middleware.RequireAPIAuth)
 	router.HandleAPIKey("GET /v1/notifications/{notification_id}", model.APIActionAnchorRead, anchor.APINotification, middleware.RequireAPIAuth)
