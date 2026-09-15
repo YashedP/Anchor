@@ -29,6 +29,7 @@ const (
 	sessionCookieScheme      = "SessionCookie"
 	csrfTokenScheme          = "CSRFToken"
 	bearerAPIKeyScheme       = "BearerAPIKey"
+	openAPIVersion           = "3.1.2"
 	generatedDocMode         = 0o644
 	minParamAnnotationFields = 5
 	minResponseCommentFields = 2
@@ -121,7 +122,7 @@ var brunoAssertionOptionalOperations = map[operationKey]struct{}{
 	{"POST", "/webhooks/payment/{provider}"}: {},
 }
 
-// Normalize rewrites only the known Swag OpenAPI 3 generation gaps.
+// Normalize declares the supported OpenAPI patch version and rewrites known Swag OpenAPI 3 generation gaps.
 func Normalize(jsonPath, yamlPath, handlerDir string) error {
 	spec, err := readJSONSpec(jsonPath)
 	if err != nil {
@@ -139,46 +140,12 @@ func Normalize(jsonPath, yamlPath, handlerDir string) error {
 	if err := normalizeMultipartUploads(spec, contracts.MultipartUploads); err != nil {
 		return err
 	}
-	if err := normalizeEmptyObjectRequestBodyOneOfs(spec); err != nil {
-		return err
-	}
+	spec["openapi"] = openAPIVersion
 	if err := normalizeSecurity(spec); err != nil {
 		return err
 	}
 	if err := writeSpecs(spec, jsonPath, yamlPath); err != nil {
 		return err
-	}
-
-	return nil
-}
-
-func normalizeEmptyObjectRequestBodyOneOfs(spec map[string]any) error {
-	operations, err := specOperations(spec)
-	if err != nil {
-		return err
-	}
-	for key := range operations {
-		operation, err := getOperation(spec, key)
-		if err != nil {
-			return err
-		}
-		requestBody, _ := object(operation["requestBody"])
-		content, _ := object(requestBody["content"])
-		for _, value := range content {
-			media, _ := object(value)
-			schema, _ := object(media["schema"])
-			if !isEmptyObjectRefOneOf(schema) {
-				continue
-			}
-			for _, candidate := range schema["oneOf"].([]any) { //nolint:forcetypeassert // Shape was verified above.
-				item, _ := object(candidate)
-				if _, ok := item["$ref"]; ok {
-					media["schema"] = item
-
-					break
-				}
-			}
-		}
 	}
 
 	return nil
@@ -1448,8 +1415,8 @@ func verifyOpenAPIDocument(path string) error {
 		return fmt.Errorf("parse document: %w", err)
 	}
 	defer document.Release()
-	if document.GetVersion() != "3.1.0" {
-		return fmt.Errorf("version is %q, want 3.1.0", document.GetVersion())
+	if document.GetVersion() != openAPIVersion {
+		return fmt.Errorf("version is %q, want %s", document.GetVersion(), openAPIVersion)
 	}
 	if _, err := document.BuildV3Model(); err != nil {
 		return fmt.Errorf("build OpenAPI model: %w", err)

@@ -22,13 +22,7 @@ Compose runs the API in the foreground and publishes it at
 The public API-key Scalar reference is available at `/docs/api/` when the server is running.
 Non-production environments also expose browser/session development docs at `/docs/session/`.
 Both pages read the generated OpenAPI 3.1 documents served beside them.
-
-Regenerate or check the committed contracts with:
-
-```bash
-make docs
-make docs-check
-```
+Run `make docs` after changing routes or Swag annotations.
 
 See [`docs/guides/api-reference.md`](docs/guides/api-reference.md) for request authentication, generation, and Scalar upgrade details.
 

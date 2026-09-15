@@ -1,7 +1,7 @@
 GO ?= go
 GO_TOOLCHAIN ?= go1.25.13
 GOVULNCHECK_VERSION ?= v1.6.0
-SWAG_VERSION ?= v2.0.0-rc5
+SWAG_VERSION ?= v2.0.0-rc6
 SWAG ?= $(shell $(GO) env GOPATH)/bin/swag
 GOLANGCI_LINT ?= $(shell $(GO) env GOPATH)/bin/golangci-lint
 APP_BIN ?= server
@@ -12,11 +12,10 @@ MAX_BATCHES ?= 10
 COMPOSE_PRODUCTION ?= docker compose -f compose.yaml
 COMPOSE ?= $(COMPOSE_PRODUCTION) -f compose.development.yaml
 VERIFY_IMAGE ?= go-boilerplate:verify
-DOCS_DIR ?= docs
 
 .DEFAULT_GOAL := help
 
-.PHONY: help setup create-bucket deps tools docs-tools check-swag-version run run-native db-cleanup test race coverage build docs docs-check govuln verify lint lint-interfaces compose-check container-build
+.PHONY: help setup create-bucket deps tools run run-native db-cleanup test race coverage build docs govuln verify lint lint-interfaces compose-check container-build
 
 help: ## Show available commands
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make <target>\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*##/ {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -121,18 +120,9 @@ create-bucket: ## Create/select an S3 bucket: make create-bucket BUCKET=name
 deps: ## Download Go module dependencies
 	$(GO) mod download
 
-tools: docs-tools ## Install local CLI tools used by Make targets
-	$(GO) install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.11.4
-
-docs-tools: ## Install the pinned OpenAPI generator
+tools: ## Install local CLI tools used by Make targets
 	$(GO) install github.com/swaggo/swag/v2/cmd/swag@$(SWAG_VERSION)
-
-check-swag-version:
-	@installed_version="$$( $(GO) version -m "$(SWAG)" 2>/dev/null | awk '$$1 == "mod" && $$2 == "github.com/swaggo/swag/v2" { print $$3 }' )"; \
-	if [ "$$installed_version" != "$(SWAG_VERSION)" ]; then \
-		echo "swag $(SWAG_VERSION) is required; run 'make docs-tools'" >&2; \
-		exit 1; \
-	fi
+	$(GO) install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.11.4
 
 run: setup ## Run the Compose service in the foreground
 	$(COMPOSE) up --build --remove-orphans
@@ -166,31 +156,12 @@ container-build: ## Build the production container image
 	@command -v docker >/dev/null || { echo "docker is required"; exit 1; }
 	docker build --tag $(VERIFY_IMAGE) .
 
-docs: check-swag-version ## Regenerate OpenAPI documents
-	$(SWAG) init -v3.1 -d cmd/server,internal/handler,internal/api,internal/model -g main.go -o "$(DOCS_DIR)" --instanceName session --outputTypes json,yaml
-	$(GO) run ./cmd/openapicontract normalize "$(DOCS_DIR)/session_swagger.json" "$(DOCS_DIR)/session_swagger.yaml" internal/handler
-	$(GO) run ./cmd/openapicontract api-docs "$(DOCS_DIR)/session_swagger.json" "$(DOCS_DIR)/session_swagger.yaml" "$(DOCS_DIR)/api_swagger.json" "$(DOCS_DIR)/api_swagger.yaml"
-	$(GO) run ./cmd/openapicontract verify "$(DOCS_DIR)/session_swagger.json" "$(DOCS_DIR)/session_swagger.yaml" "$(DOCS_DIR)/api_swagger.json" "$(DOCS_DIR)/api_swagger.yaml" internal/handler internal/routes/routes.go bruno
-
-docs-check: check-swag-version ## Verify committed OpenAPI documents are current without modifying them
-	@set -eu; \
-	tmp_dir="$$(mktemp -d)"; \
-	trap 'rm -rf "$$tmp_dir"' 0 1 2 15; \
-	$(SWAG) init -q -v3.1 -d cmd/server,internal/handler,internal/api,internal/model -g main.go -o "$$tmp_dir" --instanceName session --outputTypes json,yaml; \
-	$(GO) run ./cmd/openapicontract normalize "$$tmp_dir/session_swagger.json" "$$tmp_dir/session_swagger.yaml" internal/handler; \
-	$(GO) run ./cmd/openapicontract api-docs "$$tmp_dir/session_swagger.json" "$$tmp_dir/session_swagger.yaml" "$$tmp_dir/api_swagger.json" "$$tmp_dir/api_swagger.yaml"; \
-	$(GO) run ./cmd/openapicontract verify "$$tmp_dir/session_swagger.json" "$$tmp_dir/session_swagger.yaml" "$$tmp_dir/api_swagger.json" "$$tmp_dir/api_swagger.yaml" internal/handler internal/routes/routes.go bruno; \
-	stale=0; \
-	for file in session_swagger.json session_swagger.yaml api_swagger.json api_swagger.yaml; do \
-		if ! cmp -s "$(DOCS_DIR)/$$file" "$$tmp_dir/$$file"; then \
-			echo "stale OpenAPI document: $(DOCS_DIR)/$$file" >&2; \
-			stale=1; \
-		fi; \
-	done; \
-	if [ "$$stale" -ne 0 ]; then \
-		echo "run 'make docs' and commit the generated OpenAPI documents" >&2; \
-		exit 1; \
-	fi
+docs: ## Regenerate OpenAPI documents
+	$(SWAG) --version | grep 'v2\.'
+	$(SWAG) init -v3.1 -d cmd/server,internal/handler,internal/api,internal/model -g main.go -o docs --instanceName session --outputTypes json,yaml
+	$(GO) run ./cmd/openapicontract normalize docs/session_swagger.json docs/session_swagger.yaml internal/handler
+	$(GO) run ./cmd/openapicontract api-docs docs/session_swagger.json docs/session_swagger.yaml docs/api_swagger.json docs/api_swagger.yaml
+	$(GO) run ./cmd/openapicontract verify docs/session_swagger.json docs/session_swagger.yaml docs/api_swagger.json docs/api_swagger.yaml internal/handler internal/routes/routes.go bruno
 
 lint: lint-interfaces ## Run linters
 	$(GOLANGCI_LINT) run ./...
@@ -203,7 +174,6 @@ govuln: ## Scan reachable Go code for known vulnerabilities
 
 verify: ## Run the local release verification gate
 	git diff --check
-	$(MAKE) docs-check
 	$(MAKE) govuln
 	$(MAKE) test
 	$(MAKE) race

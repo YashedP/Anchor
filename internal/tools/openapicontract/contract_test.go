@@ -26,6 +26,9 @@ func TestNormalizeRewritesSwagGaps(t *testing.T) {
 	}
 
 	spec := readTestJSONSpec(t, jsonPath)
+	if got := spec["openapi"]; got != openAPIVersion {
+		t.Fatalf("OpenAPI version = %v, want %s", got, openAPIVersion)
+	}
 	profile := operation(t, spec, operationKey{Method: "PATCH", Path: "/v1/account/profile"})
 	profileContent := requestContent(t, profile)
 	if len(profileContent) != 1 {
@@ -79,38 +82,6 @@ func TestNormalizeRewritesSwagGaps(t *testing.T) {
 		if _, ok := requirement[name]; !ok {
 			t.Fatalf("profile security missing %s after normalization: %#v", name, requirement)
 		}
-	}
-}
-
-func TestNormalizeEmptyObjectRequestBodyOneOfs(t *testing.T) {
-	t.Parallel()
-
-	schemaRef := "#/components/schemas/handler.EmailCodeRequest"
-	spec := map[string]any{
-		"paths": map[string]any{
-			"/verify": map[string]any{
-				"post": map[string]any{
-					"requestBody": map[string]any{
-						"content": map[string]any{
-							"application/json": map[string]any{
-								"schema": map[string]any{"oneOf": []any{
-									map[string]any{"type": "object"},
-									map[string]any{"$ref": schemaRef, "description": "Email code"},
-								}},
-							},
-						},
-					},
-				},
-			},
-		},
-	}
-	if err := normalizeEmptyObjectRequestBodyOneOfs(spec); err != nil {
-		t.Fatalf("normalizeEmptyObjectRequestBodyOneOfs() error = %v", err)
-	}
-	media, _ := object(requestContent(t, operation(t, spec, operationKey{Method: "POST", Path: "/verify"}))["application/json"])
-	schema, _ := object(media["schema"])
-	if schema["$ref"] != schemaRef || isEmptyObjectRefOneOf(schema) {
-		t.Fatalf("normalized schema = %#v, want direct reference", schema)
 	}
 }
 
@@ -927,6 +898,7 @@ func (fixture *contractFixture) verify() error {
 
 func normalizeInputSpec() map[string]any {
 	spec := baseSpec()
+	spec["openapi"] = "3.1.0"
 	putOperation(spec, operationKey{Method: "PATCH", Path: "/v1/account/profile"}, map[string]any{
 		"security": []any{map[string]any{
 			"SessionCookie && CSRFToken": []any{},
@@ -1090,7 +1062,7 @@ func bearerOperation(statuses ...string) map[string]any {
 
 func baseSpec() map[string]any {
 	return map[string]any{
-		"openapi": "3.1.0",
+		"openapi": openAPIVersion,
 		"info":    infoObject(),
 		"paths":   map[string]any{},
 		"components": map[string]any{

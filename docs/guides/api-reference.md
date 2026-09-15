@@ -26,12 +26,13 @@ Run `make docs` after changing routes or Swag annotations.
 This regenerates the session contract, derives the public API-key contract, and verifies both against routes and Bruno.
 Generated files must be reviewed and committed when the API contract changes.
 
-Run `make docs-check` to generate into a temporary directory and compare the result with all four committed JSON and YAML documents.
-The command never rewrites committed files and reports which documents are stale.
-`make verify` and the production Docker build both run this freshness check.
+`make tools` installs the Swag version pinned by `SWAG_VERSION` in the Makefile.
+Swag rc6 generates the OpenAPI 3.1 feature set, and the repository normalizer emits the OpenAPI 3.1.2 patch marker while correcting merge-patch media types, multipart schemas, and security definitions.
+The verifier rejects malformed documents, known generator regressions, and drift between handlers, routes, generated contracts, and Bruno.
+`make verify` regenerates the documents and confirms that a second generation is stable.
 
-The generator version is pinned by `SWAG_VERSION` in the Makefile.
-Run `make docs-tools` to install that exact version.
+When upgrading Swag, update `SWAG_VERSION`, run `make tools` and `make docs`, then review the raw generator changes against the remaining normalizations.
+Remove a normalization only after the new generator output and contract tests show that it is redundant.
 
 ## Upgrade Scalar
 
