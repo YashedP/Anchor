@@ -27,7 +27,7 @@ This regenerates the session contract, derives the public API-key contract, and 
 Generated files must be reviewed and committed when the API contract changes.
 
 `make tools` installs the Swag version pinned by `SWAG_VERSION` in the Makefile.
-Swag rc6 generates the OpenAPI 3.1 feature set, and the repository normalizer emits the OpenAPI 3.1.2 patch marker while correcting merge-patch media types, multipart schemas, and security definitions.
+Swag rc6 generates OpenAPI 3.1.0 contracts, and the repository normalizer corrects merge-patch media types, multipart schemas, and security definitions without changing the generator's declared OpenAPI version.
 The verifier rejects malformed documents, known generator regressions, and drift between handlers, routes, generated contracts, and Bruno.
 `make verify` regenerates the documents and confirms that a second generation is stable.
 

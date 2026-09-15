@@ -26,9 +26,6 @@ func TestNormalizeRewritesSwagGaps(t *testing.T) {
 	}
 
 	spec := readTestJSONSpec(t, jsonPath)
-	if got := spec["openapi"]; got != openAPIVersion {
-		t.Fatalf("OpenAPI version = %v, want %s", got, openAPIVersion)
-	}
 	profile := operation(t, spec, operationKey{Method: "PATCH", Path: "/v1/account/profile"})
 	profileContent := requestContent(t, profile)
 	if len(profileContent) != 1 {
@@ -898,7 +895,6 @@ func (fixture *contractFixture) verify() error {
 
 func normalizeInputSpec() map[string]any {
 	spec := baseSpec()
-	spec["openapi"] = "3.1.0"
 	putOperation(spec, operationKey{Method: "PATCH", Path: "/v1/account/profile"}, map[string]any{
 		"security": []any{map[string]any{
 			"SessionCookie && CSRFToken": []any{},
@@ -1062,7 +1058,7 @@ func bearerOperation(statuses ...string) map[string]any {
 
 func baseSpec() map[string]any {
 	return map[string]any{
-		"openapi": openAPIVersion,
+		"openapi": "3.1.0",
 		"info":    infoObject(),
 		"paths":   map[string]any{},
 		"components": map[string]any{

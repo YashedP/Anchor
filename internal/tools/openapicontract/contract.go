@@ -29,7 +29,6 @@ const (
 	sessionCookieScheme      = "SessionCookie"
 	csrfTokenScheme          = "CSRFToken"
 	bearerAPIKeyScheme       = "BearerAPIKey"
-	openAPIVersion           = "3.1.2"
 	generatedDocMode         = 0o644
 	minParamAnnotationFields = 5
 	minResponseCommentFields = 2
@@ -122,7 +121,7 @@ var brunoAssertionOptionalOperations = map[operationKey]struct{}{
 	{"POST", "/webhooks/payment/{provider}"}: {},
 }
 
-// Normalize declares the supported OpenAPI patch version and rewrites known Swag OpenAPI 3 generation gaps.
+// Normalize rewrites known Swag OpenAPI 3 generation gaps.
 func Normalize(jsonPath, yamlPath, handlerDir string) error {
 	spec, err := readJSONSpec(jsonPath)
 	if err != nil {
@@ -140,7 +139,6 @@ func Normalize(jsonPath, yamlPath, handlerDir string) error {
 	if err := normalizeMultipartUploads(spec, contracts.MultipartUploads); err != nil {
 		return err
 	}
-	spec["openapi"] = openAPIVersion
 	if err := normalizeSecurity(spec); err != nil {
 		return err
 	}
@@ -1415,8 +1413,8 @@ func verifyOpenAPIDocument(path string) error {
 		return fmt.Errorf("parse document: %w", err)
 	}
 	defer document.Release()
-	if document.GetVersion() != openAPIVersion {
-		return fmt.Errorf("version is %q, want %s", document.GetVersion(), openAPIVersion)
+	if document.GetVersion() != "3.1.0" {
+		return fmt.Errorf("version is %q, want 3.1.0", document.GetVersion())
 	}
 	if _, err := document.BuildV3Model(); err != nil {
 		return fmt.Errorf("build OpenAPI model: %w", err)
