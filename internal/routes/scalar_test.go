@@ -48,7 +48,13 @@ func TestDocumentationRoutesServeScalarAPISurface(t *testing.T) {
 			ui := serveDocumentationRequest(router, "/docs/api/")
 			assertDocumentationResponse(t, ui, http.StatusOK, "text/html", "/docs/api/scalar-initializer.js")
 
-			for _, want := range []string{"@scalar/api-reference@1.68.0/dist/browser/standalone.js", scalarJSSRI, "/docs/api/doc.json"} {
+			for _, want := range []string{
+				`rel="preconnect" href="https://cdn.jsdelivr.net"`,
+				`rel="preload" href="https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.68.0/dist/browser/standalone.js"`,
+				`<p id="docs-status" hidden>Unable to load API documentation.`,
+				scalarJSSRI,
+				`/docs/api/doc.json`,
+			} {
 				if !strings.Contains(ui.Body.String(), want) {
 					t.Fatalf("api UI does not contain %q: %s", want, ui.Body.String())
 				}
@@ -58,13 +64,18 @@ func TestDocumentationRoutesServeScalarAPISurface(t *testing.T) {
 			assertDocumentationResponse(t, initializer, http.StatusOK, "text/javascript", `url: "/docs/api/doc.json"`)
 
 			for _, want := range []string{
+				`const scalarRoot = document.getElementById("scalar-reference")`,
+				`new MutationObserver`,
+				`a[href="https://www.scalar.com"][target="_blank"]`,
+				`attribution.replaceWith(document.createTextNode("Theme"))`,
+				`themeLabelObserver.disconnect()`,
+				`status.hidden = false`,
 				`servers: [{ url: window.location.origin }]`,
 				`preferredSecurityScheme: "BearerAPIKey"`,
 				`credentials: "omit"`,
 				`persistAuth: false`,
 				`telemetry: false`,
 				`withDefaultFonts: false`,
-				`customCss: '.scalar-app a[href="https://www.scalar.com"][target="_blank"] { display: none; }'`,
 				`hideClientButton: true`,
 				`showDeveloperTools: "never"`,
 				`mcp: { disabled: true }`,
@@ -72,6 +83,12 @@ func TestDocumentationRoutesServeScalarAPISurface(t *testing.T) {
 			} {
 				if !strings.Contains(initializer.Body.String(), want) {
 					t.Fatalf("api initializer does not contain %q: %s", want, initializer.Body.String())
+				}
+			}
+
+			for _, unwanted := range []string{"customCss:", "hideDarkModeToggle"} {
+				if strings.Contains(initializer.Body.String(), unwanted) {
+					t.Fatalf("api initializer unexpectedly contains %q: %s", unwanted, initializer.Body.String())
 				}
 			}
 
@@ -107,7 +124,11 @@ func TestDocumentationRoutesServeSessionSurfaceOnlyInDevelopment(t *testing.T) {
 
 			if tt.wantStatus == http.StatusOK {
 				initializer := serveDocumentationRequest(router, "/docs/session/scalar-initializer.js")
-				for _, want := range []string{`url: "/docs/session/doc.json"`, `credentials: "same-origin"`} {
+				for _, want := range []string{
+					`url: "/docs/session/doc.json"`,
+					`credentials: "same-origin"`,
+					`attribution.replaceWith(document.createTextNode("Theme"))`,
+				} {
 					if !strings.Contains(initializer.Body.String(), want) {
 						t.Fatalf("session initializer does not contain %q: %s", want, initializer.Body.String())
 					}

@@ -66,15 +66,17 @@ func serveScalarReference(w http.ResponseWriter, r *http.Request, basePath strin
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+  <link rel="preload" href="https://cdn.jsdelivr.net/npm/@scalar/api-reference@%s/dist/browser/standalone.js" as="script" integrity="%s" crossorigin="anonymous">
   <title>API Documentation</title>
 </head>
 <body>
-  <p id="docs-status">Loading API documentation. <a href="%sdoc.json">View the raw OpenAPI document</a>.</p>
+  <p id="docs-status" hidden>Unable to load API documentation. <a href="%sdoc.json">View the raw OpenAPI document</a>.</p>
   <div id="scalar-reference"></div>
   <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference@%s/dist/browser/standalone.js" integrity="%s" crossorigin="anonymous"></script>
   <script src="%sscalar-initializer.js"></script>
 </body>
-</html>`, basePath, scalarVersion, scalarJSSRI, basePath)
+</html>`, scalarVersion, scalarJSSRI, basePath, scalarVersion, scalarJSSRI, basePath)
 	if err != nil {
 		http.Error(w, "failed to render API documentation", http.StatusInternalServerError)
 	}
@@ -97,11 +99,34 @@ func serveScalarInitializer(w http.ResponseWriter, basePath string, includeCrede
 
 	initializer := fmt.Sprintf(`(() => {
   const status = document.getElementById("docs-status");
+  const scalarRoot = document.getElementById("scalar-reference");
+  let themeLabelObserver;
 
   try {
     if (!window.Scalar) {
       throw new Error("Scalar failed to load");
     }
+    if (!scalarRoot) {
+      throw new Error("Scalar mount point is missing");
+    }
+
+    const replaceScalarAttribution = () => {
+      const attribution = scalarRoot.querySelector('a[href="https://www.scalar.com"][target="_blank"]');
+      if (!attribution) {
+        return false;
+      }
+
+      attribution.replaceWith(document.createTextNode("Theme"));
+
+      return true;
+    };
+
+    themeLabelObserver = new MutationObserver(() => {
+      if (replaceScalarAttribution()) {
+        themeLabelObserver.disconnect();
+      }
+    });
+    themeLabelObserver.observe(scalarRoot, { childList: true, subtree: true });
 
     window.Scalar.createApiReference("#scalar-reference", {
       url: "%sdoc.json",
@@ -110,16 +135,17 @@ func serveScalarInitializer(w http.ResponseWriter, basePath string, includeCrede
       persistAuth: false,
       telemetry: false,
       withDefaultFonts: false,
-      customCss: '.scalar-app a[href="https://www.scalar.com"][target="_blank"] { display: none; }',
       hideClientButton: true,
       showDeveloperTools: "never",
       mcp: { disabled: true },
       agent: { disabled: true }
     });
+    window.setTimeout(() => themeLabelObserver.disconnect(), 5000);
     status?.remove();
   } catch (error) {
+    themeLabelObserver?.disconnect();
     if (status) {
-      status.firstChild.textContent = "Unable to load API documentation. ";
+      status.hidden = false;
     }
     console.error(error);
   }

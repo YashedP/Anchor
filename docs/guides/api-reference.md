@@ -39,7 +39,9 @@ Remove a normalization only after the new generator output and contract tests sh
 The Scalar version and Subresource Integrity digest are pinned in `internal/routes/scalar.go`.
 To upgrade, select a released `@scalar/api-reference` version, download its `dist/browser/standalone.js` asset from jsDelivr, and calculate its SHA-384 digest.
 Update both constants together, run the focused route and security-header tests, and inspect both references in a browser before running `make verify`.
+The initializer replaces Scalar's exact attribution link with the plain `Theme` label that accompanies the native light and dark mode toggle.
+Confirm that footer selector during upgrades; if Scalar changes its markup, the original attribution remains visible instead of being hidden without a replacement label.
 
 The documentation CSP permits the pinned jsDelivr script, inline styles required by Scalar, and same-origin connections.
 The configuration disables telemetry, Scalar Agent, MCP generation, developer tools and external-client promotion, credential persistence, plugins, proxies, and remote fonts.
-If the CDN cannot load, the page retains a direct link to the raw OpenAPI document.
+If the CDN cannot load, the page reveals a direct link to the raw OpenAPI document that remains hidden during normal loading.
