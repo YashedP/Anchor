@@ -64,6 +64,7 @@ func TestDocumentationRoutesServeScalarAPISurface(t *testing.T) {
 				`persistAuth: false`,
 				`telemetry: false`,
 				`withDefaultFonts: false`,
+				`customCss: '.scalar-app a[href="https://www.scalar.com"][target="_blank"] { display: none; }'`,
 				`hideClientButton: true`,
 				`showDeveloperTools: "never"`,
 				`mcp: { disabled: true }`,
