@@ -97,11 +97,34 @@ func serveScalarInitializer(w http.ResponseWriter, basePath string, includeCrede
 
 	initializer := fmt.Sprintf(`(() => {
   const status = document.getElementById("docs-status");
+  const scalarRoot = document.getElementById("scalar-reference");
+  let themeLabelObserver;
 
   try {
     if (!window.Scalar) {
       throw new Error("Scalar failed to load");
     }
+    if (!scalarRoot) {
+      throw new Error("Scalar mount point is missing");
+    }
+
+    const replaceScalarAttribution = () => {
+      const attribution = scalarRoot.querySelector('a[href="https://www.scalar.com"][target="_blank"]');
+      if (!attribution) {
+        return false;
+      }
+
+      attribution.replaceWith(document.createTextNode("Theme"));
+
+      return true;
+    };
+
+    themeLabelObserver = new MutationObserver(() => {
+      if (replaceScalarAttribution()) {
+        themeLabelObserver.disconnect();
+      }
+    });
+    themeLabelObserver.observe(scalarRoot, { childList: true, subtree: true });
 
     window.Scalar.createApiReference("#scalar-reference", {
       url: "%sdoc.json",
@@ -110,14 +133,15 @@ func serveScalarInitializer(w http.ResponseWriter, basePath string, includeCrede
       persistAuth: false,
       telemetry: false,
       withDefaultFonts: false,
-      customCss: '.scalar-app a[href="https://www.scalar.com"][target="_blank"] { display: none; }',
       hideClientButton: true,
       showDeveloperTools: "never",
       mcp: { disabled: true },
       agent: { disabled: true }
     });
+    window.setTimeout(() => themeLabelObserver.disconnect(), 5000);
     status?.remove();
   } catch (error) {
+    themeLabelObserver?.disconnect();
     if (status) {
       status.firstChild.textContent = "Unable to load API documentation. ";
     }
