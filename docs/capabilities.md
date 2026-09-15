@@ -40,7 +40,7 @@ A product requirement's silence is not authorization to remove reusable platform
 - Enforces an explicit route allowlist so API keys cannot inherit access to browser-only account and security endpoints.
 - Supports optional IP allowlists, expiry, not-before controls, usage metadata, and per-key/per-user throttling.
 - Returns standard Bearer challenges and Problem Details errors for invalid credentials and insufficient actions.
-- Publishes a dedicated API-key Swagger surface at `/docs/api/`.
+- Publishes a dedicated API-key Scalar reference at `/docs/api/`.
 
 ## Request Security And Middleware
 
@@ -51,7 +51,7 @@ A product requirement's silence is not authorization to remove reusable platform
 - Separates browser-session and API-key authorization so a populated `user_id` cannot accidentally broaden machine access.
 - Rejects Bearer credentials on session-only security, account, checkout, portal, webhook, and API-key management routes.
 - Standardizes secure cookie creation and clearing across sessions, CSRF, email challenges, password-reset grants, and OAuth state.
-- Adds CSP, frame, content-type, referrer, and permissions headers, with a constrained policy for Swagger UI.
+- Adds CSP, frame, content-type, referrer, and permissions headers, with a constrained policy for the Scalar API reference.
 - Adds request IDs, sanitized request-scoped configuration, CSP nonces, and structured request logging without exposing secrets.
 
 ## Rate Limiting
@@ -89,7 +89,7 @@ A product requirement's silence is not authorization to remove reusable platform
 - Standardizes API failures on Problem Details JSON with stable `code` values for client behavior.
 - Centralizes strict JSON decoding, content-type enforcement, unknown-field rejection, query parsing, merge-patch constraints, validation, and empty responses.
 - Reports public JSON/query field names and safe messages rather than Go internals or wrapped errors.
-- Splits Swagger into `/docs/api/` for API-key consumers and non-production `/docs/session/` for browser/session development.
+- Splits generated OpenAPI into `/docs/api/` for API-key consumers and non-production `/docs/session/` for browser/session development, presented through Scalar.
 - Verifies OpenAPI and Bruno route coverage, security schemes, merge-patch schemas, multipart uploads, environment secrets, and generated-output stability.
 - Provides Bruno examples for auth, sessions, API keys, billing, goals, content, and SEO flows.
 - Enforces consumer-owned dependency interfaces with a repository analyzer to keep service and handler contracts narrow.

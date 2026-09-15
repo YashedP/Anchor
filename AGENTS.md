@@ -35,11 +35,12 @@
 | Deployment, containers, proxies, cleanup, runtime dependencies, or timezones | [`docs/guides/deployment.md`](docs/guides/deployment.md), [`docs/configuration.md`](docs/configuration.md), [`docs/features/security.md`](docs/features/security.md) |
 | Creating a spin-off or synchronizing boilerplate changes into one | [`docs/guides/updating.md`](docs/guides/updating.md) |
 | Tests, fixtures, provider fakes, migration verification, or coverage decisions | [`docs/test-coverage-audit.md`](docs/test-coverage-audit.md) |
+| OpenAPI generation, Scalar API reference pages, or documentation routes | [`docs/guides/api-reference.md`](docs/guides/api-reference.md), [`docs/features/security.md`](docs/features/security.md) |
 
 ### Always-on project rules
 
 - Before schema or API work, define the product glossary, user scenarios, and route access matrix across session, API-key, capability-token, and webhook trust; persist no speculative resources, states, enums, or policy without a concrete product or operational need.
-- Keep routes, Swagger annotations, generated docs, and Bruno synchronized.
+- Keep routes, Swag annotations, generated OpenAPI documents, Scalar reference pages, and Bruno synchronized.
 - Before every commit or handoff, run `make verify`, review generated diffs, and fix introduced failures.
 - Never log or expose raw tokens, secrets, credentials, authorization headers, provider secrets, or arbitrary unsanitized request values.
 
@@ -57,7 +58,7 @@ You are working inside **boilerplate**, a backend-only Go API boilerplate. This 
 - **Server-side opaque sessions** stored in the database and sent as `session_id` HttpOnly cookies.
 - **Problem Details JSON** for API errors.
 - **Stripe** for billing, **Resend** for email, S3-compatible storage, and optional Sentry error tracking.
-- **OpenAPI 3.1** generated with `swaggo/swag`; public API-key docs are served at `/docs/api/*`, and non-production browser/session development docs are served at `/docs/session/*`.
+- **OpenAPI 3.1** generated with `swaggo/swag` and presented with Scalar; public API-key docs are served at `/docs/api/*`, and non-production browser/session development docs are served at `/docs/session/*`.
 
 ## House Rules
 
@@ -68,7 +69,8 @@ You are working inside **boilerplate**, a backend-only Go API boilerplate. This 
 - API mutations require `X-CSRF-Token`; `/v1/session` returns the current CSRF token.
 - Browser auth uses `session_id` cookies only. Do not reintroduce stateless browser token sessions.
 - Billing is Stripe-only. Do not reintroduce payment-provider abstractions for removed providers.
-- Do not add backend-rendered UI, frontend assets, server-rendered files, or frontend routes.
+- Do not add backend-rendered product UI, frontend assets, server-rendered product files, or frontend routes.
+- The stdlib-served Scalar shell under `/docs/*` is the narrow exception for presenting backend-owned API contracts.
 - Keep dependencies boring and justified.
 
 ## Architecture
@@ -91,7 +93,7 @@ Everything is wired in `internal/app/app.go`; routes are registered in `internal
 4. Add JSON handler methods in `internal/handler`.
 5. Wire dependencies in `internal/app/app.go`.
 6. Register `/v1/*` routes in `internal/routes/routes.go`.
-7. Add Swagger annotations and focused tests.
+7. Add Swag annotations and focused tests.
 8. Add a migration if persistent storage changes.
 
 ## Commands
@@ -117,4 +119,4 @@ Use targeted Make targets for fast iteration when useful, but before every commi
 
 ## Existing Backend Surface
 
-The repo currently includes auth, account/profile APIs, subscription billing, goals APIs, content APIs for blog/docs/legal markdown, newsletter signup, SEO endpoints, file uploads, Swagger docs, structured logging, and optional Sentry error tracking.
+The repo currently includes auth, account/profile APIs, subscription billing, goals APIs, content APIs for blog/docs/legal markdown, newsletter signup, SEO endpoints, file uploads, Scalar API reference pages backed by generated OpenAPI, structured logging, and optional Sentry error tracking.

@@ -40,3 +40,9 @@ Security uses server-side sessions, explicit browser protections, limited machin
 - Never log tokens, secrets, credentials, authorization headers, provider secrets, or unsanitized request values.
 - Normalized account and recipient emails are the only intentional PII logging exception, so production access and retention must account for them.
 - Keep intentional development-only workflow logs out of production and log internal IDs only for diagnostics or audit.
+
+## API Reference
+
+- Serve the Scalar reference with a docs-specific CSP that allows the pinned jsDelivr script and same-origin API requests.
+- Keep credentials out of browser storage and disable telemetry, external proxies, plugins, remote fonts, and Scalar Agent.
+- Public API-key docs omit browser credentials; non-production session docs use same-origin cookies and require developers to supply the CSRF token for mutations.
