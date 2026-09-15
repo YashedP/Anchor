@@ -48,7 +48,13 @@ func TestDocumentationRoutesServeScalarAPISurface(t *testing.T) {
 			ui := serveDocumentationRequest(router, "/docs/api/")
 			assertDocumentationResponse(t, ui, http.StatusOK, "text/html", "/docs/api/scalar-initializer.js")
 
-			for _, want := range []string{"@scalar/api-reference@1.68.0/dist/browser/standalone.js", scalarJSSRI, "/docs/api/doc.json"} {
+			for _, want := range []string{
+				`rel="preconnect" href="https://cdn.jsdelivr.net"`,
+				`rel="preload" href="https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.68.0/dist/browser/standalone.js"`,
+				`<p id="docs-status" hidden>Unable to load API documentation.`,
+				scalarJSSRI,
+				`/docs/api/doc.json`,
+			} {
 				if !strings.Contains(ui.Body.String(), want) {
 					t.Fatalf("api UI does not contain %q: %s", want, ui.Body.String())
 				}
@@ -63,6 +69,7 @@ func TestDocumentationRoutesServeScalarAPISurface(t *testing.T) {
 				`a[href="https://www.scalar.com"][target="_blank"]`,
 				`attribution.replaceWith(document.createTextNode("Theme"))`,
 				`themeLabelObserver.disconnect()`,
+				`status.hidden = false`,
 				`servers: [{ url: window.location.origin }]`,
 				`preferredSecurityScheme: "BearerAPIKey"`,
 				`credentials: "omit"`,

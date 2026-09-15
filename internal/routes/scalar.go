@@ -66,15 +66,17 @@ func serveScalarReference(w http.ResponseWriter, r *http.Request, basePath strin
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+  <link rel="preload" href="https://cdn.jsdelivr.net/npm/@scalar/api-reference@%s/dist/browser/standalone.js" as="script" integrity="%s" crossorigin="anonymous">
   <title>API Documentation</title>
 </head>
 <body>
-  <p id="docs-status">Loading API documentation. <a href="%sdoc.json">View the raw OpenAPI document</a>.</p>
+  <p id="docs-status" hidden>Unable to load API documentation. <a href="%sdoc.json">View the raw OpenAPI document</a>.</p>
   <div id="scalar-reference"></div>
   <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference@%s/dist/browser/standalone.js" integrity="%s" crossorigin="anonymous"></script>
   <script src="%sscalar-initializer.js"></script>
 </body>
-</html>`, basePath, scalarVersion, scalarJSSRI, basePath)
+</html>`, scalarVersion, scalarJSSRI, basePath, scalarVersion, scalarJSSRI, basePath)
 	if err != nil {
 		http.Error(w, "failed to render API documentation", http.StatusInternalServerError)
 	}
@@ -143,7 +145,7 @@ func serveScalarInitializer(w http.ResponseWriter, basePath string, includeCrede
   } catch (error) {
     themeLabelObserver?.disconnect();
     if (status) {
-      status.firstChild.textContent = "Unable to load API documentation. ";
+      status.hidden = false;
     }
     console.error(error);
   }

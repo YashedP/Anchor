@@ -44,4 +44,4 @@ Confirm that footer selector during upgrades; if Scalar changes its markup, the 
 
 The documentation CSP permits the pinned jsDelivr script, inline styles required by Scalar, and same-origin connections.
 The configuration disables telemetry, Scalar Agent, MCP generation, developer tools and external-client promotion, credential persistence, plugins, proxies, and remote fonts.
-If the CDN cannot load, the page retains a direct link to the raw OpenAPI document.
+If the CDN cannot load, the page reveals a direct link to the raw OpenAPI document that remains hidden during normal loading.
