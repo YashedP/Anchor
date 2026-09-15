@@ -23,7 +23,7 @@
 - For RFC 7396 merge-patch endpoints, use `api.MergePatch[T, V](r, current)`: `T` is the resource/model being patched, `V` is the API request DTO that constrains allowed patch fields, and callers validate the returned `V` for request contract validation.
 - Keep merge-patch semantics in handlers/API helpers, not services. Services should receive final domain state or explicit final values.
 - Use PATCH with `application/merge-patch+json` only when partial update semantics are intended. If an endpoint expects full JSON, document and test it as `application/json`.
-- Keep routes, Swagger annotations, generated docs, and Bruno requests in sync whenever endpoint methods, content types, status codes, or response shapes change. `make verify` regenerates and validates these contracts; review its generated diff.
+- Keep routes, Swag annotations, generated OpenAPI documents, Scalar reference pages, and Bruno requests in sync whenever endpoint methods, content types, status codes, or response shapes change. `make verify` regenerates and validates these contracts; review its generated diff.
 - Prefer returning updated domain objects from mutation services when the service already has updated state. Reuse known state instead of reloading the same resource just to build a response.
 - Wrap internal errors with `%w`, preserve sentinel errors for `errors.Is`, and translate them into API errors at handler boundaries. Do not compare error strings or expose wrapped internal errors to clients.
 - Keep repository SQL explicit and predictable: use context-aware `sqlx` methods, select explicit column lists instead of `SELECT *`, qualify shared columns in joined queries, translate `sql.ErrNoRows` and zero affected rows into sentinel errors, and wrap other database failures with operation context.
@@ -94,7 +94,7 @@ You are working inside **Anchor**, a backend-only Go API. This repo owns Anchor 
 - **Server-side opaque sessions** stored in the database and sent as `session_id` HttpOnly cookies.
 - **Problem Details JSON** for API errors.
 - **Pushover** for notification delivery, **Resend** for authentication email, and optional Sentry error tracking.
-- **OpenAPI 3.1** generated with `swaggo/swag`; public API-key docs are served at `/docs/api/*`, and non-production browser/session development docs are served at `/docs/session/*`.
+- **OpenAPI 3.1** generated with `swaggo/swag` and presented with Scalar; public API-key docs are served at `/docs/api/*`, and non-production browser/session development docs are served at `/docs/session/*`.
 
 ## House Rules
 
@@ -104,7 +104,8 @@ You are working inside **Anchor**, a backend-only Go API. This repo owns Anchor 
 - New internal JSON keys use lower snake_case unless an external contract requires otherwise.
 - API mutations require `X-CSRF-Token`; `/v1/session` returns the current CSRF token.
 - Browser auth uses `session_id` cookies only. Do not reintroduce stateless browser token sessions.
-- Do not add backend-rendered UI, frontend assets, server-rendered files, or frontend routes.
+- Do not add backend-rendered product UI, frontend assets, server-rendered product files, or frontend routes.
+- The stdlib-served Scalar shell under `/docs/*` is the narrow exception for presenting backend-owned API contracts.
 - Keep dependencies boring and justified.
 - Preserve the independent response-capability, session-cookie, and scoped API-key trust boundaries.
 - Never use a live Pushover provider in automated tests.
@@ -129,7 +130,7 @@ Everything is wired in `internal/app/app.go`; routes are registered in `internal
 4. Add JSON handler methods in `internal/handler`.
 5. Wire dependencies in `internal/app/app.go`.
 6. Register `/v1/*` routes in `internal/routes/routes.go`.
-7. Add Swagger annotations and focused tests.
+7. Add Swag annotations and focused tests.
 8. Add a migration if persistent storage changes.
 
 ## Commands
@@ -158,5 +159,5 @@ Use targeted Make targets for fast iteration when useful, but before every commi
 
 The repo includes auth and account/profile APIs, scoped API keys, Anchor settings,
 automations, schedules, notifications, durable delivery workers, Pushover receipts and
-callbacks, secure mobile response capabilities, Swagger docs, structured
+callbacks, secure mobile response capabilities, Scalar API reference pages backed by generated OpenAPI, structured
 logging, health checks, and optional Sentry error tracking.

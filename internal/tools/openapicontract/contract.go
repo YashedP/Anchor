@@ -121,7 +121,7 @@ var brunoAssertionOptionalOperations = map[operationKey]struct{}{
 	{"POST", "/webhooks/pushover/receipts/{delivery_public_id}"}: {},
 }
 
-// Normalize rewrites only the known Swag OpenAPI 3 generation gaps.
+// Normalize rewrites known Swag OpenAPI 3 generation gaps.
 func Normalize(jsonPath, yamlPath, handlerDir string) error {
 	spec, err := readJSONSpec(jsonPath)
 	if err != nil {
@@ -139,46 +139,11 @@ func Normalize(jsonPath, yamlPath, handlerDir string) error {
 	if err := normalizeMultipartUploads(spec, contracts.MultipartUploads); err != nil {
 		return err
 	}
-	if err := normalizeEmptyObjectRequestBodyOneOfs(spec); err != nil {
-		return err
-	}
 	if err := normalizeSecurity(spec); err != nil {
 		return err
 	}
 	if err := writeSpecs(spec, jsonPath, yamlPath); err != nil {
 		return err
-	}
-
-	return nil
-}
-
-func normalizeEmptyObjectRequestBodyOneOfs(spec map[string]any) error {
-	operations, err := specOperations(spec)
-	if err != nil {
-		return err
-	}
-	for key := range operations {
-		operation, err := getOperation(spec, key)
-		if err != nil {
-			return err
-		}
-		requestBody, _ := object(operation["requestBody"])
-		content, _ := object(requestBody["content"])
-		for _, value := range content {
-			media, _ := object(value)
-			schema, _ := object(media["schema"])
-			if !isEmptyObjectRefOneOf(schema) {
-				continue
-			}
-			for _, candidate := range schema["oneOf"].([]any) { //nolint:forcetypeassert // Shape was verified above.
-				item, _ := object(candidate)
-				if _, ok := item["$ref"]; ok {
-					media["schema"] = item
-
-					break
-				}
-			}
-		}
 	}
 
 	return nil

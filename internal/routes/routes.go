@@ -41,8 +41,8 @@ func SetupRoutes(app *app.App) http.Handler {
 	// Operations
 	router.HandleFunc("GET /health", handler.Health)
 
-	// Swagger
-	registerSwaggerRoutes(router, app.Cfg.IsProduction())
+	// API documentation
+	registerDocumentationRoutes(router, app.Cfg.IsProduction())
 
 	// API
 	router.HandleAPI("GET /v1/session", apiSession.Session)
