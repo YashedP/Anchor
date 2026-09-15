@@ -1,6 +1,7 @@
 GO ?= go
-GO_TOOLCHAIN ?= go1.25.12
+GO_TOOLCHAIN ?= go1.25.13
 GOVULNCHECK_VERSION ?= v1.6.0
+SWAG_VERSION ?= v2.0.0-rc6
 SWAG ?= $(shell $(GO) env GOPATH)/bin/swag
 GOLANGCI_LINT ?= $(shell $(GO) env GOPATH)/bin/golangci-lint
 APP_BIN ?= server
@@ -60,7 +61,7 @@ deps: ## Download Go module dependencies
 	$(GO) mod download
 
 tools: ## Install local CLI tools used by Make targets
-	$(GO) install github.com/swaggo/swag/v2/cmd/swag@v2.0.0-rc5
+	$(GO) install github.com/swaggo/swag/v2/cmd/swag@$(SWAG_VERSION)
 	$(GO) install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.11.4
 
 run: setup ## Run the Compose service in the foreground
@@ -95,7 +96,7 @@ container-build: ## Build the production container image
 	@command -v docker >/dev/null || { echo "docker is required"; exit 1; }
 	docker build --tag $(VERIFY_IMAGE) .
 
-docs: ## Regenerate Swagger docs
+docs: ## Regenerate OpenAPI documents
 	$(SWAG) --version | grep 'v2\.'
 	$(SWAG) init -v3.1 -d cmd/server,internal/handler,internal/api,internal/model -g main.go -o docs --instanceName session --outputTypes json,yaml
 	$(GO) run ./cmd/openapicontract normalize docs/session_swagger.json docs/session_swagger.yaml internal/handler

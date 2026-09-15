@@ -176,8 +176,8 @@ func SecurityHeaders(next http.Handler) http.Handler {
 		//   4. Adjust policy or fix violations
 		//   5. Use Content-Security-Policy-Report-Only first to test without blocking
 
-		if isSwaggerDocsPath(r.URL.Path) {
-			w.Header().Set("Content-Security-Policy", swaggerDocsCSP())
+		if isDocumentationPath(r.URL.Path) {
+			w.Header().Set("Content-Security-Policy", documentationCSP())
 			next.ServeHTTP(w, r)
 
 			return
@@ -204,17 +204,17 @@ func SecurityHeaders(next http.Handler) http.Handler {
 	})
 }
 
-func isSwaggerDocsPath(path string) bool {
+func isDocumentationPath(path string) bool {
 	return path == "/docs" || strings.HasPrefix(path, "/docs/")
 }
 
-func swaggerDocsCSP() string {
+func documentationCSP() string {
 	return strings.Join([]string{
 		"default-src 'self'",
 		"script-src 'self' https://cdn.jsdelivr.net",
-		"style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net",
+		"style-src 'self' 'unsafe-inline'",
 		"img-src 'self' data: https:",
-		"font-src 'self' data: https://cdn.jsdelivr.net",
+		"font-src 'self' data:",
 		"connect-src 'self'",
 		"frame-ancestors 'none'",
 		"base-uri 'self'",

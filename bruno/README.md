@@ -18,5 +18,5 @@ automation content. Browser sessions still use CSRF for product mutations,
 while verified API keys do not.
 
 The raw `api_key` and `response_token` values are secrets. Never commit either
-value. API-key docs are at `/docs/api/`; the full session contract is available
-at `/docs/session/` outside production.
+value. The API-key Scalar reference is at `/docs/api/`; the full session Scalar
+reference is available at `/docs/session/` outside production.

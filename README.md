@@ -26,9 +26,11 @@ not in server environment variables. Automated tests never contact Pushover.
 
 ## Contracts and verification
 
-API-key OpenAPI is served at `/docs/api/` and includes the full owner-scoped
-Anchor product surface. Non-production environments also serve the
-browser/session contract at `/docs/session/`.
+The Scalar API reference at `/docs/api/` presents the API-key contract and
+includes the full owner-scoped Anchor product surface. Non-production
+environments also serve the browser/session reference at `/docs/session/`.
+The generated OpenAPI documents remain available at each reference page's
+`doc.json` URL. Run `make docs` after changing Swag annotations.
 
 The public frontend reads product guides and legal pages from
 `/v1/content/docs` and `/v1/content/legal/{page}`. Their Markdown sources live
