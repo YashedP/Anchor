@@ -1,5 +1,5 @@
 # Build stage
-FROM golang:1.25.12 AS build
+FROM golang:1.25.13 AS build
 WORKDIR /app
 
 # Copy Go dependency files first so Docker can cache module downloads.
@@ -8,6 +8,9 @@ RUN go mod download
 
 # Copy the rest of the project.
 COPY . .
+
+# Refuse to build an image from stale generated API contracts.
+RUN make docs-tools && make docs-check
 
 # Build static application and maintenance binaries.
 RUN CGO_ENABLED=0 GOOS=linux go build -o /out/server ./cmd/server && \

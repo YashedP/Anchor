@@ -63,7 +63,7 @@ func TestSecurityHeadersSetsCoreHeadersAndNormalCSP(t *testing.T) {
 	}
 }
 
-func TestSecurityHeadersUsesSwaggerDocsCSP(t *testing.T) {
+func TestSecurityHeadersUsesDocumentationCSP(t *testing.T) {
 	t.Parallel()
 
 	handler := middleware.SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -82,16 +82,22 @@ func TestSecurityHeadersUsesSwaggerDocsCSP(t *testing.T) {
 	csp := response.Header().Get("Content-Security-Policy")
 	for _, want := range []string{
 		"script-src 'self' https://cdn.jsdelivr.net",
-		"style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net",
+		"style-src 'self' 'unsafe-inline'",
+		"font-src 'self' data:",
+		"connect-src 'self'",
 		"form-action 'self'",
 	} {
 		if !strings.Contains(csp, want) {
-			t.Fatalf("swagger CSP missing %q in %q", want, csp)
+			t.Fatalf("documentation CSP missing %q in %q", want, csp)
 		}
 	}
 
 	if strings.Contains(csp, "nonce-for-test") {
-		t.Fatalf("swagger CSP = %q, want no normal app nonce policy", csp)
+		t.Fatalf("documentation CSP = %q, want no normal app nonce policy", csp)
+	}
+
+	if strings.Contains(csp, "fonts.scalar.com") {
+		t.Fatalf("documentation CSP = %q, want no remote Scalar fonts", csp)
 	}
 }
 

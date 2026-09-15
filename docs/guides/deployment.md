@@ -60,3 +60,7 @@ storage operations, cleanup logs, and client IP resolution.
 Keep object storage private unless the product intentionally supports direct
 browser file access. Run database migrations, health checks, logs, backups, and
 provider webhook monitoring as normal production operations.
+
+The production image build runs `make docs-check` before compiling the service and fails when committed OpenAPI documents are stale.
+The public Scalar API reference loads a pinned browser bundle from jsDelivr, while its OpenAPI document and all request-testing traffic remain on the deployed API origin.
+Verify `/docs/api/` after deployment and confirm `/docs/session/` returns `404` in production.
