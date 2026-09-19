@@ -123,6 +123,8 @@ func TestAnchorServiceSupportsCredentialFreeDraftMode(t *testing.T) {
 	if _, err := anchor.UpdateAutomation(context.Background(), "draft-owner", created); err != nil {
 		t.Fatalf("UpdateAutomation(paused) error = %v", err)
 	}
+	assertActiveReminderBlocksCredentialClearing(t, anchor, clock)
+
 	directInput := service.DirectNotificationInput{
 		IdempotencyKey: "connected-direct", Title: "Direct", Message: "Queued",
 	}
@@ -184,6 +186,31 @@ func TestAnchorServiceSupportsCredentialFreeDraftMode(t *testing.T) {
 	)
 	if err != nil || !replay || replayed.ID != direct.ID {
 		t.Fatalf("credential-free replay = %s/%v/%v, want %s/true/nil", replayed.ID, replay, err, direct.ID)
+	}
+}
+
+func assertActiveReminderBlocksCredentialClearing(t *testing.T, anchor *service.AnchorService, clock service.Clock) {
+	t.Helper()
+
+	due := timestamp.From(clock.Now().Add(time.Hour))
+	message := "Call Ada"
+	reminder, replayed, err := anchor.CreateReminder(context.Background(), "draft-owner", service.ReminderInput{
+		IdempotencyKey: "active-reminder", Kind: model.ReminderKindOneTime,
+		Name: "Call Ada", Message: &message, DueAt: &due,
+	})
+	if err != nil || replayed {
+		t.Fatalf("CreateReminder(active) replay/error = %v/%v", replayed, err)
+	}
+
+	if _, err := anchor.UpdateSettings(context.Background(), "draft-owner", service.SettingsUpdate{
+		HomeTimezone: "UTC", QuietStart: "22:00", QuietEnd: "07:00",
+		ClearPushoverCredentials: true,
+	}); !errors.Is(err, service.ErrActiveAutomationsRequireDelivery) {
+		t.Fatalf("clear with active Reminder error = %v, want ErrActiveAutomationsRequireDelivery", err)
+	}
+
+	if err := anchor.DeleteReminder(context.Background(), "draft-owner", reminder.ID); err != nil {
+		t.Fatalf("DeleteReminder() error = %v", err)
 	}
 }
 

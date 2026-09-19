@@ -81,6 +81,77 @@ type ProviderState struct { //nolint:recvcheck // database/sql requires Valuer a
 	Attributes     map[string]any  `json:"attributes,omitempty"`
 }
 
+type ResolvedBirthdayStep struct {
+	ScheduledAt timestamp.Time `json:"scheduled_at"`
+	Urgency     Urgency        `json:"urgency"`
+	Disposition string         `json:"disposition,omitempty"`
+}
+
+type CalendarScheduleState struct {
+	Version      int                    `json:"version"`
+	OccasionYear int                    `json:"occasion_year"`
+	OccasionDate string                 `json:"occasion_date"`
+	Steps        []ResolvedBirthdayStep `json:"steps"`
+	NextStep     int                    `json:"next_step"`
+	CutoffAt     timestamp.Time         `json:"cutoff_at"`
+}
+
+type JSONCalendarScheduleState struct { //nolint:recvcheck // database/sql requires Valuer and Scanner on the same document type.
+	State *CalendarScheduleState
+}
+
+func (s CalendarScheduleState) Value() (driver.Value, error) {
+	return documentValue(s, validateCalendarScheduleState)
+}
+
+func (s JSONCalendarScheduleState) Value() (driver.Value, error) {
+	if s.State == nil {
+		return nil, nil //nolint:nilnil // SQL NULL is the valid representation of absent schedule state.
+	}
+
+	return documentValue(*s.State, validateCalendarScheduleState)
+}
+
+func (s *JSONCalendarScheduleState) Scan(value any) error {
+	if value == nil {
+		s.State = nil
+
+		return nil
+	}
+
+	var state CalendarScheduleState
+	if err := scanDocument(value, &state, validateCalendarScheduleState); err != nil {
+		return fmt.Errorf("scan calendar schedule state: %w", err)
+	}
+
+	s.State = &state
+
+	return nil
+}
+
+func validateCalendarScheduleState(state CalendarScheduleState) error {
+	if err := validateVersion(state.Version); err != nil {
+		return err
+	}
+
+	if state.OccasionYear < 1 || state.OccasionDate == "" || len(state.Steps) == 0 ||
+		state.NextStep < 0 || state.NextStep > len(state.Steps) || state.CutoffAt.IsZero() {
+		return ErrInvalidAnchorDocument
+	}
+
+	for index, step := range state.Steps {
+		if step.ScheduledAt.IsZero() || !validUrgency(step.Urgency) {
+			return ErrInvalidAnchorDocument
+		}
+
+		if index > 0 && step.ScheduledAt.Before(state.Steps[index-1].ScheduledAt.Time) {
+			return ErrInvalidAnchorDocument
+		}
+	}
+
+	return nil
+}
+
 type IntegrationConfiguration struct { //nolint:recvcheck // database/sql requires Valuer and Scanner on the same document type.
 	Version          int    `json:"version"`
 	ApplicationToken string `json:"application_token"`

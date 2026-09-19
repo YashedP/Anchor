@@ -4,8 +4,8 @@
 
 The public frontend uses cookie sessions and CSRF protection for owner actions.
 Machine callers use one-time-visible, hashed API keys. `anchor:read` covers
-settings, automations, and notification reads; `anchor:manage` covers settings,
-Pushover credentials and tests, automation management, and notification actions; and
+settings, Automations, Reminders, and Notification reads; `anchor:manage` covers settings,
+Pushover credentials and tests, Automation and Reminder management, and Notification actions; and
 `notifications:create` creates complete notifications directly. The actions are independent.
 Mobile response links carry an expiring, single-notification capability in the
 URL fragment; the frontend moves it to an `X-Anchor-Response-Token` header and
@@ -46,6 +46,13 @@ scale normally. A migration failure prevents that instance from serving
 traffic. `/health` does not call Pushover; delivery health is shown separately
 in Anchor settings.
 
+Migration `006` moves Automation runtime state and policy into shared `notification_rules` and `notification_policies` records and adds Reminder storage.
+Stop all old scheduler instances before starting the first binary that applies this migration.
+Do not run old and new scheduler binaries concurrently.
+The retained Automation state, policy, and cursor columns are transitional compatibility data and are no longer runtime sources of truth.
+After the new runtime writes shared records, an old binary cannot safely resume from those stale columns.
+Rollback requires a forward fix or restoration of a tested pre-upgrade backup, with any post-backup writes treated as lost.
+
 Post-deploy smoke:
 
 1. verify `/health`, sign-in, CSRF-protected settings reads, and API docs;
@@ -83,12 +90,16 @@ Test restoration regularly into an isolated empty database:
 createdb anchor_restore_test
 pg_restore --exit-on-error --no-owner --dbname=anchor_restore_test anchor-2026-07-24.dump
 psql anchor_restore_test -c 'select count(*) from automations'
+psql anchor_restore_test -c 'select count(*) from notification_rules'
+psql anchor_restore_test -c 'select count(*) from notification_policies'
+psql anchor_restore_test -c 'select count(*) from one_off_reminders'
+psql anchor_restore_test -c 'select count(*) from birthdays'
 psql anchor_restore_test -c 'select count(*) from notifications'
 dropdb anchor_restore_test
 ```
 
-The restore is accepted only when migrations, owner/settings counts, automations,
-notifications, deliveries, attempts, and response-token rows are readable and a
+The restore is accepted only when migrations, owner/settings counts, Automations,
+rules, policies, Reminders, Notifications, deliveries, attempts, and response-token rows are readable and a
 test backend can start against the restored database. Never run the restore
 test against production. Separately back up the exact data-encryption key and
 its version in a secret manager; a database backup alone cannot decrypt
@@ -130,7 +141,7 @@ Owners may finish onboarding and create paused Automation drafts without a Pusho
 Delivery-producing actions return `delivery_integration_required` until both credentials are saved.
 A provider test is recommended but is not an activation prerequisite.
 
-Before clearing credentials, pause every Automation that still has a future scheduled run.
+Before clearing credentials, pause every Automation and Reminder that still has a future scheduled run.
 Automations whose schedules have ended do not block credential clearing.
 Credential clearing cancels active provider receipts, nonterminal Notifications, and queued deliveries while preserving Automation definitions and historical records.
 
@@ -145,6 +156,14 @@ Response-required Notifications stay Active and actionable until the owner respo
 Anchor intentionally uses at-least-once delivery, so an ambiguous provider
 timeout can produce a duplicate rather than silently losing a Notification.
 Workers treat missing credentials as an owner-specific configuration condition: they do not consume prompt counters or create deliveries, and they continue processing other owners.
+
+### Reminder lag and recovery
+
+Monitor due shared rules by feature kind and the oldest `next_due_at` lag.
+One-time Reminders deliberately recover after the Automation catch-up grace, subject to an explicit deadline and provider recovery exhaustion.
+Birthday recovery is bounded by the exclusive start of the local day after the birthday and sends at most one elapsed configured step before resuming future steps.
+The Reminder management limiter is in-process and allows 120 writes per owner per 15 minutes.
+Its counters reset on process restart and are not coordinated across multiple instances.
 
 ### Data-encryption-key rotation
 
@@ -164,7 +183,7 @@ at-least-once submission means an ambiguous timeout can create a duplicate.
 ### Global pause
 
 Use the Settings or Dashboard control. Routine and Important notifications are
-suppressed while paused; explicitly configured Emergency automations bypass it.
+suppressed while paused; explicitly configured Emergency Automations and birthday occurrences bypass it.
 Resuming affects future work and does not resurrect suppressed notifications.
 Automation pause stops new notifications but active notifications continue.
 
@@ -189,9 +208,9 @@ prior image, diagnose in an isolated copy, and only then retry.
 
 ### Incident-safe diagnostics
 
-Use bounded counts grouped by worker/state and narrow by automation, notification, or
+Use bounded counts grouped by worker/state and narrow by Automation, Reminder, Notification, or
 delivery ID. Never dump request headers, arbitrary trigger bodies, response
 tokens, callback credentials, provider responses, or encrypted credential
 columns. Monitor due-automation count, scheduler lag, active notifications, accepted and
 failed deliveries, retries, callback verification failures, and recovered
-leases.
+leases and due Reminder lag by feature kind.

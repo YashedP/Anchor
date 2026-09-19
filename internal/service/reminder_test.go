@@ -1,0 +1,140 @@
+//nolint:testpackage // Same-package coverage verifies private calendar scheduling helpers.
+package service
+
+import (
+	"testing"
+	"time"
+
+	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/timestamp"
+)
+
+func TestNextBirthdayDueUsesFebruary28InNonLeapYear(t *testing.T) {
+	t.Parallel()
+
+	birthday := &model.BirthdayDate{Month: 2, Day: 29}
+	steps := []model.BirthdayAlertStep{{DayOffset: 0, LocalTime: "10:00", Urgency: model.UrgencyRoutine}}
+
+	next, err := nextBirthdayDue(birthday, steps, "UTC", time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("nextBirthdayDue() error = %v", err)
+	}
+
+	want := time.Date(2027, 2, 28, 10, 0, 0, 0, time.UTC)
+	if next == nil || !next.Equal(want) {
+		t.Fatalf("nextBirthdayDue() = %v, want %s", next, want)
+	}
+}
+
+func TestBirthdayOccurrenceResolvesDSTGapAndFoldOnce(t *testing.T) {
+	t.Parallel()
+
+	policy := &model.BirthdayPolicyResource{
+		Steps:                  []model.BirthdayAlertStep{{DayOffset: 0, LocalTime: "02:30", Urgency: model.UrgencyRoutine}},
+		CompletionGraceSeconds: 300,
+	}
+	gapReminder := &model.Reminder{Birthday: &model.BirthdayDate{Month: 3, Day: 8}}
+
+	gapDue, err := nextBirthdayDue(gapReminder.Birthday, policy.Steps, "America/New_York",
+		time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("nextBirthdayDue(gap) error = %v", err)
+	}
+
+	wantGap := time.Date(2026, 3, 8, 7, 0, 0, 0, time.UTC)
+	if gapDue == nil || !gapDue.Equal(wantGap) {
+		t.Fatalf("DST gap due = %v, want %s", gapDue, wantGap)
+	}
+
+	foldPolicy := &model.BirthdayPolicyResource{
+		Steps:                  []model.BirthdayAlertStep{{DayOffset: 0, LocalTime: "01:30", Urgency: model.UrgencyRoutine}},
+		CompletionGraceSeconds: 300,
+	}
+	foldReminder := &model.Reminder{Birthday: &model.BirthdayDate{Month: 11, Day: 1}}
+
+	foldDue, err := nextBirthdayDue(foldReminder.Birthday, foldPolicy.Steps, "America/New_York",
+		time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("nextBirthdayDue(fold) error = %v", err)
+	}
+
+	wantFold := time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC)
+	if foldDue == nil || !foldDue.Equal(wantFold) {
+		t.Fatalf("DST fold due = %v, want %s", foldDue, wantFold)
+	}
+}
+
+func TestBirthdayPolicyRequiresMonotonicUrgencyAndIntermediateImportant(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		policy model.BirthdayPolicy
+	}{
+		{
+			name: "urgency decreases",
+			policy: model.BirthdayPolicy{
+				Version: 1, Revision: 1, CompletionGraceSeconds: 300,
+				Steps: []model.BirthdayAlertStep{
+					{DayOffset: -1, LocalTime: "10:00", Urgency: model.UrgencyImportant},
+					{DayOffset: 0, LocalTime: "10:00", Urgency: model.UrgencyRoutine},
+				},
+			},
+		},
+		{
+			name: "routine jumps to emergency",
+			policy: model.BirthdayPolicy{
+				Version: 1, Revision: 1, CompletionGraceSeconds: 300,
+				EmergencyEscalationEnabled: true,
+				Steps: []model.BirthdayAlertStep{
+					{DayOffset: -1, LocalTime: "10:00", Urgency: model.UrgencyRoutine},
+					{DayOffset: 0, LocalTime: "10:00", Urgency: model.UrgencyEmergency},
+				},
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			if err := validateBirthdayPolicy(test.policy); err == nil {
+				t.Fatal("validateBirthdayPolicy() error = nil")
+			}
+		})
+	}
+}
+
+func TestBirthdayOccurrenceIdentityUsesOccasionYearAcrossCalendarBoundary(t *testing.T) {
+	t.Parallel()
+
+	reminder := &model.Reminder{Birthday: &model.BirthdayDate{Month: 1, Day: 1}}
+	policy := &model.BirthdayPolicyResource{
+		Steps:                  []model.BirthdayAlertStep{{DayOffset: -1, LocalTime: "22:00", Urgency: model.UrgencyRoutine}},
+		CompletionGraceSeconds: 300,
+	}
+	due := timestamp.From(time.Date(2026, 12, 31, 22, 0, 0, 0, time.UTC))
+
+	state, err := birthdayOccurrenceState(reminder, policy, "UTC", due)
+	if err != nil {
+		t.Fatalf("birthdayOccurrenceState() error = %v", err)
+	}
+
+	if state.OccasionYear != 2027 || state.OccasionDate != "2027-01-01" {
+		t.Fatalf("occasion = %d/%s", state.OccasionYear, state.OccasionDate)
+	}
+}
+
+func TestCalendarCompletionGraceReplayDoesNotDependOnConfiguredStepCount(t *testing.T) {
+	t.Parallel()
+
+	promptedAt := timestamp.From(time.Date(2026, 7, 4, 10, 0, 0, 0, time.UTC))
+	acknowledgedAt := timestamp.From(promptedAt.Add(time.Minute).Time)
+	notification := &model.Notification{
+		State: model.NotificationActive, ResponseRequirement: model.ResponseComplete,
+		PromptCount: 1, MaximumPrompts: 3, LastPromptedAt: &promptedAt, AcknowledgedAt: &acknowledgedAt,
+	}
+
+	if !calendarCompletionGraceReplayPending(notification) {
+		t.Fatal("calendar completion-grace replay = false, want true before the final configured step")
+	}
+}

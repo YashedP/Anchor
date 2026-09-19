@@ -5,12 +5,17 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/YashedP/Anchor/internal/api"
 	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/repository"
 	"github.com/YashedP/Anchor/internal/service"
+	"github.com/YashedP/Anchor/internal/timestamp"
 	"github.com/YashedP/Anchor/internal/validation"
 )
+
+var errTestProviderUnavailable = errors.New("provider unavailable")
 
 func TestSettingsRequestValidationIdentifiesInvalidFields(t *testing.T) {
 	t.Parallel()
@@ -102,6 +107,55 @@ func TestMapAnchorAPIErrorIdentifiesSnoozeAfterDeadline(t *testing.T) {
 	err := mapAnchorAPIError(service.ErrSnoozeAfterDeadline)
 	if !api.IsProblem(err, http.StatusUnprocessableEntity, "snooze_after_deadline") {
 		t.Fatalf("mapAnchorAPIError() = %v, want snooze_after_deadline problem", err)
+	}
+}
+
+func TestReminderRequestRejectsCrossKindFields(t *testing.T) {
+	t.Parallel()
+
+	due := timestamp.From(time.Now().Add(time.Hour))
+	message := "Not allowed"
+
+	tests := []reminderCreateRequest{
+		{
+			IdempotencyKey: "birthday", Kind: "birthday", Name: "Ada", DueAt: &due,
+			Birthday: &model.BirthdayDate{Month: 12, Day: 10},
+		},
+		{
+			IdempotencyKey: "one-time", Kind: "one_time", Name: "Call", Message: &message,
+			DueAt: &due, Birthday: &model.BirthdayDate{Month: 12, Day: 10},
+		},
+	}
+	for _, request := range tests {
+		if err := api.Validate(request); err == nil {
+			t.Fatalf("Validate(%s) error = nil", request.Kind)
+		}
+	}
+}
+
+func TestMapAnchorAPIErrorIdentifiesReminderConflicts(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		err  error
+		code string
+	}{
+		{err: repository.ErrReminderDeleted, code: "reminder_deleted"},
+		{err: service.ErrReminderStarted, code: "reminder_started"},
+	}
+	for _, test := range tests {
+		if err := mapAnchorAPIError(test.err); !api.IsProblem(err, http.StatusConflict, test.code) {
+			t.Fatalf("mapAnchorAPIError(%v) = %v", test.err, err)
+		}
+	}
+}
+
+func TestMapAnchorAPIErrorMakesProviderCancellationRetryable(t *testing.T) {
+	t.Parallel()
+
+	err := mapAnchorAPIError(errors.Join(service.ErrAutomationProviderCancel, errTestProviderUnavailable))
+	if !api.IsProblem(err, http.StatusServiceUnavailable, "provider_cancellation_failed") {
+		t.Fatalf("mapAnchorAPIError() = %v, want retryable provider cancellation problem", err)
 	}
 }
 

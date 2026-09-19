@@ -30,6 +30,7 @@ type NotificationListInput struct {
 	ResponseRequirement model.ResponseRequirement
 	Urgency             model.Urgency
 	AutomationID        string
+	ReminderID          string
 	DueFrom             string
 	DueTo               string
 	ResolvedFrom        string
@@ -83,6 +84,7 @@ func (s *AnchorService) Notifications(
 		ResponseRequirement: input.ResponseRequirement,
 		Urgency:             input.Urgency,
 		AutomationID:        input.AutomationID,
+		ReminderID:          input.ReminderID,
 		Sort:                input.Sort,
 		Direction:           input.Direction,
 		Limit:               input.Limit,
@@ -212,6 +214,7 @@ func notificationListFingerprint(input NotificationListInput) string {
 		string(input.ResponseRequirement),
 		string(input.Urgency),
 		input.AutomationID,
+		input.ReminderID,
 		input.DueFrom,
 		input.DueTo,
 		input.ResolvedFrom,

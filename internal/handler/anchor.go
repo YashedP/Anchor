@@ -50,6 +50,13 @@ type anchorService interface {
 	Notifications(ctx context.Context, userID string, input service.NotificationListInput) (*service.NotificationListPage, error)
 	Dashboard(ctx context.Context, userID, period string) (*model.DashboardSummary, error)
 	Respond(ctx context.Context, userID, notificationID, action string, snoozedUntil *timestamp.Time, note *string) (*model.Notification, error)
+	CreateReminder(ctx context.Context, userID string, input service.ReminderInput) (*model.Reminder, bool, error)
+	Reminder(ctx context.Context, userID, reminderID string) (*model.Reminder, error)
+	Reminders(ctx context.Context, userID string, input service.ReminderListInput) (*service.ReminderListPage, error)
+	UpdateReminder(ctx context.Context, userID string, reminder *model.Reminder) (*model.Reminder, error)
+	DeleteReminder(ctx context.Context, userID, reminderID string) error
+	BirthdayPolicy(ctx context.Context, userID string) (*model.BirthdayPolicyResource, error)
+	UpdateBirthdayPolicy(ctx context.Context, userID string, policy model.BirthdayPolicyResource) (*model.BirthdayPolicyResource, error)
 }
 
 var _ anchorService = (*service.AnchorService)(nil)
@@ -305,10 +312,11 @@ type notificationListRequest struct {
 	Search              string `query:"search"               validate:"max=120"`
 	StatusGroup         string `query:"status_group"         validate:"omitempty,oneof=needs_attention history"`
 	State               string `query:"state"                validate:"omitempty,oneof=queued active snoozed sent acknowledged completed skipped missed suppressed delivery_failed canceled"`
-	Origin              string `query:"origin"               validate:"omitempty,oneof=automation api"`
+	Origin              string `query:"origin"               validate:"omitempty,oneof=automation api reminder"`
 	ResponseRequirement string `query:"response_requirement" validate:"omitempty,oneof=inform acknowledge complete"`
 	Urgency             string `query:"urgency"              validate:"omitempty,oneof=routine important emergency"`
 	AutomationID        string `query:"automation_id"`
+	ReminderID          string `query:"reminder_id"`
 	DueFrom             string `query:"due_from"`
 	DueTo               string `query:"due_to"`
 	ResolvedFrom        string `query:"resolved_from"`
@@ -878,10 +886,11 @@ func (h *AnchorHandler) APICompleteNextAutomation(w http.ResponseWriter, r *http
 //	@Param			search					query		string	false	"Case-insensitive title and message search"
 //	@Param			status_group			query		string	false	"Lifecycle group"	Enums(needs_attention,history)
 //	@Param			state					query		string	false	"Exact Notification state"
-//	@Param			origin					query		string	false	"Notification origin"	Enums(automation,api)
+//	@Param			origin					query		string	false	"Notification origin"	Enums(automation,api,reminder)
 //	@Param			response_requirement	query		string	false	"Response requirement"	Enums(inform,acknowledge,complete)
 //	@Param			urgency					query		string	false	"Current urgency"		Enums(routine,important,emergency)
 //	@Param			automation_id			query		string	false	"Automation ID"
+//	@Param			reminder_id				query		string	false	"Reminder ID"
 //	@Param			due_from				query		string	false	"Inclusive due date in YYYY-MM-DD"
 //	@Param			due_to					query		string	false	"Inclusive due date in YYYY-MM-DD"
 //	@Param			resolved_from			query		string	false	"Inclusive resolved date in YYYY-MM-DD"
@@ -899,6 +908,7 @@ func (h *AnchorHandler) APINotifications(w http.ResponseWriter, r *http.Request)
 	}
 	request.Search = strings.TrimSpace(request.Search)
 	request.AutomationID = strings.TrimSpace(request.AutomationID)
+	request.ReminderID = strings.TrimSpace(request.ReminderID)
 	if request.Sort == "" {
 		if request.StatusGroup == notificationGroupNeedsAttention {
 			request.Sort = notificationSortNextAction
@@ -926,6 +936,7 @@ func (h *AnchorHandler) APINotifications(w http.ResponseWriter, r *http.Request)
 		ResponseRequirement: model.ResponseRequirement(request.ResponseRequirement),
 		Urgency:             model.Urgency(request.Urgency),
 		AutomationID:        request.AutomationID,
+		ReminderID:          request.ReminderID,
 		DueFrom:             request.DueFrom,
 		DueTo:               request.DueTo,
 		ResolvedFrom:        request.ResolvedFrom,
@@ -1225,7 +1236,8 @@ func normalizeAutomationRequest(request *automationRequest) {
 
 func mapAnchorAPIError(err error) error {
 	switch {
-	case errors.Is(err, repository.ErrAutomationNotFound), errors.Is(err, repository.ErrNotificationNotFound):
+	case errors.Is(err, repository.ErrAutomationNotFound), errors.Is(err, repository.ErrNotificationNotFound),
+		errors.Is(err, repository.ErrReminderNotFound):
 		return api.Error(http.StatusNotFound, "not_found", "Not found", "The requested resource was not found.")
 	case errors.Is(err, service.ErrAnchorSettingsRequired):
 		return api.Error(http.StatusNotFound, "anchor_settings_required", "Settings required", "Complete Anchor onboarding first.")
@@ -1244,21 +1256,32 @@ func mapAnchorAPIError(err error) error {
 	case errors.Is(err, service.ErrDeliveryIntegrationRequired):
 		return api.Error(http.StatusConflict, "delivery_integration_required", "Pushover connection required", "Connect Pushover in Anchor Settings before enabling delivery.")
 	case errors.Is(err, service.ErrActiveAutomationsRequireDelivery):
-		return api.Error(http.StatusConflict, "active_automations_require_delivery", "Pause active Automations", "Pause every Automation with a future scheduled run before clearing Pushover credentials.")
+		return api.Error(http.StatusConflict, "active_automations_require_delivery", "Pause active schedules", "Pause every Automation and Reminder with a future scheduled run before clearing Pushover credentials.")
 	case errors.Is(err, repository.ErrIdempotencyConflict):
 		return api.Error(http.StatusConflict, "idempotency_conflict", "Idempotency conflict", "The idempotency key was already used with different content.")
+	case errors.Is(err, repository.ErrReminderDeleted):
+		return api.Error(http.StatusConflict, "reminder_deleted", "Reminder deleted", "This idempotent request refers to a deleted Reminder.")
+	case errors.Is(err, service.ErrReminderStarted):
+		return api.Error(http.StatusConflict, "reminder_started", "Reminder already started", "Manage the existing Notification or create a new Reminder.")
+	case errors.Is(err, repository.ErrPolicyConflict):
+		return api.Error(http.StatusConflict, "policy_conflict", "Policy changed", "Reload the birthday policy and retry the update.")
+	case errors.Is(err, service.ErrAutomationProviderCancel):
+		return api.Error(http.StatusServiceUnavailable, "provider_cancellation_failed", "Cancellation incomplete", "Provider cancellation could not be confirmed. Retry the request.")
 	case errors.Is(err, service.ErrSnoozeAfterDeadline):
 		return api.Error(http.StatusUnprocessableEntity, "snooze_after_deadline", "Snooze exceeds deadline", "Choose a snooze time before this Notification's deadline.")
 	case errors.Is(err, service.ErrInvalidSnoozeTime):
 		return api.Error(http.StatusUnprocessableEntity, "invalid_snooze_time", "Invalid snooze time", "Choose a snooze time later than the current time.")
 	case errors.Is(err, service.ErrInvalidNotificationAction), errors.Is(err, repository.ErrNotificationConflict):
 		return api.Error(http.StatusConflict, "notification_action_conflict", "Action unavailable", "The action is unavailable in the current notification state.")
-	case errors.Is(err, service.ErrInvalidAutomation), errors.Is(err, service.ErrInvalidNotification), errors.Is(err, service.ErrInvalidSchedule):
+	case errors.Is(err, service.ErrInvalidAutomation), errors.Is(err, service.ErrInvalidNotification), errors.Is(err, service.ErrInvalidSchedule),
+		errors.Is(err, service.ErrInvalidReminder), errors.Is(err, service.ErrInvalidBirthdayPolicy):
 		return api.Error(http.StatusUnprocessableEntity, "invalid_anchor_configuration", "Invalid configuration", "One or more Anchor fields are invalid.")
 	case errors.Is(err, service.ErrInvalidAutomationCursor):
 		return api.Error(http.StatusBadRequest, "invalid_cursor", "Invalid cursor", "The automation page cursor is invalid for this view.")
 	case errors.Is(err, service.ErrInvalidNotificationCursor):
 		return api.Error(http.StatusBadRequest, "invalid_cursor", "Invalid cursor", "The notification page cursor is invalid for this view.")
+	case errors.Is(err, service.ErrInvalidReminderCursor):
+		return api.Error(http.StatusUnprocessableEntity, "invalid_cursor", "Invalid cursor", "The reminder page cursor is invalid for this view.")
 	case errors.Is(err, pushover.ErrInvalidCredentials):
 		return api.Error(http.StatusUnprocessableEntity, "pushover_invalid_credentials", "Pushover credentials rejected", "Pushover rejected the configured credentials.")
 	case errors.Is(err, pushover.ErrInvalidContent):

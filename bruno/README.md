@@ -6,11 +6,11 @@ secret environment before browser-session mutations.
 
 For development sign-in, start and verify an email challenge using the code
 printed by the development email service, then complete onboarding. Save Anchor
-settings before creating automations. The Anchor product requests use
+settings before creating Automations or Reminders. The Anchor product requests use
 `Authorization: Bearer {{api_key}}`; create a key with `anchor:read`,
 `anchor:manage`, and `notifications:create`, then copy the returned secret into the
-secret environment. Copy created `automation_id`, notification `notification_id`, and
-the public notification ID into the environment as requests require.
+secret environment. Copy created `automation_id`, `reminder_id`, Notification
+`notification_id`, and the public Notification ID into the environment as requests require.
 
 `POST /v1/notifications` is the direct machine notification-creation contract.
 `POST /v1/automations/{automation_id}/trigger` creates a test from stored

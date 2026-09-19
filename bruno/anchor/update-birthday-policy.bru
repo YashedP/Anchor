@@ -1,0 +1,28 @@
+meta {
+  name: Update Birthday Policy
+  type: http
+  seq: 36
+}
+patch {
+  url: {{base_url}}/v1/birthday-policy
+  body: json
+  auth: none
+}
+headers {
+  Authorization: Bearer {{api_key}}
+  Content-Type: application/merge-patch+json
+}
+body:json {
+  {
+    "steps": [
+      {"day_offset": -1, "local_time": "22:00", "urgency": "routine"},
+      {"day_offset": 0, "local_time": "10:00", "urgency": "routine"},
+      {"day_offset": 0, "local_time": "17:30", "urgency": "important"}
+    ],
+    "emergency_escalation_enabled": false,
+    "completion_grace_seconds": 300
+  }
+}
+assert {
+  res.status: eq 200
+}

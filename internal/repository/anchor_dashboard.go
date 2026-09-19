@@ -42,10 +42,12 @@ func (r *anchorRepository) DashboardAnalytics(
 		Ended  int `db:"ended"`
 	}
 	if err := r.db.GetContext(ctx, &automationCounts, `SELECT
-		COUNT(CASE WHEN state='active' AND next_due_at IS NOT NULL THEN 1 END) AS active,
-		COUNT(CASE WHEN state='paused' THEN 1 END) AS paused,
-		COUNT(CASE WHEN state='active' AND next_due_at IS NULL THEN 1 END) AS ended
-		FROM automations WHERE user_id=$1`, query.UserID); err != nil {
+		COUNT(CASE WHEN r.state='active' AND r.next_due_at IS NOT NULL THEN 1 END) AS active,
+		COUNT(CASE WHEN r.state='paused' THEN 1 END) AS paused,
+		COUNT(CASE WHEN r.state='active' AND r.next_due_at IS NULL THEN 1 END) AS ended
+		FROM notification_rules r
+		JOIN automations a ON a.id=r.id AND a.user_id=r.user_id
+		WHERE r.user_id=$1 AND r.feature_kind='automation'`, query.UserID); err != nil {
 		return nil, fmt.Errorf("count dashboard automations: %w", err)
 	}
 	result.AutomationCounts.Active = automationCounts.Active

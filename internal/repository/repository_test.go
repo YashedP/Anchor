@@ -54,9 +54,9 @@ func newRepositoryTestDB(t *testing.T) *sqlx.DB {
 func newPostgresRepositoryTestDB(t *testing.T) *sqlx.DB {
 	t.Helper()
 
-	dsn := os.Getenv("ANCHOR_POSTGRES_TEST_DSN")
+	dsn := os.Getenv("GOBOILERPLATE_POSTGRES_TEST_DSN")
 	if dsn == "" {
-		t.Skip("ANCHOR_POSTGRES_TEST_DSN is not set")
+		t.Skip("GOBOILERPLATE_POSTGRES_TEST_DSN is not set")
 	}
 
 	database, err := sqlx.Open("pgx", dsn)

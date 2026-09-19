@@ -1,0 +1,16 @@
+meta {
+  name: Delete Reminder
+  type: http
+  seq: 34
+}
+delete {
+  url: {{base_url}}/v1/reminders/{{reminder_id}}
+  body: none
+  auth: none
+}
+headers {
+  Authorization: Bearer {{api_key}}
+}
+assert {
+  res.status: eq 204
+}

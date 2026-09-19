@@ -170,6 +170,9 @@ func (s *AnchorService) UpdateSettings(ctx context.Context, userID string, input
 		if err := s.recomputeScheduledAutomations(ctx, userID, updated.HomeTimezone, now); err != nil {
 			return nil, err
 		}
+		if err := s.recomputeBirthdayReminders(ctx, userID, updated.HomeTimezone, now); err != nil {
+			return nil, err
+		}
 	}
 
 	if updated.GlobalPauseUntil != nil && updated.GlobalPauseUntil.After(now.Time) {
@@ -255,7 +258,7 @@ func (s *AnchorService) prepareDeliveryIntegrationUpdate(
 		)
 	}
 	if input.ClearPushoverCredentials {
-		hasActiveAutomations, activeErr := s.repo.HasActiveAutomations(ctx, userID)
+		hasActiveAutomations, activeErr := s.repo.HasActiveScheduledRules(ctx, userID)
 		if activeErr != nil {
 			return deliveryIntegrationUpdate{}, activeErr
 		}
@@ -992,7 +995,7 @@ func newAutomationNotification(
 	automationID := automation.ID
 	notification := &model.Notification{
 		ID: id, PublicID: publicID, UserID: automation.UserID, Origin: model.NotificationOriginAutomation,
-		AutomationID: &automationID, IsTest: input.IsTest,
+		AutomationID: &automationID, RuleID: &automationID, IsTest: input.IsTest,
 		Title: *automation.Title, Message: *automation.Message, SourceURL: automation.SourceURL,
 		SourceLabel:         automation.SourceLabel,
 		ResponseRequirement: automation.ResponseRequirement, InitialUrgency: automation.InitialUrgency,
@@ -1011,6 +1014,7 @@ func newAutomationNotification(
 	if input.IdempotencyKey != "" {
 		notification.IdempotencyKey = &input.IdempotencyKey
 		notification.CanonicalRequestHash = &hash
+		notification.OccurrenceKey = &input.IdempotencyKey
 	}
 	if automation.DeadlineSeconds != nil {
 		notification.DeadlineAt = timestamp.Ptr(

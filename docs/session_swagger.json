@@ -494,6 +494,31 @@
                 },
                 "type": "object"
             },
+            "handler.birthdayPolicyPatchRequest": {
+                "properties": {
+                    "completion_grace_seconds": {
+                        "maximum": 86400,
+                        "minimum": 60,
+                        "type": "integer"
+                    },
+                    "emergency_escalation_enabled": {
+                        "type": "boolean"
+                    },
+                    "steps": {
+                        "items": {
+                            "$ref": "#/components/schemas/model.BirthdayAlertStep"
+                        },
+                        "maxItems": 20,
+                        "minItems": 1,
+                        "type": "array",
+                        "uniqueItems": false
+                    }
+                },
+                "required": [
+                    "steps"
+                ],
+                "type": "object"
+            },
             "handler.bulkAutomationRequest": {
                 "properties": {
                     "action": {
@@ -674,6 +699,167 @@
                 "properties": {
                     "authorization_url": {
                         "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "handler.reminderCreateRequest": {
+                "properties": {
+                    "birthday": {
+                        "$ref": "#/components/schemas/model.BirthdayDate"
+                    },
+                    "due_at": {
+                        "type": "string"
+                    },
+                    "idempotency_key": {
+                        "maxLength": 200,
+                        "type": "string"
+                    },
+                    "kind": {
+                        "enum": [
+                            "one_time",
+                            "birthday"
+                        ],
+                        "type": "string"
+                    },
+                    "message": {
+                        "maxLength": 1024,
+                        "type": "string"
+                    },
+                    "name": {
+                        "maxLength": 250,
+                        "type": "string"
+                    },
+                    "policy": {
+                        "$ref": "#/components/schemas/handler.reminderPolicyRequest"
+                    },
+                    "state": {
+                        "enum": [
+                            "active",
+                            "paused"
+                        ],
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "idempotency_key",
+                    "kind",
+                    "name"
+                ],
+                "type": "object"
+            },
+            "handler.reminderPatchRequest": {
+                "properties": {
+                    "birthday": {
+                        "$ref": "#/components/schemas/model.BirthdayDate"
+                    },
+                    "due_at": {
+                        "type": "string"
+                    },
+                    "message": {
+                        "maxLength": 1024,
+                        "type": "string"
+                    },
+                    "name": {
+                        "maxLength": 250,
+                        "type": "string"
+                    },
+                    "policy": {
+                        "$ref": "#/components/schemas/handler.reminderPolicyRequest"
+                    },
+                    "state": {
+                        "enum": [
+                            "active",
+                            "paused"
+                        ],
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "name",
+                    "state"
+                ],
+                "type": "object"
+            },
+            "handler.reminderPolicyRequest": {
+                "properties": {
+                    "completion_grace_seconds": {
+                        "maximum": 86400,
+                        "minimum": 60,
+                        "type": "integer"
+                    },
+                    "deadline_seconds": {
+                        "maximum": 2592000,
+                        "minimum": 1,
+                        "type": "integer"
+                    },
+                    "delivery_window_end": {
+                        "type": "string"
+                    },
+                    "delivery_window_start": {
+                        "type": "string"
+                    },
+                    "emergency_escalation_enabled": {
+                        "type": "boolean"
+                    },
+                    "emergency_escalation_threshold": {
+                        "maximum": 100,
+                        "minimum": 2,
+                        "type": "integer"
+                    },
+                    "important_escalation_threshold": {
+                        "maximum": 100,
+                        "minimum": 2,
+                        "type": "integer"
+                    },
+                    "initial_urgency": {
+                        "$ref": "#/components/schemas/model.Urgency"
+                    },
+                    "maximum_prompts": {
+                        "maximum": 100,
+                        "minimum": 1,
+                        "type": "integer"
+                    },
+                    "maximum_urgency": {
+                        "$ref": "#/components/schemas/model.Urgency"
+                    },
+                    "repeat_seconds": {
+                        "maximum": 86400,
+                        "minimum": 60,
+                        "type": "integer"
+                    },
+                    "response_requirement": {
+                        "$ref": "#/components/schemas/model.ResponseRequirement"
+                    },
+                    "skip_enabled": {
+                        "type": "boolean"
+                    },
+                    "snooze_enabled": {
+                        "type": "boolean"
+                    }
+                },
+                "type": "object"
+            },
+            "handler.remindersListResponse": {
+                "properties": {
+                    "items": {
+                        "items": {
+                            "$ref": "#/components/schemas/model.Reminder"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "limit": {
+                        "type": "integer"
+                    },
+                    "next_cursor": {
+                        "type": "string"
+                    },
+                    "previous_cursor": {
+                        "type": "string"
+                    },
+                    "total_count": {
+                        "type": "integer"
                     }
                 },
                 "type": "object"
@@ -1135,6 +1321,55 @@
                     "AutomationStatusEnded"
                 ]
             },
+            "model.BirthdayAlertStep": {
+                "properties": {
+                    "day_offset": {
+                        "type": "integer"
+                    },
+                    "local_time": {
+                        "type": "string"
+                    },
+                    "urgency": {
+                        "$ref": "#/components/schemas/model.Urgency"
+                    }
+                },
+                "type": "object"
+            },
+            "model.BirthdayDate": {
+                "properties": {
+                    "day": {
+                        "type": "integer"
+                    },
+                    "month": {
+                        "type": "integer"
+                    },
+                    "year": {
+                        "type": "integer"
+                    }
+                },
+                "type": "object"
+            },
+            "model.BirthdayPolicyResource": {
+                "properties": {
+                    "completion_grace_seconds": {
+                        "type": "integer"
+                    },
+                    "emergency_escalation_enabled": {
+                        "type": "boolean"
+                    },
+                    "revision": {
+                        "type": "integer"
+                    },
+                    "steps": {
+                        "items": {
+                            "$ref": "#/components/schemas/model.BirthdayAlertStep"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    }
+                },
+                "type": "object"
+            },
             "model.BulkAutomationResponse": {
                 "properties": {
                     "failed_count": {
@@ -1353,6 +1588,59 @@
                     },
                     "started_at": {
                         "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "model.DeliveryPolicy": {
+                "properties": {
+                    "completion_grace_seconds": {
+                        "type": "integer"
+                    },
+                    "deadline_seconds": {
+                        "type": "integer"
+                    },
+                    "delivery_window_end": {
+                        "type": "string"
+                    },
+                    "delivery_window_start": {
+                        "type": "string"
+                    },
+                    "emergency_escalation_enabled": {
+                        "type": "boolean"
+                    },
+                    "emergency_escalation_threshold": {
+                        "type": "integer"
+                    },
+                    "important_escalation_threshold": {
+                        "type": "integer"
+                    },
+                    "initial_urgency": {
+                        "$ref": "#/components/schemas/model.Urgency"
+                    },
+                    "maximum_prompts": {
+                        "type": "integer"
+                    },
+                    "maximum_urgency": {
+                        "$ref": "#/components/schemas/model.Urgency"
+                    },
+                    "overlap_enabled": {
+                        "type": "boolean"
+                    },
+                    "repeat_seconds": {
+                        "type": "integer"
+                    },
+                    "response_requirement": {
+                        "$ref": "#/components/schemas/model.ResponseRequirement"
+                    },
+                    "skip_enabled": {
+                        "type": "boolean"
+                    },
+                    "snooze_enabled": {
+                        "type": "boolean"
+                    },
+                    "version": {
+                        "type": "integer"
                     }
                 },
                 "type": "object"
@@ -1585,6 +1873,9 @@
                     "public_id": {
                         "type": "string"
                     },
+                    "reminder_id": {
+                        "type": "string"
+                    },
                     "repeat_seconds": {
                         "type": "integer"
                     },
@@ -1633,12 +1924,14 @@
             "model.NotificationOrigin": {
                 "enum": [
                     "automation",
-                    "api"
+                    "api",
+                    "reminder"
                 ],
                 "type": "string",
                 "x-enum-varnames": [
                     "NotificationOriginAutomation",
-                    "NotificationOriginAPI"
+                    "NotificationOriginAPI",
+                    "NotificationOriginReminder"
                 ]
             },
             "model.NotificationState": {
@@ -1719,6 +2012,58 @@
                     }
                 },
                 "type": "object"
+            },
+            "model.Reminder": {
+                "properties": {
+                    "birthday": {
+                        "$ref": "#/components/schemas/model.BirthdayDate"
+                    },
+                    "created_at": {
+                        "type": "string"
+                    },
+                    "due_at": {
+                        "type": "string"
+                    },
+                    "id": {
+                        "type": "string"
+                    },
+                    "kind": {
+                        "$ref": "#/components/schemas/model.ReminderKind"
+                    },
+                    "message": {
+                        "type": "string"
+                    },
+                    "name": {
+                        "type": "string"
+                    },
+                    "next_due_at": {
+                        "type": "string"
+                    },
+                    "policy": {
+                        "$ref": "#/components/schemas/model.DeliveryPolicy"
+                    },
+                    "state": {
+                        "$ref": "#/components/schemas/model.AutomationState"
+                    },
+                    "status": {
+                        "$ref": "#/components/schemas/model.AutomationStatus"
+                    },
+                    "updated_at": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "model.ReminderKind": {
+                "enum": [
+                    "one_time",
+                    "birthday"
+                ],
+                "type": "string",
+                "x-enum-varnames": [
+                    "ReminderKindOneTime",
+                    "ReminderKindBirthday"
+                ]
             },
             "model.ResponseRequirement": {
                 "enum": [
@@ -5117,6 +5462,82 @@
                 ]
             }
         },
+        "/v1/birthday-policy": {
+            "get": {
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/model.BirthdayPolicyResource"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    }
+                },
+                "security": [
+                    {
+                        "SessionCookie": []
+                    },
+                    {
+                        "BearerAPIKey": []
+                    }
+                ],
+                "summary": "Get birthday policy",
+                "tags": [
+                    "reminders"
+                ]
+            },
+            "patch": {
+                "requestBody": {
+                    "content": {
+                        "application/merge-patch+json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/handler.birthdayPolicyPatchRequest"
+                            }
+                        }
+                    },
+                    "description": "Birthday policy merge patch",
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/model.BirthdayPolicyResource"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    }
+                },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    },
+                    {
+                        "BearerAPIKey": []
+                    }
+                ],
+                "summary": "Update birthday policy",
+                "tags": [
+                    "reminders"
+                ]
+            }
+        },
         "/v1/content/docs": {
             "get": {
                 "description": "Returns the docs navigation tree, default docs page, and adjacent pages.",
@@ -5881,7 +6302,8 @@
                         "schema": {
                             "enum": [
                                 "automation",
-                                "api"
+                                "api",
+                                "reminder"
                             ],
                             "type": "string"
                         }
@@ -5916,6 +6338,14 @@
                         "description": "Automation ID",
                         "in": "query",
                         "name": "automation_id",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Reminder ID",
+                        "in": "query",
+                        "name": "reminder_id",
                         "schema": {
                             "type": "string"
                         }
@@ -6548,6 +6978,325 @@
                 "summary": "Update profile name",
                 "tags": [
                     "profile"
+                ]
+            }
+        },
+        "/v1/reminders": {
+            "get": {
+                "parameters": [
+                    {
+                        "description": "Reminder kind",
+                        "in": "query",
+                        "name": "kind",
+                        "schema": {
+                            "enum": [
+                                "one_time",
+                                "birthday"
+                            ],
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Derived status",
+                        "in": "query",
+                        "name": "status",
+                        "schema": {
+                            "enum": [
+                                "active",
+                                "paused",
+                                "ended"
+                            ],
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Name search",
+                        "in": "query",
+                        "name": "q",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Page size from 1 to 100",
+                        "in": "query",
+                        "name": "limit",
+                        "schema": {
+                            "default": 25,
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "Opaque cursor",
+                        "in": "query",
+                        "name": "cursor",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/handler.remindersListResponse"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    }
+                },
+                "security": [
+                    {
+                        "SessionCookie": []
+                    },
+                    {
+                        "BearerAPIKey": []
+                    }
+                ],
+                "summary": "List reminders",
+                "tags": [
+                    "reminders"
+                ]
+            },
+            "post": {
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/handler.reminderCreateRequest",
+                                "description": "Reminder",
+                                "summary": "request"
+                            }
+                        }
+                    },
+                    "description": "Reminder",
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/model.Reminder"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "201": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/model.Reminder"
+                                }
+                            }
+                        },
+                        "description": "Created"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Conflict"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    }
+                },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    },
+                    {
+                        "BearerAPIKey": []
+                    }
+                ],
+                "summary": "Create reminder",
+                "tags": [
+                    "reminders"
+                ]
+            }
+        },
+        "/v1/reminders/{reminder_id}": {
+            "delete": {
+                "parameters": [
+                    {
+                        "description": "Reminder ID",
+                        "in": "path",
+                        "name": "reminder_id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    }
+                },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    },
+                    {
+                        "BearerAPIKey": []
+                    }
+                ],
+                "summary": "Delete reminder",
+                "tags": [
+                    "reminders"
+                ]
+            },
+            "get": {
+                "parameters": [
+                    {
+                        "description": "Reminder ID",
+                        "in": "path",
+                        "name": "reminder_id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/model.Reminder"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    }
+                },
+                "security": [
+                    {
+                        "SessionCookie": []
+                    },
+                    {
+                        "BearerAPIKey": []
+                    }
+                ],
+                "summary": "Get reminder",
+                "tags": [
+                    "reminders"
+                ]
+            },
+            "patch": {
+                "parameters": [
+                    {
+                        "description": "Reminder ID",
+                        "in": "path",
+                        "name": "reminder_id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/merge-patch+json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/handler.reminderPatchRequest"
+                            }
+                        }
+                    },
+                    "description": "Reminder merge patch",
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/model.Reminder"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Not Found"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Conflict"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unprocessable Entity"
+                    }
+                },
+                "security": [
+                    {
+                        "CSRFToken": [],
+                        "SessionCookie": []
+                    },
+                    {
+                        "BearerAPIKey": []
+                    }
+                ],
+                "summary": "Update reminder",
+                "tags": [
+                    "reminders"
                 ]
             }
         },

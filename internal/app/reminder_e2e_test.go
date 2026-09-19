@@ -1,0 +1,394 @@
+//nolint:paralleltest // The routed workflow restarts an application against one migrated database.
+package app_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/YashedP/Anchor/internal/app"
+	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/pushover"
+	"github.com/YashedP/Anchor/internal/repository"
+	"github.com/YashedP/Anchor/internal/routes"
+	"github.com/YashedP/Anchor/internal/service"
+	"github.com/YashedP/Anchor/internal/timestamp"
+)
+
+type routedReminderClock struct {
+	now time.Time
+}
+
+func (c *routedReminderClock) Now() time.Time { return c.now }
+
+type routedReminderProvider struct {
+	requests []pushover.SendRequest
+}
+
+func (p *routedReminderProvider) Send(_ context.Context, request pushover.SendRequest) (pushover.SendResult, error) {
+	p.requests = append(p.requests, request)
+
+	return pushover.SendResult{RequestID: "routed-reminder-request", HTTPStatus: http.StatusOK}, nil
+}
+
+func (p *routedReminderProvider) Receipt(context.Context, string, string) (pushover.ReceiptResult, error) {
+	return pushover.ReceiptResult{}, nil
+}
+
+func (p *routedReminderProvider) Cancel(context.Context, string, string) error { return nil }
+
+//nolint:gocyclo,gocognit,maintidx // Keeping the routed, restarted workflow sequential makes its durable state transitions explicit.
+func TestRoutedReminderWorkflowSurvivesRestartAndCompletes(t *testing.T) {
+	const reminderName = "Restart check"
+
+	databasePath := filepath.Join(t.TempDir(), "anchor-reminder-e2e.db")
+	cfg := testConfig("sqlite", databasePath)
+	cfg.APIKeyPerKeyRateLimitRequests = 100
+	cfg.APIKeyPerUserRateLimitRequests = 100
+	cfg.APIKeyFailedIPRateLimitRequests = 100
+	cfg.APIKeyFailedKeyRateLimitRequests = 100
+
+	application, err := app.New(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	closed := false
+
+	t.Cleanup(func() {
+		if !closed {
+			_ = application.Close()
+		}
+	})
+
+	now := time.Now().UTC().Truncate(time.Second)
+	if _, err := application.DB.ExecContext(context.Background(),
+		`INSERT INTO users (id,email,password_hash,created_at) VALUES ($1,$2,$3,$4)`,
+		"routed-reminder-owner", "routed-reminder@example.test", "password-hash", timestamp.From(now)); err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+
+	token, userKey := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	if _, err := application.AnchorService.UpdateSettings(context.Background(), "routed-reminder-owner", service.SettingsUpdate{
+		HomeTimezone: "UTC", QuietEnabled: false, QuietStart: "22:00", QuietEnd: "07:00",
+		PushoverApplicationToken: &token, PushoverUserKey: &userKey,
+	}); err != nil {
+		t.Fatalf("UpdateSettings() error = %v", err)
+	}
+
+	readKey, err := application.APIKeyService.Create(context.Background(), service.APIKeyCreateInput{
+		UserID: "routed-reminder-owner", Name: "read only", Actions: []string{string(model.APIActionAnchorRead)},
+	})
+	if err != nil {
+		t.Fatalf("Create(read API key) error = %v", err)
+	}
+
+	manageKey, err := application.APIKeyService.Create(context.Background(), service.APIKeyCreateInput{
+		UserID: "routed-reminder-owner", Name: "reminder manager",
+		Actions: []string{string(model.APIActionAnchorRead), string(model.APIActionAnchorManage)},
+	})
+	if err != nil {
+		t.Fatalf("Create(manage API key) error = %v", err)
+	}
+
+	httpHandler := routes.SetupRoutes(application)
+
+	unauthorized := routedRequest(t, httpHandler, http.MethodGet, "/v1/reminders", "", "", "")
+	if unauthorized.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated list status = %d, want %d; body = %s", unauthorized.Code, http.StatusUnauthorized, unauthorized.Body.String())
+	}
+
+	dueAt := timestamp.From(now.Add(5 * time.Minute))
+	createBody := `{"idempotency_key":"routed-restart","kind":"one_time","name":"  Restart check  ","due_at":"` +
+		dueAt.String() + `","policy":{"snooze_enabled":true}}`
+
+	forbidden := routedRequest(t, httpHandler, http.MethodPost, "/v1/reminders", readKey.Secret, "application/json", createBody)
+	if forbidden.Code != http.StatusForbidden {
+		t.Fatalf("read-only create status = %d, want %d; body = %s", forbidden.Code, http.StatusForbidden, forbidden.Body.String())
+	}
+
+	createdResponse := routedRequest(t, httpHandler, http.MethodPost, "/v1/reminders", manageKey.Secret, "application/json", createBody)
+	if createdResponse.Code != http.StatusCreated {
+		t.Fatalf("create status = %d, want %d; body = %s", createdResponse.Code, http.StatusCreated, createdResponse.Body.String())
+	}
+
+	var reminder model.Reminder
+	decodeRoutedJSON(t, createdResponse.Body, &reminder)
+
+	if reminder.Name != reminderName || reminder.Message == nil || *reminder.Message != reminderName {
+		t.Fatalf("normalized Reminder = %#v", reminder)
+	}
+
+	replay := routedRequest(t, httpHandler, http.MethodPost, "/v1/reminders", manageKey.Secret, "application/json", createBody)
+	if replay.Code != http.StatusOK {
+		t.Fatalf("idempotent replay status = %d, want %d; body = %s", replay.Code, http.StatusOK, replay.Body.String())
+	}
+
+	changedReplay := routedRequest(t, httpHandler, http.MethodPost, "/v1/reminders", manageKey.Secret, "application/json",
+		`{"idempotency_key":"routed-restart","kind":"one_time","name":"Changed","due_at":"`+dueAt.String()+`"}`)
+	if changedReplay.Code != http.StatusConflict {
+		t.Fatalf("changed replay status = %d, want %d; body = %s", changedReplay.Code, http.StatusConflict, changedReplay.Body.String())
+	}
+
+	invalidBirthday := routedRequest(t, httpHandler, http.MethodPost, "/v1/reminders", manageKey.Secret, "application/json",
+		`{"idempotency_key":"invalid-birthday","kind":"birthday","name":"Ada","message":"forbidden","birthday":{"month":12,"day":10}}`)
+	if invalidBirthday.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("birthday forbidden-field status = %d, want %d; body = %s", invalidBirthday.Code, http.StatusUnprocessableEntity, invalidBirthday.Body.String())
+	}
+
+	forbiddenPatch := routedRequest(t, httpHandler, http.MethodPatch, "/v1/reminders/"+reminder.ID,
+		manageKey.Secret, "application/merge-patch+json", `{"kind":"birthday"}`)
+	if forbiddenPatch.Code != http.StatusBadRequest {
+		t.Fatalf("immutable kind patch status = %d, want %d; body = %s", forbiddenPatch.Code, http.StatusBadRequest, forbiddenPatch.Body.String())
+	}
+
+	policy := routedRequest(t, httpHandler, http.MethodPatch, "/v1/birthday-policy", manageKey.Secret, "application/merge-patch+json",
+		`{"steps":[{"day_offset":-1,"local_time":"22:00","urgency":"routine"},{"day_offset":0,"local_time":"10:00","urgency":"important"}],"emergency_escalation_enabled":false,"completion_grace_seconds":120}`)
+	if policy.Code != http.StatusOK {
+		t.Fatalf("birthday policy update status = %d, want %d; body = %s", policy.Code, http.StatusOK, policy.Body.String())
+	}
+
+	if err := application.Close(); err != nil {
+		t.Fatalf("Close(before restart) error = %v", err)
+	}
+
+	closed = true
+
+	application, err = app.New(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("New(after restart) error = %v", err)
+	}
+
+	closed = false
+	httpHandler = routes.SetupRoutes(application)
+
+	clock := &routedReminderClock{now: dueAt.Add(time.Second).Time}
+	provider := &routedReminderProvider{}
+	application.AnchorService.SetPushoverProvider(provider)
+	repo := repository.NewAnchorRepository(application.DB)
+	responseTokens := service.NewResponseTokenService(repo, application.AnchorService, clock)
+
+	workers := service.NewWorkers(repo, application.AnchorService, responseTokens, provider, clock,
+		cfg.FrontendURL, cfg.AppURL)
+	if err := workers.RunScheduler(context.Background()); err != nil {
+		t.Fatalf("RunScheduler(after restart) error = %v", err)
+	}
+
+	if err := workers.RunSweeper(context.Background()); err != nil {
+		t.Fatalf("RunSweeper(after restart) error = %v", err)
+	}
+
+	if err := workers.RunDispatcher(context.Background()); err != nil {
+		t.Fatalf("RunDispatcher(after restart) error = %v", err)
+	}
+
+	if len(provider.requests) != 1 || provider.requests[0].Title != reminderName {
+		t.Fatalf("fake provider requests = %#v", provider.requests)
+	}
+
+	notificationsResponse := routedRequest(t, httpHandler, http.MethodGet,
+		"/v1/notifications?origin=reminder&reminder_id="+reminder.ID, manageKey.Secret, "", "")
+	if notificationsResponse.Code != http.StatusOK {
+		t.Fatalf("notification list status = %d, want %d; body = %s", notificationsResponse.Code, http.StatusOK, notificationsResponse.Body.String())
+	}
+
+	var notifications struct {
+		Items []*model.Notification `json:"items"`
+	}
+	decodeRoutedJSON(t, notificationsResponse.Body, &notifications)
+
+	if len(notifications.Items) != 1 || notifications.Items[0].ReminderID == nil || *notifications.Items[0].ReminderID != reminder.ID {
+		t.Fatalf("Reminder notification list = %#v", notifications.Items)
+	}
+
+	snoozedUntil := timestamp.From(clock.now.Add(5 * time.Minute))
+
+	snoozedResponse := routedRequest(t, httpHandler, http.MethodPost,
+		"/v1/notifications/"+notifications.Items[0].ID+"/snooze", manageKey.Secret, "application/json",
+		`{"snoozed_until":"`+snoozedUntil.String()+`"}`)
+	if snoozedResponse.Code != http.StatusOK {
+		t.Fatalf("snooze status = %d, want %d; body = %s", snoozedResponse.Code, http.StatusOK, snoozedResponse.Body.String())
+	}
+
+	var snoozed model.Notification
+	decodeRoutedJSON(t, snoozedResponse.Body, &snoozed)
+
+	if snoozed.State != model.NotificationSnoozed {
+		t.Fatalf("snoozed notification state = %s, want %s", snoozed.State, model.NotificationSnoozed)
+	}
+
+	clock.now = snoozedUntil.Time
+
+	if err := workers.RunSweeper(context.Background()); err != nil {
+		t.Fatalf("RunSweeper(snooze replay) error = %v", err)
+	}
+
+	if err := workers.RunDispatcher(context.Background()); err != nil {
+		t.Fatalf("RunDispatcher(snooze replay) error = %v", err)
+	}
+
+	if len(provider.requests) != 2 {
+		t.Fatalf("fake provider request count after snooze = %d, want 2", len(provider.requests))
+	}
+
+	completedResponse := routedRequest(t, httpHandler, http.MethodPost,
+		"/v1/notifications/"+notifications.Items[0].ID+"/complete", manageKey.Secret, "", "")
+	if completedResponse.Code != http.StatusOK {
+		t.Fatalf("complete status = %d, want %d; body = %s", completedResponse.Code, http.StatusOK, completedResponse.Body.String())
+	}
+
+	var completed model.Notification
+	decodeRoutedJSON(t, completedResponse.Body, &completed)
+
+	if completed.State != model.NotificationCompleted {
+		t.Fatalf("completed notification state = %s, want %s", completed.State, model.NotificationCompleted)
+	}
+
+	deletedResponse := routedRequest(t, httpHandler, http.MethodDelete, "/v1/reminders/"+reminder.ID, manageKey.Secret, "", "")
+	if deletedResponse.Code != http.StatusNoContent {
+		t.Fatalf("delete status = %d, want %d; body = %s", deletedResponse.Code, http.StatusNoContent, deletedResponse.Body.String())
+	}
+
+	missingReminder := routedRequest(t, httpHandler, http.MethodGet, "/v1/reminders/"+reminder.ID, manageKey.Secret, "", "")
+	if missingReminder.Code != http.StatusNotFound {
+		t.Fatalf("deleted Reminder status = %d, want %d; body = %s", missingReminder.Code, http.StatusNotFound, missingReminder.Body.String())
+	}
+
+	historyResponse := routedRequest(t, httpHandler, http.MethodGet,
+		"/v1/notifications/"+notifications.Items[0].ID, manageKey.Secret, "", "")
+	if historyResponse.Code != http.StatusOK {
+		t.Fatalf("detached history status = %d, want %d; body = %s", historyResponse.Code, http.StatusOK, historyResponse.Body.String())
+	}
+
+	var history model.Notification
+	decodeRoutedJSON(t, historyResponse.Body, &history)
+
+	if history.ReminderID != nil || history.State != model.NotificationCompleted || history.Title != reminderName {
+		t.Fatalf("detached Reminder history = %#v", history)
+	}
+
+	var automationCount int
+	if err := application.DB.GetContext(context.Background(), &automationCount, "SELECT COUNT(*) FROM automations"); err != nil {
+		t.Fatalf("count Automations: %v", err)
+	}
+
+	if automationCount != 0 {
+		t.Fatalf("Automation count = %d, want 0", automationCount)
+	}
+}
+
+func TestRoutedReminderSessionRequiresCSRFAndRejectsUnknownFields(t *testing.T) {
+	cfg := testConfig("sqlite", filepath.Join(t.TempDir(), "anchor-reminder-session.db"))
+
+	application, err := app.New(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	t.Cleanup(func() { _ = application.Close() })
+
+	now := time.Now().UTC().Truncate(time.Second)
+	if _, err := application.DB.ExecContext(context.Background(),
+		`INSERT INTO users (id,email,password_hash,created_at) VALUES ($1,$2,$3,$4)`,
+		"session-reminder-owner", "session-reminder@example.test", "password-hash", timestamp.From(now)); err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+
+	token, userKey := "cccccccccccccccccccccccccccccc", "dddddddddddddddddddddddddddddd"
+	if _, err := application.AnchorService.UpdateSettings(context.Background(), "session-reminder-owner", service.SettingsUpdate{
+		HomeTimezone: "UTC", QuietEnabled: false, QuietStart: "22:00", QuietEnd: "07:00",
+		PushoverApplicationToken: &token, PushoverUserKey: &userKey,
+	}); err != nil {
+		t.Fatalf("UpdateSettings() error = %v", err)
+	}
+
+	session, err := application.AuthService.CreateSession(context.Background(), "session-reminder-owner", service.SessionRequestInfo{
+		UserAgent: "reminder-e2e", IPAddress: "127.0.0.1",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession() error = %v", err)
+	}
+
+	httpHandler := routes.SetupRoutes(application)
+	dueAt := timestamp.From(now.Add(10 * time.Minute))
+	body := `{"idempotency_key":"session-csrf","kind":"one_time","name":"Session reminder","due_at":"` + dueAt.String() + `"}`
+
+	withoutCSRF := routedSessionRequest(t, application, httpHandler, body, session.Token, "", false)
+	if withoutCSRF.Code != http.StatusForbidden {
+		t.Fatalf("session create without CSRF status = %d, want %d; body = %s", withoutCSRF.Code, http.StatusForbidden, withoutCSRF.Body.String())
+	}
+
+	csrfToken := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{3}, 32))
+
+	unknownField := routedSessionRequest(t, application, httpHandler,
+		`{"idempotency_key":"unknown-field","kind":"one_time","name":"Unknown","due_at":"`+dueAt.String()+`","unexpected":true}`,
+		session.Token, csrfToken, true)
+	if unknownField.Code != http.StatusBadRequest {
+		t.Fatalf("unknown-field status = %d, want %d; body = %s", unknownField.Code, http.StatusBadRequest, unknownField.Body.String())
+	}
+
+	created := routedSessionRequest(t, application, httpHandler, body, session.Token, csrfToken, true)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("session create with CSRF status = %d, want %d; body = %s", created.Code, http.StatusCreated, created.Body.String())
+	}
+}
+
+func routedRequest(t *testing.T, handler http.Handler, method, target, bearer, contentType, body string) *httptest.ResponseRecorder {
+	t.Helper()
+
+	request := httptest.NewRequestWithContext(context.Background(), method, target, bytes.NewBufferString(body))
+
+	request.RemoteAddr = "127.0.0.1:43210"
+	if bearer != "" {
+		request.Header.Set("Authorization", "Bearer "+bearer)
+	}
+
+	if contentType != "" {
+		request.Header.Set("Content-Type", contentType)
+	}
+
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+
+	return response
+}
+
+func decodeRoutedJSON(t *testing.T, body io.Reader, destination any) {
+	t.Helper()
+
+	if err := json.NewDecoder(body).Decode(destination); err != nil {
+		t.Fatalf("decode routed JSON: %v", err)
+	}
+}
+
+func routedSessionRequest(
+	t *testing.T,
+	application *app.App,
+	handler http.Handler,
+	body, sessionToken, csrfToken string,
+	includeCSRF bool,
+) *httptest.ResponseRecorder {
+	t.Helper()
+
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/v1/reminders", bytes.NewBufferString(body))
+	request.RemoteAddr = "127.0.0.1:43210"
+	request.Header.Set("Content-Type", "application/json")
+	request.AddCookie(&http.Cookie{Name: application.AuthCookies.SessionCookieName(), Value: sessionToken})
+
+	if includeCSRF {
+		request.AddCookie(&http.Cookie{Name: application.AuthCookies.CSRFCookieName(), Value: csrfToken})
+		request.Header.Set("X-Csrf-Token", csrfToken)
+	}
+
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+
+	return response
+}

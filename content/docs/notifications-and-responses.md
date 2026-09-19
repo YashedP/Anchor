@@ -4,9 +4,8 @@ description: Understand delivery state and respond safely.
 order: 40
 ---
 
-A **notification** is one actionable execution. It can be created by an
-automation or directly through the API, and it owns its delivery attempts,
-provider receipts, response capability, and terminal state.
+A **notification** is one actionable execution.
+It can be created by an Automation, a Reminder, or directly through the API, and it owns its delivery attempts, provider receipts, response capability, and terminal state.
 
 Direct callers send `idempotency_key`, `title`, and `message` to
 `POST /v1/notifications`. They may also send source context and delivery-policy
@@ -20,8 +19,8 @@ with `important_escalation_threshold` and
 #N,” must be ordered, and cannot exceed `maximum_prompts`. A Routine-to-
 Emergency policy must include the intermediate Important stage.
 
-The `origin` field is `automation` or `api`. `automation_id` is present only for
-notifications created by an automation.
+The `origin` field is `automation`, `reminder`, or `api`.
+`automation_id` is present only for Notifications created by an Automation, and `reminder_id` is present while its Reminder definition still exists.
 
 ## Available actions
 

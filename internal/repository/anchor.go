@@ -23,6 +23,7 @@ var (
 	ErrAutomationConflict         = errors.New("automation state conflict")
 	ErrAutomationOpenNotification = errors.New("automation has an open notification")
 	ErrNotificationConflict       = errors.New("notification state conflict")
+	ErrPolicyConflict             = errors.New("notification policy conflict")
 )
 
 const (
@@ -31,6 +32,7 @@ const (
 	directionAsc          = "asc"
 	sortName              = "name"
 	notificationSortState = "state"
+	postgresDriverName    = "pgx"
 )
 
 const settingsColumns = `user_id, home_timezone, quiet_enabled, quiet_start, quiet_end,
@@ -40,11 +42,11 @@ const automationColumns = `id, user_id, name, state, response_requirement,
 	initial_urgency, delivery_policy, title, message, source_metadata,
 	schedule_kind, schedule_spec, next_due_at, created_at, updated_at`
 
-const notificationColumns = `id, public_id, user_id, origin, automation_id, is_test,
+const notificationColumns = `id, public_id, user_id, origin, automation_id, rule_id, occurrence_key, is_test,
 	idempotency_key, canonical_request_hash, title, message, source_metadata,
 	policy_snapshot, current_urgency, state, state_changed_at, configured_timezone,
 	due_at, deadline_at, snoozed_until, prompt_count, attempt_count, next_prompt_at,
-	created_at, updated_at`
+	schedule_state, created_at, updated_at`
 
 const integrationColumns = `id, user_id, provider, name, state, is_default,
 	configuration_ciphertext, configuration_nonce, encryption_key_version,
@@ -64,7 +66,7 @@ type AnchorRepository interface {
 	Automation(ctx context.Context, userID, automationID string) (*model.Automation, error)
 	Automations(ctx context.Context, query AutomationListQuery) (*AutomationListResult, error)
 	AutomationsForRecompute(ctx context.Context, userID string, limit, offset int) ([]*model.Automation, error)
-	HasActiveAutomations(ctx context.Context, userID string) (bool, error)
+	HasActiveScheduledRules(ctx context.Context, userID string) (bool, error)
 	UpdateAutomation(ctx context.Context, automation *model.Automation) (*model.Automation, error)
 	DeleteAutomation(ctx context.Context, userID, automationID string) error
 	DueAutomations(ctx context.Context, now timestamp.Time, limit int) ([]*model.Automation, error)
@@ -86,6 +88,20 @@ type AnchorRepository interface {
 	DeferNotification(ctx context.Context, userID, notificationID string, nextPromptAt, updatedAt timestamp.Time) error
 	SuppressActiveForPause(ctx context.Context, userID string, pausedAt timestamp.Time) ([]string, error)
 	CancelActiveNotifications(ctx context.Context, userID string, canceledAt timestamp.Time) ([]string, error)
+	Reminder(ctx context.Context, userID, reminderID string) (*model.Reminder, error)
+	ReminderByIdempotency(ctx context.Context, userID, key, requestHash string) (*model.Reminder, bool, error)
+	CreateReminder(ctx context.Context, reminder *model.Reminder, policyID, idempotencyKey, requestHash string) error
+	Reminders(ctx context.Context, query ReminderListQuery) (*ReminderListResult, error)
+	UpdateReminder(ctx context.Context, reminder *model.Reminder, expectedRevision int) (*model.Reminder, error)
+	DeleteReminder(ctx context.Context, userID, reminderID string, at timestamp.Time) error
+	BirthdayPolicy(ctx context.Context, userID string) (*model.BirthdayPolicy, error)
+	EnsureBirthdayPolicy(ctx context.Context, userID string, policy *model.BirthdayPolicy, at timestamp.Time) (*model.BirthdayPolicy, string, error)
+	UpdateBirthdayPolicy(ctx context.Context, userID string, policy *model.BirthdayPolicy, at timestamp.Time) (*model.BirthdayPolicy, error)
+	DueReminders(ctx context.Context, now timestamp.Time, limit int) ([]*model.Reminder, error)
+	CreateScheduledReminderNotification(ctx context.Context, reminder *model.Reminder, notification *model.Notification, expectedDue timestamp.Time, nextDue *timestamp.Time) error
+	UpdateReminderNextDue(ctx context.Context, userID, reminderID string, kind model.ReminderKind, expectedDue timestamp.Time, expectedRevision int, nextDue *timestamp.Time, updatedAt timestamp.Time) error
+	BirthdayReminders(ctx context.Context, userID string) ([]*model.Reminder, error)
+	LatestNotificationForRule(ctx context.Context, userID, ruleID string) (*model.Notification, error)
 }
 
 type AutomationListQuery struct {
@@ -126,6 +142,7 @@ type NotificationListQuery struct {
 	ResponseRequirement model.ResponseRequirement
 	Urgency             model.Urgency
 	AutomationID        string
+	ReminderID          string
 	DueFrom             *timestamp.Time
 	DueTo               *timestamp.Time
 	ResolvedFrom        *timestamp.Time
@@ -158,6 +175,23 @@ var _ AnchorRepository = (*anchorRepository)(nil)
 
 func NewAnchorRepository(db *sqlx.DB) *anchorRepository {
 	return &anchorRepository{db: db}
+}
+
+func (r *anchorRepository) automationRuntimeFrom() string {
+	responseRequirement := "json_extract(p.configuration, '$.response_requirement')"
+	initialUrgency := "json_extract(p.configuration, '$.initial_urgency')"
+	if r.db.DriverName() == postgresDriverName {
+		responseRequirement = "p.configuration ->> 'response_requirement'"
+		initialUrgency = "p.configuration ->> 'initial_urgency'"
+	}
+
+	return `(SELECT a.id, r.user_id, a.name, r.state, ` + responseRequirement + ` AS response_requirement,
+		` + initialUrgency + ` AS initial_urgency, p.configuration AS delivery_policy,
+		a.title, a.message, a.source_metadata, a.schedule_kind, a.schedule_spec,
+		r.next_due_at, r.created_at, r.updated_at
+		FROM automations a
+		JOIN notification_rules r ON r.id=a.id AND r.feature_kind='automation'
+		JOIN notification_policies p ON p.id=r.policy_id AND p.user_id=r.user_id) automations`
 }
 
 func (r *anchorRepository) Settings(ctx context.Context, userID string) (*model.AnchorSettings, error) {
@@ -330,12 +364,34 @@ func (r *anchorRepository) UpsertSettingsAndIntegration(
 
 func (r *anchorRepository) CreateAutomation(ctx context.Context, automation *model.Automation) error {
 	automation.PrepareDocuments()
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin automation creation: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	policyID := automationPolicyID(automation.ID)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO notification_policies
+		(id,user_id,timing_strategy,configuration,revision,created_at,updated_at)
+		VALUES ($1,$2,'interval_count',$3,1,$4,$5)`, policyID, automation.UserID,
+		automation.DeliveryPolicy, automation.CreatedAt, automation.UpdatedAt); err != nil {
+		return fmt.Errorf("create automation policy: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO notification_rules
+		(id,user_id,feature_kind,state,policy_id,next_due_at,revision,created_at,updated_at)
+		VALUES ($1,$2,'automation',$3,$4,$5,1,$6,$7)`, automation.ID, automation.UserID,
+		automation.State, policyID, automation.NextDueAt, automation.CreatedAt, automation.UpdatedAt); err != nil {
+		return fmt.Errorf("create automation rule: %w", err)
+	}
 	query := `INSERT INTO automations (id,user_id,name,state,delivery_policy,title,message,
 		source_metadata,schedule_spec,next_due_at,created_at,updated_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`
-	_, err := r.db.ExecContext(ctx, query, automationArgs(automation)...)
+	_, err = tx.ExecContext(ctx, query, automationArgs(automation)...)
 	if err != nil {
 		return fmt.Errorf("create automation: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit automation creation: %w", err)
 	}
 
 	return nil
@@ -343,7 +399,7 @@ func (r *anchorRepository) CreateAutomation(ctx context.Context, automation *mod
 
 func (r *anchorRepository) Automation(ctx context.Context, userID, automationID string) (*model.Automation, error) {
 	automation := &model.Automation{}
-	err := r.db.GetContext(ctx, automation, `SELECT `+automationColumns+` FROM automations WHERE id=$1 AND user_id=$2`, automationID, userID)
+	err := r.db.GetContext(ctx, automation, `SELECT `+automationColumns+` FROM `+r.automationRuntimeFrom()+` WHERE id=$1 AND user_id=$2`, automationID, userID)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrAutomationNotFound
@@ -359,7 +415,7 @@ func (r *anchorRepository) Automations(ctx context.Context, input AutomationList
 	where, args := automationListWhere(input)
 
 	var total int
-	if err := r.db.GetContext(ctx, &total, r.db.Rebind(`SELECT COUNT(*) FROM automations WHERE `+where), args...); err != nil {
+	if err := r.db.GetContext(ctx, &total, r.db.Rebind(`SELECT COUNT(*) FROM `+r.automationRuntimeFrom()+` WHERE `+where), args...); err != nil {
 		return nil, fmt.Errorf("count automations: %w", err)
 	}
 
@@ -371,7 +427,7 @@ func (r *anchorRepository) Automations(ctx context.Context, input AutomationList
 
 	order := automationListOrder(input.Sort, input.Direction, input.Backward)
 	args = append(args, input.Limit)
-	query := `SELECT ` + automationColumns + ` FROM automations WHERE ` + where + ` ORDER BY ` + order + ` LIMIT ?`
+	query := `SELECT ` + automationColumns + ` FROM ` + r.automationRuntimeFrom() + ` WHERE ` + where + ` ORDER BY ` + order + ` LIMIT ?`
 
 	var automations []*model.Automation
 	if err := r.db.SelectContext(ctx, &automations, r.db.Rebind(query), args...); err != nil {
@@ -391,7 +447,7 @@ func (r *anchorRepository) AutomationsForRecompute(
 	limit, offset int,
 ) ([]*model.Automation, error) {
 	var automations []*model.Automation
-	err := r.db.SelectContext(ctx, &automations, `SELECT `+automationColumns+` FROM automations
+	err := r.db.SelectContext(ctx, &automations, `SELECT `+automationColumns+` FROM `+r.automationRuntimeFrom()+`
 		WHERE user_id=$1 ORDER BY id LIMIT $2 OFFSET $3`, userID, limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("list automations for recompute: %w", err)
@@ -401,53 +457,93 @@ func (r *anchorRepository) AutomationsForRecompute(
 	return automations, nil
 }
 
-func (r *anchorRepository) HasActiveAutomations(ctx context.Context, userID string) (bool, error) {
+func (r *anchorRepository) HasActiveScheduledRules(ctx context.Context, userID string) (bool, error) {
 	var exists bool
 	if err := r.db.GetContext(ctx, &exists,
-		`SELECT EXISTS(SELECT 1 FROM automations WHERE user_id=$1 AND state=$2 AND next_due_at IS NOT NULL)`,
+		`SELECT EXISTS(SELECT 1 FROM notification_rules WHERE user_id=$1 AND state=$2 AND next_due_at IS NOT NULL)`,
 		userID, model.AutomationStateActive,
 	); err != nil {
-		return false, fmt.Errorf("check active automations: %w", err)
+		return false, fmt.Errorf("check active scheduled rules: %w", err)
 	}
-
 	return exists, nil
 }
 
 func (r *anchorRepository) UpdateAutomation(ctx context.Context, automation *model.Automation) (*model.Automation, error) {
 	automation.PrepareDocuments()
-	query := `UPDATE automations SET name=$1,state=$2,delivery_policy=$3,
-		title=$4,message=$5,source_metadata=$6,schedule_spec=$7,next_due_at=$8,updated_at=$9
-		WHERE id=$10 AND user_id=$11 RETURNING ` + automationColumns
-	updated := &model.Automation{}
-	err := r.db.GetContext(ctx, updated, query,
-		automation.Name, automation.State, automation.DeliveryPolicy, automation.Title,
-		automation.Message, automation.SourceMetadata, automation.Schedule, automation.NextDueAt,
-		automation.UpdatedAt, automation.ID, automation.UserID,
-	)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return nil, ErrAutomationNotFound
-	case err != nil:
-		return nil, fmt.Errorf("update automation: %w", err)
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin automation update: %w", err)
 	}
-	updated.HydrateDocuments()
+	defer func() { _ = tx.Rollback() }()
 
-	return updated, nil
+	result, err := tx.ExecContext(ctx, `UPDATE notification_rules SET state=$1,next_due_at=$2,
+		revision=revision+1,updated_at=$3 WHERE id=$4 AND user_id=$5 AND feature_kind='automation'`,
+		automation.State, automation.NextDueAt, automation.UpdatedAt, automation.ID, automation.UserID)
+	switch {
+	case err == nil:
+		err = requireAffectedRows(result, ErrAutomationNotFound)
+	case err != nil:
+		return nil, fmt.Errorf("update automation rule: %w", err)
+	}
+	if errors.Is(err, ErrAutomationNotFound) {
+		return nil, ErrAutomationNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE notification_policies SET configuration=$1,
+		revision=revision+1,updated_at=$2 WHERE id=$3 AND user_id=$4`, automation.DeliveryPolicy,
+		automation.UpdatedAt, automationPolicyID(automation.ID), automation.UserID); err != nil {
+		return nil, fmt.Errorf("update automation policy: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE automations SET name=$1,title=$2,message=$3,
+		source_metadata=$4,schedule_spec=$5 WHERE id=$6 AND user_id=$7`, automation.Name,
+		automation.Title, automation.Message, automation.SourceMetadata, automation.Schedule,
+		automation.ID, automation.UserID); err != nil {
+		return nil, fmt.Errorf("update automation feature: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit automation update: %w", err)
+	}
+
+	return r.Automation(ctx, automation.UserID, automation.ID)
 }
 
 func (r *anchorRepository) DeleteAutomation(ctx context.Context, userID, automationID string) error {
-	result, err := r.db.ExecContext(ctx, `DELETE FROM automations WHERE id=$1 AND user_id=$2`, automationID, userID)
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin automation deletion: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var policyID string
+	if err := tx.GetContext(ctx, &policyID, `SELECT policy_id FROM notification_rules
+		WHERE id=$1 AND user_id=$2 AND feature_kind='automation'`, automationID, userID); errors.Is(err, sql.ErrNoRows) {
+		return ErrAutomationNotFound
+	} else if err != nil {
+		return fmt.Errorf("load automation rule for deletion: %w", err)
+	}
+	result, err := tx.ExecContext(ctx, `DELETE FROM automations WHERE id=$1 AND user_id=$2`, automationID, userID)
 	if err != nil {
 		return fmt.Errorf("delete automation: %w", err)
 	}
-
-	return requireAffectedRows(result, ErrAutomationNotFound)
+	if err := requireAffectedRows(result, ErrAutomationNotFound); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM notification_rules WHERE id=$1 AND user_id=$2`, automationID, userID); err != nil {
+		return fmt.Errorf("delete automation rule: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM notification_policies WHERE id=$1 AND user_id=$2`, policyID, userID); err != nil {
+		return fmt.Errorf("delete automation policy: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit automation deletion: %w", err)
+	}
+	return nil
 }
 
 func (r *anchorRepository) DueAutomations(ctx context.Context, now timestamp.Time, limit int) ([]*model.Automation, error) {
 	var automations []*model.Automation
-	err := r.db.SelectContext(ctx, &automations, `SELECT `+automationColumns+` FROM automations
+	err := r.db.SelectContext(ctx, &automations, `SELECT `+automationColumns+` FROM `+r.automationRuntimeFrom()+`
 		WHERE state=$1 AND next_due_at IS NOT NULL AND next_due_at <= $2
+		AND EXISTS (SELECT 1 FROM delivery_integrations i WHERE i.user_id=automations.user_id
+			AND i.provider='pushover' AND i.is_default=TRUE AND i.disabled_at IS NULL)
 		ORDER BY next_due_at, id LIMIT $3`, model.AutomationStateActive, now, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list due reminders: %w", err)
@@ -458,7 +554,8 @@ func (r *anchorRepository) DueAutomations(ctx context.Context, now timestamp.Tim
 }
 
 func (r *anchorRepository) UpdateAutomationNextDue(ctx context.Context, userID, automationID string, nextDueAt *timestamp.Time, updatedAt timestamp.Time) error {
-	result, err := r.db.ExecContext(ctx, `UPDATE automations SET next_due_at=$1,updated_at=$2 WHERE id=$3 AND user_id=$4`,
+	result, err := r.db.ExecContext(ctx, `UPDATE notification_rules SET next_due_at=$1,
+		revision=revision+1,updated_at=$2 WHERE id=$3 AND user_id=$4 AND feature_kind='automation'`,
 		nextDueAt, updatedAt, automationID, userID)
 	if err != nil {
 		return fmt.Errorf("update automation next due: %w", err)
@@ -492,11 +589,11 @@ func (r *anchorRepository) CompleteNextAutomation(
 		return nil, ErrAutomationOpenNotification
 	}
 
-	updated := &model.Automation{}
-	err = tx.GetContext(ctx, updated, `UPDATE automations
-		SET next_due_at=$1,updated_at=$2
-		WHERE id=$3 AND user_id=$4 AND state=$5 AND next_due_at=$6 AND updated_at=$7
-		RETURNING `+automationColumns,
+	var updatedID string
+	err = tx.GetContext(ctx, &updatedID, `UPDATE notification_rules
+		SET next_due_at=$1,revision=revision+1,updated_at=$2
+		WHERE id=$3 AND user_id=$4 AND feature_kind='automation' AND state=$5 AND next_due_at=$6 AND updated_at=$7
+		RETURNING id`,
 		nextDueAt, completedAt, automation.ID, automation.UserID, model.AutomationStateActive,
 		expectedDueAt, expectedUpdatedAt,
 	)
@@ -510,7 +607,7 @@ func (r *anchorRepository) CompleteNextAutomation(
 	notification.PrepareDocuments()
 	notification.StateChangedAt = completedAt
 	query := `INSERT INTO notifications (` + notificationColumns + `)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)`
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)`
 	if _, err := tx.ExecContext(ctx, query, notificationArgs(notification)...); err != nil {
 		return nil, fmt.Errorf("create early-completed notification: %w", err)
 	}
@@ -530,11 +627,10 @@ func (r *anchorRepository) CompleteNextAutomation(
 		return nil, fmt.Errorf("commit early completion: %w", err)
 	}
 
-	updated.HydrateDocuments()
 	notification.CompletedAt = &completedAt
 	notification.CompletedEarly = true
 
-	return updated, nil
+	return r.Automation(ctx, automation.UserID, updatedID)
 }
 
 func (r *anchorRepository) CreateNotification(ctx context.Context, notification *model.Notification) error {
@@ -546,7 +642,7 @@ func (r *anchorRepository) CreateNotification(ctx context.Context, notification 
 	}
 	defer func() { _ = tx.Rollback() }()
 	query := `INSERT INTO notifications (` + notificationColumns + `)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)`
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)`
 	if _, err := tx.ExecContext(ctx, query, notificationArgs(notification)...); err != nil {
 		return fmt.Errorf("create notification: %w", err)
 	}
@@ -637,6 +733,10 @@ func (r *anchorRepository) LatestNotificationForAutomation(
 		automationID,
 		excludedIdempotencyKey,
 	)
+}
+
+func (r *anchorRepository) LatestNotificationForRule(ctx context.Context, userID, ruleID string) (*model.Notification, error) {
+	return r.notification(ctx, `user_id=$1 AND rule_id=$2 ORDER BY created_at DESC LIMIT 1`, userID, ruleID)
 }
 
 func (r *anchorRepository) UpdateNotificationState(
@@ -947,6 +1047,10 @@ func automationArgs(automation *model.Automation) []any {
 	}
 }
 
+func automationPolicyID(automationID string) string {
+	return "automation-policy:" + automationID
+}
+
 func hydrateAutomations(automations []*model.Automation) {
 	for _, automation := range automations {
 		automation.HydrateDocuments()
@@ -1154,6 +1258,10 @@ func notificationListWhere(input NotificationListQuery, driverName string) (stri
 		conditions = append(conditions, "automation_id=?")
 		args = append(args, input.AutomationID)
 	}
+	if input.ReminderID != "" {
+		conditions = append(conditions, "rule_id=? AND origin='reminder'")
+		args = append(args, input.ReminderID)
+	}
 	if input.DueFrom != nil {
 		conditions = append(conditions, "due_at>=?")
 		args = append(args, input.DueFrom)
@@ -1175,7 +1283,7 @@ func notificationListWhere(input NotificationListQuery, driverName string) (stri
 }
 
 func notificationResponseRequirementExpression(driverName string) string {
-	if driverName == "pgx" {
+	if driverName == postgresDriverName {
 		return "(policy_snapshot->>'response_requirement')"
 	}
 
@@ -1249,12 +1357,14 @@ func notificationNextActionExpression() string {
 func notificationArgs(notification *model.Notification) []any {
 	return []any{
 		notification.ID, notification.PublicID, notification.UserID, notification.Origin,
-		notification.AutomationID, notification.IsTest, notification.IdempotencyKey,
+		notification.AutomationID, notification.RuleID, notification.OccurrenceKey,
+		notification.IsTest, notification.IdempotencyKey,
 		notification.CanonicalRequestHash, notification.Title, notification.Message,
 		notification.SourceMetadata, notification.PolicySnapshot, notification.CurrentUrgency,
 		notification.State, notification.StateChangedAt, notification.ConfiguredTimezone,
 		notification.DueAt, notification.DeadlineAt, notification.SnoozedUntil,
 		notification.PromptCount, notification.AttemptCount, notification.NextPromptAt,
+		notification.ScheduleState,
 		notification.CreatedAt, notification.UpdatedAt,
 	}
 }
@@ -1287,6 +1397,9 @@ func (r *anchorRepository) hydrateNotifications(ctx context.Context, notificatio
 	ids := make([]string, 0, len(notifications))
 	for _, notification := range notifications {
 		notification.HydrateDocuments()
+		if notification.Origin == model.NotificationOriginReminder && notification.RuleID != nil {
+			notification.ReminderID = notification.RuleID
+		}
 		byID[notification.ID] = notification
 		ids = append(ids, notification.ID)
 	}

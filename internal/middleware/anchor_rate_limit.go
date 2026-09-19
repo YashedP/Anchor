@@ -17,6 +17,7 @@ type AnchorRateLimiter struct {
 	response *RateLimiter
 	callback *RateLimiter
 	owner    *RateLimiter
+	reminder *RateLimiter
 }
 
 func NewAnchorRateLimiter(resolver clientIPResolver) *AnchorRateLimiter {
@@ -25,6 +26,18 @@ func NewAnchorRateLimiter(resolver clientIPResolver) *AnchorRateLimiter {
 		response: NewRateLimiter(20, 15*time.Minute),
 		callback: NewRateLimiter(30, 15*time.Minute),
 		owner:    NewRateLimiter(10, 15*time.Minute),
+		reminder: NewRateLimiter(120, 15*time.Minute),
+	}
+}
+
+func (l *AnchorRateLimiter) LimitReminderManagement(next api.HandlerFunc) api.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		allowed, _ := l.reminder.Reserve("user:" + ctxkeys.Get(r.Context(), ctxkeys.UserID))
+		if !allowed {
+			return api.RateLimited("Too many Reminder changes. Try again later.")
+		}
+
+		return next(w, r)
 	}
 }
 

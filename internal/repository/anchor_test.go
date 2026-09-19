@@ -362,12 +362,12 @@ func TestAnchorRepositoryEndedAutomationIsNotActiveDeliveryWork(t *testing.T) {
 		nil,
 	)
 
-	active, err := repo.HasActiveAutomations(context.Background(), "ended-owner")
+	active, err := repo.HasActiveScheduledRules(context.Background(), "ended-owner")
 	if err != nil {
-		t.Fatalf("HasActiveAutomations() error = %v", err)
+		t.Fatalf("HasActiveScheduledRules() error = %v", err)
 	}
 	if active {
-		t.Fatal("HasActiveAutomations() = true, want false for ended Automation")
+		t.Fatal("HasActiveScheduledRules() = true, want false for ended Automation")
 	}
 }
 

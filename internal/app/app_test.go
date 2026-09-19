@@ -57,9 +57,9 @@ func TestNewFailsWhenStartupMigrationCannotRun(t *testing.T) {
 }
 
 func TestNewAppliesPostgresMigrationsAndRestartIsIdempotent(t *testing.T) {
-	dsn := os.Getenv("ANCHOR_POSTGRES_TEST_DSN")
+	dsn := os.Getenv("GOBOILERPLATE_POSTGRES_TEST_DSN")
 	if dsn == "" {
-		t.Skip("ANCHOR_POSTGRES_TEST_DSN is not set")
+		t.Skip("GOBOILERPLATE_POSTGRES_TEST_DSN is not set")
 	}
 
 	administrator, err := sql.Open("pgx", dsn)

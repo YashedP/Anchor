@@ -1,0 +1,22 @@
+meta {
+  name: Update Reminder
+  type: http
+  seq: 33
+}
+patch {
+  url: {{base_url}}/v1/reminders/{{reminder_id}}
+  body: json
+  auth: none
+}
+headers {
+  Authorization: Bearer {{api_key}}
+  Content-Type: application/merge-patch+json
+}
+body:json {
+  {
+    "state": "paused"
+  }
+}
+assert {
+  res.status: eq 200
+}

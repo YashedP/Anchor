@@ -48,6 +48,17 @@ type AnchorDeliveryRepository interface {
 		expectedPromptCount int,
 		nextPromptAt, updatedAt timestamp.Time,
 	) (*model.Notification, error)
+	QueueCalendarDelivery(
+		ctx context.Context,
+		delivery *model.NotificationDelivery,
+		expectedPromptCount int,
+		expectedStep int,
+		urgency model.Urgency,
+		state model.CalendarScheduleState,
+		nextPromptAt *timestamp.Time,
+		updatedAt timestamp.Time,
+	) (*model.Notification, error)
+	AdvanceCalendarWithoutDelivery(ctx context.Context, userID, notificationID string, expectedStep int, state model.CalendarScheduleState, nextPromptAt *timestamp.Time, updatedAt timestamp.Time) error
 	Delivery(ctx context.Context, deliveryID string) (*model.NotificationDelivery, error)
 	DeliveryByPublicID(ctx context.Context, publicID string) (*model.NotificationDelivery, error)
 	ClaimDelivery(ctx context.Context, workerID string, now, leaseUntil timestamp.Time) (*model.NotificationDelivery, error)
@@ -77,6 +88,7 @@ type AnchorDeliveryRepository interface {
 	CanceledReceipts(ctx context.Context, limit int) ([]*model.NotificationDelivery, error)
 	MarkProviderCanceled(ctx context.Context, deliveryID string, updatedAt timestamp.Time) error
 	AutomationActiveReceipts(ctx context.Context, userID, automationID string) ([]*model.NotificationDelivery, error)
+	RuleActiveReceipts(ctx context.Context, userID, ruleID string) ([]*model.NotificationDelivery, error)
 	UserActiveReceipts(ctx context.Context, userID string) ([]*model.NotificationDelivery, error)
 	MarkReceiptAcknowledged(ctx context.Context, deliveryID string, acknowledgedAt timestamp.Time) error
 	MarkReceiptExpired(ctx context.Context, deliveryID string, expiredAt timestamp.Time) error
@@ -85,6 +97,81 @@ type AnchorDeliveryRepository interface {
 	RevokeResponseTokens(ctx context.Context, userID, notificationID string, revokedAt timestamp.Time) error
 	DeliveryAttempts(ctx context.Context, userID, notificationID string) ([]*model.NotificationDeliveryAttempt, error)
 	DeliveryAttemptCount(ctx context.Context, deliveryID string) (int, error)
+}
+
+func (r *anchorRepository) QueueCalendarDelivery(
+	ctx context.Context,
+	delivery *model.NotificationDelivery,
+	expectedPromptCount int,
+	expectedStep int,
+	urgency model.Urgency,
+	state model.CalendarScheduleState,
+	nextPromptAt *timestamp.Time,
+	updatedAt timestamp.Time,
+) (*model.Notification, error) {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin calendar delivery queue: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	notification := &model.Notification{}
+	err = tx.GetContext(ctx, notification, `UPDATE notifications
+		SET state=$1,current_urgency=$2,prompt_count=prompt_count+1,next_prompt_at=$3,
+		snoozed_until=NULL,schedule_state=$4,state_changed_at=$5,updated_at=$5
+		WHERE id=$6 AND user_id=$7 AND state IN ($8,$9,$10) AND prompt_count=$11
+		AND `+calendarNextStepPredicate(r.db.DriverName())+`=$12
+		RETURNING `+notificationColumns,
+		model.NotificationActive, urgency, nextPromptAt, state, updatedAt,
+		delivery.NotificationID, delivery.UserID, model.NotificationQueued, model.NotificationActive,
+		model.NotificationSnoozed, expectedPromptCount, expectedStep)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotificationConflict
+	}
+	if err != nil {
+		return nil, fmt.Errorf("advance calendar step: %w", err)
+	}
+	if err := allocateDeliveryCycle(ctx, tx, delivery); err != nil {
+		return nil, err
+	}
+	if err := insertNotificationDelivery(ctx, tx, delivery); err != nil {
+		return nil, err
+	}
+	if err := insertNotificationEvent(ctx, tx, delivery.NotificationID, delivery.UserID,
+		"prompted", "system", updatedAt, &model.NotificationEventDetails{
+			Version:    model.AnchorDocumentVersion,
+			Attributes: map[string]any{"delivery_cycle": delivery.Cycle, "calendar_step": expectedStep, "urgency": urgency},
+		}); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit calendar delivery queue: %w", err)
+	}
+	notification.HydrateDocuments()
+	return notification, nil
+}
+
+func (r *anchorRepository) AdvanceCalendarWithoutDelivery(
+	ctx context.Context,
+	userID, notificationID string,
+	expectedStep int,
+	state model.CalendarScheduleState,
+	nextPromptAt *timestamp.Time,
+	updatedAt timestamp.Time,
+) error {
+	result, err := r.db.ExecContext(ctx, `UPDATE notifications SET schedule_state=$1,next_prompt_at=$2,updated_at=$3
+		WHERE id=$4 AND user_id=$5 AND `+calendarNextStepPredicate(r.db.DriverName())+`=$6`,
+		state, nextPromptAt, updatedAt, notificationID, userID, expectedStep)
+	if err != nil {
+		return fmt.Errorf("advance calendar steps without delivery: %w", err)
+	}
+	return requireAffectedRows(result, ErrNotificationConflict)
+}
+
+func calendarNextStepPredicate(driver string) string {
+	if driver == postgresDriverName {
+		return "CAST(COALESCE(schedule_state ->> 'next_step','-1') AS INTEGER)"
+	}
+	return "CAST(COALESCE(json_extract(schedule_state, '$.next_step'),-1) AS INTEGER)"
 }
 
 func (r *anchorRepository) Delivery(ctx context.Context, deliveryID string) (*model.NotificationDelivery, error) {
@@ -565,6 +652,22 @@ func (r *anchorRepository) AutomationActiveReceipts(ctx context.Context, userID,
 		userID, automationID, model.DeliveryAccepted, model.DeliveryCanceled)
 	if err != nil {
 		return nil, fmt.Errorf("list automation active receipts: %w", err)
+	}
+	hydrateDeliveries(deliveries)
+
+	return deliveries, nil
+}
+
+func (r *anchorRepository) RuleActiveReceipts(ctx context.Context, userID, ruleID string) ([]*model.NotificationDelivery, error) {
+	var deliveries []*model.NotificationDelivery
+	err := r.db.SelectContext(ctx, &deliveries, `SELECT `+joinedDeliveryColumns+`
+		FROM notification_deliveries d
+		INNER JOIN notifications o ON o.id=d.notification_id AND o.user_id=d.user_id
+		WHERE d.user_id=$1 AND o.rule_id=$2 AND d.provider_receipt IS NOT NULL
+		  AND d.state IN ($3,$4) ORDER BY d.created_at,d.id`,
+		userID, ruleID, model.DeliveryAccepted, model.DeliveryCanceled)
+	if err != nil {
+		return nil, fmt.Errorf("list rule active receipts: %w", err)
 	}
 	hydrateDeliveries(deliveries)
 

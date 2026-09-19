@@ -24,13 +24,14 @@ integrations.
 ## Permissions
 
 - `account:read` reads the current account identity.
-- `anchor:read` reads Anchor settings, automations, and notifications.
-- `anchor:manage` manages settings, automations, and notification actions.
+- `anchor:read` reads Anchor settings, Automations, Reminders, the shared birthday policy, and Notifications.
+- `anchor:manage` manages settings, Automations, Reminders, the shared birthday policy, and Notification actions.
 - `notifications:create` creates complete notifications directly.
 
 Use `anchor:manage` when an external application needs Anchor to own a schedule.
 Use `notifications:create` when the application already owns timing and can
 send the notification content and optional delivery policy itself.
+The `notifications:create` action does not grant access to Reminder definitions or the birthday policy.
 
 ## API reference
 

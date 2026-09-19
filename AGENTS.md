@@ -150,6 +150,7 @@ Use targeted Make targets for fast iteration when useful, but before every commi
 | API helpers | `internal/api/` |
 | Auth/session/CSRF | `internal/service/auth.go`, `internal/repository/session.go`, `internal/middleware/` |
 | Anchor automations and notifications | `internal/service/anchor.go`, `internal/repository/anchor.go` |
+| Reminders and birthday policies | `internal/service/reminder.go`, `internal/repository/reminder.go` |
 | Durable workers | `internal/service/workers.go`, `internal/repository/anchor_delivery.go` |
 | Pushover | `internal/pushover/`, `internal/service/pushover_connection.go` |
 | Response capabilities | `internal/service/response_token.go`, `internal/handler/notification_response.go` |
