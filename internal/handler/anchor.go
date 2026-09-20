@@ -53,7 +53,7 @@ type anchorService interface {
 	CreateReminder(ctx context.Context, userID string, input service.ReminderInput) (*model.Reminder, bool, error)
 	Reminder(ctx context.Context, userID, reminderID string) (*model.Reminder, error)
 	Reminders(ctx context.Context, userID string, input service.ReminderListInput) (*service.ReminderListPage, error)
-	UpdateReminder(ctx context.Context, userID string, reminder *model.Reminder) (*model.Reminder, error)
+	UpdateReminder(ctx context.Context, userID string, reminder *model.Reminder, localDueAt *string) (*model.Reminder, error)
 	DeleteReminder(ctx context.Context, userID, reminderID string) error
 	BirthdayPolicy(ctx context.Context, userID string) (*model.BirthdayPolicyResource, error)
 	UpdateBirthdayPolicy(ctx context.Context, userID string, policy model.BirthdayPolicyResource) (*model.BirthdayPolicyResource, error)
@@ -1271,6 +1271,10 @@ func mapAnchorAPIError(err error) error {
 		return api.Error(http.StatusUnprocessableEntity, "snooze_after_deadline", "Snooze exceeds deadline", "Choose a snooze time before this Notification's deadline.")
 	case errors.Is(err, service.ErrInvalidSnoozeTime):
 		return api.Error(http.StatusUnprocessableEntity, "invalid_snooze_time", "Invalid snooze time", "Choose a snooze time later than the current time.")
+	case errors.Is(err, service.ErrInvalidReminderLocalDueAt):
+		return api.Validation(map[string]string{
+			"local_due_at": "Choose a future local time that exists in your Anchor home timezone.",
+		})
 	case errors.Is(err, service.ErrInvalidNotificationAction), errors.Is(err, repository.ErrNotificationConflict):
 		return api.Error(http.StatusConflict, "notification_action_conflict", "Action unavailable", "The action is unavailable in the current notification state.")
 	case errors.Is(err, service.ErrInvalidAutomation), errors.Is(err, service.ErrInvalidNotification), errors.Is(err, service.ErrInvalidSchedule),

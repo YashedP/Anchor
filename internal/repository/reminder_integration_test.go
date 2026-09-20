@@ -161,6 +161,71 @@ func TestOneTimeReminderRunsOnceAndStaysOutOfAutomations(t *testing.T) {
 	}
 }
 
+func TestLocalDueAtIdempotencySurvivesHomeTimezoneChange(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	seedUser(t, database, "local-reminder-owner")
+	repo := repository.NewAnchorRepository(database)
+	clock := &mutableClock{now: time.Date(2026, 9, 19, 12, 0, 0, 0, time.UTC)}
+
+	cipher, err := service.NewCredentialCipher(bytes.Repeat([]byte{8}, 32), 1)
+	if err != nil {
+		t.Fatalf("NewCredentialCipher() error = %v", err)
+	}
+
+	anchor := service.NewAnchorService(repo, cipher, clock)
+	token, userKey := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+	if _, err := anchor.UpdateSettings(context.Background(), "local-reminder-owner", service.SettingsUpdate{
+		HomeTimezone: "America/New_York", QuietEnabled: false, QuietStart: "22:00", QuietEnd: "07:00",
+		PushoverApplicationToken: &token, PushoverUserKey: &userKey,
+	}); err != nil {
+		t.Fatalf("UpdateSettings(New York) error = %v", err)
+	}
+
+	localDueAt := "2026-09-20T09:00"
+	input := service.ReminderInput{
+		IdempotencyKey: "home-time", Kind: model.ReminderKindOneTime,
+		Name: "Local reminder", LocalDueAt: &localDueAt,
+	}
+
+	reminder, replayed, err := anchor.CreateReminder(context.Background(), "local-reminder-owner", input)
+	if err != nil || replayed {
+		t.Fatalf("CreateReminder(local) replay/error = %v/%v", replayed, err)
+	}
+
+	wantDue := timestamp.From(time.Date(2026, 9, 20, 13, 0, 0, 0, time.UTC))
+	if reminder.DueAt == nil || !reminder.DueAt.Equal(wantDue.Time) || reminder.NextDueAt == nil || !reminder.NextDueAt.Equal(wantDue.Time) {
+		t.Fatalf("CreateReminder(local) due times = %v/%v, want %s", reminder.DueAt, reminder.NextDueAt, wantDue)
+	}
+
+	if _, err := anchor.UpdateSettings(context.Background(), "local-reminder-owner", service.SettingsUpdate{
+		HomeTimezone: "UTC", QuietEnabled: false, QuietStart: "22:00", QuietEnd: "07:00",
+	}); err != nil {
+		t.Fatalf("UpdateSettings(UTC) error = %v", err)
+	}
+
+	clock.now = wantDue.Add(time.Hour).Time
+
+	replayedReminder, replayed, err := anchor.CreateReminder(context.Background(), "local-reminder-owner", input)
+	if err != nil || !replayed || replayedReminder.ID != reminder.ID {
+		t.Fatalf("CreateReminder(local replay) = %#v, %v, %v", replayedReminder, replayed, err)
+	}
+
+	changedLocalDueAt := "2026-09-20T10:00"
+	input.LocalDueAt = &changedLocalDueAt
+
+	if _, _, err := anchor.CreateReminder(context.Background(), "local-reminder-owner", input); !errors.Is(err, repository.ErrIdempotencyConflict) {
+		t.Fatalf("CreateReminder(changed local replay) error = %v, want ErrIdempotencyConflict", err)
+	}
+
+	input.LocalDueAt = nil
+	input.DueAt = &wantDue
+
+	if _, _, err := anchor.CreateReminder(context.Background(), "local-reminder-owner", input); !errors.Is(err, repository.ErrIdempotencyConflict) {
+		t.Fatalf("CreateReminder(absolute replay) error = %v, want ErrIdempotencyConflict", err)
+	}
+}
+
 func TestDueRemindersWithoutIntegrationCannotFillSchedulerBatch(t *testing.T) {
 	database := newRepositoryTestDB(t)
 	seedUser(t, database, "batch-blocked-owner")
@@ -590,7 +655,7 @@ func TestUnfinishedBirthdayOccurrenceRemainsActionableAndDoesNotBlockNextYear(t 
 
 	definition.Birthday = &model.BirthdayDate{Month: 9, Day: 1}
 
-	updated, err := anchor.UpdateReminder(context.Background(), "birthday-annual-owner", definition)
+	updated, err := anchor.UpdateReminder(context.Background(), "birthday-annual-owner", definition, nil)
 	if err != nil {
 		t.Fatalf("UpdateReminder(date edit) error = %v", err)
 	}

@@ -272,6 +272,33 @@ func TestMergePatchContract(t *testing.T) {
 	}
 }
 
+func TestMergePatchWithFieldsReportsExplicitTopLevelFields(t *testing.T) {
+	t.Parallel()
+
+	current := mergePatchResource{Name: "Original", Status: "active"}
+	request := httptest.NewRequestWithContext(
+		context.Background(),
+		http.MethodPatch,
+		"/test",
+		strings.NewReader(`{"name":"Updated","description":null}`),
+	)
+	request.Header.Set("Content-Type", MergePatchContentType)
+
+	result, _, fields, err := MergePatchWithFields[mergePatchResource, mergePatchRequest](request, current)
+	if err != nil {
+		t.Fatalf("MergePatchWithFields() error = %v", err)
+	}
+	if result.Name != "Updated" || result.Description != nil {
+		t.Fatalf("MergePatchWithFields() result = %#v", result)
+	}
+	if !fields.Has("name") || !fields.Has("description") {
+		t.Fatalf("MergePatchWithFields() fields = %#v", fields)
+	}
+	if fields.Has("status") {
+		t.Fatalf("MergePatchWithFields() reported omitted status: %#v", fields)
+	}
+}
+
 func sameStringPointer(a, b *string) bool {
 	if a == nil || b == nil {
 		return a == b

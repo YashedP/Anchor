@@ -2,12 +2,82 @@
 package service
 
 import (
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/YashedP/Anchor/internal/model"
 	"github.com/YashedP/Anchor/internal/timestamp"
 )
+
+func TestResolveReminderLocalDueAtUsesHomeTimezoneStrictly(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		localDueAt string
+		now        time.Time
+		want       string
+		wantErr    error
+	}{
+		{
+			name:       "ordinary wall time",
+			localDueAt: "2026-09-20T09:00",
+			now:        time.Date(2026, 9, 19, 12, 0, 0, 0, time.UTC),
+			want:       "2026-09-20T13:00:00Z",
+		},
+		{
+			name:       "fall fold chooses earlier instant",
+			localDueAt: "2026-11-01T01:30",
+			now:        time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC),
+			want:       "2026-11-01T05:30:00Z",
+		},
+		{
+			name:       "spring gap is rejected",
+			localDueAt: "2026-03-08T02:30",
+			now:        time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC),
+			wantErr:    ErrInvalidReminderLocalDueAt,
+		},
+		{
+			name:       "past resolved instant is rejected",
+			localDueAt: "2026-09-18T09:00",
+			now:        time.Date(2026, 9, 19, 12, 0, 0, 0, time.UTC),
+			wantErr:    ErrInvalidReminderLocalDueAt,
+		},
+		{
+			name:       "seconds are rejected",
+			localDueAt: "2026-09-20T09:00:00",
+			now:        time.Date(2026, 9, 19, 12, 0, 0, 0, time.UTC),
+			wantErr:    ErrInvalidReminderLocalDueAt,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			localDueAt := test.localDueAt
+			input := ReminderInput{Kind: model.ReminderKindOneTime, LocalDueAt: &localDueAt}
+
+			err := resolveReminderLocalDueAt(&input, "America/New_York", test.now)
+			if test.wantErr != nil {
+				if !errors.Is(err, test.wantErr) {
+					t.Fatalf("resolveReminderLocalDueAt() error = %v, want %v", err, test.wantErr)
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("resolveReminderLocalDueAt() error = %v", err)
+			}
+
+			if input.LocalDueAt != nil || input.DueAt == nil || input.DueAt.String() != test.want {
+				t.Fatalf("resolveReminderLocalDueAt() input = %#v, want due_at %s", input, test.want)
+			}
+		})
+	}
+}
 
 func TestNextBirthdayDueUsesFebruary28InNonLeapYear(t *testing.T) {
 	t.Parallel()

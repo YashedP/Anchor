@@ -317,8 +317,9 @@ func TestRoutedReminderSessionRequiresCSRFAndRejectsUnknownFields(t *testing.T) 
 	}
 
 	httpHandler := routes.SetupRoutes(application)
-	dueAt := timestamp.From(now.Add(10 * time.Minute))
-	body := `{"idempotency_key":"session-csrf","kind":"one_time","name":"Session reminder","due_at":"` + dueAt.String() + `"}`
+	dueAt := timestamp.From(now.Truncate(time.Minute).Add(10 * time.Minute))
+	localDueAt := dueAt.Format("2006-01-02T15:04")
+	body := `{"idempotency_key":"session-csrf","kind":"one_time","name":"Session reminder","local_due_at":"` + localDueAt + `"}`
 
 	withoutCSRF := routedSessionRequest(t, application, httpHandler, body, session.Token, "", false)
 	if withoutCSRF.Code != http.StatusForbidden {
@@ -328,7 +329,7 @@ func TestRoutedReminderSessionRequiresCSRFAndRejectsUnknownFields(t *testing.T) 
 	csrfToken := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{3}, 32))
 
 	unknownField := routedSessionRequest(t, application, httpHandler,
-		`{"idempotency_key":"unknown-field","kind":"one_time","name":"Unknown","due_at":"`+dueAt.String()+`","unexpected":true}`,
+		`{"idempotency_key":"unknown-field","kind":"one_time","name":"Unknown","local_due_at":"`+localDueAt+`","unexpected":true}`,
 		session.Token, csrfToken, true)
 	if unknownField.Code != http.StatusBadRequest {
 		t.Fatalf("unknown-field status = %d, want %d; body = %s", unknownField.Code, http.StatusBadRequest, unknownField.Body.String())
@@ -337,6 +338,117 @@ func TestRoutedReminderSessionRequiresCSRFAndRejectsUnknownFields(t *testing.T) 
 	created := routedSessionRequest(t, application, httpHandler, body, session.Token, csrfToken, true)
 	if created.Code != http.StatusCreated {
 		t.Fatalf("session create with CSRF status = %d, want %d; body = %s", created.Code, http.StatusCreated, created.Body.String())
+	}
+
+	var reminder model.Reminder
+	decodeRoutedJSON(t, created.Body, &reminder)
+
+	if reminder.DueAt == nil || !reminder.DueAt.Equal(dueAt.Time) || reminder.NextDueAt == nil || !reminder.NextDueAt.Equal(dueAt.Time) {
+		t.Fatalf("session local Reminder due times = %v/%v, want %s", reminder.DueAt, reminder.NextDueAt, dueAt)
+	}
+}
+
+func TestRoutedReminderAPIKeyCreatesAndUpdatesLocalDueAt(t *testing.T) {
+	cfg := testConfig("sqlite", filepath.Join(t.TempDir(), "anchor-reminder-local.db"))
+	cfg.APIKeyPerKeyRateLimitRequests = 100
+	cfg.APIKeyPerUserRateLimitRequests = 100
+	cfg.APIKeyFailedIPRateLimitRequests = 100
+	cfg.APIKeyFailedKeyRateLimitRequests = 100
+
+	application, err := app.New(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	t.Cleanup(func() { _ = application.Close() })
+
+	now := time.Now().UTC().Truncate(time.Second)
+	if _, err := application.DB.ExecContext(context.Background(),
+		`INSERT INTO users (id,email,password_hash,created_at) VALUES ($1,$2,$3,$4)`,
+		"local-api-owner", "local-api@example.test", "password-hash", timestamp.From(now)); err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+
+	token, userKey := "eeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "ffffffffffffffffffffffffffffff"
+	if _, err := application.AnchorService.UpdateSettings(context.Background(), "local-api-owner", service.SettingsUpdate{
+		HomeTimezone: "America/New_York", QuietEnabled: false, QuietStart: "22:00", QuietEnd: "07:00",
+		PushoverApplicationToken: &token, PushoverUserKey: &userKey,
+	}); err != nil {
+		t.Fatalf("UpdateSettings() error = %v", err)
+	}
+
+	apiKey, err := application.APIKeyService.Create(context.Background(), service.APIKeyCreateInput{
+		UserID: "local-api-owner", Name: "local reminder manager",
+		Actions: []string{string(model.APIActionAnchorRead), string(model.APIActionAnchorManage)},
+	})
+	if err != nil {
+		t.Fatalf("Create(API key) error = %v", err)
+	}
+
+	location, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatalf("LoadLocation() error = %v", err)
+	}
+
+	localDate := now.In(location).AddDate(0, 0, 2)
+	firstDue := time.Date(localDate.Year(), localDate.Month(), localDate.Day(), 12, 0, 0, 0, location)
+	firstLocal := firstDue.Format("2006-01-02T15:04")
+	httpHandler := routes.SetupRoutes(application)
+
+	createdResponse := routedRequest(t, httpHandler, http.MethodPost, "/v1/reminders", apiKey.Secret, "application/json",
+		`{"idempotency_key":"local-api","kind":"one_time","name":"Local API reminder","local_due_at":"`+firstLocal+`"}`)
+	if createdResponse.Code != http.StatusCreated {
+		t.Fatalf("local create status = %d, want %d; body = %s", createdResponse.Code, http.StatusCreated, createdResponse.Body.String())
+	}
+
+	var reminder model.Reminder
+	decodeRoutedJSON(t, createdResponse.Body, &reminder)
+
+	if reminder.DueAt == nil || !reminder.DueAt.Equal(firstDue.UTC()) || reminder.NextDueAt == nil || !reminder.NextDueAt.Equal(firstDue.UTC()) {
+		t.Fatalf("local create due times = %v/%v, want %s", reminder.DueAt, reminder.NextDueAt, firstDue.UTC())
+	}
+
+	secondDue := firstDue.AddDate(0, 0, 1).Add(time.Hour)
+	secondLocal := secondDue.Format("2006-01-02T15:04")
+
+	updatedResponse := routedRequest(t, httpHandler, http.MethodPatch, "/v1/reminders/"+reminder.ID,
+		apiKey.Secret, "application/merge-patch+json", `{"local_due_at":"`+secondLocal+`"}`)
+	if updatedResponse.Code != http.StatusOK {
+		t.Fatalf("local update status = %d, want %d; body = %s", updatedResponse.Code, http.StatusOK, updatedResponse.Body.String())
+	}
+
+	var updated model.Reminder
+	decodeRoutedJSON(t, updatedResponse.Body, &updated)
+
+	if updated.DueAt == nil || !updated.DueAt.Equal(secondDue.UTC()) || updated.NextDueAt == nil || !updated.NextDueAt.Equal(secondDue.UTC()) {
+		t.Fatalf("local update due times = %v/%v, want %s", updated.DueAt, updated.NextDueAt, secondDue.UTC())
+	}
+
+	absoluteDue := secondDue.AddDate(0, 0, 1).UTC()
+
+	absoluteResponse := routedRequest(t, httpHandler, http.MethodPatch, "/v1/reminders/"+reminder.ID,
+		apiKey.Secret, "application/merge-patch+json", `{"due_at":"`+absoluteDue.Format(time.RFC3339)+`"}`)
+	if absoluteResponse.Code != http.StatusOK {
+		t.Fatalf("absolute update status = %d, want %d; body = %s", absoluteResponse.Code, http.StatusOK, absoluteResponse.Body.String())
+	}
+
+	decodeRoutedJSON(t, absoluteResponse.Body, &updated)
+
+	if updated.DueAt == nil || !updated.DueAt.Equal(absoluteDue) || updated.NextDueAt == nil || !updated.NextDueAt.Equal(absoluteDue) {
+		t.Fatalf("absolute update due times = %v/%v, want %s", updated.DueAt, updated.NextDueAt, absoluteDue)
+	}
+
+	invalidPatches := []string{
+		`{"local_due_at":null}`,
+		`{"local_due_at":"2026-11-02T09:00:00"}`,
+		`{"due_at":"` + secondDue.Add(time.Hour).UTC().Format(time.RFC3339) + `","local_due_at":"` + secondLocal + `"}`,
+	}
+	for _, body := range invalidPatches {
+		response := routedRequest(t, httpHandler, http.MethodPatch, "/v1/reminders/"+reminder.ID,
+			apiKey.Secret, "application/merge-patch+json", body)
+		if response.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("invalid local patch status = %d, want %d; body = %s", response.Code, http.StatusUnprocessableEntity, response.Body.String())
+		}
 	}
 }
 

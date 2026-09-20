@@ -22,10 +22,11 @@ import (
 )
 
 var (
-	ErrInvalidReminder       = errors.New("invalid reminder")
-	ErrInvalidReminderCursor = errors.New("invalid reminder cursor")
-	ErrReminderStarted       = errors.New("reminder occurrence has started")
-	ErrInvalidBirthdayPolicy = errors.New("invalid birthday policy")
+	ErrInvalidReminder           = errors.New("invalid reminder")
+	ErrInvalidReminderLocalDueAt = errors.New("invalid reminder local due time")
+	ErrInvalidReminderCursor     = errors.New("invalid reminder cursor")
+	ErrReminderStarted           = errors.New("reminder occurrence has started")
+	ErrInvalidBirthdayPolicy     = errors.New("invalid birthday policy")
 )
 
 const maxReminderRecomputeAttempts = 8
@@ -37,6 +38,7 @@ type ReminderInput struct {
 	State                        model.AutomationState      `json:"state"`
 	Message                      *string                    `json:"message,omitempty"`
 	DueAt                        *timestamp.Time            `json:"due_at,omitempty"`
+	LocalDueAt                   *string                    `json:"local_due_at,omitempty"`
 	Birthday                     *model.BirthdayDate        `json:"birthday,omitempty"`
 	ResponseRequirement          *model.ResponseRequirement `json:"response_requirement,omitempty"`
 	InitialUrgency               *model.Urgency             `json:"initial_urgency,omitempty"`
@@ -99,6 +101,10 @@ func (s *AnchorService) CreateReminder(
 
 	settings, err := s.Settings(ctx, userID)
 	if err != nil {
+		return nil, false, err
+	}
+
+	if err := resolveReminderLocalDueAt(&input, settings.HomeTimezone, s.clock.Now()); err != nil {
 		return nil, false, err
 	}
 
@@ -233,6 +239,7 @@ func (s *AnchorService) UpdateReminder(
 	ctx context.Context,
 	userID string,
 	reminder *model.Reminder,
+	localDueAt *string,
 ) (*model.Reminder, error) {
 	existing, err := s.repo.Reminder(ctx, userID, reminder.ID)
 	if err != nil {
@@ -258,10 +265,19 @@ func (s *AnchorService) UpdateReminder(
 	}
 
 	input := reminderInputFromModel(reminder)
+	if localDueAt != nil {
+		input.DueAt = nil
+		input.LocalDueAt = localDueAt
+	}
+
 	normalizeReminderInput(&input)
 
 	settings, err := s.Settings(ctx, userID)
 	if err != nil {
+		return nil, err
+	}
+
+	if err := resolveReminderLocalDueAt(&input, settings.HomeTimezone, s.clock.Now()); err != nil {
 		return nil, err
 	}
 
@@ -276,6 +292,7 @@ func (s *AnchorService) UpdateReminder(
 
 	reminder.Name = input.Name
 	reminder.Message = input.Message
+	reminder.DueAt = input.DueAt
 
 	reminder.UserID = userID
 	reminder.CreatedAt = existing.CreatedAt
@@ -665,9 +682,46 @@ func normalizeReminderInput(input *ReminderInput) {
 		input.Message = &input.Name
 	}
 
+	if input.LocalDueAt != nil {
+		value := strings.TrimSpace(*input.LocalDueAt)
+		input.LocalDueAt = &value
+	}
+
 	if input.State == "" {
 		input.State = model.AutomationStateActive
 	}
+}
+
+func resolveReminderLocalDueAt(input *ReminderInput, timezone string, now time.Time) error {
+	if input.LocalDueAt == nil {
+		return nil
+	}
+
+	if input.Kind != model.ReminderKindOneTime || input.DueAt != nil || input.Birthday != nil {
+		return ErrInvalidReminder
+	}
+
+	parsed, err := time.Parse("2006-01-02T15:04", *input.LocalDueAt)
+	if err != nil {
+		return ErrInvalidReminderLocalDueAt
+	}
+
+	location, err := time.LoadLocation(timezone)
+	if err != nil {
+		return fmt.Errorf("%w: invalid home timezone", ErrInvalidReminder)
+	}
+
+	resolved, exists := resolveExactLocalMinute(
+		parsed.Year(), parsed.Month(), parsed.Day(), parsed.Hour(), parsed.Minute(), location,
+	)
+	if !exists || !resolved.After(now) {
+		return ErrInvalidReminderLocalDueAt
+	}
+
+	input.DueAt = timestamp.Ptr(resolved.UTC())
+	input.LocalDueAt = nil
+
+	return nil
 }
 
 func reminderValidationTime(timezone string, now time.Time) (time.Time, error) {

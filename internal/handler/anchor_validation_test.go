@@ -133,6 +133,76 @@ func TestReminderRequestRejectsCrossKindFields(t *testing.T) {
 	}
 }
 
+func TestReminderRequestValidatesLocalDueAtContract(t *testing.T) {
+	t.Parallel()
+
+	due := timestamp.From(time.Now().Add(time.Hour))
+	validLocal := "2026-11-02T09:00"
+	invalidLocal := "2026-11-02T09:00:00"
+
+	tests := []reminderCreateRequest{
+		{IdempotencyKey: "missing", Kind: "one_time", Name: "Missing"},
+		{IdempotencyKey: "both", Kind: "one_time", Name: "Both", DueAt: &due, LocalDueAt: &validLocal},
+		{IdempotencyKey: "malformed", Kind: "one_time", Name: "Malformed", LocalDueAt: &invalidLocal},
+		{
+			IdempotencyKey: "birthday-local", Kind: "birthday", Name: "Ada",
+			LocalDueAt: &validLocal, Birthday: &model.BirthdayDate{Month: 12, Day: 10},
+		},
+	}
+	for _, request := range tests {
+		if err := api.Validate(request); err == nil {
+			t.Fatalf("Validate(%s) error = nil", request.IdempotencyKey)
+		}
+	}
+
+	valid := reminderCreateRequest{
+		IdempotencyKey: "local", Kind: "one_time", Name: "Local", LocalDueAt: &validLocal,
+	}
+	if err := api.Validate(valid); err != nil {
+		t.Fatalf("Validate(valid local reminder) error = %v", err)
+	}
+}
+
+func TestReminderPatchValidatesDueTimeFieldPresence(t *testing.T) {
+	t.Parallel()
+
+	validLocal := "2026-11-02T09:00"
+
+	tests := []struct {
+		name    string
+		kind    model.ReminderKind
+		request reminderPatchRequest
+		fields  api.MergePatchFieldSet
+	}{
+		{
+			name:    "both due representations",
+			kind:    model.ReminderKindOneTime,
+			request: reminderPatchRequest{LocalDueAt: &validLocal},
+			fields:  api.MergePatchFieldSet{"due_at": {}, "local_due_at": {}},
+		},
+		{
+			name:   "explicit local null",
+			kind:   model.ReminderKindOneTime,
+			fields: api.MergePatchFieldSet{"local_due_at": {}},
+		},
+		{
+			name:    "birthday local due",
+			kind:    model.ReminderKindBirthday,
+			request: reminderPatchRequest{LocalDueAt: &validLocal},
+			fields:  api.MergePatchFieldSet{"local_due_at": {}},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			if err := validateReminderPatch(test.kind, test.request, test.fields); err == nil {
+				t.Fatal("validateReminderPatch() error = nil")
+			}
+		})
+	}
+}
+
 func TestMapAnchorAPIErrorIdentifiesReminderConflicts(t *testing.T) {
 	t.Parallel()
 

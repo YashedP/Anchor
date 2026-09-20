@@ -320,6 +320,9 @@ components:
           - one_time
           - birthday
           type: string
+        local_due_at:
+          example: 2026-11-02T09:00
+          type: string
         message:
           maxLength: 1024
           type: string
@@ -343,6 +346,9 @@ components:
         birthday:
           $ref: '#/components/schemas/model.BirthdayDate'
         due_at:
+          type: string
+        local_due_at:
+          example: 2026-11-02T09:00
           type: string
         message:
           maxLength: 1024
@@ -2223,6 +2229,11 @@ paths:
       tags:
       - reminders
     post:
+      description: Creates an owner-scoped Reminder. A one-time Reminder accepts exactly
+        one due_at RFC 3339 instant or local_due_at YYYY-MM-DDTHH:MM wall time resolved
+        in the owner's Anchor home timezone. Nonexistent DST wall times are rejected;
+        ambiguous times use the earlier instant. API keys require the anchor:manage
+        action.
       requestBody:
         content:
           application/json:
@@ -2317,6 +2328,10 @@ paths:
       tags:
       - reminders
     patch:
+      description: Updates an unstarted Reminder. For a one-time Reminder, due_at
+        or local_due_at may replace the due time; local_due_at is resolved once in
+        the owner's current Anchor home timezone. Nonexistent DST wall times are rejected;
+        ambiguous times use the earlier instant.
       parameters:
       - description: Reminder ID
         in: path
@@ -2326,9 +2341,14 @@ paths:
           type: string
       requestBody:
         content:
-          application/merge-patch+json:
+          application/json:
             schema:
               $ref: '#/components/schemas/handler.reminderPatchRequest'
+              description: Reminder merge patch
+              summary: request
+          application/merge-patch+json:
+            schema:
+              type: string
         description: Reminder merge patch
         required: true
       responses:

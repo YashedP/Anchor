@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/YashedP/Anchor/internal/api"
 	"github.com/YashedP/Anchor/internal/ctxkeys"
@@ -13,7 +14,12 @@ import (
 	"github.com/YashedP/Anchor/internal/validation"
 )
 
-const defaultReminderListLimit = 25
+const (
+	defaultReminderListLimit    = 25
+	dueTimeChoiceValidation     = "Choose either an absolute or local due time, not both."
+	localDueAtFormatValidation  = "Use YYYY-MM-DDTHH:MM in your Anchor home timezone."
+	birthdayPolicyUseValidation = "Birthday Reminders use the shared birthday policy."
+)
 
 type reminderPolicyRequest struct {
 	ResponseRequirement          *model.ResponseRequirement `enums:"inform,acknowledge,complete"             json:"response_requirement,omitempty"`
@@ -33,12 +39,13 @@ type reminderPolicyRequest struct {
 }
 
 type reminderCreateRequest struct {
-	IdempotencyKey string                 `json:"idempotency_key"    validate:"required,max=200"`
-	Kind           string                 `enums:"one_time,birthday" json:"kind"                   validate:"required,oneof=one_time birthday"`
-	Name           string                 `json:"name"               validate:"required,max=250"`
-	State          string                 `enums:"active,paused"     json:"state,omitempty"        validate:"omitempty,oneof=active paused"`
-	Message        *string                `json:"message,omitempty"  validate:"omitempty,max=1024"`
+	IdempotencyKey string                 `json:"idempotency_key"     validate:"required,max=200"`
+	Kind           string                 `enums:"one_time,birthday"  json:"kind"                   validate:"required,oneof=one_time birthday"`
+	Name           string                 `json:"name"                validate:"required,max=250"`
+	State          string                 `enums:"active,paused"      json:"state,omitempty"        validate:"omitempty,oneof=active paused"`
+	Message        *string                `json:"message,omitempty"   validate:"omitempty,max=1024"`
 	DueAt          *timestamp.Time        `json:"due_at,omitempty"`
+	LocalDueAt     *string                `example:"2026-11-02T09:00" json:"local_due_at,omitempty"`
 	Birthday       *model.BirthdayDate    `json:"birthday,omitempty"`
 	Policy         *reminderPolicyRequest `json:"policy,omitempty"`
 }
@@ -59,8 +66,14 @@ func (request reminderCreateRequest) Validate() error {
 }
 
 func validateOneTimeReminderCreate(request reminderCreateRequest, fields map[string]string) {
-	if request.DueAt == nil {
-		fields["due_at"] = "Choose a future due time."
+	switch {
+	case request.DueAt == nil && request.LocalDueAt == nil:
+		fields["due_at"] = "Choose an absolute or local due time."
+	case request.DueAt != nil && request.LocalDueAt != nil:
+		fields["due_at"] = dueTimeChoiceValidation
+		fields["local_due_at"] = dueTimeChoiceValidation
+	case request.LocalDueAt != nil && !validLocalReminderTime(*request.LocalDueAt):
+		fields["local_due_at"] = localDueAtFormatValidation
 	}
 
 	if request.Birthday != nil {
@@ -73,18 +86,25 @@ func validateBirthdayReminderCreate(request reminderCreateRequest, fields map[st
 		fields["birthday"] = "Enter a birthday."
 	}
 
-	if request.DueAt != nil || request.Message != nil || request.Policy != nil {
-		fields["kind"] = "Birthday Reminders use the shared birthday policy."
+	if request.DueAt != nil || request.LocalDueAt != nil || request.Message != nil || request.Policy != nil {
+		fields["kind"] = birthdayPolicyUseValidation
 	}
 }
 
 type reminderPatchRequest struct {
-	Name     string                 `json:"name"               validate:"required,max=250"`
-	State    string                 `enums:"active,paused"     json:"state"                  validate:"required,oneof=active paused"`
-	Message  *string                `json:"message,omitempty"  validate:"omitempty,max=1024"`
-	DueAt    *timestamp.Time        `json:"due_at,omitempty"`
-	Birthday *model.BirthdayDate    `json:"birthday,omitempty"`
-	Policy   *reminderPolicyRequest `json:"policy,omitempty"`
+	Name       string                 `json:"name"                validate:"required,max=250"`
+	State      string                 `enums:"active,paused"      json:"state"                  validate:"required,oneof=active paused"`
+	Message    *string                `json:"message,omitempty"   validate:"omitempty,max=1024"`
+	DueAt      *timestamp.Time        `json:"due_at,omitempty"`
+	LocalDueAt *string                `example:"2026-11-02T09:00" json:"local_due_at,omitempty"`
+	Birthday   *model.BirthdayDate    `json:"birthday,omitempty"`
+	Policy     *reminderPolicyRequest `json:"policy,omitempty"`
+}
+
+type reminderPatchResource struct {
+	model.Reminder
+
+	LocalDueAt *string `json:"local_due_at,omitempty"`
 }
 
 type reminderListRequest struct {
@@ -111,18 +131,19 @@ type birthdayPolicyPatchRequest struct {
 
 // APICreateReminder creates a one-time or birthday Reminder.
 //
-//	@Summary	Create reminder
-//	@Tags		reminders
-//	@Accept		json
-//	@Produce	json
-//	@Security	SessionCookie && CSRFToken
-//	@Security	BearerAPIKey
-//	@Param		request	body		reminderCreateRequest	true	"Reminder"
-//	@Success	201		{object}	model.Reminder
-//	@Success	200		{object}	model.Reminder
-//	@Failure	409		{object}	api.Problem
-//	@Failure	422		{object}	api.Problem
-//	@Router		/v1/reminders [post]
+//	@Summary		Create reminder
+//	@Description	Creates an owner-scoped Reminder. A one-time Reminder accepts exactly one due_at RFC 3339 instant or local_due_at YYYY-MM-DDTHH:MM wall time resolved in the owner's Anchor home timezone. Nonexistent DST wall times are rejected; ambiguous times use the earlier instant. API keys require the anchor:manage action.
+//	@Tags			reminders
+//	@Accept			json
+//	@Produce		json
+//	@Security		SessionCookie && CSRFToken
+//	@Security		BearerAPIKey
+//	@Param			request	body		reminderCreateRequest	true	"Reminder"
+//	@Success		201		{object}	model.Reminder
+//	@Success		200		{object}	model.Reminder
+//	@Failure		409		{object}	api.Problem
+//	@Failure		422		{object}	api.Problem
+//	@Router			/v1/reminders [post]
 func (h *AnchorHandler) APICreateReminder(w http.ResponseWriter, r *http.Request) error {
 	var body reminderCreateRequest
 	if err := api.DecodeJSON(r, &body); err != nil {
@@ -135,6 +156,11 @@ func (h *AnchorHandler) APICreateReminder(w http.ResponseWriter, r *http.Request
 	if body.Message != nil {
 		message := strings.TrimSpace(*body.Message)
 		body.Message = &message
+	}
+
+	if body.LocalDueAt != nil {
+		localDueAt := strings.TrimSpace(*body.LocalDueAt)
+		body.LocalDueAt = &localDueAt
 	}
 
 	if err := api.Validate(body); err != nil {
@@ -222,19 +248,20 @@ func (h *AnchorHandler) APIReminder(w http.ResponseWriter, r *http.Request) erro
 
 // APIUpdateReminder updates an unstarted Reminder definition.
 //
-//	@Summary	Update reminder
-//	@Tags		reminders
-//	@Accept		application/merge-patch+json
-//	@Produce	json
-//	@Security	SessionCookie && CSRFToken
-//	@Security	BearerAPIKey
-//	@Param		reminder_id	path		string					true	"Reminder ID"
-//	@Param		request		body		reminderPatchRequest	true	"Reminder merge patch"
-//	@Success	200			{object}	model.Reminder
-//	@Failure	404			{object}	api.Problem
-//	@Failure	409			{object}	api.Problem
-//	@Failure	422			{object}	api.Problem
-//	@Router		/v1/reminders/{reminder_id} [patch]
+//	@Summary		Update reminder
+//	@Description	Updates an unstarted Reminder. For a one-time Reminder, due_at or local_due_at may replace the due time; local_due_at is resolved once in the owner's current Anchor home timezone. Nonexistent DST wall times are rejected; ambiguous times use the earlier instant.
+//	@Tags			reminders
+//	@Accept			application/merge-patch+json
+//	@Produce		json
+//	@Security		SessionCookie && CSRFToken
+//	@Security		BearerAPIKey
+//	@Param			reminder_id	path		string					true	"Reminder ID"
+//	@Param			request		body		reminderPatchRequest	true	"Reminder merge patch"
+//	@Success		200			{object}	model.Reminder
+//	@Failure		404			{object}	api.Problem
+//	@Failure		409			{object}	api.Problem
+//	@Failure		422			{object}	api.Problem
+//	@Router			/v1/reminders/{reminder_id} [patch]
 func (h *AnchorHandler) APIUpdateReminder(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 
@@ -243,19 +270,36 @@ func (h *AnchorHandler) APIUpdateReminder(w http.ResponseWriter, r *http.Request
 		return mapAnchorAPIError(err)
 	}
 
-	merged, request, err := api.MergePatch[model.Reminder, reminderPatchRequest](r, *current)
+	currentResource := reminderPatchResource{Reminder: *current}
+
+	merged, request, fields, err := api.MergePatchWithFields[reminderPatchResource, reminderPatchRequest](r, currentResource)
 	if err != nil {
 		return err
 	}
 
 	request.Name = strings.TrimSpace(request.Name)
+	merged.Name = request.Name
+
+	if request.LocalDueAt != nil {
+		localDueAt := strings.TrimSpace(*request.LocalDueAt)
+		request.LocalDueAt = &localDueAt
+		merged.LocalDueAt = &localDueAt
+	}
+
 	if err := api.Validate(request); err != nil {
 		return fmt.Errorf("validate reminder update: %w", err)
 	}
 
-	merged.Name = request.Name
+	if err := validateReminderPatch(current.Kind, request, fields); err != nil {
+		return fmt.Errorf("validate reminder update fields: %w", err)
+	}
 
-	updated, err := h.service.UpdateReminder(r.Context(), userID, &merged)
+	var localDueAt *string
+	if fields.Has("local_due_at") {
+		localDueAt = merged.LocalDueAt
+	}
+
+	updated, err := h.service.UpdateReminder(r.Context(), userID, &merged.Reminder, localDueAt)
 	if err != nil {
 		return mapAnchorAPIError(err)
 	}
@@ -347,7 +391,7 @@ func (h *AnchorHandler) APIUpdateBirthdayPolicy(w http.ResponseWriter, r *http.R
 func reminderServiceInput(body reminderCreateRequest) service.ReminderInput {
 	input := service.ReminderInput{
 		IdempotencyKey: body.IdempotencyKey, Kind: model.ReminderKind(body.Kind), Name: body.Name, State: model.AutomationState(body.State),
-		Message: body.Message, DueAt: body.DueAt, Birthday: body.Birthday,
+		Message: body.Message, DueAt: body.DueAt, LocalDueAt: body.LocalDueAt, Birthday: body.Birthday,
 	}
 	if body.Policy != nil {
 		input.ResponseRequirement = body.Policy.ResponseRequirement
@@ -367,4 +411,36 @@ func reminderServiceInput(body reminderCreateRequest) service.ReminderInput {
 	}
 
 	return input
+}
+
+func validLocalReminderTime(value string) bool {
+	_, err := time.Parse("2006-01-02T15:04", value)
+
+	return err == nil
+}
+
+func validateReminderPatch(kind model.ReminderKind, request reminderPatchRequest, fields api.MergePatchFieldSet) error {
+	validationFields := make(map[string]string)
+	if fields.Has("due_at") && fields.Has("local_due_at") {
+		validationFields["due_at"] = dueTimeChoiceValidation
+		validationFields["local_due_at"] = dueTimeChoiceValidation
+	}
+
+	if fields.Has("local_due_at") && (request.LocalDueAt == nil || !validLocalReminderTime(*request.LocalDueAt)) {
+		validationFields["local_due_at"] = localDueAtFormatValidation
+	}
+
+	if kind == model.ReminderKindOneTime && fields.Has("due_at") && request.DueAt == nil {
+		validationFields["due_at"] = "Choose a future due time."
+	}
+
+	if kind == model.ReminderKindBirthday && (fields.Has("due_at") || fields.Has("local_due_at")) {
+		validationFields["kind"] = birthdayPolicyUseValidation
+	}
+
+	if len(validationFields) == 0 {
+		return nil
+	}
+
+	return fmt.Errorf("validate reminder patch: %w", api.Validation(validationFields))
 }

@@ -59,44 +59,58 @@ func DecodeJSON(r *http.Request, dst any) error {
 	return nil
 }
 
-func readMergePatch(r *http.Request) ([]byte, error) {
+// MergePatchFieldSet identifies top-level fields explicitly present in a merge patch.
+type MergePatchFieldSet map[string]struct{}
+
+func (fields MergePatchFieldSet) Has(name string) bool {
+	_, ok := fields[name]
+
+	return ok
+}
+
+func readMergePatchWithFields(r *http.Request) ([]byte, MergePatchFieldSet, error) {
 	if r.Body == nil {
-		return nil, ErrRequestBodyRequired
+		return nil, nil, ErrRequestBodyRequired
 	}
 
 	contentType := r.Header.Get("Content-Type")
 	if contentType == "" {
-		return nil, fmt.Errorf("%w: must be %s", ErrInvalidContentType, MergePatchContentType)
+		return nil, nil, fmt.Errorf("%w: must be %s", ErrInvalidContentType, MergePatchContentType)
 	}
 
 	mediaType := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
 	if mediaType != MergePatchContentType {
-		return nil, fmt.Errorf("%w: must be %s", ErrInvalidContentType, MergePatchContentType)
+		return nil, nil, fmt.Errorf("%w: must be %s", ErrInvalidContentType, MergePatchContentType)
 	}
 
 	patch, err := io.ReadAll(io.LimitReader(r.Body, maxJSONBodyBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("read merge patch body: %w", err)
+		return nil, nil, fmt.Errorf("read merge patch body: %w", err)
 	}
 
 	if len(patch) == 0 {
-		return nil, ErrRequestBodyRequired
+		return nil, nil, ErrRequestBodyRequired
 	}
 
 	if len(patch) > maxJSONBodyBytes {
-		return nil, fmt.Errorf("%w: must be smaller than %d bytes", ErrRequestBodyTooLarge, maxJSONBodyBytes)
+		return nil, nil, fmt.Errorf("%w: must be smaller than %d bytes", ErrRequestBodyTooLarge, maxJSONBodyBytes)
 	}
 
 	var patchObject map[string]json.RawMessage
 	if err := json.Unmarshal(patch, &patchObject); err != nil {
-		return nil, fmt.Errorf("decode merge patch object: %w", err)
+		return nil, nil, fmt.Errorf("decode merge patch object: %w", err)
 	}
 
 	if patchObject == nil {
-		return nil, ErrMultipleJSONObjects
+		return nil, nil, ErrMultipleJSONObjects
 	}
 
-	return patch, nil
+	fields := make(MergePatchFieldSet, len(patchObject))
+	for name := range patchObject {
+		fields[name] = struct{}{}
+	}
+
+	return patch, fields, nil
 }
 
 //nolint:ireturn // The generic helper returns the caller's concrete request type.
@@ -148,35 +162,50 @@ func mergePatchShape[T any, V any](current T, patch []byte) (V, error) {
 //
 //nolint:ireturn // The generic helper returns the caller's concrete resource and request types.
 func MergePatch[T any, V any](r *http.Request, current T) (T, V, error) {
+	result, request, _, err := mergePatchWithFields[T, V](r, current)
+
+	return result, request, err
+}
+
+// MergePatchWithFields behaves like MergePatch and also reports which top-level
+// fields were explicitly present in the merge-patch document.
+//
+//nolint:ireturn // The generic helper returns the caller's concrete resource and request types.
+func MergePatchWithFields[T any, V any](r *http.Request, current T) (T, V, MergePatchFieldSet, error) {
+	return mergePatchWithFields[T, V](r, current)
+}
+
+//nolint:ireturn // The generic helper returns the caller's concrete resource and request types.
+func mergePatchWithFields[T any, V any](r *http.Request, current T) (T, V, MergePatchFieldSet, error) {
 	var (
 		zero    T
 		request V
 	)
 
-	patch, err := readMergePatch(r)
+	patch, fields, err := readMergePatchWithFields(r)
 	if err != nil {
-		return zero, request, BadRequest(invalidMergePatchDetail)
+		return zero, request, nil, BadRequest(invalidMergePatchDetail)
 	}
 
 	request, err = mergePatchShape[T, V](current, patch)
 	if err != nil {
 		if isInternalMergePatchError(err) {
-			return zero, request, fmt.Errorf("merge api patch request: %w", err)
+			return zero, request, nil, fmt.Errorf("merge api patch request: %w", err)
 		}
 
-		return zero, request, BadRequest(invalidMergePatchDetail)
+		return zero, request, nil, BadRequest(invalidMergePatchDetail)
 	}
 
 	result, err := mergePatch(current, patch)
 	if err != nil {
 		if isInternalMergePatchError(err) {
-			return result, request, fmt.Errorf("merge api patch: %w", err)
+			return result, request, nil, fmt.Errorf("merge api patch: %w", err)
 		}
 
-		return result, request, BadRequest(invalidMergePatchDetail)
+		return result, request, nil, BadRequest(invalidMergePatchDetail)
 	}
 
-	return result, request, nil
+	return result, request, fields, nil
 }
 
 func isInternalMergePatchError(err error) bool {

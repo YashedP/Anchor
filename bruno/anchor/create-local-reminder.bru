@@ -1,0 +1,27 @@
+meta {
+  name: Create Local Reminder
+  type: http
+  seq: 37
+}
+post {
+  url: {{base_url}}/v1/reminders
+  body: json
+  auth: none
+}
+headers {
+  Authorization: Bearer {{api_key}}
+  Content-Type: application/json
+}
+body:json {
+  {
+    "idempotency_key": "call-mom-local-2026-11-02",
+    "kind": "one_time",
+    "name": "Call Mom",
+    "local_due_at": "2026-11-02T09:00"
+  }
+}
+assert {
+  res.status: eq 201
+  res.body.id: isString
+  res.body.due_at: isString
+}

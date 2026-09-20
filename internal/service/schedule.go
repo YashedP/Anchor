@@ -242,6 +242,21 @@ func localDate(value time.Time, location *time.Location) time.Time {
 
 func resolveLocalMinute(year int, month time.Month, day, hour, minute int, location *time.Location) time.Time {
 	// Search absolute time to handle both DST gaps and folds deterministically.
+	matching, nextValid := localMinuteCandidates(year, month, day, hour, minute, location)
+	if !matching.IsZero() {
+		return matching
+	}
+
+	return nextValid
+}
+
+func resolveExactLocalMinute(year int, month time.Month, day, hour, minute int, location *time.Location) (time.Time, bool) {
+	matching, _ := localMinuteCandidates(year, month, day, hour, minute, location)
+
+	return matching, !matching.IsZero()
+}
+
+func localMinuteCandidates(year int, month time.Month, day, hour, minute int, location *time.Location) (time.Time, time.Time) {
 	nominal := time.Date(year, month, day, hour, minute, 0, 0, location)
 	start := nominal.Add(-4 * time.Hour).UTC().Truncate(time.Minute)
 	var nextValid time.Time
@@ -256,7 +271,7 @@ func resolveLocalMinute(year int, month time.Month, day, hour, minute int, locat
 
 		wallMinute := local.Hour()*60 + local.Minute()
 		if wallMinute == targetMinute {
-			return candidate
+			return candidate, nextValid
 		}
 
 		if wallMinute > targetMinute && (nextValid.IsZero() || candidate.Before(nextValid)) {
@@ -264,5 +279,5 @@ func resolveLocalMinute(year int, month time.Month, day, hour, minute int, locat
 		}
 	}
 
-	return nextValid
+	return time.Time{}, nextValid
 }
