@@ -15,12 +15,18 @@ headers {
 body:json {
   {
     "expiration": {
-      "date": "2044-05-17"
+	  "date": "2044-05",
+	  "date_precision": "month",
+	  "steps": [
+	    {"day_offset": -30, "local_time": "10:00", "urgency": "routine"},
+	    {"day_offset": -7, "local_time": "10:00", "urgency": "important"}
+	  ]
     }
   }
 }
 assert {
   res.status: eq 200
   res.body.kind: eq expiration
-  res.body.expiration.date: eq 2044-05-17
+  res.body.expiration.date: eq 2044-05
+  res.body.expiration.date_precision: eq month
 }

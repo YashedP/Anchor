@@ -109,6 +109,10 @@ func (s *AnchorService) CreateReminder(
 		return nil, false, err
 	}
 
+	if input.Expiration != nil {
+		normalizeExpirationInput(input.Expiration)
+	}
+
 	validationNow, err := reminderValidationTime(settings.HomeTimezone, s.clock.Now())
 	if err != nil {
 		return nil, false, err
@@ -172,11 +176,18 @@ func (s *AnchorService) CreateReminder(
 			EmergencyEscalationEnabled: expiration.EmergencyEscalationEnabled,
 			CompletionGraceSeconds:     expiration.CompletionGraceSeconds,
 		}
-		reminder.ExpirationDate = &expiration.Date
+
+		effectiveDate, effectiveErr := effectiveExpirationDate(&expiration)
+		if effectiveErr != nil {
+			return nil, false, effectiveErr
+		}
+
+		reminder.ExpirationDate = &effectiveDate
+		reminder.ExpirationDatePrecision = &expiration.DatePrecision
 		reminder.ExpirationPolicy = policy
 		reminder.OccurrenceGeneration = 1
 
-		reminder.NextDueAt, err = nextExpirationDue(expiration.Date, policy.Steps, settings.HomeTimezone, s.clock.Now())
+		reminder.NextDueAt, err = nextExpirationDue(effectiveDate, policy.Steps, settings.HomeTimezone, s.clock.Now())
 		if err != nil {
 			return nil, false, err
 		}
@@ -304,6 +315,11 @@ func (s *AnchorService) UpdateReminder(
 		return nil, err
 	}
 
+	if input.Expiration != nil {
+		normalizeExpirationInput(input.Expiration)
+		reminder.Expiration = input.Expiration
+	}
+
 	validationNow, err := reminderValidationTime(settings.HomeTimezone, s.clock.Now())
 	if err != nil {
 		return nil, err
@@ -397,38 +413,38 @@ func (s *AnchorService) prepareExpirationReminderUpdate(
 	existing, reminder *model.Reminder,
 	settings *model.AnchorSettings,
 ) error {
-	dateChanged := existing.Expiration == nil || reminder.Expiration == nil ||
-		existing.Expiration.Date != reminder.Expiration.Date
-	policyChanged := !sameExpirationPolicy(existing.Expiration, reminder.Expiration)
+	definitionChanged := !sameExpirationDefinition(existing.Expiration, reminder.Expiration)
 	started := existing.ScheduleDueAt == nil
-
-	if started && !dateChanged && policyChanged {
-		return ErrReminderStarted
-	}
 
 	expiration := *reminder.Expiration
 	if expiration.CompletionGraceSeconds == 0 {
 		expiration.CompletionGraceSeconds = settings.DefaultCompletionGrace
 	}
 
-	reminder.ExpirationDate = &expiration.Date
+	effectiveDate, err := effectiveExpirationDate(&expiration)
+	if err != nil {
+		return err
+	}
+
+	reminder.ExpirationDate = &effectiveDate
+	reminder.ExpirationDatePrecision = &expiration.DatePrecision
 
 	reminder.ExpirationPolicy = &model.ExpirationPolicy{
 		Version: model.AnchorDocumentVersion, Steps: slices.Clone(expiration.Steps),
 		EmergencyEscalationEnabled: expiration.EmergencyEscalationEnabled,
 		CompletionGraceSeconds:     expiration.CompletionGraceSeconds,
 	}
-	if started && dateChanged {
+	if started && definitionChanged {
 		reminder.OccurrenceGeneration++
 	}
 
-	if started && !dateChanged {
+	if started && !definitionChanged {
 		reminder.ScheduleDueAt = nil
 
 		return nil
 	}
 
-	next, err := nextExpirationDue(expiration.Date, expiration.Steps, settings.HomeTimezone, s.clock.Now())
+	next, err := nextExpirationDue(effectiveDate, expiration.Steps, settings.HomeTimezone, s.clock.Now())
 	if err != nil {
 		return err
 	}
@@ -959,12 +975,12 @@ func validateExpirationPolicy(expiration *model.ExpirationReminder) error {
 	return nil
 }
 
-func sameExpirationPolicy(left, right *model.ExpirationReminder) bool {
+func sameExpirationDefinition(left, right *model.ExpirationReminder) bool {
 	if left == nil || right == nil {
 		return left == right
 	}
 
-	return left.Date == right.Date &&
+	return left.Date == right.Date && left.DatePrecision == right.DatePrecision &&
 		left.EmergencyEscalationEnabled == right.EmergencyEscalationEnabled &&
 		left.CompletionGraceSeconds == right.CompletionGraceSeconds &&
 		slices.Equal(left.Steps, right.Steps)
@@ -984,6 +1000,11 @@ func normalizeReminderInput(input *ReminderInput) {
 	if input.LocalDueAt != nil {
 		value := strings.TrimSpace(*input.LocalDueAt)
 		input.LocalDueAt = &value
+	}
+
+	if input.Expiration != nil {
+		input.Expiration.Date = strings.TrimSpace(input.Expiration.Date)
+		input.Expiration.DatePrecision = model.ExpirationDatePrecision(strings.TrimSpace(string(input.Expiration.DatePrecision)))
 	}
 
 	if input.State == "" {
@@ -1076,7 +1097,12 @@ func validateExpirationReminderInput(input ReminderInput, now time.Time) error {
 		return ErrInvalidReminder
 	}
 
-	locationDate, err := time.Parse(time.DateOnly, input.Expiration.Date)
+	effectiveDate, err := effectiveExpirationDate(input.Expiration)
+	if err != nil {
+		return ErrInvalidReminder
+	}
+
+	locationDate, err := time.Parse(time.DateOnly, effectiveDate)
 	if err != nil {
 		return ErrInvalidReminder
 	}
@@ -1087,6 +1113,40 @@ func validateExpirationReminderInput(input ReminderInput, now time.Time) error {
 	}
 
 	return nil
+}
+
+func normalizeExpirationInput(expiration *model.ExpirationReminder) {
+	expiration.Date = strings.TrimSpace(expiration.Date)
+
+	expiration.DatePrecision = model.ExpirationDatePrecision(strings.TrimSpace(string(expiration.DatePrecision)))
+	if expiration.DatePrecision == "" {
+		expiration.DatePrecision = model.ExpirationDatePrecisionDay
+	}
+}
+
+func effectiveExpirationDate(expiration *model.ExpirationReminder) (string, error) {
+	if expiration == nil {
+		return "", ErrInvalidReminder
+	}
+
+	switch expiration.DatePrecision {
+	case model.ExpirationDatePrecisionDay:
+		parsed, err := time.Parse(time.DateOnly, expiration.Date)
+		if err != nil || parsed.Format(time.DateOnly) != expiration.Date {
+			return "", ErrInvalidReminder
+		}
+
+		return expiration.Date, nil
+	case model.ExpirationDatePrecisionMonth:
+		parsed, err := time.Parse("2006-01", expiration.Date)
+		if err != nil || parsed.Format("2006-01") != expiration.Date {
+			return "", ErrInvalidReminder
+		}
+
+		return time.Date(parsed.Year(), parsed.Month()+1, 0, 0, 0, 0, 0, time.UTC).Format(time.DateOnly), nil
+	default:
+		return "", ErrInvalidReminder
+	}
 }
 
 func hasOneTimePolicyInput(input ReminderInput) bool {
@@ -1212,6 +1272,12 @@ func reminderInputFromModel(reminder *model.Reminder) ReminderInput {
 }
 
 func canonicalReminderHash(input ReminderInput) (string, error) {
+	if input.Expiration != nil && input.Expiration.DatePrecision == model.ExpirationDatePrecisionDay {
+		expiration := *input.Expiration
+		expiration.DatePrecision = ""
+		input.Expiration = &expiration
+	}
+
 	raw, err := json.Marshal(input)
 	if err != nil {
 		return "", fmt.Errorf("marshal canonical reminder request: %w", err)

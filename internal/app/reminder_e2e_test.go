@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -466,10 +467,22 @@ func TestRoutedReminderAPIKeyCreatesAndUpdatesLocalDueAt(t *testing.T) {
 		}
 	}
 
+	assertRoutedExpirationDatePrecision(t, httpHandler, apiKey.Secret, localDate, location)
+}
+
+func assertRoutedExpirationDatePrecision(
+	t *testing.T,
+	httpHandler http.Handler,
+	apiKeySecret string,
+	localDate time.Time,
+	location *time.Location,
+) {
+	t.Helper()
+
 	expirationDate := localDate.AddDate(0, 0, 10)
 	expirationDateValue := expirationDate.Format(time.DateOnly)
 	expirationDue := time.Date(expirationDate.Year(), expirationDate.Month(), expirationDate.Day()-1, 10, 0, 0, 0, location)
-	expirationResponse := routedRequest(t, httpHandler, http.MethodPost, "/v1/reminders", apiKey.Secret, "application/json",
+	expirationResponse := routedRequest(t, httpHandler, http.MethodPost, "/v1/reminders", apiKeySecret, "application/json",
 		`{"idempotency_key":"api-expiration","kind":"expiration","name":"Passport","expiration":{"date":"`+
 			expirationDateValue+`","steps":[{"day_offset":-1,"local_time":"10:00","urgency":"routine"},{"day_offset":0,"local_time":"10:00","urgency":"important"}]}}`)
 	if expirationResponse.Code != http.StatusCreated {
@@ -480,15 +493,78 @@ func TestRoutedReminderAPIKeyCreatesAndUpdatesLocalDueAt(t *testing.T) {
 	if expiration.Expiration == nil || expiration.NextDueAt == nil || !expiration.NextDueAt.Equal(expirationDue.UTC()) {
 		t.Fatalf("expiration response = %#v, want due %s", expiration, expirationDue.UTC())
 	}
+	if expiration.Expiration.DatePrecision != model.ExpirationDatePrecisionDay {
+		t.Fatalf("default expiration precision = %q, want day", expiration.Expiration.DatePrecision)
+	}
+	dayReplay := routedRequest(t, httpHandler, http.MethodPost, "/v1/reminders", apiKeySecret, "application/json",
+		`{"idempotency_key":"api-expiration","kind":"expiration","name":"Passport","expiration":{"date":"`+
+			expirationDateValue+`","date_precision":"day","steps":[{"day_offset":-1,"local_time":"10:00","urgency":"routine"},{"day_offset":0,"local_time":"10:00","urgency":"important"}]}}`)
+	if dayReplay.Code != http.StatusOK {
+		t.Fatalf("explicit-day idempotent replay status = %d, want %d; body = %s",
+			dayReplay.Code, http.StatusOK, dayReplay.Body.String())
+	}
+
+	monthExpiration := localDate.AddDate(0, 2, 0)
+	monthExpirationValue := monthExpiration.Format("2006-01")
+	monthEnd := time.Date(monthExpiration.Year(), monthExpiration.Month()+1, 0, 0, 0, 0, 0, location)
+	monthDue := time.Date(monthEnd.Year(), monthEnd.Month(), monthEnd.Day()-1, 10, 0, 0, 0, location)
+	monthResponse := routedRequest(t, httpHandler, http.MethodPost, "/v1/reminders", apiKeySecret, "application/json",
+		`{"idempotency_key":"api-month-expiration","kind":"expiration","name":"Visa ending in 1234","expiration":{"date":"`+
+			monthExpirationValue+`","date_precision":"month","steps":[{"day_offset":-1,"local_time":"10:00","urgency":"routine"}]}}`)
+	if monthResponse.Code != http.StatusCreated {
+		t.Fatalf("month expiration create status = %d, want %d; body = %s",
+			monthResponse.Code, http.StatusCreated, monthResponse.Body.String())
+	}
+	var monthReminder model.Reminder
+	decodeRoutedJSON(t, monthResponse.Body, &monthReminder)
+	if monthReminder.Expiration == nil || monthReminder.NextDueAt == nil || !monthReminder.NextDueAt.Equal(monthDue.UTC()) ||
+		monthReminder.Expiration.Date != monthExpirationValue ||
+		monthReminder.Expiration.DatePrecision != model.ExpirationDatePrecisionMonth {
+		t.Fatalf("month expiration response = %#v, want due %s", monthReminder, monthDue.UTC())
+	}
+
+	updatedMonth := monthExpiration.AddDate(0, 1, 0).Format("2006-01")
+	monthPatch := routedRequest(t, httpHandler, http.MethodPatch, "/v1/reminders/"+monthReminder.ID,
+		apiKeySecret, "application/merge-patch+json", `{"expiration":{"date":"`+updatedMonth+`"}}`)
+	if monthPatch.Code != http.StatusOK {
+		t.Fatalf("month expiration patch status = %d, want %d; body = %s", monthPatch.Code, http.StatusOK, monthPatch.Body.String())
+	}
+	var patchedMonth model.Reminder
+	decodeRoutedJSON(t, monthPatch.Body, &patchedMonth)
+	if patchedMonth.Expiration == nil || patchedMonth.Expiration.Date != updatedMonth ||
+		patchedMonth.Expiration.DatePrecision != model.ExpirationDatePrecisionMonth {
+		t.Fatalf("patched month expiration = %#v", patchedMonth.Expiration)
+	}
+	nullPrecision := routedRequest(t, httpHandler, http.MethodPatch, "/v1/reminders/"+monthReminder.ID,
+		apiKeySecret, "application/merge-patch+json", `{"expiration":{"date_precision":null}}`)
+	if nullPrecision.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("null expiration precision status = %d, want %d; body = %s",
+			nullPrecision.Code, http.StatusUnprocessableEntity, nullPrecision.Body.String())
+	}
+
+	invalidExpirations := []string{
+		`{"date":"2030-05","date_precision":"day","steps":[{"day_offset":-1,"local_time":"10:00","urgency":"routine"}]}`,
+		`{"date":"2030-05-17","date_precision":"month","steps":[{"day_offset":-1,"local_time":"10:00","urgency":"routine"}]}`,
+		`{"date":"2030-13","date_precision":"month","steps":[{"day_offset":-1,"local_time":"10:00","urgency":"routine"}]}`,
+		`{"date":"2030-05","date_precision":"quarter","steps":[{"day_offset":-1,"local_time":"10:00","urgency":"routine"}]}`,
+	}
+	for index, invalidExpiration := range invalidExpirations {
+		response := routedRequest(t, httpHandler, http.MethodPost, "/v1/reminders", apiKeySecret, "application/json",
+			fmt.Sprintf(`{"idempotency_key":"invalid-expiration-%d","kind":"expiration","name":"Invalid","expiration":%s}`, index, invalidExpiration))
+		if response.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("invalid expiration %d status = %d, want %d; body = %s",
+				index, response.Code, http.StatusUnprocessableEntity, response.Body.String())
+		}
+	}
 
 	renewedDate := expirationDate.AddDate(0, 0, 5).Format(time.DateOnly)
 	renewedResponse := routedRequest(t, httpHandler, http.MethodPatch, "/v1/reminders/"+expiration.ID,
-		apiKey.Secret, "application/merge-patch+json", `{"expiration":{"date":"`+renewedDate+`"}}`)
+		apiKeySecret, "application/merge-patch+json", `{"expiration":{"date":"`+renewedDate+`"}}`)
 	if renewedResponse.Code != http.StatusOK {
 		t.Fatalf("expiration patch status = %d, want %d; body = %s", renewedResponse.Code, http.StatusOK, renewedResponse.Body.String())
 	}
 
-	listedResponse := routedRequest(t, httpHandler, http.MethodGet, "/v1/reminders?kind=expiration", apiKey.Secret, "", "")
+	listedResponse := routedRequest(t, httpHandler, http.MethodGet, "/v1/reminders?kind=expiration", apiKeySecret, "", "")
 	if listedResponse.Code != http.StatusOK || !bytes.Contains(listedResponse.Body.Bytes(), []byte(renewedDate)) {
 		t.Fatalf("expiration list status/body = %d/%s", listedResponse.Code, listedResponse.Body.String())
 	}

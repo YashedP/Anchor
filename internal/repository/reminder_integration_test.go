@@ -18,7 +18,10 @@ import (
 	"github.com/YashedP/Anchor/internal/timestamp"
 )
 
-const calendarDispositionSuperseded = "superseded"
+const (
+	calendarDispositionSuperseded = "superseded"
+	expirationUpdatedLocalTime    = "11:00"
+)
 
 func TestExpirationReminderLifecycleAndRenewal(t *testing.T) {
 	database := newRepositoryTestDB(t)
@@ -55,6 +58,14 @@ func TestExpirationReminderLifecycleAndRenewal(t *testing.T) {
 		!reminder.NextDueAt.Equal(time.Date(2026, 7, 4, 10, 0, 0, 0, time.UTC)) {
 		t.Fatalf("created expiration Reminder = %#v", reminder)
 	}
+	reminder.Expiration.Steps[1].LocalTime = expirationUpdatedLocalTime
+	reminder, err = anchor.UpdateReminder(context.Background(), "expiration-owner", reminder, nil)
+	if err != nil {
+		t.Fatalf("UpdateReminder(pre-start policy) error = %v", err)
+	}
+	if reminder.OccurrenceGeneration != 1 || reminder.Expiration.Steps[1].LocalTime != expirationUpdatedLocalTime {
+		t.Fatalf("pre-start policy update = %#v", reminder)
+	}
 
 	clock.now = time.Date(2026, 7, 4, 10, 0, 0, 0, time.UTC)
 	if err := workers.RunScheduler(context.Background()); err != nil {
@@ -69,13 +80,8 @@ func TestExpirationReminderLifecycleAndRenewal(t *testing.T) {
 		t.Fatalf("Reminder(active expiration) error = %v", err)
 	}
 	if active.Status != model.AutomationStatusActive || active.NextDueAt == nil ||
-		!active.NextDueAt.Equal(time.Date(2026, 7, 5, 10, 0, 0, 0, time.UTC)) {
+		!active.NextDueAt.Equal(time.Date(2026, 7, 5, 11, 0, 0, 0, time.UTC)) {
 		t.Fatalf("active expiration Reminder = %#v", active)
-	}
-
-	active.Expiration.Steps[1].LocalTime = "11:00"
-	if _, err := anchor.UpdateReminder(context.Background(), "expiration-owner", active, nil); !errors.Is(err, service.ErrReminderStarted) {
-		t.Fatalf("steps-only update after start error = %v, want ErrReminderStarted", err)
 	}
 
 	notifications, err := repo.Notifications(context.Background(), repository.NotificationListQuery{
@@ -163,13 +169,29 @@ func TestExpirationRenewalCancelsActiveOccurrenceAndPreservesHistory(t *testing.
 	if err != nil {
 		t.Fatalf("Reminder() error = %v", err)
 	}
-	active.Expiration.Date = "2027-08-03"
+	var activeNotificationID string
+	if err := database.QueryRowContext(context.Background(), `SELECT id FROM notifications WHERE rule_id=$1`, reminder.ID).
+		Scan(&activeNotificationID); err != nil {
+		t.Fatalf("load active occurrence notification: %v", err)
+	}
+	now := timestamp.From(clock.now)
+	if err := repo.CreateResponseToken(context.Background(), &model.NotificationResponseToken{
+		ID: "active-renewal-response-token", NotificationID: activeNotificationID,
+		UserID: "active-renewal-owner", TokenHash: "active-renewal-token-hash",
+		CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+	}); err != nil {
+		t.Fatalf("CreateResponseToken() error = %v", err)
+	}
+	active.Expiration.Steps[1].LocalTime = expirationUpdatedLocalTime
 	renewed, err := anchor.UpdateReminder(context.Background(), "active-renewal-owner", active, nil)
 	if err != nil {
 		t.Fatalf("UpdateReminder(active renewal) error = %v", err)
 	}
 	if renewed.OccurrenceGeneration != 2 {
 		t.Fatalf("renewed occurrence generation = %d, want 2", renewed.OccurrenceGeneration)
+	}
+	if renewed.Expiration == nil || renewed.Expiration.Steps[1].LocalTime != expirationUpdatedLocalTime {
+		t.Fatalf("superseded expiration policy = %#v", renewed.Expiration)
 	}
 
 	var notificationState, deliveryState string
@@ -183,6 +205,10 @@ func TestExpirationRenewalCancelsActiveOccurrenceAndPreservesHistory(t *testing.
 	}
 	if got := mustCount(t, database, "SELECT COUNT(*) FROM notifications WHERE rule_id=$1", reminder.ID); got != 1 {
 		t.Fatalf("preserved occurrence count = %d, want 1", got)
+	}
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM notification_response_tokens t
+		JOIN notifications n ON n.id=t.notification_id WHERE n.rule_id=$1 AND t.revoked_at IS NOT NULL`, reminder.ID); got == 0 {
+		t.Fatal("superseded occurrence response capabilities were not revoked")
 	}
 }
 

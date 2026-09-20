@@ -32,4 +32,5 @@ assert {
   res.status: eq 201
   res.body.kind: eq expiration
   res.body.expiration.date: eq 2034-05-17
+  res.body.expiration.date_precision: eq day
 }

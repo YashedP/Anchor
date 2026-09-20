@@ -216,6 +216,30 @@ components:
         expected_due_at:
           type: string
       type: object
+    handler.expirationPatchRequest:
+      properties:
+        completion_grace_seconds:
+          maximum: 86400
+          minimum: 60
+          type: integer
+        date:
+          example: "2034-05-17"
+          type: string
+        date_precision:
+          enum:
+          - day
+          - month
+          type: string
+        emergency_escalation_enabled:
+          type: boolean
+        steps:
+          items:
+            $ref: '#/components/schemas/model.CalendarAlertStep'
+          maxItems: 20
+          minItems: 1
+          type: array
+          uniqueItems: false
+      type: object
     handler.expirationRequest:
       properties:
         completion_grace_seconds:
@@ -224,6 +248,11 @@ components:
           type: integer
         date:
           example: "2034-05-17"
+          type: string
+        date_precision:
+          enum:
+          - day
+          - month
           type: string
         emergency_escalation_enabled:
           type: boolean
@@ -373,7 +402,7 @@ components:
         due_at:
           type: string
         expiration:
-          $ref: '#/components/schemas/handler.expirationRequest'
+          $ref: '#/components/schemas/handler.expirationPatchRequest'
         local_due_at:
           example: 2026-11-02T09:00
           type: string
@@ -390,9 +419,6 @@ components:
           - active
           - paused
           type: string
-      required:
-      - name
-      - state
       type: object
     handler.reminderPolicyRequest:
       properties:
@@ -872,12 +898,22 @@ components:
         version:
           type: integer
       type: object
+    model.ExpirationDatePrecision:
+      enum:
+      - day
+      - month
+      type: string
+      x-enum-varnames:
+      - ExpirationDatePrecisionDay
+      - ExpirationDatePrecisionMonth
     model.ExpirationReminder:
       properties:
         completion_grace_seconds:
           type: integer
         date:
           type: string
+        date_precision:
+          $ref: '#/components/schemas/model.ExpirationDatePrecision'
         emergency_escalation_enabled:
           type: boolean
         steps:
@@ -2381,10 +2417,12 @@ paths:
       tags:
       - reminders
     patch:
-      description: Updates an unstarted Reminder. For a one-time Reminder, due_at
-        or local_due_at may replace the due time; local_due_at is resolved once in
-        the owner's current Anchor home timezone. Nonexistent DST wall times are rejected;
-        ambiguous times use the earlier instant.
+      description: Updates a Reminder with JSON Merge Patch. For a one-time Reminder,
+        due_at or local_due_at may replace the due time; local_due_at is resolved
+        once in the owner's current Anchor home timezone. Expiration date, precision,
+        and alert-policy changes update an unstarted occurrence or safely supersede
+        an active occurrence while preserving its history. Nonexistent DST wall times
+        are rejected; ambiguous times use the earlier instant.
       parameters:
       - description: Reminder ID
         in: path
@@ -2394,14 +2432,9 @@ paths:
           type: string
       requestBody:
         content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/handler.reminderPatchRequest'
-              description: Reminder merge patch
-              summary: request
           application/merge-patch+json:
             schema:
-              type: string
+              $ref: '#/components/schemas/handler.reminderPatchRequest'
         description: Reminder merge patch
         required: true
       responses:

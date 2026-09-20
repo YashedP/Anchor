@@ -773,7 +773,7 @@ func mergePatchRequestType(expression ast.Expr) (string, bool) {
 
 func isMergePatchSelector(expression ast.Expr) bool {
 	selector, ok := expression.(*ast.SelectorExpr)
-	if !ok || selector.Sel.Name != "MergePatch" {
+	if !ok || (selector.Sel.Name != "MergePatch" && selector.Sel.Name != "MergePatchWithFields") {
 		return false
 	}
 

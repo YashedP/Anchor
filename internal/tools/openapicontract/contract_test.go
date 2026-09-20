@@ -1335,7 +1335,7 @@ type enumBodyRequest struct {
 // @Router /v1/automations/{automation_id} [patch]
 func UpdateProfile(w http.ResponseWriter, r *http.Request) {
 	var current ProfileResource
-	_, _ = api.MergePatch[ProfileResource, ProfilePatchRequest](r, current)
+	_, _, _, _ = api.MergePatchWithFields[ProfileResource, ProfilePatchRequest](r, current)
 }
 
 // CreateEnumExample godoc

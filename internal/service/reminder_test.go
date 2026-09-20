@@ -233,6 +233,42 @@ func TestExpirationSchedulingUsesHomeTimezoneAndDSTRules(t *testing.T) {
 	}
 }
 
+func TestEffectiveExpirationDatePrecision(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		date      string
+		precision model.ExpirationDatePrecision
+		want      string
+		valid     bool
+	}{
+		{name: "exact day", date: "2030-05-17", precision: model.ExpirationDatePrecisionDay, want: "2030-05-17", valid: true},
+		{name: "ordinary February", date: "2030-02", precision: model.ExpirationDatePrecisionMonth, want: "2030-02-28", valid: true},
+		{name: "leap February", date: "2032-02", precision: model.ExpirationDatePrecisionMonth, want: "2032-02-29", valid: true},
+		{name: "day with month value", date: "2030-05", precision: model.ExpirationDatePrecisionDay},
+		{name: "month with day value", date: "2030-05-17", precision: model.ExpirationDatePrecisionMonth},
+		{name: "invalid month", date: "2030-13", precision: model.ExpirationDatePrecisionMonth},
+		{name: "unknown precision", date: "2030-05", precision: "quarter"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := effectiveExpirationDate(&model.ExpirationReminder{
+				Date: test.date, DatePrecision: test.precision,
+			})
+			if test.valid && (err != nil || got != test.want) {
+				t.Fatalf("effectiveExpirationDate() = %q, %v, want %q", got, err, test.want)
+			}
+			if !test.valid && err == nil {
+				t.Fatalf("effectiveExpirationDate() = %q, nil, want error", got)
+			}
+		})
+	}
+}
+
 func TestExpirationPolicyValidation(t *testing.T) {
 	t.Parallel()
 

@@ -326,6 +326,31 @@ func TestExpirationReminderMigrationPreservesSQLiteData(t *testing.T) {
 		t.Fatalf("apply migration 007: %v", err)
 	}
 	assertSQLiteObjectExists(t, database, "table", "expirations")
+	if _, err := database.ExecContext(context.Background(), `
+		INSERT INTO notification_policies
+			(id,user_id,timing_strategy,configuration,revision,created_at,updated_at) VALUES
+			('expiration-calendar-policy','expiration-migration-owner','calendar_steps',
+			'{"version":1,"steps":[{"day_offset":-7,"local_time":"10:00","urgency":"routine"}],"emergency_escalation_enabled":false,"completion_grace_seconds":300}',
+			1,'2026-07-25T12:00:00Z','2026-07-25T12:00:00Z');
+		INSERT INTO notification_rules
+			(id,user_id,feature_kind,state,policy_id,next_due_at,revision,created_at,updated_at) VALUES
+			('expiration-calendar-rule','expiration-migration-owner','expiration','active','expiration-calendar-policy',
+			'2034-05-10T10:00:00Z',1,'2026-07-25T12:00:00Z','2026-07-25T12:00:00Z');
+		INSERT INTO expirations
+			(rule_id,user_id,name,expiration_date,occurrence_generation,created_at,updated_at) VALUES
+			('expiration-calendar-rule','expiration-migration-owner','Passport','2034-05-17',1,
+			'2026-07-25T12:00:00Z','2026-07-25T12:00:00Z');
+	`); err != nil {
+		t.Fatalf("seed migration 007 expiration fixture: %v", err)
+	}
+	if err := goose.UpTo(database, ".", 8); err != nil {
+		t.Fatalf("apply migration 008: %v", err)
+	}
+	var precision string
+	if err := database.QueryRowContext(context.Background(), `SELECT date_precision FROM expirations
+		WHERE rule_id='expiration-calendar-rule'`).Scan(&precision); err != nil || precision != "day" {
+		t.Fatalf("backfilled date precision = %q, %v, want day", precision, err)
+	}
 	var count int
 	if err := database.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM one_off_reminders
 		WHERE rule_id='expiration-existing-rule'`).Scan(&count); err != nil || count != 1 {
@@ -488,6 +513,11 @@ func TestMigrateDownSQLiteBaselineAndBackUp(t *testing.T) {
 	assertSQLiteTableMissing(t, database, "automation_exceptions")
 
 	if err := MigrateDown(database, "sqlite"); err != nil {
+		t.Fatalf("MigrateDown() migration 008 error = %v", err)
+	}
+	assertSQLiteObjectExists(t, database, "table", "expirations")
+
+	if err := MigrateDown(database, "sqlite"); err != nil {
 		t.Fatalf("MigrateDown() migration 007 error = %v", err)
 	}
 	assertSQLiteTableMissing(t, database, "expirations")
@@ -620,11 +650,38 @@ func TestRunMigrationsPostgresCompatibility(t *testing.T) {
 	seedAutomationExceptionMigrationFixture(t, database)
 	assertPostgresTableExists(t, database, schema, "automation_exceptions")
 
-	if err := RunMigrations(database, "pgx"); err != nil {
-		t.Fatalf("apply postgres migrations 002 through 005: %v", err)
+	if err := goose.UpTo(database, ".", 7); err != nil {
+		t.Fatalf("apply postgres migrations through 007: %v", err)
 	}
 	assertPostgresTableMissing(t, database, schema, "automation_exceptions")
 	assertMigrationFixturePreserved(t, database)
+	if _, err := database.ExecContext(context.Background(), `
+		INSERT INTO users (id,email,created_at) VALUES
+			('pg-expiration-migration-owner','pg-expiration-migration@example.com','2026-07-25T12:00:00Z');
+		INSERT INTO notification_policies
+			(id,user_id,timing_strategy,configuration,revision,created_at,updated_at) VALUES
+			('pg-expiration-policy','pg-expiration-migration-owner','calendar_steps',
+			'{"version":1,"steps":[{"day_offset":-7,"local_time":"10:00","urgency":"routine"}],"emergency_escalation_enabled":false,"completion_grace_seconds":300}',
+			1,'2026-07-25T12:00:00Z','2026-07-25T12:00:00Z');
+		INSERT INTO notification_rules
+			(id,user_id,feature_kind,state,policy_id,next_due_at,revision,created_at,updated_at) VALUES
+			('pg-expiration-rule','pg-expiration-migration-owner','expiration','active','pg-expiration-policy',
+			'2034-05-10T10:00:00Z',1,'2026-07-25T12:00:00Z','2026-07-25T12:00:00Z');
+		INSERT INTO expirations
+			(rule_id,user_id,name,expiration_date,occurrence_generation,created_at,updated_at) VALUES
+			('pg-expiration-rule','pg-expiration-migration-owner','Passport','2034-05-17',1,
+			'2026-07-25T12:00:00Z','2026-07-25T12:00:00Z');
+	`); err != nil {
+		t.Fatalf("seed postgres migration 007 expiration fixture: %v", err)
+	}
+	if err := RunMigrations(database, "pgx"); err != nil {
+		t.Fatalf("apply postgres migration 008: %v", err)
+	}
+	var expirationPrecision string
+	if err := database.QueryRowContext(context.Background(), `SELECT date_precision FROM expirations
+		WHERE rule_id='pg-expiration-rule'`).Scan(&expirationPrecision); err != nil || expirationPrecision != "day" {
+		t.Fatalf("postgres backfilled date precision = %q, %v, want day", expirationPrecision, err)
+	}
 
 	assertPostgresTableExists(t, database, schema, "users")
 	assertPostgresTableExists(t, database, schema, "api_keys")
@@ -648,6 +705,7 @@ func TestRunMigrationsPostgresCompatibility(t *testing.T) {
 	assertPostgresTableExists(t, database, schema, "one_off_reminders")
 	assertPostgresTableExists(t, database, schema, "birthdays")
 	assertPostgresTableExists(t, database, schema, "expirations")
+	assertPostgresColumnExists(t, database, schema, "expirations", "date_precision")
 	assertPostgresTableExists(t, database, schema, "reminder_create_idempotency")
 	assertPostgresColumnExists(t, database, schema, "anchor_settings", "birthday_policy_id")
 	assertPostgresColumnExists(t, database, schema, "notifications", "rule_id")

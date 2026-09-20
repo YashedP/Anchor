@@ -53,6 +53,7 @@ type reminderCreateRequest struct {
 
 type expirationRequest struct {
 	Date                       string                    `example:"2034-05-17"                      json:"date"                           validate:"required"`
+	DatePrecision              *string                   `enums:"day,month"                         json:"date_precision,omitempty"       validate:"omitempty,oneof=day month"`
 	Steps                      []model.CalendarAlertStep `json:"steps"                              validate:"required,min=1,max=20"`
 	EmergencyEscalationEnabled bool                      `json:"emergency_escalation_enabled"`
 	CompletionGraceSeconds     *int                      `json:"completion_grace_seconds,omitempty" validate:"omitempty,min=60,max=86400"`
@@ -118,14 +119,22 @@ func validateExpirationReminderCreate(request reminderCreateRequest, fields map[
 }
 
 type reminderPatchRequest struct {
-	Name       string                 `json:"name"                 validate:"required,max=250"`
-	State      string                 `enums:"active,paused"       json:"state"                  validate:"required,oneof=active paused"`
-	Message    *string                `json:"message,omitempty"    validate:"omitempty,max=1024"`
-	DueAt      *timestamp.Time        `json:"due_at,omitempty"`
-	LocalDueAt *string                `example:"2026-11-02T09:00"  json:"local_due_at,omitempty"`
-	Birthday   *model.BirthdayDate    `json:"birthday,omitempty"`
-	Expiration *expirationRequest     `json:"expiration,omitempty"`
-	Policy     *reminderPolicyRequest `json:"policy,omitempty"`
+	Name       string                  `json:"name,omitempty"       validate:"omitempty,max=250"`
+	State      string                  `enums:"active,paused"       json:"state,omitempty"        validate:"omitempty,oneof=active paused"`
+	Message    *string                 `json:"message,omitempty"    validate:"omitempty,max=1024"`
+	DueAt      *timestamp.Time         `json:"due_at,omitempty"`
+	LocalDueAt *string                 `example:"2026-11-02T09:00"  json:"local_due_at,omitempty"`
+	Birthday   *model.BirthdayDate     `json:"birthday,omitempty"`
+	Expiration *expirationPatchRequest `json:"expiration,omitempty"`
+	Policy     *reminderPolicyRequest  `json:"policy,omitempty"`
+}
+
+type expirationPatchRequest struct {
+	Date                       string                    `example:"2034-05-17"                          json:"date,omitempty"`
+	DatePrecision              *string                   `enums:"day,month"                             json:"date_precision,omitempty"       validate:"omitempty,oneof=day month"`
+	Steps                      []model.CalendarAlertStep `json:"steps,omitempty"                        validate:"omitempty,min=1,max=20"`
+	EmergencyEscalationEnabled bool                      `json:"emergency_escalation_enabled,omitempty"`
+	CompletionGraceSeconds     *int                      `json:"completion_grace_seconds,omitempty"     validate:"omitempty,min=60,max=86400"`
 }
 
 type reminderPatchResource struct {
@@ -273,10 +282,10 @@ func (h *AnchorHandler) APIReminder(w http.ResponseWriter, r *http.Request) erro
 	return nil
 }
 
-// APIUpdateReminder updates an unstarted Reminder definition.
+// APIUpdateReminder updates a Reminder definition.
 //
 //	@Summary		Update reminder
-//	@Description	Updates an unstarted Reminder. For a one-time Reminder, due_at or local_due_at may replace the due time; local_due_at is resolved once in the owner's current Anchor home timezone. Nonexistent DST wall times are rejected; ambiguous times use the earlier instant.
+//	@Description	Updates a Reminder with JSON Merge Patch. For a one-time Reminder, due_at or local_due_at may replace the due time; local_due_at is resolved once in the owner's current Anchor home timezone. Expiration date, precision, and alert-policy changes update an unstarted occurrence or safely supersede an active occurrence while preserving its history. Nonexistent DST wall times are rejected; ambiguous times use the earlier instant.
 //	@Tags			reminders
 //	@Accept			application/merge-patch+json
 //	@Produce		json
@@ -453,6 +462,10 @@ func expirationServiceInput(request *expirationRequest) *model.ExpirationReminde
 		Date: request.Date, Steps: request.Steps,
 		EmergencyEscalationEnabled: request.EmergencyEscalationEnabled,
 	}
+	if request.DatePrecision != nil {
+		result.DatePrecision = model.ExpirationDatePrecision(*request.DatePrecision)
+	}
+
 	if request.CompletionGraceSeconds != nil {
 		result.CompletionGraceSeconds = *request.CompletionGraceSeconds
 	}
@@ -486,10 +499,13 @@ func validateReminderPatch(kind model.ReminderKind, request reminderPatchRequest
 	}
 
 	if fields.Has("expiration") {
-		if kind != model.ReminderKindExpiration {
+		switch {
+		case kind != model.ReminderKindExpiration:
 			validationFields["expiration"] = "Expiration fields are only allowed for expiration Reminders."
-		} else if request.Expiration == nil {
+		case request.Expiration == nil:
 			validationFields["expiration"] = "Enter an expiration date and alert steps."
+		case request.Expiration.DatePrecision == nil:
+			validationFields["expiration.date_precision"] = "Choose day or month precision."
 		}
 	}
 

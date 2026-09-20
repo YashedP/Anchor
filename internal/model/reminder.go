@@ -9,10 +9,15 @@ import (
 
 type ReminderKind string
 
+type ExpirationDatePrecision string
+
 const (
 	ReminderKindOneTime    ReminderKind = "one_time"
 	ReminderKindBirthday   ReminderKind = "birthday"
 	ReminderKindExpiration ReminderKind = "expiration"
+
+	ExpirationDatePrecisionDay   ExpirationDatePrecision = "day"
+	ExpirationDatePrecisionMonth ExpirationDatePrecision = "month"
 )
 
 type BirthdayDate struct {
@@ -70,10 +75,11 @@ func validateExpirationPolicyDocument(policy ExpirationPolicy) error {
 }
 
 type ExpirationReminder struct {
-	Date                       string              `json:"date"`
-	Steps                      []CalendarAlertStep `json:"steps"`
-	EmergencyEscalationEnabled bool                `json:"emergency_escalation_enabled"`
-	CompletionGraceSeconds     int                 `json:"completion_grace_seconds"`
+	Date                       string                  `json:"date"`
+	DatePrecision              ExpirationDatePrecision `json:"date_precision,omitempty"`
+	Steps                      []CalendarAlertStep     `json:"steps"`
+	EmergencyEscalationEnabled bool                    `json:"emergency_escalation_enabled"`
+	CompletionGraceSeconds     int                     `json:"completion_grace_seconds"`
 }
 
 func (p BirthdayPolicy) Value() (driver.Value, error) {
@@ -103,29 +109,30 @@ func validateBirthdayPolicyDocument(policy BirthdayPolicy) error {
 }
 
 type Reminder struct {
-	ID                   string              `db:"id"                    json:"id"`
-	UserID               string              `db:"user_id"               json:"-"`
-	Kind                 ReminderKind        `db:"kind"                  json:"kind"`
-	Name                 string              `db:"name"                  json:"name"`
-	State                AutomationState     `db:"state"                 json:"state"`
-	Status               AutomationStatus    `db:"-"                     json:"status"`
-	NextDueAt            *timestamp.Time     `db:"next_due_at"           json:"next_due_at,omitempty"`
-	ScheduleDueAt        *timestamp.Time     `db:"-"                     json:"-"`
-	HasActiveOccurrence  bool                `db:"-"                     json:"-"`
-	Message              *string             `db:"message"               json:"message,omitempty"`
-	DueAt                *timestamp.Time     `db:"due_at"                json:"due_at,omitempty"`
-	Birthday             *BirthdayDate       `db:"-"                     json:"birthday,omitempty"`
-	BirthMonth           *int                `db:"birth_month"           json:"-"`
-	BirthDay             *int                `db:"birth_day"             json:"-"`
-	BirthYear            *int                `db:"birth_year"            json:"-"`
-	Expiration           *ExpirationReminder `db:"-"                     json:"expiration,omitempty"`
-	ExpirationDate       *string             `db:"expiration_date"       json:"-"`
-	OccurrenceGeneration int                 `db:"occurrence_generation" json:"-"`
-	ExpirationPolicy     *ExpirationPolicy   `db:"-"                     json:"-"`
-	Policy               *DeliveryPolicy     `db:"-"                     json:"policy,omitempty"`
-	Revision             int                 `db:"revision"              json:"-"`
-	CreatedAt            timestamp.Time      `db:"created_at"            json:"created_at"`
-	UpdatedAt            timestamp.Time      `db:"updated_at"            json:"updated_at"`
+	ID                      string                   `db:"id"                        json:"id"`
+	UserID                  string                   `db:"user_id"                   json:"-"`
+	Kind                    ReminderKind             `db:"kind"                      json:"kind"`
+	Name                    string                   `db:"name"                      json:"name"`
+	State                   AutomationState          `db:"state"                     json:"state"`
+	Status                  AutomationStatus         `db:"-"                         json:"status"`
+	NextDueAt               *timestamp.Time          `db:"next_due_at"               json:"next_due_at,omitempty"`
+	ScheduleDueAt           *timestamp.Time          `db:"-"                         json:"-"`
+	HasActiveOccurrence     bool                     `db:"-"                         json:"-"`
+	Message                 *string                  `db:"message"                   json:"message,omitempty"`
+	DueAt                   *timestamp.Time          `db:"due_at"                    json:"due_at,omitempty"`
+	Birthday                *BirthdayDate            `db:"-"                         json:"birthday,omitempty"`
+	BirthMonth              *int                     `db:"birth_month"               json:"-"`
+	BirthDay                *int                     `db:"birth_day"                 json:"-"`
+	BirthYear               *int                     `db:"birth_year"                json:"-"`
+	Expiration              *ExpirationReminder      `db:"-"                         json:"expiration,omitempty"`
+	ExpirationDate          *string                  `db:"expiration_date"           json:"-"`
+	ExpirationDatePrecision *ExpirationDatePrecision `db:"expiration_date_precision" json:"-"`
+	OccurrenceGeneration    int                      `db:"occurrence_generation"     json:"-"`
+	ExpirationPolicy        *ExpirationPolicy        `db:"-"                         json:"-"`
+	Policy                  *DeliveryPolicy          `db:"-"                         json:"policy,omitempty"`
+	Revision                int                      `db:"revision"                  json:"-"`
+	CreatedAt               timestamp.Time           `db:"created_at"                json:"created_at"`
+	UpdatedAt               timestamp.Time           `db:"updated_at"                json:"updated_at"`
 }
 
 func (r *Reminder) Hydrate() {
@@ -134,8 +141,18 @@ func (r *Reminder) Hydrate() {
 	}
 
 	if r.Kind == ReminderKindExpiration && r.ExpirationDate != nil && r.ExpirationPolicy != nil {
+		precision := ExpirationDatePrecisionDay
+		if r.ExpirationDatePrecision != nil {
+			precision = *r.ExpirationDatePrecision
+		}
+
+		date := *r.ExpirationDate
+		if precision == ExpirationDatePrecisionMonth && len(date) >= len("2006-01") {
+			date = date[:len("2006-01")]
+		}
+
 		r.Expiration = &ExpirationReminder{
-			Date: *r.ExpirationDate, Steps: r.ExpirationPolicy.Steps,
+			Date: date, DatePrecision: precision, Steps: r.ExpirationPolicy.Steps,
 			EmergencyEscalationEnabled: r.ExpirationPolicy.EmergencyEscalationEnabled,
 			CompletionGraceSeconds:     r.ExpirationPolicy.CompletionGraceSeconds,
 		}
