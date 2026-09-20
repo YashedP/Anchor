@@ -10,6 +10,31 @@ import (
 	"github.com/YashedP/Anchor/internal/timestamp"
 )
 
+func TestOneTimeReminderPolicyDefaultsSnoozeForActionableReminders(t *testing.T) {
+	t.Parallel()
+
+	settings := &model.AnchorSettings{
+		DefaultRepeatSeconds: 300, DefaultCompletionGrace: 300, DefaultMaximumPrompts: 10,
+	}
+
+	policy := oneTimeReminderPolicy(ReminderInput{}, settings)
+	if !policy.SnoozeEnabled {
+		t.Fatal("default one-time Reminder snooze_enabled = false, want true")
+	}
+
+	disabled := false
+	policy = oneTimeReminderPolicy(ReminderInput{SnoozeEnabled: &disabled}, settings)
+	if policy.SnoozeEnabled {
+		t.Fatal("explicit one-time Reminder snooze_enabled = true, want false")
+	}
+
+	inform := model.ResponseInform
+	policy = oneTimeReminderPolicy(ReminderInput{ResponseRequirement: &inform}, settings)
+	if policy.SnoozeEnabled {
+		t.Fatal("Notify once Reminder snooze_enabled = true, want false")
+	}
+}
+
 func TestResolveReminderLocalDueAtUsesHomeTimezoneStrictly(t *testing.T) {
 	t.Parallel()
 

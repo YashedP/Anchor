@@ -23,4 +23,5 @@ body:json {
 assert {
   res.status: eq 201
   res.body.id: isString
+  res.body.policy.snooze_enabled: eq true
 }

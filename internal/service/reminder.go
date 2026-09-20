@@ -1186,6 +1186,7 @@ func oneTimeReminderPolicy(input ReminderInput, settings *model.AnchorSettings) 
 	automation := &model.Automation{
 		ResponseRequirement: model.ResponseComplete,
 		InitialUrgency:      model.UrgencyRoutine, MaximumUrgency: model.UrgencyRoutine,
+		SnoozeEnabled:                true,
 		EmergencyEscalationEnabled:   input.EmergencyEscalationEnabled,
 		ImportantEscalationThreshold: input.ImportantEscalationThreshold,
 		EmergencyEscalationThreshold: input.EmergencyEscalationThreshold,
@@ -1226,6 +1227,11 @@ func oneTimeReminderPolicy(input ReminderInput, settings *model.AnchorSettings) 
 	}
 
 	applyAutomationDefaults(automation, settings)
+
+	if automation.ResponseRequirement == model.ResponseInform {
+		automation.SnoozeEnabled = false
+	}
+
 	automation.PrepareDocuments()
 
 	return automation.DeliveryPolicy

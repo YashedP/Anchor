@@ -10,7 +10,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +28,8 @@ import (
 type routedReminderClock struct {
 	now time.Time
 }
+
+const routedReminderRemoteAddress = "127.0.0.1:43210"
 
 func (c *routedReminderClock) Now() time.Time { return c.now }
 
@@ -108,7 +112,7 @@ func TestRoutedReminderWorkflowSurvivesRestartAndCompletes(t *testing.T) {
 
 	dueAt := timestamp.From(now.Add(5 * time.Minute))
 	createBody := `{"idempotency_key":"routed-restart","kind":"one_time","name":"  Restart check  ","due_at":"` +
-		dueAt.String() + `","policy":{"snooze_enabled":true}}`
+		dueAt.String() + `"}`
 
 	forbidden := routedRequest(t, httpHandler, http.MethodPost, "/v1/reminders", readKey.Secret, "application/json", createBody)
 	if forbidden.Code != http.StatusForbidden {
@@ -125,6 +129,22 @@ func TestRoutedReminderWorkflowSurvivesRestartAndCompletes(t *testing.T) {
 
 	if reminder.Name != reminderName || reminder.Message == nil || *reminder.Message != reminderName {
 		t.Fatalf("normalized Reminder = %#v", reminder)
+	}
+	if reminder.Policy == nil || !reminder.Policy.SnoozeEnabled {
+		t.Fatalf("default Reminder policy = %#v, want snooze enabled", reminder.Policy)
+	}
+
+	notifyOnceBody := `{"idempotency_key":"routed-notify-once","kind":"one_time","name":"Status update","due_at":"` +
+		dueAt.Add(time.Minute).String() + `","policy":{"response_requirement":"inform","snooze_enabled":true}}`
+	notifyOnceResponse := routedRequest(t, httpHandler, http.MethodPost, "/v1/reminders", manageKey.Secret, "application/json", notifyOnceBody)
+	if notifyOnceResponse.Code != http.StatusCreated {
+		t.Fatalf("Notify once create status = %d, want %d; body = %s",
+			notifyOnceResponse.Code, http.StatusCreated, notifyOnceResponse.Body.String())
+	}
+	var notifyOnceReminder model.Reminder
+	decodeRoutedJSON(t, notifyOnceResponse.Body, &notifyOnceReminder)
+	if notifyOnceReminder.Policy == nil || notifyOnceReminder.Policy.SnoozeEnabled {
+		t.Fatalf("Notify once policy = %#v, want snooze disabled", notifyOnceReminder.Policy)
 	}
 
 	replay := routedRequest(t, httpHandler, http.MethodPost, "/v1/reminders", manageKey.Secret, "application/json", createBody)
@@ -209,10 +229,19 @@ func TestRoutedReminderWorkflowSurvivesRestartAndCompletes(t *testing.T) {
 		t.Fatalf("Reminder notification list = %#v", notifications.Items)
 	}
 
-	snoozedUntil := timestamp.From(clock.now.Add(5 * time.Minute))
+	responseLink, err := url.Parse(provider.requests[0].URL)
+	if err != nil {
+		t.Fatalf("parse response URL: %v", err)
+	}
+	responseToken := strings.TrimPrefix(responseLink.Fragment, "token=")
+	if responseToken == "" || responseToken == responseLink.Fragment {
+		t.Fatalf("response URL fragment = %q, want token", responseLink.Fragment)
+	}
 
-	snoozedResponse := routedRequest(t, httpHandler, http.MethodPost,
-		"/v1/notifications/"+notifications.Items[0].ID+"/snooze", manageKey.Secret, "application/json",
+	snoozedUntil := timestamp.From(clock.now.Add(7 * 24 * time.Hour))
+
+	snoozedResponse := routedCapabilityRequest(t, httpHandler, http.MethodPost,
+		"/v1/notification-responses/"+notifications.Items[0].PublicID+"/snooze", responseToken,
 		`{"snoozed_until":"`+snoozedUntil.String()+`"}`)
 	if snoozedResponse.Code != http.StatusOK {
 		t.Fatalf("snooze status = %d, want %d; body = %s", snoozedResponse.Code, http.StatusOK, snoozedResponse.Body.String())
@@ -252,6 +281,38 @@ func TestRoutedReminderWorkflowSurvivesRestartAndCompletes(t *testing.T) {
 		t.Fatalf("completed notification state = %s, want %s", completed.State, model.NotificationCompleted)
 	}
 
+	clock.now = clock.now.Add(time.Minute)
+	if err := workers.RunScheduler(context.Background()); err != nil {
+		t.Fatalf("RunScheduler(Notify once) error = %v", err)
+	}
+	if err := workers.RunSweeper(context.Background()); err != nil {
+		t.Fatalf("RunSweeper(Notify once) error = %v", err)
+	}
+	if err := workers.RunDispatcher(context.Background()); err != nil {
+		t.Fatalf("RunDispatcher(Notify once) error = %v", err)
+	}
+
+	notifyOnceNotifications := routedRequest(t, httpHandler, http.MethodGet,
+		"/v1/notifications?origin=reminder&reminder_id="+notifyOnceReminder.ID, manageKey.Secret, "", "")
+	if notifyOnceNotifications.Code != http.StatusOK {
+		t.Fatalf("Notify once notification list status = %d, want %d; body = %s",
+			notifyOnceNotifications.Code, http.StatusOK, notifyOnceNotifications.Body.String())
+	}
+	var informNotifications struct {
+		Items []*model.Notification `json:"items"`
+	}
+	decodeRoutedJSON(t, notifyOnceNotifications.Body, &informNotifications)
+	if len(informNotifications.Items) != 1 || informNotifications.Items[0].State != model.NotificationSent {
+		t.Fatalf("Notify once notifications = %#v, want one sent notification", informNotifications.Items)
+	}
+	rejectedSnooze := routedRequest(t, httpHandler, http.MethodPost,
+		"/v1/notifications/"+informNotifications.Items[0].ID+"/snooze", manageKey.Secret, "application/json",
+		`{"snoozed_until":"`+timestamp.From(clock.now.Add(time.Hour)).String()+`"}`)
+	if rejectedSnooze.Code != http.StatusConflict {
+		t.Fatalf("Notify once snooze status = %d, want %d; body = %s",
+			rejectedSnooze.Code, http.StatusConflict, rejectedSnooze.Body.String())
+	}
+
 	deletedResponse := routedRequest(t, httpHandler, http.MethodDelete, "/v1/reminders/"+reminder.ID, manageKey.Secret, "", "")
 	if deletedResponse.Code != http.StatusNoContent {
 		t.Fatalf("delete status = %d, want %d; body = %s", deletedResponse.Code, http.StatusNoContent, deletedResponse.Body.String())
@@ -271,7 +332,8 @@ func TestRoutedReminderWorkflowSurvivesRestartAndCompletes(t *testing.T) {
 	var history model.Notification
 	decodeRoutedJSON(t, historyResponse.Body, &history)
 
-	if history.ReminderID != nil || history.State != model.NotificationCompleted || history.Title != reminderName {
+	if history.ReminderID != nil || history.State != model.NotificationCompleted || history.Title != reminderName ||
+		len(history.DeliveryAttempts) != 2 {
 		t.Fatalf("detached Reminder history = %#v", history)
 	}
 
@@ -346,6 +408,9 @@ func TestRoutedReminderSessionRequiresCSRFAndRejectsUnknownFields(t *testing.T) 
 
 	if reminder.DueAt == nil || !reminder.DueAt.Equal(dueAt.Time) || reminder.NextDueAt == nil || !reminder.NextDueAt.Equal(dueAt.Time) {
 		t.Fatalf("session local Reminder due times = %v/%v, want %s", reminder.DueAt, reminder.NextDueAt, dueAt)
+	}
+	if reminder.Policy == nil || !reminder.Policy.SnoozeEnabled {
+		t.Fatalf("session Reminder policy = %#v, want snooze enabled", reminder.Policy)
 	}
 
 	expirationDate := now.AddDate(0, 0, 2).Format(time.DateOnly)
@@ -575,7 +640,7 @@ func routedRequest(t *testing.T, handler http.Handler, method, target, bearer, c
 
 	request := httptest.NewRequestWithContext(context.Background(), method, target, bytes.NewBufferString(body))
 
-	request.RemoteAddr = "127.0.0.1:43210"
+	request.RemoteAddr = routedReminderRemoteAddress
 	if bearer != "" {
 		request.Header.Set("Authorization", "Bearer "+bearer)
 	}
@@ -583,6 +648,24 @@ func routedRequest(t *testing.T, handler http.Handler, method, target, bearer, c
 	if contentType != "" {
 		request.Header.Set("Content-Type", contentType)
 	}
+
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+
+	return response
+}
+
+func routedCapabilityRequest(
+	t *testing.T,
+	handler http.Handler,
+	method, target, responseToken, body string,
+) *httptest.ResponseRecorder {
+	t.Helper()
+
+	request := httptest.NewRequestWithContext(context.Background(), method, target, bytes.NewBufferString(body))
+	request.RemoteAddr = routedReminderRemoteAddress
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Anchor-Response-Token", responseToken)
 
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
@@ -608,7 +691,7 @@ func routedSessionRequest(
 	t.Helper()
 
 	request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/v1/reminders", bytes.NewBufferString(body))
-	request.RemoteAddr = "127.0.0.1:43210"
+	request.RemoteAddr = routedReminderRemoteAddress
 	request.Header.Set("Content-Type", "application/json")
 	request.AddCookie(&http.Cookie{Name: application.AuthCookies.SessionCookieName(), Value: sessionToken})
 

@@ -168,7 +168,7 @@ type birthdayPolicyPatchRequest struct {
 // APICreateReminder creates a one-time, birthday, or expiration Reminder.
 //
 //	@Summary		Create reminder
-//	@Description	Creates an owner-scoped one-time, birthday, or expiration Reminder. Expiration dates and alert steps use the owner's Anchor home timezone. API keys require the anchor:manage action.
+//	@Description	Creates an owner-scoped one-time, birthday, or expiration Reminder. Actionable one-time Reminders are snoozable by default unless policy.snooze_enabled is false. Notify-once Reminders remain terminal after delivery and cannot be snoozed. Expiration dates and alert steps use the owner's Anchor home timezone. API keys require the anchor:manage action.
 //	@Tags			reminders
 //	@Accept			json
 //	@Produce		json
