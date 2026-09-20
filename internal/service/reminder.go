@@ -40,6 +40,7 @@ type ReminderInput struct {
 	DueAt                        *timestamp.Time            `json:"due_at,omitempty"`
 	LocalDueAt                   *string                    `json:"local_due_at,omitempty"`
 	Birthday                     *model.BirthdayDate        `json:"birthday,omitempty"`
+	Expiration                   *model.ExpirationReminder  `json:"expiration,omitempty"`
 	ResponseRequirement          *model.ResponseRequirement `json:"response_requirement,omitempty"`
 	InitialUrgency               *model.Urgency             `json:"initial_urgency,omitempty"`
 	MaximumUrgency               *model.Urgency             `json:"maximum_urgency,omitempty"`
@@ -160,6 +161,28 @@ func (s *AnchorService) CreateReminder(
 		if err != nil {
 			return nil, false, err
 		}
+	case model.ReminderKindExpiration:
+		expiration := *input.Expiration
+		if expiration.CompletionGraceSeconds == 0 {
+			expiration.CompletionGraceSeconds = settings.DefaultCompletionGrace
+		}
+
+		policy := &model.ExpirationPolicy{
+			Version: model.AnchorDocumentVersion, Steps: slices.Clone(expiration.Steps),
+			EmergencyEscalationEnabled: expiration.EmergencyEscalationEnabled,
+			CompletionGraceSeconds:     expiration.CompletionGraceSeconds,
+		}
+		reminder.ExpirationDate = &expiration.Date
+		reminder.ExpirationPolicy = policy
+		reminder.OccurrenceGeneration = 1
+
+		reminder.NextDueAt, err = nextExpirationDue(expiration.Date, policy.Steps, settings.HomeTimezone, s.clock.Now())
+		if err != nil {
+			return nil, false, err
+		}
+
+		reminder.ScheduleDueAt = reminder.NextDueAt
+		policyID = "expiration-policy:" + reminder.ID
 	}
 
 	reminder.Hydrate()
@@ -296,11 +319,14 @@ func (s *AnchorService) UpdateReminder(
 
 	reminder.UserID = userID
 	reminder.CreatedAt = existing.CreatedAt
+	reminder.OccurrenceGeneration = existing.OccurrenceGeneration
 
 	reminder.UpdatedAt = timestamp.From(s.clock.Now())
-	if reminder.Kind == model.ReminderKindOneTime {
+	switch reminder.Kind {
+	case model.ReminderKindOneTime:
 		reminder.NextDueAt = reminder.DueAt
-	} else {
+		reminder.ScheduleDueAt = reminder.DueAt
+	case model.ReminderKindBirthday:
 		policy, policyErr := s.BirthdayPolicy(ctx, userID)
 		if policyErr != nil {
 			return nil, policyErr
@@ -317,14 +343,100 @@ func (s *AnchorService) UpdateReminder(
 		if err != nil {
 			return nil, err
 		}
+
+		reminder.ScheduleDueAt = reminder.NextDueAt
+	case model.ReminderKindExpiration:
+		if err := s.prepareExpirationReminderUpdate(existing, reminder, settings); err != nil {
+			return nil, err
+		}
 	}
 
-	updated, err := s.repo.UpdateReminder(ctx, reminder, existing.Revision)
+	return s.persistReminderUpdate(ctx, userID, existing, reminder, settings)
+}
+
+func (s *AnchorService) persistReminderUpdate(
+	ctx context.Context,
+	userID string,
+	existing, reminder *model.Reminder,
+	settings *model.AnchorSettings,
+) (*model.Reminder, error) {
+	for attempt := range maxReminderRecomputeAttempts {
+		updated, updateErr := s.repo.UpdateReminder(ctx, reminder, existing.Revision)
+		if updateErr == nil {
+			return updated, nil
+		}
+
+		if reminder.Kind != model.ReminderKindExpiration || !errors.Is(updateErr, repository.ErrNotificationConflict) {
+			return nil, fmt.Errorf("update reminder: %w", updateErr)
+		}
+
+		if attempt == maxReminderRecomputeAttempts-1 {
+			return nil, fmt.Errorf("update expiration reminder after conflicts: %w", updateErr)
+		}
+
+		reloaded, err := s.repo.Reminder(ctx, userID, reminder.ID)
+		if err != nil {
+			return nil, fmt.Errorf("reload expiration reminder after conflict: %w", err)
+		}
+
+		existing = reloaded
+
+		reminder.OccurrenceGeneration = existing.OccurrenceGeneration
+		reminder.CreatedAt = existing.CreatedAt
+		reminder.UpdatedAt = timestamp.From(s.clock.Now())
+
+		if err := s.prepareExpirationReminderUpdate(existing, reminder, settings); err != nil {
+			return nil, err
+		}
+	}
+
+	return nil, fmt.Errorf("update expiration reminder: %w", repository.ErrNotificationConflict)
+}
+
+func (s *AnchorService) prepareExpirationReminderUpdate(
+	existing, reminder *model.Reminder,
+	settings *model.AnchorSettings,
+) error {
+	dateChanged := existing.Expiration == nil || reminder.Expiration == nil ||
+		existing.Expiration.Date != reminder.Expiration.Date
+	policyChanged := !sameExpirationPolicy(existing.Expiration, reminder.Expiration)
+	started := existing.ScheduleDueAt == nil
+
+	if started && !dateChanged && policyChanged {
+		return ErrReminderStarted
+	}
+
+	expiration := *reminder.Expiration
+	if expiration.CompletionGraceSeconds == 0 {
+		expiration.CompletionGraceSeconds = settings.DefaultCompletionGrace
+	}
+
+	reminder.ExpirationDate = &expiration.Date
+
+	reminder.ExpirationPolicy = &model.ExpirationPolicy{
+		Version: model.AnchorDocumentVersion, Steps: slices.Clone(expiration.Steps),
+		EmergencyEscalationEnabled: expiration.EmergencyEscalationEnabled,
+		CompletionGraceSeconds:     expiration.CompletionGraceSeconds,
+	}
+	if started && dateChanged {
+		reminder.OccurrenceGeneration++
+	}
+
+	if started && !dateChanged {
+		reminder.ScheduleDueAt = nil
+
+		return nil
+	}
+
+	next, err := nextExpirationDue(expiration.Date, expiration.Steps, settings.HomeTimezone, s.clock.Now())
 	if err != nil {
-		return nil, fmt.Errorf("update reminder: %w", err)
+		return err
 	}
 
-	return updated, nil
+	reminder.NextDueAt = next
+	reminder.ScheduleDueAt = next
+
+	return nil
 }
 
 func (s *AnchorService) DeleteReminder(ctx context.Context, userID, reminderID string) error {
@@ -477,6 +589,58 @@ func (s *AnchorService) recomputeBirthdayReminders(
 
 			if attempt == maxReminderRecomputeAttempts-1 {
 				return fmt.Errorf("recompute birthday reminder %s after conflicts: %w", reminderID, repository.ErrNotificationConflict)
+			}
+		}
+	}
+
+	return nil
+}
+
+func (s *AnchorService) recomputeExpirationReminders(
+	ctx context.Context,
+	userID, timezone string,
+	now timestamp.Time,
+) error {
+	reminders, err := s.repo.ExpirationReminders(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("list expiration reminders for recompute: %w", err)
+	}
+
+	for _, reminder := range reminders {
+		reminderID := reminder.ID
+		for attempt := range maxReminderRecomputeAttempts {
+			if reminder.ScheduleDueAt == nil {
+				break
+			}
+
+			next, nextErr := nextExpirationDue(
+				*reminder.ExpirationDate, reminder.ExpirationPolicy.Steps, timezone, now.Time,
+			)
+			if nextErr != nil {
+				return nextErr
+			}
+
+			updateErr := s.repo.UpdateReminderNextDue(ctx, userID, reminder.ID, reminder.Kind,
+				*reminder.ScheduleDueAt, reminder.Revision, next, now)
+			if updateErr == nil {
+				break
+			}
+
+			if !errors.Is(updateErr, repository.ErrNotificationConflict) {
+				return fmt.Errorf("recompute expiration reminder %s: %w", reminderID, updateErr)
+			}
+
+			reminder, err = s.repo.Reminder(ctx, userID, reminderID)
+			if errors.Is(err, repository.ErrReminderNotFound) {
+				break
+			}
+
+			if err != nil {
+				return fmt.Errorf("reload expiration reminder %s after conflict: %w", reminderID, err)
+			}
+
+			if attempt == maxReminderRecomputeAttempts-1 {
+				return fmt.Errorf("recompute expiration reminder %s after conflicts: %w", reminderID, repository.ErrNotificationConflict)
 			}
 		}
 	}
@@ -671,6 +835,141 @@ func birthdayOccurrenceState(
 	return nil, fmt.Errorf("%w: birthday due time does not match policy", ErrInvalidReminder)
 }
 
+func nextExpirationDue(
+	date string,
+	steps []model.CalendarAlertStep,
+	timezone string,
+	after time.Time,
+) (*timestamp.Time, error) {
+	location, err := time.LoadLocation(timezone)
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid home timezone", ErrInvalidReminder)
+	}
+
+	expires, err := time.ParseInLocation(time.DateOnly, date, location)
+	if err != nil {
+		return nil, ErrInvalidReminder
+	}
+
+	cutoff := expires.AddDate(0, 0, 1)
+	if !after.Before(cutoff) {
+		return nil, fmt.Errorf("%w: expiration date has passed", ErrInvalidReminder)
+	}
+
+	first := steps[0]
+
+	hour, minute, err := parseClock(first.LocalTime)
+	if err != nil {
+		return nil, ErrInvalidReminder
+	}
+
+	stepDate := expires.AddDate(0, 0, first.DayOffset)
+	resolved := resolveLocalMinute(stepDate.Year(), stepDate.Month(), stepDate.Day(), hour, minute, location)
+
+	return timestamp.Ptr(resolved.UTC()), nil
+}
+
+func expirationOccurrenceState(
+	reminder *model.Reminder,
+	timezone string,
+	due timestamp.Time,
+) (*model.CalendarScheduleState, error) {
+	if reminder.ExpirationDate == nil || reminder.ExpirationPolicy == nil {
+		return nil, ErrInvalidReminder
+	}
+
+	location, err := time.LoadLocation(timezone)
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid home timezone", ErrInvalidReminder)
+	}
+
+	expires, err := time.ParseInLocation(time.DateOnly, *reminder.ExpirationDate, location)
+	if err != nil {
+		return nil, ErrInvalidReminder
+	}
+
+	steps := make([]model.ResolvedCalendarStep, 0, len(reminder.ExpirationPolicy.Steps))
+	matched := false
+
+	for _, configured := range reminder.ExpirationPolicy.Steps {
+		hour, minute, parseErr := parseClock(configured.LocalTime)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+
+		stepDate := expires.AddDate(0, 0, configured.DayOffset)
+
+		instant := timestamp.From(resolveLocalMinute(
+			stepDate.Year(), stepDate.Month(), stepDate.Day(), hour, minute, location,
+		).UTC())
+		if instant.Equal(due.Time) {
+			matched = true
+		}
+
+		steps = append(steps, model.ResolvedCalendarStep{ScheduledAt: instant, Urgency: configured.Urgency})
+	}
+
+	if !matched {
+		return nil, fmt.Errorf("%w: expiration due time does not match policy", ErrInvalidReminder)
+	}
+
+	return &model.CalendarScheduleState{
+		Version: model.AnchorDocumentVersion, OccasionYear: expires.Year(),
+		OccasionDate: expires.Format(time.DateOnly), Steps: steps,
+		CutoffAt: timestamp.From(expires.AddDate(0, 0, 1).UTC()),
+	}, nil
+}
+
+func validateExpirationPolicy(expiration *model.ExpirationReminder) error {
+	if expiration == nil || len(expiration.Steps) < 1 || len(expiration.Steps) > 20 ||
+		expiration.CompletionGraceSeconds < 0 || expiration.CompletionGraceSeconds > 86400 ||
+		(expiration.CompletionGraceSeconds > 0 && expiration.CompletionGraceSeconds < 60) {
+		return ErrInvalidReminder
+	}
+
+	previousRank := -1
+
+	for index, step := range expiration.Steps {
+		if step.DayOffset < -3650 || step.DayOffset > 0 {
+			return ErrInvalidReminder
+		}
+
+		if _, _, err := parseClock(step.LocalTime); err != nil || !containsUrgency(step.Urgency) {
+			return ErrInvalidReminder
+		}
+
+		if index > 0 {
+			previous := expiration.Steps[index-1]
+			if step.DayOffset < previous.DayOffset ||
+				(step.DayOffset == previous.DayOffset && step.LocalTime <= previous.LocalTime) {
+				return ErrInvalidReminder
+			}
+		}
+
+		rank := urgencyRank(step.Urgency)
+		if rank < previousRank ||
+			(step.Urgency == model.UrgencyEmergency && index > 0 && !expiration.EmergencyEscalationEnabled) ||
+			(step.Urgency == model.UrgencyEmergency && index > 0 && previousRank == 0) {
+			return ErrInvalidReminder
+		}
+
+		previousRank = rank
+	}
+
+	return nil
+}
+
+func sameExpirationPolicy(left, right *model.ExpirationReminder) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+
+	return left.Date == right.Date &&
+		left.EmergencyEscalationEnabled == right.EmergencyEscalationEnabled &&
+		left.CompletionGraceSeconds == right.CompletionGraceSeconds &&
+		slices.Equal(left.Steps, right.Steps)
+}
+
 func normalizeReminderInput(input *ReminderInput) {
 	input.IdempotencyKey = strings.TrimSpace(input.IdempotencyKey)
 
@@ -747,25 +1046,56 @@ func validateReminderInput(input ReminderInput, now time.Time, creating bool) er
 		return ErrInvalidReminder
 	}
 
+	return validateReminderKindInput(input, now)
+}
+
+func validateReminderKindInput(input ReminderInput, now time.Time) error {
 	switch input.Kind {
 	case model.ReminderKindOneTime:
-		if input.DueAt == nil || !input.DueAt.After(now) || input.Birthday != nil {
-			return ErrInvalidReminder
-		}
-
-		if input.Message == nil || *input.Message == "" || utf8.RuneCountInString(*input.Message) > maxNotificationMessageCharacters {
+		if input.DueAt == nil || !input.DueAt.After(now) || input.Birthday != nil || input.Expiration != nil ||
+			input.Message == nil || *input.Message == "" || utf8.RuneCountInString(*input.Message) > maxNotificationMessageCharacters {
 			return ErrInvalidReminder
 		}
 	case model.ReminderKindBirthday:
-		if input.Birthday == nil || input.DueAt != nil || input.Message != nil ||
-			input.ResponseRequirement != nil || !validBirthday(*input.Birthday, now.Year()) {
+		if input.Birthday == nil || input.DueAt != nil || input.Message != nil || input.ResponseRequirement != nil ||
+			input.Expiration != nil || !validBirthday(*input.Birthday, now.Year()) {
 			return ErrInvalidReminder
 		}
+	case model.ReminderKindExpiration:
+		return validateExpirationReminderInput(input, now)
 	default:
 		return ErrInvalidReminder
 	}
 
 	return nil
+}
+
+func validateExpirationReminderInput(input ReminderInput, now time.Time) error {
+	if input.Expiration == nil || input.DueAt != nil || input.Birthday != nil || input.Message != nil ||
+		hasOneTimePolicyInput(input) || validateExpirationPolicy(input.Expiration) != nil {
+		return ErrInvalidReminder
+	}
+
+	locationDate, err := time.Parse(time.DateOnly, input.Expiration.Date)
+	if err != nil {
+		return ErrInvalidReminder
+	}
+
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	if locationDate.Before(today) {
+		return ErrInvalidReminder
+	}
+
+	return nil
+}
+
+func hasOneTimePolicyInput(input ReminderInput) bool {
+	return input.ResponseRequirement != nil || input.InitialUrgency != nil || input.MaximumUrgency != nil ||
+		input.EmergencyEscalationEnabled || input.SkipEnabled != nil || input.SnoozeEnabled != nil ||
+		input.RepeatSeconds != nil || input.CompletionGraceSeconds != nil ||
+		input.ImportantEscalationThreshold != nil || input.EmergencyEscalationThreshold != nil ||
+		input.MaximumPrompts != nil || input.DeadlineSeconds != nil ||
+		input.DeliveryWindowStart != nil || input.DeliveryWindowEnd != nil
 }
 
 func validBirthday(birthday model.BirthdayDate, currentYear int) bool {
@@ -858,6 +1188,7 @@ func reminderInputFromModel(reminder *model.Reminder) ReminderInput {
 	input := ReminderInput{
 		Kind: reminder.Kind, Name: strings.TrimSpace(reminder.Name), State: reminder.State,
 		Message: reminder.Message, DueAt: reminder.DueAt, Birthday: reminder.Birthday,
+		Expiration: reminder.Expiration,
 	}
 	if reminder.Policy != nil {
 		policy := reminder.Policy

@@ -1,4 +1,4 @@
-//nolint:paralleltest // Migration-backed worker tests share Goose state.
+//nolint:paralleltest,wsl_v5 // Migration-backed lifecycle tests favor sequential setup and state assertions.
 package repository_test
 
 import (
@@ -19,6 +19,172 @@ import (
 )
 
 const calendarDispositionSuperseded = "superseded"
+
+func TestExpirationReminderLifecycleAndRenewal(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	seedUser(t, database, "expiration-owner")
+	repo := repository.NewAnchorRepository(database)
+	clock := &mutableClock{now: time.Date(2026, 7, 1, 9, 0, 0, 0, time.UTC)}
+
+	cipher, err := service.NewCredentialCipher(bytes.Repeat([]byte{4}, 32), 1)
+	if err != nil {
+		t.Fatalf("NewCredentialCipher() error = %v", err)
+	}
+	anchor := service.NewAnchorService(repo, cipher, clock)
+	provider := &fakePushoverProvider{}
+	anchor.SetPushoverProvider(provider)
+	tokens := service.NewResponseTokenService(repo, anchor, clock)
+	workers := service.NewWorkers(repo, anchor, tokens, provider, clock,
+		"https://anchor.example", "https://anchor-api.example")
+	configureAnchorOwner(t, anchor, "expiration-owner")
+
+	reminder, replayed, err := anchor.CreateReminder(context.Background(), "expiration-owner", service.ReminderInput{
+		IdempotencyKey: "passport-expiration", Kind: model.ReminderKindExpiration, Name: "Passport",
+		Expiration: &model.ExpirationReminder{
+			Date: "2026-07-05", CompletionGraceSeconds: 300,
+			Steps: []model.CalendarAlertStep{
+				{DayOffset: -1, LocalTime: "10:00", Urgency: model.UrgencyRoutine},
+				{DayOffset: 0, LocalTime: "10:00", Urgency: model.UrgencyImportant},
+			},
+		},
+	})
+	if err != nil || replayed {
+		t.Fatalf("CreateReminder(expiration) = %#v, %v, %v", reminder, replayed, err)
+	}
+	if reminder.Expiration == nil || reminder.Expiration.Date != "2026-07-05" || reminder.NextDueAt == nil ||
+		!reminder.NextDueAt.Equal(time.Date(2026, 7, 4, 10, 0, 0, 0, time.UTC)) {
+		t.Fatalf("created expiration Reminder = %#v", reminder)
+	}
+
+	clock.now = time.Date(2026, 7, 4, 10, 0, 0, 0, time.UTC)
+	if err := workers.RunScheduler(context.Background()); err != nil {
+		t.Fatalf("RunScheduler(first step) error = %v", err)
+	}
+	if err := workers.RunSweeper(context.Background()); err != nil {
+		t.Fatalf("RunSweeper(first step) error = %v", err)
+	}
+
+	active, err := anchor.Reminder(context.Background(), "expiration-owner", reminder.ID)
+	if err != nil {
+		t.Fatalf("Reminder(active expiration) error = %v", err)
+	}
+	if active.Status != model.AutomationStatusActive || active.NextDueAt == nil ||
+		!active.NextDueAt.Equal(time.Date(2026, 7, 5, 10, 0, 0, 0, time.UTC)) {
+		t.Fatalf("active expiration Reminder = %#v", active)
+	}
+
+	active.Expiration.Steps[1].LocalTime = "11:00"
+	if _, err := anchor.UpdateReminder(context.Background(), "expiration-owner", active, nil); !errors.Is(err, service.ErrReminderStarted) {
+		t.Fatalf("steps-only update after start error = %v, want ErrReminderStarted", err)
+	}
+
+	notifications, err := repo.Notifications(context.Background(), repository.NotificationListQuery{
+		UserID: "expiration-owner", ReminderID: reminder.ID, Limit: 10,
+	})
+	if err != nil || len(notifications.Items) != 1 {
+		t.Fatalf("Notifications(first occurrence) = %#v, %v", notifications, err)
+	}
+	if _, err := anchor.Respond(context.Background(), "expiration-owner", notifications.Items[0].ID, "complete", nil, nil); err != nil {
+		t.Fatalf("Respond(complete) error = %v", err)
+	}
+
+	clock.now = time.Date(2026, 7, 5, 11, 0, 0, 0, time.UTC)
+	if err := workers.RunSweeper(context.Background()); err != nil {
+		t.Fatalf("RunSweeper(after completion) error = %v", err)
+	}
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM notification_deliveries d
+		JOIN notifications n ON n.id=d.notification_id WHERE n.rule_id=$1`, reminder.ID); got != 1 {
+		t.Fatalf("delivery count after completion = %d, want 1", got)
+	}
+
+	ended, err := anchor.Reminder(context.Background(), "expiration-owner", reminder.ID)
+	if err != nil {
+		t.Fatalf("Reminder(ended expiration) error = %v", err)
+	}
+	ended.Expiration.Date = "2026-07-10"
+	ended.Expiration.Steps[1].LocalTime = "10:00"
+	renewed, err := anchor.UpdateReminder(context.Background(), "expiration-owner", ended, nil)
+	if err != nil {
+		t.Fatalf("UpdateReminder(renewal) error = %v", err)
+	}
+	if renewed.OccurrenceGeneration != 2 || renewed.NextDueAt == nil ||
+		!renewed.NextDueAt.Equal(time.Date(2026, 7, 9, 10, 0, 0, 0, time.UTC)) {
+		t.Fatalf("renewed expiration Reminder = %#v", renewed)
+	}
+
+	clock.now = time.Date(2026, 7, 9, 10, 0, 0, 0, time.UTC)
+	if err := workers.RunScheduler(context.Background()); err != nil {
+		t.Fatalf("RunScheduler(renewal) error = %v", err)
+	}
+	if got := mustCount(t, database, "SELECT COUNT(*) FROM notifications WHERE rule_id=$1", reminder.ID); got != 2 {
+		t.Fatalf("expiration occurrence history count = %d, want 2", got)
+	}
+}
+
+func TestExpirationRenewalCancelsActiveOccurrenceAndPreservesHistory(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	seedUser(t, database, "active-renewal-owner")
+	repo := repository.NewAnchorRepository(database)
+	clock := &mutableClock{now: time.Date(2026, 8, 1, 9, 0, 0, 0, time.UTC)}
+	cipher, err := service.NewCredentialCipher(bytes.Repeat([]byte{5}, 32), 1)
+	if err != nil {
+		t.Fatalf("NewCredentialCipher() error = %v", err)
+	}
+	anchor := service.NewAnchorService(repo, cipher, clock)
+	provider := &fakePushoverProvider{}
+	anchor.SetPushoverProvider(provider)
+	tokens := service.NewResponseTokenService(repo, anchor, clock)
+	workers := service.NewWorkers(repo, anchor, tokens, provider, clock,
+		"https://anchor.example", "https://anchor-api.example")
+	configureAnchorOwner(t, anchor, "active-renewal-owner")
+
+	reminder, _, err := anchor.CreateReminder(context.Background(), "active-renewal-owner", service.ReminderInput{
+		IdempotencyKey: "license-expiration", Kind: model.ReminderKindExpiration, Name: "License",
+		Expiration: &model.ExpirationReminder{
+			Date: "2026-08-03", CompletionGraceSeconds: 300,
+			Steps: []model.CalendarAlertStep{
+				{DayOffset: -1, LocalTime: "10:00", Urgency: model.UrgencyRoutine},
+				{DayOffset: 0, LocalTime: "10:00", Urgency: model.UrgencyImportant},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateReminder() error = %v", err)
+	}
+	clock.now = time.Date(2026, 8, 2, 10, 0, 0, 0, time.UTC)
+	if err := workers.RunScheduler(context.Background()); err != nil {
+		t.Fatalf("RunScheduler() error = %v", err)
+	}
+	if err := workers.RunSweeper(context.Background()); err != nil {
+		t.Fatalf("RunSweeper() error = %v", err)
+	}
+
+	active, err := anchor.Reminder(context.Background(), "active-renewal-owner", reminder.ID)
+	if err != nil {
+		t.Fatalf("Reminder() error = %v", err)
+	}
+	active.Expiration.Date = "2027-08-03"
+	renewed, err := anchor.UpdateReminder(context.Background(), "active-renewal-owner", active, nil)
+	if err != nil {
+		t.Fatalf("UpdateReminder(active renewal) error = %v", err)
+	}
+	if renewed.OccurrenceGeneration != 2 {
+		t.Fatalf("renewed occurrence generation = %d, want 2", renewed.OccurrenceGeneration)
+	}
+
+	var notificationState, deliveryState string
+	if err := database.QueryRowContext(context.Background(), `SELECT n.state,d.state
+		FROM notifications n JOIN notification_deliveries d ON d.notification_id=n.id
+		WHERE n.rule_id=$1`, reminder.ID).Scan(&notificationState, &deliveryState); err != nil {
+		t.Fatalf("load canceled occurrence: %v", err)
+	}
+	if notificationState != string(model.NotificationCanceled) || deliveryState != string(model.DeliveryCanceled) {
+		t.Fatalf("renewed occurrence states = %s/%s, want canceled/canceled", notificationState, deliveryState)
+	}
+	if got := mustCount(t, database, "SELECT COUNT(*) FROM notifications WHERE rule_id=$1", reminder.ID); got != 1 {
+		t.Fatalf("preserved occurrence count = %d, want 1", got)
+	}
+}
 
 func TestOneTimeReminderRunsOnceAndStaysOutOfAutomations(t *testing.T) {
 	database := newRepositoryTestDB(t)

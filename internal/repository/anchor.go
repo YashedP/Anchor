@@ -101,6 +101,7 @@ type AnchorRepository interface {
 	CreateScheduledReminderNotification(ctx context.Context, reminder *model.Reminder, notification *model.Notification, expectedDue timestamp.Time, nextDue *timestamp.Time) error
 	UpdateReminderNextDue(ctx context.Context, userID, reminderID string, kind model.ReminderKind, expectedDue timestamp.Time, expectedRevision int, nextDue *timestamp.Time, updatedAt timestamp.Time) error
 	BirthdayReminders(ctx context.Context, userID string) ([]*model.Reminder, error)
+	ExpirationReminders(ctx context.Context, userID string) ([]*model.Reminder, error)
 	LatestNotificationForRule(ctx context.Context, userID, ruleID string) (*model.Notification, error)
 }
 

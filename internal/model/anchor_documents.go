@@ -81,17 +81,19 @@ type ProviderState struct { //nolint:recvcheck // database/sql requires Valuer a
 	Attributes     map[string]any  `json:"attributes,omitempty"`
 }
 
-type ResolvedBirthdayStep struct {
+type ResolvedCalendarStep struct {
 	ScheduledAt timestamp.Time `json:"scheduled_at"`
 	Urgency     Urgency        `json:"urgency"`
 	Disposition string         `json:"disposition,omitempty"`
 }
 
+type ResolvedBirthdayStep = ResolvedCalendarStep
+
 type CalendarScheduleState struct {
 	Version      int                    `json:"version"`
 	OccasionYear int                    `json:"occasion_year"`
 	OccasionDate string                 `json:"occasion_date"`
-	Steps        []ResolvedBirthdayStep `json:"steps"`
+	Steps        []ResolvedCalendarStep `json:"steps"`
 	NextStep     int                    `json:"next_step"`
 	CutoffAt     timestamp.Time         `json:"cutoff_at"`
 }

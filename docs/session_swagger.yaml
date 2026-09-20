@@ -398,6 +398,28 @@ components:
         tree:
           $ref: '#/components/schemas/model.DocPage'
       type: object
+    handler.expirationRequest:
+      properties:
+        completion_grace_seconds:
+          maximum: 86400
+          minimum: 60
+          type: integer
+        date:
+          example: "2034-05-17"
+          type: string
+        emergency_escalation_enabled:
+          type: boolean
+        steps:
+          items:
+            $ref: '#/components/schemas/model.CalendarAlertStep'
+          maxItems: 20
+          minItems: 1
+          type: array
+          uniqueItems: false
+      required:
+      - date
+      - steps
+      type: object
     handler.notificationRequest:
       properties:
         completion_grace_seconds:
@@ -499,6 +521,8 @@ components:
           $ref: '#/components/schemas/model.BirthdayDate'
         due_at:
           type: string
+        expiration:
+          $ref: '#/components/schemas/handler.expirationRequest'
         idempotency_key:
           maxLength: 200
           type: string
@@ -506,6 +530,7 @@ components:
           enum:
           - one_time
           - birthday
+          - expiration
           type: string
         local_due_at:
           example: 2026-11-02T09:00
@@ -534,6 +559,8 @@ components:
           $ref: '#/components/schemas/model.BirthdayDate'
         due_at:
           type: string
+        expiration:
+          $ref: '#/components/schemas/handler.expirationRequest'
         local_due_at:
           example: 2026-11-02T09:00
           type: string
@@ -984,6 +1011,15 @@ components:
         status:
           type: string
       type: object
+    model.CalendarAlertStep:
+      properties:
+        day_offset:
+          type: integer
+        local_time:
+          type: string
+        urgency:
+          $ref: '#/components/schemas/model.Urgency'
+      type: object
     model.CompleteNextAutomationResponse:
       properties:
         automation:
@@ -1191,6 +1227,20 @@ components:
       properties:
         email:
           type: string
+      type: object
+    model.ExpirationReminder:
+      properties:
+        completion_grace_seconds:
+          type: integer
+        date:
+          type: string
+        emergency_escalation_enabled:
+          type: boolean
+        steps:
+          items:
+            $ref: '#/components/schemas/model.CalendarAlertStep'
+          type: array
+          uniqueItems: false
       type: object
     model.ExternalReference:
       properties:
@@ -1401,6 +1451,8 @@ components:
           type: string
         due_at:
           type: string
+        expiration:
+          $ref: '#/components/schemas/model.ExpirationReminder'
         id:
           type: string
         kind:
@@ -1424,10 +1476,12 @@ components:
       enum:
       - one_time
       - birthday
+      - expiration
       type: string
       x-enum-varnames:
       - ReminderKindOneTime
       - ReminderKindBirthday
+      - ReminderKindExpiration
     model.ResponseRequirement:
       enum:
       - inform
@@ -4513,6 +4567,7 @@ paths:
           enum:
           - one_time
           - birthday
+          - expiration
           type: string
       - description: Derived status
         in: query
@@ -4553,11 +4608,9 @@ paths:
       tags:
       - reminders
     post:
-      description: Creates an owner-scoped Reminder. A one-time Reminder accepts exactly
-        one due_at RFC 3339 instant or local_due_at YYYY-MM-DDTHH:MM wall time resolved
-        in the owner's Anchor home timezone. Nonexistent DST wall times are rejected;
-        ambiguous times use the earlier instant. API keys require the anchor:manage
-        action.
+      description: Creates an owner-scoped one-time, birthday, or expiration Reminder.
+        Expiration dates and alert steps use the owner's Anchor home timezone. API
+        keys require the anchor:manage action.
       requestBody:
         content:
           application/json:

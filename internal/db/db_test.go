@@ -294,6 +294,45 @@ func TestNotificationRulesMigrationBackfillsSQLiteAutomations(t *testing.T) {
 	assertMigrationFixturePreserved(t, database)
 }
 
+func TestExpirationReminderMigrationPreservesSQLiteData(t *testing.T) {
+	database := openSQLiteMigrationDB(t)
+	if err := setupGoose("sqlite"); err != nil {
+		t.Fatalf("setupGoose() error = %v", err)
+	}
+	if err := goose.UpTo(database, ".", 6); err != nil {
+		t.Fatalf("apply migrations through 006: %v", err)
+	}
+	if _, err := database.ExecContext(context.Background(), `
+		INSERT INTO users (id,email,created_at) VALUES
+			('expiration-migration-owner','expiration-migration@example.com','2026-07-25T12:00:00Z');
+		INSERT INTO notification_policies
+			(id,user_id,timing_strategy,configuration,revision,created_at,updated_at) VALUES
+			('expiration-existing-policy','expiration-migration-owner','interval_count',
+			'{"version":1,"response_requirement":"complete","initial_urgency":"routine","maximum_urgency":"routine","emergency_escalation_enabled":false,"skip_enabled":true,"snooze_enabled":true,"repeat_seconds":60,"completion_grace_seconds":300,"maximum_prompts":1,"overlap_enabled":false}',
+			1,'2026-07-25T12:00:00Z','2026-07-25T12:00:00Z');
+		INSERT INTO notification_rules
+			(id,user_id,feature_kind,state,policy_id,next_due_at,revision,created_at,updated_at) VALUES
+			('expiration-existing-rule','expiration-migration-owner','one_time','active','expiration-existing-policy',
+			'2026-08-01T10:00:00Z',1,'2026-07-25T12:00:00Z','2026-07-25T12:00:00Z');
+		INSERT INTO one_off_reminders
+			(rule_id,user_id,name,message,due_at,created_at,updated_at) VALUES
+			('expiration-existing-rule','expiration-migration-owner','Existing','Existing',
+			'2026-08-01T10:00:00Z','2026-07-25T12:00:00Z','2026-07-25T12:00:00Z');
+	`); err != nil {
+		t.Fatalf("seed pre-expiration migration fixture: %v", err)
+	}
+
+	if err := goose.UpTo(database, ".", 7); err != nil {
+		t.Fatalf("apply migration 007: %v", err)
+	}
+	assertSQLiteObjectExists(t, database, "table", "expirations")
+	var count int
+	if err := database.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM one_off_reminders
+		WHERE rule_id='expiration-existing-rule'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("preserved one-time reminder count/error = %d/%v", count, err)
+	}
+}
+
 func TestNotificationRuleOwnerAssociationsSQLite(t *testing.T) {
 	database := openSQLiteMigrationDB(t)
 	if err := RunMigrations(database, "sqlite"); err != nil {
@@ -447,6 +486,11 @@ func TestMigrateDownSQLiteBaselineAndBackUp(t *testing.T) {
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
 	assertSQLiteObjectExists(t, database, "table", "anchor_settings")
 	assertSQLiteTableMissing(t, database, "automation_exceptions")
+
+	if err := MigrateDown(database, "sqlite"); err != nil {
+		t.Fatalf("MigrateDown() migration 007 error = %v", err)
+	}
+	assertSQLiteTableMissing(t, database, "expirations")
 
 	if err := MigrateDown(database, "sqlite"); err != nil {
 		t.Fatalf("MigrateDown() migration 006 error = %v", err)
@@ -603,6 +647,7 @@ func TestRunMigrationsPostgresCompatibility(t *testing.T) {
 	assertPostgresTableExists(t, database, schema, "notification_rules")
 	assertPostgresTableExists(t, database, schema, "one_off_reminders")
 	assertPostgresTableExists(t, database, schema, "birthdays")
+	assertPostgresTableExists(t, database, schema, "expirations")
 	assertPostgresTableExists(t, database, schema, "reminder_create_idempotency")
 	assertPostgresColumnExists(t, database, schema, "anchor_settings", "birthday_policy_id")
 	assertPostgresColumnExists(t, database, schema, "notifications", "rule_id")

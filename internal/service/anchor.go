@@ -173,6 +173,9 @@ func (s *AnchorService) UpdateSettings(ctx context.Context, userID string, input
 		if err := s.recomputeBirthdayReminders(ctx, userID, updated.HomeTimezone, now); err != nil {
 			return nil, err
 		}
+		if err := s.recomputeExpirationReminders(ctx, userID, updated.HomeTimezone, now); err != nil {
+			return nil, err
+		}
 	}
 
 	if updated.GlobalPauseUntil != nil && updated.GlobalPauseUntil.After(now.Time) {

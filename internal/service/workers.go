@@ -140,7 +140,7 @@ func (w *Workers) RunScheduler(ctx context.Context) error {
 }
 
 func (w *Workers) processDueReminder(ctx context.Context, reminder *model.Reminder, now timestamp.Time) error {
-	if reminder.NextDueAt == nil {
+	if reminder.ScheduleDueAt == nil {
 		return nil
 	}
 	if err := w.anchor.requireDeliveryIntegration(ctx, reminder.UserID); err != nil {
@@ -150,7 +150,7 @@ func (w *Workers) processDueReminder(ctx context.Context, reminder *model.Remind
 	if err != nil {
 		return err
 	}
-	expectedDue := *reminder.NextDueAt
+	expectedDue := *reminder.ScheduleDueAt
 	var nextDue *timestamp.Time
 	var notification *model.Notification
 	switch reminder.Kind {
@@ -176,6 +176,16 @@ func (w *Workers) processDueReminder(ctx context.Context, reminder *model.Remind
 				expectedDue, reminder.Revision, nextDue, now)
 		}
 		notification = newBirthdayNotification(reminder, settings, policy, state, now)
+	case model.ReminderKindExpiration:
+		state, stateErr := expirationOccurrenceState(reminder, settings.HomeTimezone, expectedDue)
+		if stateErr != nil {
+			return stateErr
+		}
+		if !now.Before(state.CutoffAt.Time) {
+			return w.repo.UpdateReminderNextDue(ctx, reminder.UserID, reminder.ID, reminder.Kind,
+				expectedDue, reminder.Revision, nil, now)
+		}
+		notification = newExpirationNotification(reminder, settings, state, now)
 	default:
 		return nil
 	}
@@ -254,6 +264,44 @@ func newBirthdayNotification(
 	if notificationState == model.NotificationQueued {
 		notification.NextPromptAt = &state.Steps[0].ScheduledAt
 	}
+	return notification
+}
+
+func newExpirationNotification(
+	reminder *model.Reminder,
+	settings *model.AnchorSettings,
+	state *model.CalendarScheduleState,
+	now timestamp.Time,
+) *model.Notification {
+	id, publicID := repository.NewNotificationID()
+	key := "expiration:" + strconv.Itoa(reminder.OccurrenceGeneration)
+	hash := sha256.Sum256([]byte(reminder.ID + "\x00" + key))
+	firstUrgency := state.Steps[0].Urgency
+	maximumUrgency := state.Steps[len(state.Steps)-1].Urgency
+	importantThreshold, emergencyThreshold := birthdayEscalationThresholds(state.Steps)
+	notificationState := model.NotificationQueued
+	if settings.GlobalPauseUntil != nil && settings.GlobalPauseUntil.After(now.Time) && firstUrgency != model.UrgencyEmergency {
+		notificationState = model.NotificationSuppressed
+	}
+	message := reminder.Name + " expires on " + state.OccasionDate + "."
+	notification := &model.Notification{
+		ID: id, PublicID: publicID, UserID: reminder.UserID, Origin: model.NotificationOriginReminder,
+		RuleID: &reminder.ID, ReminderID: &reminder.ID, OccurrenceKey: &key,
+		IdempotencyKey: &key, CanonicalRequestHash: stringPointer(hex.EncodeToString(hash[:])),
+		Title: "Expiration: " + reminder.Name, Message: message, ResponseRequirement: model.ResponseComplete,
+		InitialUrgency: firstUrgency, CurrentUrgency: firstUrgency, MaximumUrgency: maximumUrgency,
+		EmergencyEscalationEnabled: reminder.ExpirationPolicy.EmergencyEscalationEnabled,
+		SkipEnabled:                true, SnoozeEnabled: true, RepeatSeconds: 60,
+		CompletionGraceSeconds:       reminder.ExpirationPolicy.CompletionGraceSeconds,
+		ImportantEscalationThreshold: importantThreshold, EmergencyEscalationThreshold: emergencyThreshold,
+		MaximumPrompts: len(state.Steps), State: notificationState,
+		ConfiguredTimezone: settings.HomeTimezone, DueAt: state.Steps[0].ScheduledAt,
+		ScheduleState: model.JSONCalendarScheduleState{State: state}, CreatedAt: now, UpdatedAt: now,
+	}
+	if notificationState == model.NotificationQueued {
+		notification.NextPromptAt = &state.Steps[0].ScheduledAt
+	}
+
 	return notification
 }
 

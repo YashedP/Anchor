@@ -1,4 +1,4 @@
-//nolint:testpackage // Same-package coverage verifies private calendar scheduling helpers.
+//nolint:testpackage,wsl_v5 // Same-package scheduling tests use compact table and lifecycle assertions.
 package service
 
 import (
@@ -206,5 +206,67 @@ func TestCalendarCompletionGraceReplayDoesNotDependOnConfiguredStepCount(t *test
 
 	if !calendarCompletionGraceReplayPending(notification) {
 		t.Fatal("calendar completion-grace replay = false, want true before the final configured step")
+	}
+}
+
+func TestExpirationSchedulingUsesHomeTimezoneAndDSTRules(t *testing.T) {
+	t.Parallel()
+
+	steps := []model.CalendarAlertStep{{DayOffset: 0, LocalTime: "02:30", Urgency: model.UrgencyRoutine}}
+	due, err := nextExpirationDue("2026-03-08", steps, "America/New_York",
+		time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("nextExpirationDue(gap) error = %v", err)
+	}
+	if want := time.Date(2026, 3, 8, 7, 0, 0, 0, time.UTC); due == nil || !due.Equal(want) {
+		t.Fatalf("gap due = %v, want %s", due, want)
+	}
+
+	steps[0].LocalTime = "01:30"
+	due, err = nextExpirationDue("2026-11-01", steps, "America/New_York",
+		time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("nextExpirationDue(fold) error = %v", err)
+	}
+	if want := time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC); due == nil || !due.Equal(want) {
+		t.Fatalf("fold due = %v, want %s", due, want)
+	}
+}
+
+func TestExpirationPolicyValidation(t *testing.T) {
+	t.Parallel()
+
+	valid := &model.ExpirationReminder{
+		Date: "2034-05-17", CompletionGraceSeconds: 300,
+		Steps: []model.CalendarAlertStep{
+			{DayOffset: -30, LocalTime: "10:00", Urgency: model.UrgencyRoutine},
+			{DayOffset: -7, LocalTime: "10:00", Urgency: model.UrgencyImportant},
+		},
+	}
+	if err := validateExpirationPolicy(valid); err != nil {
+		t.Fatalf("validateExpirationPolicy(valid) error = %v", err)
+	}
+
+	invalid := []model.ExpirationReminder{
+		{Date: valid.Date, CompletionGraceSeconds: 300, Steps: []model.CalendarAlertStep{
+			{DayOffset: -7, LocalTime: "10:00", Urgency: model.UrgencyRoutine},
+			{DayOffset: -30, LocalTime: "10:00", Urgency: model.UrgencyRoutine},
+		}},
+		{Date: valid.Date, CompletionGraceSeconds: 300, Steps: []model.CalendarAlertStep{
+			{DayOffset: -30, LocalTime: "10:00", Urgency: model.UrgencyRoutine},
+			{DayOffset: -30, LocalTime: "10:00", Urgency: model.UrgencyRoutine},
+		}},
+		{Date: valid.Date, CompletionGraceSeconds: 300, EmergencyEscalationEnabled: true, Steps: []model.CalendarAlertStep{
+			{DayOffset: -30, LocalTime: "10:00", Urgency: model.UrgencyRoutine},
+			{DayOffset: -7, LocalTime: "10:00", Urgency: model.UrgencyEmergency},
+		}},
+		{Date: valid.Date, CompletionGraceSeconds: 300, Steps: []model.CalendarAlertStep{
+			{DayOffset: -3651, LocalTime: "10:00", Urgency: model.UrgencyRoutine},
+		}},
+	}
+	for index := range invalid {
+		if err := validateExpirationPolicy(&invalid[index]); err == nil {
+			t.Fatalf("validateExpirationPolicy(invalid %d) error = nil", index)
+		}
 	}
 }

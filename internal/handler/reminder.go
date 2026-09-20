@@ -39,23 +39,35 @@ type reminderPolicyRequest struct {
 }
 
 type reminderCreateRequest struct {
-	IdempotencyKey string                 `json:"idempotency_key"     validate:"required,max=200"`
-	Kind           string                 `enums:"one_time,birthday"  json:"kind"                   validate:"required,oneof=one_time birthday"`
-	Name           string                 `json:"name"                validate:"required,max=250"`
-	State          string                 `enums:"active,paused"      json:"state,omitempty"        validate:"omitempty,oneof=active paused"`
-	Message        *string                `json:"message,omitempty"   validate:"omitempty,max=1024"`
+	IdempotencyKey string                 `json:"idempotency_key"               validate:"required,max=200"`
+	Kind           string                 `enums:"one_time,birthday,expiration" json:"kind"                   validate:"required,oneof=one_time birthday expiration"`
+	Name           string                 `json:"name"                          validate:"required,max=250"`
+	State          string                 `enums:"active,paused"                json:"state,omitempty"        validate:"omitempty,oneof=active paused"`
+	Message        *string                `json:"message,omitempty"             validate:"omitempty,max=1024"`
 	DueAt          *timestamp.Time        `json:"due_at,omitempty"`
-	LocalDueAt     *string                `example:"2026-11-02T09:00" json:"local_due_at,omitempty"`
+	LocalDueAt     *string                `example:"2026-11-02T09:00"           json:"local_due_at,omitempty"`
 	Birthday       *model.BirthdayDate    `json:"birthday,omitempty"`
+	Expiration     *expirationRequest     `json:"expiration,omitempty"`
 	Policy         *reminderPolicyRequest `json:"policy,omitempty"`
+}
+
+type expirationRequest struct {
+	Date                       string                    `example:"2034-05-17"                      json:"date"                           validate:"required"`
+	Steps                      []model.CalendarAlertStep `json:"steps"                              validate:"required,min=1,max=20"`
+	EmergencyEscalationEnabled bool                      `json:"emergency_escalation_enabled"`
+	CompletionGraceSeconds     *int                      `json:"completion_grace_seconds,omitempty" validate:"omitempty,min=60,max=86400"`
 }
 
 func (request reminderCreateRequest) Validate() error {
 	fields := make(map[string]string)
-	if request.Kind == string(model.ReminderKindOneTime) {
+
+	switch request.Kind {
+	case string(model.ReminderKindOneTime):
 		validateOneTimeReminderCreate(request, fields)
-	} else {
+	case string(model.ReminderKindBirthday):
 		validateBirthdayReminderCreate(request, fields)
+	case string(model.ReminderKindExpiration):
+		validateExpirationReminderCreate(request, fields)
 	}
 
 	if err := validation.Fields(fields); err != nil {
@@ -79,6 +91,10 @@ func validateOneTimeReminderCreate(request reminderCreateRequest, fields map[str
 	if request.Birthday != nil {
 		fields["birthday"] = "Birthday fields are not allowed for a one-time Reminder."
 	}
+
+	if request.Expiration != nil {
+		fields["expiration"] = "Expiration fields are not allowed for a one-time Reminder."
+	}
 }
 
 func validateBirthdayReminderCreate(request reminderCreateRequest, fields map[string]string) {
@@ -86,18 +102,29 @@ func validateBirthdayReminderCreate(request reminderCreateRequest, fields map[st
 		fields["birthday"] = "Enter a birthday."
 	}
 
-	if request.DueAt != nil || request.LocalDueAt != nil || request.Message != nil || request.Policy != nil {
+	if request.DueAt != nil || request.LocalDueAt != nil || request.Message != nil || request.Policy != nil || request.Expiration != nil {
 		fields["kind"] = birthdayPolicyUseValidation
 	}
 }
 
+func validateExpirationReminderCreate(request reminderCreateRequest, fields map[string]string) {
+	if request.Expiration == nil {
+		fields["expiration"] = "Enter an expiration date and alert steps."
+	}
+
+	if request.DueAt != nil || request.LocalDueAt != nil || request.Message != nil || request.Policy != nil || request.Birthday != nil {
+		fields["kind"] = "Expiration Reminders use their expiration alert policy."
+	}
+}
+
 type reminderPatchRequest struct {
-	Name       string                 `json:"name"                validate:"required,max=250"`
-	State      string                 `enums:"active,paused"      json:"state"                  validate:"required,oneof=active paused"`
-	Message    *string                `json:"message,omitempty"   validate:"omitempty,max=1024"`
+	Name       string                 `json:"name"                 validate:"required,max=250"`
+	State      string                 `enums:"active,paused"       json:"state"                  validate:"required,oneof=active paused"`
+	Message    *string                `json:"message,omitempty"    validate:"omitempty,max=1024"`
 	DueAt      *timestamp.Time        `json:"due_at,omitempty"`
-	LocalDueAt *string                `example:"2026-11-02T09:00" json:"local_due_at,omitempty"`
+	LocalDueAt *string                `example:"2026-11-02T09:00"  json:"local_due_at,omitempty"`
 	Birthday   *model.BirthdayDate    `json:"birthday,omitempty"`
+	Expiration *expirationRequest     `json:"expiration,omitempty"`
 	Policy     *reminderPolicyRequest `json:"policy,omitempty"`
 }
 
@@ -108,7 +135,7 @@ type reminderPatchResource struct {
 }
 
 type reminderListRequest struct {
-	Kind   string `query:"kind"   validate:"omitempty,oneof=one_time birthday"`
+	Kind   string `query:"kind"   validate:"omitempty,oneof=one_time birthday expiration"`
 	Status string `query:"status" validate:"omitempty,oneof=active paused ended"`
 	Search string `query:"q"      validate:"omitempty,max=120"`
 	Limit  int    `query:"limit"  validate:"min=1,max=100"`
@@ -129,10 +156,10 @@ type birthdayPolicyPatchRequest struct {
 	CompletionGraceSeconds     int                       `json:"completion_grace_seconds"     validate:"min=60,max=86400"`
 }
 
-// APICreateReminder creates a one-time or birthday Reminder.
+// APICreateReminder creates a one-time, birthday, or expiration Reminder.
 //
 //	@Summary		Create reminder
-//	@Description	Creates an owner-scoped Reminder. A one-time Reminder accepts exactly one due_at RFC 3339 instant or local_due_at YYYY-MM-DDTHH:MM wall time resolved in the owner's Anchor home timezone. Nonexistent DST wall times are rejected; ambiguous times use the earlier instant. API keys require the anchor:manage action.
+//	@Description	Creates an owner-scoped one-time, birthday, or expiration Reminder. Expiration dates and alert steps use the owner's Anchor home timezone. API keys require the anchor:manage action.
 //	@Tags			reminders
 //	@Accept			json
 //	@Produce		json
@@ -191,7 +218,7 @@ func (h *AnchorHandler) APICreateReminder(w http.ResponseWriter, r *http.Request
 //	@Produce	json
 //	@Security	SessionCookie
 //	@Security	BearerAPIKey
-//	@Param		kind	query		string	false	"Reminder kind"		Enums(one_time,birthday)
+//	@Param		kind	query		string	false	"Reminder kind"		Enums(one_time,birthday,expiration)
 //	@Param		status	query		string	false	"Derived status"	Enums(active,paused,ended)
 //	@Param		q		query		string	false	"Name search"
 //	@Param		limit	query		int		false	"Page size from 1 to 100"	default(25)
@@ -393,6 +420,10 @@ func reminderServiceInput(body reminderCreateRequest) service.ReminderInput {
 		IdempotencyKey: body.IdempotencyKey, Kind: model.ReminderKind(body.Kind), Name: body.Name, State: model.AutomationState(body.State),
 		Message: body.Message, DueAt: body.DueAt, LocalDueAt: body.LocalDueAt, Birthday: body.Birthday,
 	}
+	if body.Expiration != nil {
+		input.Expiration = expirationServiceInput(body.Expiration)
+	}
+
 	if body.Policy != nil {
 		input.ResponseRequirement = body.Policy.ResponseRequirement
 		input.InitialUrgency = body.Policy.InitialUrgency
@@ -411,6 +442,22 @@ func reminderServiceInput(body reminderCreateRequest) service.ReminderInput {
 	}
 
 	return input
+}
+
+func expirationServiceInput(request *expirationRequest) *model.ExpirationReminder {
+	if request == nil {
+		return nil
+	}
+
+	result := &model.ExpirationReminder{
+		Date: request.Date, Steps: request.Steps,
+		EmergencyEscalationEnabled: request.EmergencyEscalationEnabled,
+	}
+	if request.CompletionGraceSeconds != nil {
+		result.CompletionGraceSeconds = *request.CompletionGraceSeconds
+	}
+
+	return result
 }
 
 func validLocalReminderTime(value string) bool {
@@ -436,6 +483,19 @@ func validateReminderPatch(kind model.ReminderKind, request reminderPatchRequest
 
 	if kind == model.ReminderKindBirthday && (fields.Has("due_at") || fields.Has("local_due_at")) {
 		validationFields["kind"] = birthdayPolicyUseValidation
+	}
+
+	if fields.Has("expiration") {
+		if kind != model.ReminderKindExpiration {
+			validationFields["expiration"] = "Expiration fields are only allowed for expiration Reminders."
+		} else if request.Expiration == nil {
+			validationFields["expiration"] = "Enter an expiration date and alert steps."
+		}
+	}
+
+	if kind == model.ReminderKindExpiration && (fields.Has("due_at") || fields.Has("local_due_at") ||
+		fields.Has("birthday") || fields.Has("message") || fields.Has("policy")) {
+		validationFields["kind"] = "Expiration Reminders use their expiration alert policy."
 	}
 
 	if len(validationFields) == 0 {

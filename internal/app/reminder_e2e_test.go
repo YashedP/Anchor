@@ -1,4 +1,4 @@
-//nolint:paralleltest // The routed workflow restarts an application against one migrated database.
+//nolint:paralleltest,wsl_v5 // Routed workflows favor sequential request and response assertions.
 package app_test
 
 import (
@@ -346,6 +346,21 @@ func TestRoutedReminderSessionRequiresCSRFAndRejectsUnknownFields(t *testing.T) 
 	if reminder.DueAt == nil || !reminder.DueAt.Equal(dueAt.Time) || reminder.NextDueAt == nil || !reminder.NextDueAt.Equal(dueAt.Time) {
 		t.Fatalf("session local Reminder due times = %v/%v, want %s", reminder.DueAt, reminder.NextDueAt, dueAt)
 	}
+
+	expirationDate := now.AddDate(0, 0, 2).Format(time.DateOnly)
+	expirationBody := `{"idempotency_key":"session-expiration","kind":"expiration","name":"Passport","expiration":{"date":"` +
+		expirationDate + `","steps":[{"day_offset":-1,"local_time":"10:00","urgency":"routine"}]}}`
+	expirationResponse := routedSessionRequest(t, application, httpHandler, expirationBody, session.Token, csrfToken, true)
+	if expirationResponse.Code != http.StatusCreated {
+		t.Fatalf("session expiration create status = %d, want %d; body = %s",
+			expirationResponse.Code, http.StatusCreated, expirationResponse.Body.String())
+	}
+	var expiration model.Reminder
+	decodeRoutedJSON(t, expirationResponse.Body, &expiration)
+	if expiration.Kind != model.ReminderKindExpiration || expiration.Expiration == nil ||
+		expiration.Expiration.CompletionGraceSeconds == 0 {
+		t.Fatalf("session expiration Reminder = %#v", expiration)
+	}
 }
 
 func TestRoutedReminderAPIKeyCreatesAndUpdatesLocalDueAt(t *testing.T) {
@@ -449,6 +464,33 @@ func TestRoutedReminderAPIKeyCreatesAndUpdatesLocalDueAt(t *testing.T) {
 		if response.Code != http.StatusUnprocessableEntity {
 			t.Fatalf("invalid local patch status = %d, want %d; body = %s", response.Code, http.StatusUnprocessableEntity, response.Body.String())
 		}
+	}
+
+	expirationDate := localDate.AddDate(0, 0, 10)
+	expirationDateValue := expirationDate.Format(time.DateOnly)
+	expirationDue := time.Date(expirationDate.Year(), expirationDate.Month(), expirationDate.Day()-1, 10, 0, 0, 0, location)
+	expirationResponse := routedRequest(t, httpHandler, http.MethodPost, "/v1/reminders", apiKey.Secret, "application/json",
+		`{"idempotency_key":"api-expiration","kind":"expiration","name":"Passport","expiration":{"date":"`+
+			expirationDateValue+`","steps":[{"day_offset":-1,"local_time":"10:00","urgency":"routine"},{"day_offset":0,"local_time":"10:00","urgency":"important"}]}}`)
+	if expirationResponse.Code != http.StatusCreated {
+		t.Fatalf("expiration create status = %d, want %d; body = %s", expirationResponse.Code, http.StatusCreated, expirationResponse.Body.String())
+	}
+	var expiration model.Reminder
+	decodeRoutedJSON(t, expirationResponse.Body, &expiration)
+	if expiration.Expiration == nil || expiration.NextDueAt == nil || !expiration.NextDueAt.Equal(expirationDue.UTC()) {
+		t.Fatalf("expiration response = %#v, want due %s", expiration, expirationDue.UTC())
+	}
+
+	renewedDate := expirationDate.AddDate(0, 0, 5).Format(time.DateOnly)
+	renewedResponse := routedRequest(t, httpHandler, http.MethodPatch, "/v1/reminders/"+expiration.ID,
+		apiKey.Secret, "application/merge-patch+json", `{"expiration":{"date":"`+renewedDate+`"}}`)
+	if renewedResponse.Code != http.StatusOK {
+		t.Fatalf("expiration patch status = %d, want %d; body = %s", renewedResponse.Code, http.StatusOK, renewedResponse.Body.String())
+	}
+
+	listedResponse := routedRequest(t, httpHandler, http.MethodGet, "/v1/reminders?kind=expiration", apiKey.Secret, "", "")
+	if listedResponse.Code != http.StatusOK || !bytes.Contains(listedResponse.Body.Bytes(), []byte(renewedDate)) {
+		t.Fatalf("expiration list status/body = %d/%s", listedResponse.Code, listedResponse.Body.String())
 	}
 }
 

@@ -21,8 +21,8 @@ var (
 	ErrInvalidReminderRecord  = errors.New("invalid reminder persistence record")
 )
 
-const reminderColumns = `id,user_id,kind,name,state,next_due_at,message,due_at,
-	birth_month,birth_day,birth_year,policy_configuration,revision,created_at,updated_at`
+const reminderColumns = `id,user_id,kind,name,state,next_due_at,schedule_due_at,has_active_occurrence,message,due_at,
+	birth_month,birth_day,birth_year,expiration_date,occurrence_generation,policy_configuration,revision,created_at,updated_at`
 
 type ReminderListQuery struct {
 	UserID   string
@@ -45,21 +45,25 @@ type ReminderListResult struct {
 }
 
 type reminderRow struct {
-	ID           string                `db:"id"`
-	UserID       string                `db:"user_id"`
-	Kind         model.ReminderKind    `db:"kind"`
-	Name         string                `db:"name"`
-	State        model.AutomationState `db:"state"`
-	NextDueAt    *timestamp.Time       `db:"next_due_at"`
-	Message      *string               `db:"message"`
-	DueAt        *timestamp.Time       `db:"due_at"`
-	BirthMonth   *int                  `db:"birth_month"`
-	BirthDay     *int                  `db:"birth_day"`
-	BirthYear    *int                  `db:"birth_year"`
-	PolicyConfig sql.NullString        `db:"policy_configuration"`
-	Revision     int                   `db:"revision"`
-	CreatedAt    timestamp.Time        `db:"created_at"`
-	UpdatedAt    timestamp.Time        `db:"updated_at"`
+	ID                   string                `db:"id"`
+	UserID               string                `db:"user_id"`
+	Kind                 model.ReminderKind    `db:"kind"`
+	Name                 string                `db:"name"`
+	State                model.AutomationState `db:"state"`
+	NextDueAt            *timestamp.Time       `db:"next_due_at"`
+	ScheduleDueAt        *timestamp.Time       `db:"schedule_due_at"`
+	HasActiveOccurrence  bool                  `db:"has_active_occurrence"`
+	Message              *string               `db:"message"`
+	DueAt                *timestamp.Time       `db:"due_at"`
+	BirthMonth           *int                  `db:"birth_month"`
+	BirthDay             *int                  `db:"birth_day"`
+	BirthYear            *int                  `db:"birth_year"`
+	ExpirationDate       *string               `db:"expiration_date"`
+	OccurrenceGeneration int                   `db:"occurrence_generation"`
+	PolicyConfig         sql.NullString        `db:"policy_configuration"`
+	Revision             int                   `db:"revision"`
+	CreatedAt            timestamp.Time        `db:"created_at"`
+	UpdatedAt            timestamp.Time        `db:"updated_at"`
 }
 
 type reminderGetter interface {
@@ -68,7 +72,9 @@ type reminderGetter interface {
 
 func reminderRuntimeFrom() string {
 	return `(SELECT r.id,r.user_id,'one_time' AS kind,o.name,r.state,r.next_due_at,
+		r.next_due_at AS schedule_due_at,FALSE AS has_active_occurrence,
 		o.message,o.due_at,NULL AS birth_month,NULL AS birth_day,NULL AS birth_year,
+		NULL AS expiration_date,0 AS occurrence_generation,
 		p.configuration AS policy_configuration,r.revision,r.created_at,r.updated_at
 		FROM notification_rules r
 		JOIN one_off_reminders o ON o.rule_id=r.id AND o.user_id=r.user_id
@@ -76,11 +82,29 @@ func reminderRuntimeFrom() string {
 		WHERE r.feature_kind='one_time'
 		UNION ALL
 		SELECT r.id,r.user_id,'birthday' AS kind,b.name,r.state,r.next_due_at,
+		r.next_due_at AS schedule_due_at,FALSE AS has_active_occurrence,
 		NULL AS message,NULL AS due_at,b.birth_month,b.birth_day,b.birth_year,
+		NULL AS expiration_date,0 AS occurrence_generation,
 		NULL AS policy_configuration,r.revision,r.created_at,r.updated_at
 		FROM notification_rules r
 		JOIN birthdays b ON b.rule_id=r.id AND b.user_id=r.user_id
-		WHERE r.feature_kind='birthday') reminders`
+		WHERE r.feature_kind='birthday'
+		UNION ALL
+		SELECT r.id,r.user_id,'expiration' AS kind,e.name,r.state,
+		COALESCE(r.next_due_at,(SELECT n.next_prompt_at FROM notifications n
+			WHERE n.rule_id=r.id AND n.occurrence_key='expiration:' || e.occurrence_generation
+			AND n.state IN ('queued','active','snoozed') ORDER BY n.created_at DESC LIMIT 1)) AS next_due_at,
+		r.next_due_at AS schedule_due_at,
+		EXISTS(SELECT 1 FROM notifications n WHERE n.rule_id=r.id
+			AND n.occurrence_key='expiration:' || e.occurrence_generation
+			AND n.state IN ('queued','active','snoozed')) AS has_active_occurrence,
+		NULL AS message,NULL AS due_at,NULL AS birth_month,NULL AS birth_day,NULL AS birth_year,
+		CAST(e.expiration_date AS TEXT) AS expiration_date,e.occurrence_generation,p.configuration AS policy_configuration,
+		r.revision,r.created_at,r.updated_at
+		FROM notification_rules r
+		JOIN expirations e ON e.rule_id=r.id AND e.user_id=r.user_id
+		JOIN notification_policies p ON p.id=r.policy_id AND p.user_id=r.user_id
+		WHERE r.feature_kind='expiration') reminders`
 }
 
 func (r *anchorRepository) Reminder(ctx context.Context, userID, reminderID string) (*model.Reminder, error) {
@@ -106,10 +130,19 @@ func hydrateReminderRow(row *reminderRow) (*model.Reminder, error) {
 	reminder := &model.Reminder{
 		ID: row.ID, UserID: row.UserID, Kind: row.Kind, Name: row.Name, State: row.State,
 		NextDueAt: row.NextDueAt, Message: row.Message, DueAt: row.DueAt,
+		ScheduleDueAt: row.ScheduleDueAt, HasActiveOccurrence: row.HasActiveOccurrence,
 		BirthMonth: row.BirthMonth, BirthDay: row.BirthDay, BirthYear: row.BirthYear,
+		ExpirationDate: row.ExpirationDate, OccurrenceGeneration: row.OccurrenceGeneration,
 		Revision: row.Revision, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 	}
-	if row.PolicyConfig.Valid {
+	if row.PolicyConfig.Valid && row.Kind == model.ReminderKindExpiration {
+		policy := &model.ExpirationPolicy{}
+		if err := policy.Scan(row.PolicyConfig.String); err != nil {
+			return nil, fmt.Errorf("decode expiration policy: %w", err)
+		}
+
+		reminder.ExpirationPolicy = policy
+	} else if row.PolicyConfig.Valid {
 		policy := &model.DeliveryPolicy{}
 		if err := policy.Scan(row.PolicyConfig.String); err != nil {
 			return nil, fmt.Errorf("decode reminder policy: %w", err)
@@ -166,17 +199,8 @@ func (r *anchorRepository) CreateReminder(
 
 	defer func() { _ = tx.Rollback() }()
 
-	if reminder.Kind == model.ReminderKindOneTime {
-		if reminder.Policy == nil {
-			return fmt.Errorf("%w: one-time policy is required", ErrInvalidReminderRecord)
-		}
-
-		if _, err := tx.ExecContext(ctx, `INSERT INTO notification_policies
-			(id,user_id,timing_strategy,configuration,revision,created_at,updated_at)
-			VALUES ($1,$2,'interval_count',$3,1,$4,$5)`, policyID, reminder.UserID,
-			*reminder.Policy, reminder.CreatedAt, reminder.UpdatedAt); err != nil {
-			return fmt.Errorf("create reminder policy: %w", err)
-		}
+	if err := createReminderPolicy(ctx, tx, reminder, policyID); err != nil {
+		return err
 	}
 
 	if _, err := tx.ExecContext(ctx, `INSERT INTO notification_rules
@@ -206,6 +230,17 @@ func (r *anchorRepository) CreateReminder(
 			reminder.CreatedAt, reminder.UpdatedAt); err != nil {
 			return fmt.Errorf("create birthday reminder: %w", err)
 		}
+	case model.ReminderKindExpiration:
+		if reminder.ExpirationDate == nil || reminder.ExpirationPolicy == nil {
+			return fmt.Errorf("%w: expiration definition is required", ErrInvalidReminderRecord)
+		}
+
+		if _, err := tx.ExecContext(ctx, `INSERT INTO expirations
+			(rule_id,user_id,name,expiration_date,occurrence_generation,created_at,updated_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7)`, reminder.ID, reminder.UserID, reminder.Name,
+			*reminder.ExpirationDate, reminder.OccurrenceGeneration, reminder.CreatedAt, reminder.UpdatedAt); err != nil {
+			return fmt.Errorf("create expiration reminder: %w", err)
+		}
 	default:
 		return fmt.Errorf("%w: unsupported kind %q", ErrInvalidReminderRecord, reminder.Kind)
 	}
@@ -224,6 +259,36 @@ func (r *anchorRepository) CreateReminder(
 	return nil
 }
 
+func createReminderPolicy(ctx context.Context, tx *sqlx.Tx, reminder *model.Reminder, policyID string) error {
+	switch reminder.Kind {
+	case model.ReminderKindOneTime:
+		if reminder.Policy == nil {
+			return fmt.Errorf("%w: one-time policy is required", ErrInvalidReminderRecord)
+		}
+
+		if _, err := tx.ExecContext(ctx, `INSERT INTO notification_policies
+			(id,user_id,timing_strategy,configuration,revision,created_at,updated_at)
+			VALUES ($1,$2,'interval_count',$3,1,$4,$5)`, policyID, reminder.UserID,
+			*reminder.Policy, reminder.CreatedAt, reminder.UpdatedAt); err != nil {
+			return fmt.Errorf("create reminder policy: %w", err)
+		}
+	case model.ReminderKindExpiration:
+		if reminder.ExpirationPolicy == nil {
+			return fmt.Errorf("%w: expiration policy is required", ErrInvalidReminderRecord)
+		}
+
+		if _, err := tx.ExecContext(ctx, `INSERT INTO notification_policies
+			(id,user_id,timing_strategy,configuration,revision,created_at,updated_at)
+			VALUES ($1,$2,'calendar_steps',$3,1,$4,$5)`, policyID, reminder.UserID,
+			*reminder.ExpirationPolicy, reminder.CreatedAt, reminder.UpdatedAt); err != nil {
+			return fmt.Errorf("create expiration policy: %w", err)
+		}
+	case model.ReminderKindBirthday:
+	}
+
+	return nil
+}
+
 func (r *anchorRepository) Reminders(ctx context.Context, input ReminderListQuery) (*ReminderListResult, error) {
 	conditions := []string{"user_id=?"}
 
@@ -236,11 +301,11 @@ func (r *anchorRepository) Reminders(ctx context.Context, input ReminderListQuer
 	if input.Status != "" {
 		switch input.Status {
 		case model.AutomationStatusActive:
-			conditions = append(conditions, "state='active' AND (kind='birthday' OR next_due_at IS NOT NULL)")
+			conditions = append(conditions, "state='active' AND (kind='birthday' OR next_due_at IS NOT NULL OR has_active_occurrence)")
 		case model.AutomationStatusPaused:
 			conditions = append(conditions, "state='paused'")
 		case model.AutomationStatusEnded:
-			conditions = append(conditions, "kind='one_time' AND state='active' AND next_due_at IS NULL")
+			conditions = append(conditions, "kind IN ('one_time','expiration') AND state='active' AND next_due_at IS NULL AND NOT has_active_occurrence")
 		}
 	}
 
@@ -309,9 +374,14 @@ func (r *anchorRepository) UpdateReminder(
 
 	defer func() { _ = tx.Rollback() }()
 
+	nextDueAt := reminder.NextDueAt
+	if reminder.Kind == model.ReminderKindExpiration {
+		nextDueAt = reminder.ScheduleDueAt
+	}
+
 	result, err := tx.ExecContext(ctx, `UPDATE notification_rules SET state=$1,next_due_at=$2,
 		revision=revision+1,updated_at=$3 WHERE id=$4 AND user_id=$5 AND feature_kind=$6 AND revision=$7`,
-		reminder.State, reminder.NextDueAt, reminder.UpdatedAt, reminder.ID, reminder.UserID, reminder.Kind, expectedRevision)
+		reminder.State, nextDueAt, reminder.UpdatedAt, reminder.ID, reminder.UserID, reminder.Kind, expectedRevision)
 	if err != nil {
 		return nil, fmt.Errorf("update reminder rule: %w", err)
 	}
@@ -348,6 +418,10 @@ func (r *anchorRepository) UpdateReminder(
 			reminder.UpdatedAt, reminder.ID, reminder.UserID); err != nil {
 			return nil, fmt.Errorf("update birthday reminder: %w", err)
 		}
+	case model.ReminderKindExpiration:
+		if err := updateExpirationReminder(ctx, tx, reminder); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -355,6 +429,73 @@ func (r *anchorRepository) UpdateReminder(
 	}
 
 	return r.Reminder(ctx, reminder.UserID, reminder.ID)
+}
+
+func updateExpirationReminder(ctx context.Context, tx *sqlx.Tx, reminder *model.Reminder) error {
+	if reminder.ExpirationDate == nil || reminder.ExpirationPolicy == nil {
+		return fmt.Errorf("%w: incomplete expiration update", ErrInvalidReminderRecord)
+	}
+
+	var currentGeneration int
+	if err := tx.GetContext(ctx, &currentGeneration, `SELECT occurrence_generation FROM expirations
+		WHERE rule_id=$1 AND user_id=$2`, reminder.ID, reminder.UserID); err != nil {
+		return fmt.Errorf("load expiration generation: %w", err)
+	}
+
+	if reminder.OccurrenceGeneration > currentGeneration {
+		if err := cancelExpirationOccurrence(ctx, tx, reminder); err != nil {
+			return err
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, `UPDATE expirations SET name=$1,expiration_date=$2,
+		occurrence_generation=$3,updated_at=$4 WHERE rule_id=$5 AND user_id=$6`, reminder.Name,
+		*reminder.ExpirationDate, reminder.OccurrenceGeneration, reminder.UpdatedAt,
+		reminder.ID, reminder.UserID); err != nil {
+		return fmt.Errorf("update expiration reminder: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `UPDATE notification_policies SET configuration=$1,
+		revision=revision+1,updated_at=$2 WHERE id=(SELECT policy_id FROM notification_rules
+		WHERE id=$3 AND user_id=$4) AND user_id=$4`, *reminder.ExpirationPolicy,
+		reminder.UpdatedAt, reminder.ID, reminder.UserID); err != nil {
+		return fmt.Errorf("update expiration policy: %w", err)
+	}
+
+	return nil
+}
+
+func cancelExpirationOccurrence(ctx context.Context, tx *sqlx.Tx, reminder *model.Reminder) error {
+	var notificationIDs []string
+	if err := tx.SelectContext(ctx, &notificationIDs, `UPDATE notifications SET state=$1,state_changed_at=$2,
+		next_prompt_at=NULL,snoozed_until=NULL,updated_at=$2
+		WHERE user_id=$3 AND rule_id=$4 AND state IN ($5,$6,$7) RETURNING id`,
+		model.NotificationCanceled, reminder.UpdatedAt, reminder.UserID, reminder.ID,
+		model.NotificationQueued, model.NotificationActive, model.NotificationSnoozed); err != nil {
+		return fmt.Errorf("cancel renewed expiration occurrence: %w", err)
+	}
+
+	for _, notificationID := range notificationIDs {
+		if _, err := tx.ExecContext(ctx, `UPDATE notification_deliveries SET state=$1,canceled_at=$2,
+			lease_owner=NULL,lease_expires_at=NULL,updated_at=$2 WHERE notification_id=$3 AND user_id=$4
+			AND state IN ($5,$6,$7)`, model.DeliveryCanceled, reminder.UpdatedAt,
+			notificationID, reminder.UserID, model.DeliveryQueued, model.DeliveryClaimed, model.DeliveryAccepted); err != nil {
+			return fmt.Errorf("cancel renewed expiration deliveries: %w", err)
+		}
+
+		if _, err := tx.ExecContext(ctx, `UPDATE notification_response_tokens SET revoked_at=$1
+			WHERE notification_id=$2 AND user_id=$3 AND revoked_at IS NULL`,
+			reminder.UpdatedAt, notificationID, reminder.UserID); err != nil {
+			return fmt.Errorf("revoke renewed expiration responses: %w", err)
+		}
+
+		if err := insertNotificationEvent(ctx, tx, notificationID, reminder.UserID,
+			"canceled", "system", reminder.UpdatedAt, nil); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func (r *anchorRepository) DeleteReminder(ctx context.Context, userID, reminderID string, at timestamp.Time) error {
@@ -367,7 +508,7 @@ func (r *anchorRepository) DeleteReminder(ctx context.Context, userID, reminderI
 
 	var policyID, kind string
 	if err := tx.QueryRowxContext(ctx, `SELECT policy_id,feature_kind FROM notification_rules
-		WHERE id=$1 AND user_id=$2 AND feature_kind IN ('one_time','birthday')`, reminderID, userID).Scan(&policyID, &kind); errors.Is(err, sql.ErrNoRows) {
+		WHERE id=$1 AND user_id=$2 AND feature_kind IN ('one_time','birthday','expiration')`, reminderID, userID).Scan(&policyID, &kind); errors.Is(err, sql.ErrNoRows) {
 		return ErrReminderNotFound
 	} else if err != nil {
 		return fmt.Errorf("load reminder for deletion: %w", err)
@@ -405,7 +546,7 @@ func (r *anchorRepository) DeleteReminder(ctx context.Context, userID, reminderI
 		return fmt.Errorf("delete reminder rule: %w", err)
 	}
 
-	if kind == string(model.ReminderKindOneTime) {
+	if kind == string(model.ReminderKindOneTime) || kind == string(model.ReminderKindExpiration) {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM notification_policies WHERE id=$1 AND user_id=$2`, policyID, userID); err != nil {
 			return fmt.Errorf("delete reminder policy: %w", err)
 		}
@@ -505,10 +646,10 @@ func (r *anchorRepository) DueReminders(ctx context.Context, now timestamp.Time,
 	var rows []*reminderRow
 
 	err := r.db.SelectContext(ctx, &rows, `SELECT `+reminderColumns+` FROM `+reminderRuntimeFrom()+`
-		WHERE state=$1 AND next_due_at IS NOT NULL AND next_due_at <= $2
+		WHERE state=$1 AND schedule_due_at IS NOT NULL AND schedule_due_at <= $2
 		AND EXISTS (SELECT 1 FROM delivery_integrations i WHERE i.user_id=reminders.user_id
 			AND i.provider='pushover' AND i.is_default=TRUE AND i.disabled_at IS NULL)
-		ORDER BY kind,next_due_at,id LIMIT $3`, model.AutomationStateActive, now, limit)
+		ORDER BY kind,schedule_due_at,id LIMIT $3`, model.AutomationStateActive, now, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list due reminders: %w", err)
 	}
@@ -518,6 +659,26 @@ func (r *anchorRepository) DueReminders(ctx context.Context, now timestamp.Time,
 		reminder, hydrateErr := hydrateReminderRow(row)
 		if hydrateErr != nil {
 			return nil, hydrateErr
+		}
+
+		reminders = append(reminders, reminder)
+	}
+
+	return reminders, nil
+}
+
+func (r *anchorRepository) ExpirationReminders(ctx context.Context, userID string) ([]*model.Reminder, error) {
+	var rows []*reminderRow
+	if err := r.db.SelectContext(ctx, &rows, `SELECT `+reminderColumns+` FROM `+reminderRuntimeFrom()+`
+		WHERE user_id=$1 AND kind='expiration' ORDER BY id`, userID); err != nil {
+		return nil, fmt.Errorf("list expiration reminders for recompute: %w", err)
+	}
+
+	reminders := make([]*model.Reminder, 0, len(rows))
+	for _, row := range rows {
+		reminder, err := hydrateReminderRow(row)
+		if err != nil {
+			return nil, err
 		}
 
 		reminders = append(reminders, reminder)
