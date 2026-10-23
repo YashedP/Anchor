@@ -15,7 +15,7 @@ func TestAnchorDocumentsRoundTripAndRejectUnsupportedVersions(t *testing.T) {
 		Version: model.AnchorDocumentVersion, ResponseRequirement: model.ResponseComplete,
 		InitialUrgency: model.UrgencyRoutine, MaximumUrgency: model.UrgencyImportant,
 		RepeatSeconds: 300, CompletionGraceSeconds: 600,
-		ImportantEscalationThreshold: documentIntPointer(3),
+		ImportantEscalationThreshold: new(3),
 		MaximumPrompts:               10, SnoozeEnabled: true,
 	}
 
@@ -65,8 +65,8 @@ func TestDeliveryPolicyDocumentRejectsInvalidEscalationStages(t *testing.T) {
 		InitialUrgency: model.UrgencyRoutine, MaximumUrgency: model.UrgencyEmergency,
 		EmergencyEscalationEnabled: true,
 		RepeatSeconds:              300, CompletionGraceSeconds: 300, MaximumPrompts: 4,
-		ImportantEscalationThreshold: documentIntPointer(2),
-		EmergencyEscalationThreshold: documentIntPointer(4),
+		ImportantEscalationThreshold: new(2),
+		EmergencyEscalationThreshold: new(4),
 	}
 	if _, err := valid.Value(); err != nil {
 		t.Fatalf("valid Value() error = %v", err)
@@ -81,7 +81,7 @@ func TestDeliveryPolicyDocumentRejectsInvalidEscalationStages(t *testing.T) {
 		}(),
 		"unordered stages": func() model.DeliveryPolicy {
 			value := valid
-			value.ImportantEscalationThreshold = documentIntPointer(4)
+			value.ImportantEscalationThreshold = new(4)
 
 			return value
 		}(),
@@ -107,10 +107,6 @@ func TestDeliveryPolicyDocumentRejectsInvalidEscalationStages(t *testing.T) {
 			}
 		})
 	}
-}
-
-func documentIntPointer(value int) *int {
-	return &value
 }
 
 func TestScheduleDocumentRequiresSupportedVersion(t *testing.T) {

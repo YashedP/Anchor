@@ -8,6 +8,7 @@ import (
 	"github.com/YashedP/Anchor/internal/handler"
 	"github.com/YashedP/Anchor/internal/middleware"
 	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/telemetry"
 )
 
 func SetupRoutes(app *app.App) http.Handler {
@@ -142,7 +143,11 @@ func SetupRoutes(app *app.App) http.Handler {
 		middleware.WithURLPath,
 	)
 
-	return withHealthCheckFastPath(applicationHandler)
+	return withHealthCheckFastPath(telemetry.HTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Resolve the registered template before middleware clones the request.
+		_, r.Pattern = router.appMux.Handler(r)
+		applicationHandler.ServeHTTP(w, r)
+	})))
 }
 
 func withHealthCheckFastPath(next http.Handler) http.Handler {

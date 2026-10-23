@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel"
 
 	"github.com/YashedP/Anchor/internal/model"
 	"github.com/YashedP/Anchor/internal/pushover"
@@ -140,6 +141,9 @@ func (w *Workers) RunScheduler(ctx context.Context) error {
 }
 
 func (w *Workers) processDueReminder(ctx context.Context, reminder *model.Reminder, now timestamp.Time) error {
+	ctx, span := otel.Tracer("anchor.worker").Start(ctx, "reminder.schedule")
+	defer span.End()
+
 	if reminder.ScheduleDueAt == nil {
 		return nil
 	}
@@ -323,6 +327,9 @@ func birthdayEscalationThresholds(steps []model.ResolvedBirthdayStep) (*int, *in
 func stringPointer(value string) *string { return &value }
 
 func (w *Workers) processDueAutomation(ctx context.Context, automation *model.Automation, now timestamp.Time) error {
+	ctx, span := otel.Tracer("anchor.worker").Start(ctx, "automation.schedule")
+	defer span.End()
+
 	if automation.NextDueAt == nil || automation.Title == nil || automation.Message == nil {
 		return nil
 	}
@@ -638,6 +645,8 @@ func (w *Workers) RunDispatcher(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	ctx, span := otel.Tracer("anchor.worker").Start(ctx, "delivery.dispatch")
+	defer span.End()
 	notification, err := w.repo.Notification(ctx, delivery.UserID, delivery.NotificationID)
 	if err != nil {
 		return err

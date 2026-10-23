@@ -4,11 +4,14 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"strings"
 	"time"
 
 	"github.com/resend/resend-go/v2"
 
 	"github.com/YashedP/Anchor/internal/ctxkeys"
+	"github.com/YashedP/Anchor/internal/telemetry"
 )
 
 type ResendEmailService struct {
@@ -20,7 +23,8 @@ type ResendEmailService struct {
 var _ EmailService = (*ResendEmailService)(nil)
 
 func NewEmailService(apiKey, fromEmail, appName string) *ResendEmailService {
-	client := resend.NewClient(apiKey)
+	key := strings.Trim(strings.TrimSpace(apiKey), "'")
+	client := resend.NewCustomClient(&http.Client{Transport: telemetry.Transport{}, Timeout: time.Minute}, key)
 
 	return &ResendEmailService{
 		client:    client,

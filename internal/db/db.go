@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	sqldriver "database/sql/driver"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -10,8 +11,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/XSAM/otelsql"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/jmoiron/sqlx"
+	"go.opentelemetry.io/otel/trace"
 	_ "modernc.org/sqlite"
 )
 
@@ -37,10 +40,14 @@ func Init(ctx context.Context, driver, connection string) (*sqlx.DB, error) {
 
 	connection = normalizeConnection(driver, connection)
 
-	db, err := sqlx.Connect(driver, connection)
+	rawDB, err := otelsql.Open(driver, connection, otelsql.WithSpanOptions(otelsql.SpanOptions{DisableQuery: true, SpanFilter: func(ctx context.Context, _ otelsql.Method, _ string, _ []sqldriver.NamedValue) bool {
+		return trace.SpanContextFromContext(ctx).IsValid()
+	}, RecordError: func(error) bool { return false }}))
 	if err != nil {
-		return nil, fmt.Errorf("failed to connect: %w", err)
+		return nil, fmt.Errorf("initialize traced database: %w", err)
 	}
+
+	db := sqlx.NewDb(rawDB, driver)
 
 	// Connection pool configuration (good defaults for all drivers)
 	db.SetMaxOpenConns(maxOpenConns)
@@ -51,6 +58,8 @@ func Init(ctx context.Context, driver, connection string) (*sqlx.DB, error) {
 
 	err = db.PingContext(ctx)
 	if err != nil {
+		_ = db.Close()
+
 		return nil, fmt.Errorf("failed to ping database: %w", err)
 	}
 

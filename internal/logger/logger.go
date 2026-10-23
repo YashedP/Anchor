@@ -7,6 +7,8 @@ import (
 	"github.com/getsentry/sentry-go"
 	slogmulti "github.com/samber/slog-multi"
 	slogsentry "github.com/samber/slog-sentry/v2"
+
+	"github.com/YashedP/Anchor/internal/telemetry"
 )
 
 // Log is the global logger instance
@@ -62,8 +64,12 @@ func Init(isDev bool, sentryDSN string) {
 		handler = handlers[0]
 	}
 
-	handler = contextHandler{Handler: handler}
+	handler = telemetry.Handler{Handler: contextHandler{Handler: handler}}
 
 	Log = slog.New(handler)
+	if serviceName := os.Getenv("OTEL_SERVICE_NAME"); serviceName != "" {
+		Log = Log.With("service_name", serviceName)
+	}
+
 	slog.SetDefault(Log)
 }

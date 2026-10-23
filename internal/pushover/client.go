@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/YashedP/Anchor/internal/telemetry"
 )
 
 var (
@@ -85,9 +87,12 @@ func NewClient(baseURL string, httpClient *http.Client) *Client {
 		httpClient = &http.Client{Timeout: 15 * time.Second}
 	}
 
+	tracedClient := *httpClient
+	tracedClient.Transport = telemetry.Transport{Base: httpClient.Transport}
+
 	return &Client{
 		baseURL:    strings.TrimRight(baseURL, "/"),
-		httpClient: httpClient,
+		httpClient: &tracedClient,
 		sem:        make(chan struct{}, 2),
 	}
 }

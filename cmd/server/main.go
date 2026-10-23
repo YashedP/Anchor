@@ -15,6 +15,7 @@ import (
 	"github.com/YashedP/Anchor/internal/config"
 	"github.com/YashedP/Anchor/internal/logger"
 	"github.com/YashedP/Anchor/internal/routes"
+	"github.com/YashedP/Anchor/internal/telemetry"
 )
 
 const (
@@ -58,6 +59,12 @@ func runMain() error {
 	}
 
 	logger.Init(cfg.IsDevelopment(), cfg.SentryDSN)
+
+	shutdownTelemetry, err := telemetry.Init(ctx, "anchor")
+	if err != nil {
+		return fmt.Errorf("initialize telemetry: %w", err)
+	}
+	defer shutdownTelemetry()
 
 	application, err := app.New(ctx, cfg)
 	if err != nil {
