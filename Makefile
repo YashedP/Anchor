@@ -1,5 +1,5 @@
 GO ?= go
-GO_TOOLCHAIN ?= go1.25.13
+GO_TOOLCHAIN ?= go1.26.10
 GOVULNCHECK_VERSION ?= v1.6.0
 SWAG_VERSION ?= v2.0.0-rc6
 SWAG ?= $(shell $(GO) env GOPATH)/bin/swag

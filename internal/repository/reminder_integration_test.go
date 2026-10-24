@@ -480,7 +480,7 @@ func assertReminderReplayAfterDueAndSettingsChange(
 
 	if _, err := anchor.UpdateSettings(context.Background(), "reminder-owner", service.SettingsUpdate{
 		HomeTimezone: "UTC", QuietEnabled: false, QuietStart: "22:00", QuietEnd: "07:00",
-		DefaultRepeatSeconds: intPointer(120),
+		DefaultRepeatSeconds: new(120),
 	}); err != nil {
 		t.Fatalf("UpdateSettings(after due) error = %v", err)
 	}

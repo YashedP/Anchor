@@ -97,7 +97,7 @@ func TestValidateEscalationStagesCoversSupportedTransitionsAndBounds(t *testing.
 		{"missing intermediate", model.ResponseAcknowledge, model.UrgencyRoutine, model.UrgencyEmergency, true, nil, &four, 4, false},
 		{"unordered", model.ResponseAcknowledge, model.UrgencyRoutine, model.UrgencyEmergency, true, &four, &three, 4, false},
 		{"emergency beyond maximum", model.ResponseAcknowledge, model.UrgencyRoutine, model.UrgencyEmergency, true, &two, &five, 4, false},
-		{"threshold starts at one", model.ResponseAcknowledge, model.UrgencyRoutine, model.UrgencyImportant, false, intPointer(1), nil, 4, false},
+		{"threshold starts at one", model.ResponseAcknowledge, model.UrgencyRoutine, model.UrgencyImportant, false, new(1), nil, 4, false},
 		{"inform cannot escalate", model.ResponseInform, model.UrgencyRoutine, model.UrgencyImportant, false, &two, nil, 4, false},
 	}
 	for _, test := range tests {

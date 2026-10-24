@@ -88,7 +88,7 @@ You are working inside **Anchor**, a backend-only Go API. This repo owns Anchor 
 
 ## Stack
 
-- **Go 1.25**, standard library `net/http` router.
+- **Go 1.26**, standard library `net/http` router.
 - **sqlx** with raw SQL. SQLite by default, PostgreSQL through `DB_DRIVER=pgx`.
 - **goose** migrations embedded and run on startup.
 - **Server-side opaque sessions** stored in the database and sent as `session_id` HttpOnly cookies.

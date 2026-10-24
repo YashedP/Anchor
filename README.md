@@ -7,7 +7,7 @@ in `Anchor-Frontend`.
 
 ## Local development
 
-Requirements: Go 1.25, Docker with Compose, and `openssl`.
+Requirements: Go 1.26, Docker with Compose, and `openssl`.
 
 ```bash
 cp .env.example .env
