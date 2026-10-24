@@ -1,0 +1,16 @@
+meta {
+  name: Acknowledge Notification
+  type: http
+  seq: 14
+}
+post {
+  url: {{base_url}}/v1/notifications/{{notification_id}}/acknowledge
+  body: none
+  auth: none
+}
+headers {
+  Authorization: Bearer {{api_key}}
+}
+assert {
+  res.status: eq 200
+}

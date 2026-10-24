@@ -3,8 +3,8 @@ package middleware
 import (
 	"net/http"
 
-	"github.com/YashedP/go-boilerplate/internal/config"
-	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
+	"github.com/YashedP/Anchor/internal/config"
+	"github.com/YashedP/Anchor/internal/ctxkeys"
 )
 
 // Config middleware adds the sanitized app configuration to the request context.

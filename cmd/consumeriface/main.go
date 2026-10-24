@@ -3,7 +3,7 @@ package main
 import (
 	"golang.org/x/tools/go/analysis/singlechecker"
 
-	"github.com/YashedP/go-boilerplate/internal/tools/consumeriface"
+	"github.com/YashedP/Anchor/internal/tools/consumeriface"
 )
 
 func main() {

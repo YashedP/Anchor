@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/YashedP/go-boilerplate/internal/validation"
+	"github.com/YashedP/Anchor/internal/validation"
 )
 
 func Validate(request any) error {

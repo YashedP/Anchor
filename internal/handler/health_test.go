@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/YashedP/go-boilerplate/internal/handler"
+	"github.com/YashedP/Anchor/internal/handler"
 )
 
 func TestHealth(t *testing.T) {

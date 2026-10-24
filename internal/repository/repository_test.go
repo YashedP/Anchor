@@ -12,9 +12,9 @@ import (
 
 	"github.com/jmoiron/sqlx"
 
-	dbpkg "github.com/YashedP/go-boilerplate/internal/db"
-	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/timestamp"
+	dbpkg "github.com/YashedP/Anchor/internal/db"
+	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/timestamp"
 )
 
 //nolint:gochecknoglobals // Test helper serializes goose package-level migration setup.
@@ -66,7 +66,7 @@ func newPostgresRepositoryTestDB(t *testing.T) *sqlx.DB {
 	database.SetMaxOpenConns(1)
 	database.SetMaxIdleConns(1)
 
-	schema := fmt.Sprintf("goboilerplate_repository_test_%d", time.Now().UnixNano())
+	schema := fmt.Sprintf("anchor_repository_test_%d", time.Now().UnixNano())
 	quotedSchema := `"` + strings.ReplaceAll(schema, `"`, `""`) + `"`
 	if _, err := database.ExecContext(context.Background(), "CREATE SCHEMA "+quotedSchema); err != nil {
 		_ = database.Close()
@@ -179,51 +179,6 @@ func seedUserWithEmail(t *testing.T, database *sqlx.DB, id, email string) {
 	)
 }
 
-func seedSubscription(t *testing.T, database *sqlx.DB, id, userID string) *model.Subscription {
-	t.Helper()
-
-	now := repositoryTestNow()
-	sub := &model.Subscription{
-		ID:        id,
-		UserID:    userID,
-		PlanID:    model.SubscriptionPlanFree,
-		Status:    model.SubscriptionStatusActive,
-		Provider:  model.ProviderNone,
-		CreatedAt: timestamp.From(now),
-		UpdatedAt: timestamp.From(now),
-	}
-	mustExec(
-		t,
-		database,
-		`INSERT INTO subscriptions (
-			id, user_id, plan_id, status, provider,
-			provider_customer_id, provider_subscription_id, current_period_end,
-			cancel_at_period_end, amount, currency, interval,
-			latest_provider_event_at, latest_provider_event_rank,
-			latest_provider_event_id, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
-		sub.ID,
-		sub.UserID,
-		sub.PlanID,
-		sub.Status,
-		sub.Provider,
-		sub.ProviderCustomerID,
-		sub.ProviderSubscriptionID,
-		sub.CurrentPeriodEnd,
-		sub.CancelAtPeriodEnd,
-		sub.Amount,
-		sub.Currency,
-		sub.Interval,
-		sub.LatestProviderEventAt,
-		sub.LatestProviderEventRank,
-		sub.LatestProviderEventID,
-		sub.CreatedAt,
-		sub.UpdatedAt,
-	)
-
-	return sub
-}
-
 func seedSession(t *testing.T, database *sqlx.DB, id, userID, tokenHash string) {
 	t.Helper()
 
@@ -281,107 +236,4 @@ func seedAuthGrant(t *testing.T, database *sqlx.DB, id, userID, tokenHash string
 	)
 
 	return grant
-}
-
-func seedAuthIdentity(t *testing.T, database *sqlx.DB, id, userID string, provider model.OAuthProvider, subject string) {
-	t.Helper()
-
-	now := repositoryTestNow()
-	identity := &model.AuthIdentity{
-		ID:              id,
-		UserID:          userID,
-		Provider:        provider,
-		ProviderSubject: subject,
-		ProviderEmail:   fmt.Sprintf("%s-%s@example.com", userID, provider),
-		CreatedAt:       timestamp.From(now),
-		UpdatedAt:       timestamp.From(now),
-	}
-	mustExec(
-		t,
-		database,
-		`INSERT INTO auth_identities (
-			id, user_id, provider, provider_subject, provider_email,
-			created_at, updated_at, last_used_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-		identity.ID,
-		identity.UserID,
-		identity.Provider,
-		identity.ProviderSubject,
-		identity.ProviderEmail,
-		identity.CreatedAt,
-		identity.UpdatedAt,
-		identity.LastUsedAt,
-	)
-}
-
-func seedGoal(t *testing.T, database *sqlx.DB, id, userID, title string, currentStep int, status model.GoalStatus) {
-	t.Helper()
-
-	now := repositoryTestNow().Add(time.Duration(currentStep) * time.Minute)
-	goal := &model.Goal{
-		ID:          id,
-		UserID:      userID,
-		Title:       title,
-		Description: "Description for " + title,
-		Status:      status,
-		CurrentStep: currentStep,
-		CreatedAt:   timestamp.From(now),
-		UpdatedAt:   timestamp.From(now),
-	}
-	mustExec(
-		t,
-		database,
-		`INSERT INTO goals (id, user_id, title, description, status, current_step, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-		goal.ID,
-		goal.UserID,
-		goal.Title,
-		goal.Description,
-		goal.Status,
-		goal.CurrentStep,
-		goal.CreatedAt,
-		goal.UpdatedAt,
-	)
-}
-
-func seedFile(t *testing.T, database *sqlx.DB, id, userID, ownerID string, fileType model.FileType, createdAt time.Time) *model.File {
-	t.Helper()
-
-	file := &model.File{
-		ID:           id,
-		UserID:       userID,
-		OwnerType:    "user",
-		OwnerID:      ownerID,
-		Type:         fileType,
-		Filename:     id + ".png",
-		OriginalName: id + "-original.png",
-		MimeType:     "image/png",
-		Size:         42,
-		StoragePath:  "avatars/" + id + ".png",
-		CreatedAt:    timestamp.From(createdAt),
-	}
-	mustExec(
-		t,
-		database,
-		`INSERT INTO files (
-			id, user_id, owner_type, owner_id, type, filename, original_name,
-			mime_type, size, storage_path, created_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-		file.ID,
-		file.UserID,
-		file.OwnerType,
-		file.OwnerID,
-		file.Type,
-		file.Filename,
-		file.OriginalName,
-		file.MimeType,
-		file.Size,
-		file.StoragePath,
-		file.CreatedAt,
-	)
-
-	return file
-}
-
-func stringPtr(value string) *string {
-	return &value
 }

@@ -15,13 +15,13 @@ import (
 	"golang.org/x/oauth2"
 	"google.golang.org/api/idtoken"
 
-	"github.com/YashedP/go-boilerplate/internal/authredirect"
-	"github.com/YashedP/go-boilerplate/internal/config"
-	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
-	"github.com/YashedP/go-boilerplate/internal/httpcookie"
-	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/service"
-	"github.com/YashedP/go-boilerplate/internal/timestamp"
+	"github.com/YashedP/Anchor/internal/authredirect"
+	"github.com/YashedP/Anchor/internal/config"
+	"github.com/YashedP/Anchor/internal/ctxkeys"
+	"github.com/YashedP/Anchor/internal/httpcookie"
+	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/service"
+	"github.com/YashedP/Anchor/internal/timestamp"
 )
 
 func TestStartOAuthBindsPKCEAndGoogleNonce(t *testing.T) {

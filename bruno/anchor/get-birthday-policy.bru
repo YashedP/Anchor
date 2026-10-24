@@ -1,0 +1,17 @@
+meta {
+  name: Get Birthday Policy
+  type: http
+  seq: 35
+}
+get {
+  url: {{base_url}}/v1/birthday-policy
+  body: none
+  auth: none
+}
+headers {
+  Authorization: Bearer {{api_key}}
+}
+assert {
+  res.status: eq 200
+  res.body.steps: isArray
+}

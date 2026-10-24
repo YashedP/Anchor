@@ -12,7 +12,7 @@ import (
 	"github.com/yuin/goldmark/text"
 	"go.abhg.dev/goldmark/frontmatter"
 
-	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/Anchor/internal/model"
 )
 
 type Parser struct {

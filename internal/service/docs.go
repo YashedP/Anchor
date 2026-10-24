@@ -11,8 +11,8 @@ import (
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
 
-	"github.com/YashedP/go-boilerplate/internal/markdown"
-	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/Anchor/internal/markdown"
+	"github.com/YashedP/Anchor/internal/model"
 )
 
 var ErrDocumentationPageNotFound = errors.New("documentation page not found")

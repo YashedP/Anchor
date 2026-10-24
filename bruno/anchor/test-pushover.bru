@@ -1,0 +1,16 @@
+meta {
+  name: Test Pushover
+  type: http
+  seq: 3
+}
+post {
+  url: {{base_url}}/v1/anchor-settings/pushover-test
+  body: none
+  auth: none
+}
+headers {
+  Authorization: Bearer {{api_key}}
+}
+assert {
+  res.status: eq 204
+}

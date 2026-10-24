@@ -1,79 +1,129 @@
-//nolint:testpackage // The startup guard is intentionally kept private to the composition root.
-package app
+//nolint:paralleltest // Application startup tests mutate Goose package-level migration state.
+package app_test
 
 import (
+	"bytes"
 	"context"
-	"errors"
+	"database/sql"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/YashedP/Anchor/internal/app"
+	"github.com/YashedP/Anchor/internal/config"
 )
 
-var errBillingStateLookup = errors.New("billing state lookup failed")
+func TestNewAppliesMigrationsAndRestartIsIdempotent(t *testing.T) {
+	cfg := testConfig("sqlite", filepath.Join(t.TempDir(), "anchor.db"))
 
-type billingStateReaderStub struct {
-	called bool
-	state  bool
-	err    error
+	first, err := app.New(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("New() on empty database error = %v", err)
+	}
+
+	if err := first.Close(); err != nil {
+		t.Fatalf("Close() first application error = %v", err)
+	}
+
+	second, err := app.New(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("New() on migrated database error = %v", err)
+	}
+
+	if err := second.Close(); err != nil {
+		t.Fatalf("Close() second application error = %v", err)
+	}
 }
 
-func (s *billingStateReaderStub) HasBillingState(context.Context) (bool, error) {
-	s.called = true
+func TestNewFailsWhenStartupMigrationCannotRun(t *testing.T) {
+	cfg := testConfig("sqlite", "file:anchor-read-only?mode=memory&cache=shared&_pragma=query_only(1)")
 
-	return s.state, s.err
+	application, err := app.New(context.Background(), cfg)
+	if application != nil {
+		_ = application.Close()
+	}
+
+	if err == nil {
+		t.Fatal("New() succeeded when migrations could not write")
+	}
+
+	if !strings.Contains(err.Error(), "failed to run migrations") {
+		t.Fatalf("New() error = %v, want migration failure", err)
+	}
 }
 
-func TestValidateBillingState(t *testing.T) {
-	t.Parallel()
+func TestNewAppliesPostgresMigrationsAndRestartIsIdempotent(t *testing.T) {
+	dsn := os.Getenv("GOBOILERPLATE_POSTGRES_TEST_DSN")
+	if dsn == "" {
+		t.Skip("GOBOILERPLATE_POSTGRES_TEST_DSN is not set")
+	}
 
-	t.Run("enabled billing skips durable state guard", func(t *testing.T) {
-		t.Parallel()
+	administrator, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatalf("open PostgreSQL administrator connection: %v", err)
+	}
 
-		reader := &billingStateReaderStub{state: true}
-		if err := validateBillingState(context.Background(), true, reader); err != nil {
-			t.Fatalf("validateBillingState() error = %v", err)
-		}
+	t.Cleanup(func() { _ = administrator.Close() })
 
-		if reader.called {
-			t.Fatal("HasBillingState() called while billing is enabled")
-		}
+	schema := fmt.Sprintf("anchor_app_startup_%d", time.Now().UnixNano())
+	quotedSchema := `"` + strings.ReplaceAll(schema, `"`, `""`) + `"`
+
+	if _, err := administrator.ExecContext(context.Background(), "CREATE SCHEMA "+quotedSchema); err != nil {
+		t.Fatalf("create PostgreSQL schema: %v", err)
+	}
+
+	t.Cleanup(func() {
+		_, _ = administrator.ExecContext(context.Background(), "DROP SCHEMA IF EXISTS "+quotedSchema+" CASCADE")
 	})
 
-	t.Run("disabled billing accepts free database", func(t *testing.T) {
-		t.Parallel()
+	separator := "?"
+	if strings.Contains(dsn, "?") {
+		separator = "&"
+	}
 
-		reader := &billingStateReaderStub{}
-		if err := validateBillingState(context.Background(), false, reader); err != nil {
-			t.Fatalf("validateBillingState() error = %v", err)
-		}
+	cfg := testConfig("pgx", dsn+separator+"search_path="+url.QueryEscape(schema))
 
-		if !reader.called {
-			t.Fatal("HasBillingState() was not called")
-		}
-	})
+	first, err := app.New(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("New() on empty PostgreSQL schema error = %v", err)
+	}
 
-	t.Run("disabled billing rejects provider state with remediation", func(t *testing.T) {
-		t.Parallel()
+	if err := first.Close(); err != nil {
+		t.Fatalf("Close() first PostgreSQL application error = %v", err)
+	}
 
-		reader := &billingStateReaderStub{state: true}
+	second, err := app.New(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("New() on migrated PostgreSQL schema error = %v", err)
+	}
 
-		err := validateBillingState(context.Background(), false, reader)
-		if !errors.Is(err, ErrBillingStatePresent) {
-			t.Fatalf("validateBillingState() error = %v, want ErrBillingStatePresent", err)
-		}
+	if err := second.Close(); err != nil {
+		t.Fatalf("Close() second PostgreSQL application error = %v", err)
+	}
+}
 
-		if !strings.Contains(err.Error(), "BILLING_ENABLED=false") {
-			t.Fatalf("validateBillingState() error = %q, want remediation", err)
-		}
-	})
-
-	t.Run("lookup failure remains discoverable", func(t *testing.T) {
-		t.Parallel()
-
-		reader := &billingStateReaderStub{err: errBillingStateLookup}
-
-		err := validateBillingState(context.Background(), false, reader)
-		if !errors.Is(err, errBillingStateLookup) {
-			t.Fatalf("validateBillingState() error = %v, want wrapped lookup error", err)
-		}
-	})
+func testConfig(driver, databasePath string) *config.Config {
+	return &config.Config{
+		AppName:                           "Anchor",
+		AppEnv:                            "development",
+		AppURL:                            "http://localhost:8090",
+		FrontendURL:                       "http://localhost:3000",
+		DBDriver:                          driver,
+		DBConnection:                      databasePath,
+		APIKeyPrefix:                      "anchor",
+		APIKeyHashPepper:                  bytes.Repeat([]byte{1}, 32),
+		APIKeyRateLimitWindow:             time.Minute,
+		APIKeyFailedRateLimitWindow:       time.Minute,
+		AnchorDataEncryptionKey:           bytes.Repeat([]byte{2}, 32),
+		AnchorDataEncryptionKeyVersion:    1,
+		PushoverAPIURL:                    "https://api.pushover.net",
+		EmailFrom:                         "noreply@example.test",
+		SessionExpiry:                     time.Hour,
+		EmailTokenExpiry:                  time.Minute,
+		APIKeyUsageMetadataUpdateInterval: time.Hour,
+	}
 }

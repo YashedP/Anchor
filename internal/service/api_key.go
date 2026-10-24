@@ -16,9 +16,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/repository"
-	"github.com/YashedP/go-boilerplate/internal/timestamp"
+	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/repository"
+	"github.com/YashedP/Anchor/internal/timestamp"
 )
 
 var (
@@ -133,16 +133,9 @@ func (s *APIKeyService) Create(ctx context.Context, input APIKeyCreateInput) (*A
 		return nil, fmt.Errorf("create api key: %w", err)
 	}
 
+	apiKey.Availability = apiKey.EffectiveAvailability(now)
+
 	return &APIKeyCreateResult{APIKey: apiKey, Secret: rawKey}, nil
-}
-
-func (s *APIKeyService) List(ctx context.Context, userID, status string, limit, offset int) ([]*model.APIKey, error) {
-	keys, err := s.repo.ListByUserID(ctx, userID, status, limit, offset)
-	if err != nil {
-		return nil, fmt.Errorf("list api keys: %w", err)
-	}
-
-	return keys, nil
 }
 
 func (s *APIKeyService) ByID(ctx context.Context, userID, id string) (*model.APIKey, error) {
@@ -150,6 +143,8 @@ func (s *APIKeyService) ByID(ctx context.Context, userID, id string) (*model.API
 	if err != nil {
 		return nil, fmt.Errorf("get api key: %w", err)
 	}
+
+	key.Availability = key.EffectiveAvailability(timestamp.Now())
 
 	return key, nil
 }
@@ -182,6 +177,8 @@ func (s *APIKeyService) Update(ctx context.Context, input APIKeyUpdateInput) (*m
 
 		return nil, fmt.Errorf("update api key: %w", err)
 	}
+
+	updated.Availability = updated.EffectiveAvailability(timestamp.Now())
 
 	return updated, nil
 }

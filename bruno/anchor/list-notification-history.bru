@@ -1,0 +1,27 @@
+meta {
+  name: List Notification History
+  type: http
+  seq: 13
+}
+
+get {
+  url: {{base_url}}/v1/notifications?limit=25&status_group=history&state=completed&resolved_from={{resolved_from}}&resolved_to={{resolved_to}}&sort=resolved_at&direction=desc
+  body: none
+  auth: none
+}
+
+headers {
+  Authorization: Bearer {{api_key}}
+}
+
+vars:pre-request {
+  resolved_from: 2026-01-01
+  resolved_to: 2026-12-31
+}
+
+assert {
+  res.status: eq 200
+  res.body.items: isArray
+  res.body.total_count: isNumber
+  res.body.page_start: eq 0
+}

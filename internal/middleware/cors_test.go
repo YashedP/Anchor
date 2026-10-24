@@ -6,8 +6,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/YashedP/go-boilerplate/internal/config"
-	"github.com/YashedP/go-boilerplate/internal/middleware"
+	"github.com/YashedP/Anchor/internal/config"
+	"github.com/YashedP/Anchor/internal/middleware"
 )
 
 func TestCORSAllowedOriginSetsHeadersAndCallsDownstream(t *testing.T) {
@@ -91,8 +91,15 @@ func TestCORSAllowedPreflightReturnsHeaders(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodOptions, "/v1/account/password", nil)
+	request := httptest.NewRequestWithContext(
+		context.Background(),
+		http.MethodOptions,
+		"/v1/notification-responses/public-1",
+		nil,
+	)
 	request.Header.Set("Origin", "https://app.example.com")
+	request.Header.Set("Access-Control-Request-Method", http.MethodGet)
+	request.Header.Set("Access-Control-Request-Headers", "x-anchor-response-token")
 
 	response := httptest.NewRecorder()
 
@@ -110,7 +117,7 @@ func TestCORSAllowedPreflightReturnsHeaders(t *testing.T) {
 		t.Fatalf("Access-Control-Allow-Methods = %q", got)
 	}
 
-	if got := response.Header().Get("Access-Control-Allow-Headers"); got != "Content-Type, X-CSRF-Token, Authorization, Accept" {
+	if got := response.Header().Get("Access-Control-Allow-Headers"); got != "Content-Type, X-CSRF-Token, X-Anchor-Response-Token, Authorization, Accept" {
 		t.Fatalf("Access-Control-Allow-Headers = %q", got)
 	}
 }

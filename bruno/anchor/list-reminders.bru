@@ -1,0 +1,17 @@
+meta {
+  name: List Reminders
+  type: http
+  seq: 31
+}
+get {
+  url: {{base_url}}/v1/reminders?limit=25
+  body: none
+  auth: none
+}
+headers {
+  Authorization: Bearer {{api_key}}
+}
+assert {
+  res.status: eq 200
+  res.body.items: isArray
+}

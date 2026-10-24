@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/YashedP/go-boilerplate/internal/authredirect"
-	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/service"
+	"github.com/YashedP/Anchor/internal/authredirect"
+	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/service"
 )
 
 type githubRoundTripFunc func(*http.Request) (*http.Response, error)

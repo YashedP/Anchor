@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/repository"
+	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/repository"
 )
 
 type ProfileService struct {

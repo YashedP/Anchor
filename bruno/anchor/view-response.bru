@@ -1,0 +1,16 @@
+meta {
+  name: View Response Capability
+  type: http
+  seq: 19
+}
+get {
+  url: {{base_url}}/v1/notification-responses/{{notification_public_id}}
+  body: none
+  auth: none
+}
+headers {
+  X-Anchor-Response-Token: {{response_token}}
+}
+assert {
+  res.status: eq 200
+}

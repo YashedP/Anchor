@@ -16,11 +16,11 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
-	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/repository"
-	"github.com/YashedP/go-boilerplate/internal/service/email"
-	"github.com/YashedP/go-boilerplate/internal/timestamp"
+	"github.com/YashedP/Anchor/internal/ctxkeys"
+	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/repository"
+	"github.com/YashedP/Anchor/internal/service/email"
+	"github.com/YashedP/Anchor/internal/timestamp"
 )
 
 var (
@@ -618,8 +618,6 @@ func (s *AuthService) CompleteEmailSignIn(
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
-	subscription := newFreeSubscription(userID, now)
-
 	sessionStart, err := s.newSession("", info)
 	if err != nil {
 		return nil, err
@@ -633,7 +631,6 @@ func (s *AuthService) CompleteEmailSignIn(
 		emailAuthMaxAttempts,
 		user,
 		profile,
-		subscription,
 		sessionStart.Session,
 		now,
 	)
@@ -646,7 +643,6 @@ func (s *AuthService) CompleteEmailSignIn(
 			emailAuthMaxAttempts,
 			user,
 			profile,
-			subscription,
 			sessionStart.Session,
 			now,
 		)
@@ -785,7 +781,6 @@ func (s *AuthService) AuthenticateOAuth(ctx context.Context, input OAuthIdentity
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
-	subscription := newFreeSubscription(userID, now)
 	identity = &model.AuthIdentity{
 		ID:              uuid.New().String(),
 		UserID:          userID,
@@ -797,7 +792,7 @@ func (s *AuthService) AuthenticateOAuth(ctx context.Context, input OAuthIdentity
 		LastUsedAt:      &now,
 	}
 
-	if err := s.authRepository.ProvisionOAuthAccount(ctx, user, profile, subscription, identity); err != nil {
+	if err := s.authRepository.ProvisionOAuthAccount(ctx, user, profile, identity); err != nil {
 		switch {
 		case errors.Is(err, repository.ErrDuplicateEmail):
 			return nil, ErrOAuthIdentityNotLinked

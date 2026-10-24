@@ -1,0 +1,26 @@
+meta {
+  name: Bulk Automation Action
+  type: http
+  seq: 9
+}
+post {
+  url: {{base_url}}/v1/automations/bulk-actions
+  body: json
+  auth: none
+}
+headers {
+  Authorization: Bearer {{api_key}}
+  Content-Type: application/json
+}
+body:json {
+  {
+    "action": "pause",
+    "automation_ids": [
+      "{{automation_id}}"
+    ]
+  }
+}
+assert {
+  res.status: eq 200
+  res.body.results: isArray
+}

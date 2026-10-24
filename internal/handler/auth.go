@@ -22,17 +22,17 @@ import (
 	"golang.org/x/oauth2/google"
 	"google.golang.org/api/idtoken"
 
-	"github.com/YashedP/go-boilerplate/internal/api"
-	"github.com/YashedP/go-boilerplate/internal/authredirect"
-	"github.com/YashedP/go-boilerplate/internal/clientip"
-	"github.com/YashedP/go-boilerplate/internal/config"
-	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
-	"github.com/YashedP/go-boilerplate/internal/httpcookie"
-	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/repository"
-	"github.com/YashedP/go-boilerplate/internal/service"
-	"github.com/YashedP/go-boilerplate/internal/timestamp"
-	"github.com/YashedP/go-boilerplate/internal/validation"
+	"github.com/YashedP/Anchor/internal/api"
+	"github.com/YashedP/Anchor/internal/authredirect"
+	"github.com/YashedP/Anchor/internal/clientip"
+	"github.com/YashedP/Anchor/internal/config"
+	"github.com/YashedP/Anchor/internal/ctxkeys"
+	"github.com/YashedP/Anchor/internal/httpcookie"
+	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/repository"
+	"github.com/YashedP/Anchor/internal/service"
+	"github.com/YashedP/Anchor/internal/timestamp"
+	"github.com/YashedP/Anchor/internal/validation"
 )
 
 const (
@@ -61,7 +61,6 @@ type authHandler struct {
 	authService             authAuthService
 	userService             userReader
 	profileService          profileReader
-	subscriptionService     subscriptionReader
 	googleOAuthConfig       *oauth2.Config
 	githubOAuthConfig       *oauth2.Config
 	oauthStateEncryptionKey []byte
@@ -104,23 +103,17 @@ type profileReader interface {
 	ByUserID(ctx context.Context, userID string) (*model.Profile, error)
 }
 
-type subscriptionReader interface {
-	Subscription(ctx context.Context, userID string) (*model.Subscription, error)
-}
-
 var (
 	_ authAuthService      = (*service.AuthService)(nil)
 	_ authClientIPResolver = (*clientip.Resolver)(nil)
 	_ userReader           = (*service.UserService)(nil)
 	_ profileReader        = (*service.ProfileService)(nil)
-	_ subscriptionReader   = (*service.SubscriptionService)(nil)
 )
 
 func NewAuthHandler(
 	authService authAuthService,
 	userService userReader,
 	profileService profileReader,
-	subscriptionService subscriptionReader,
 	cfg *config.Config,
 	clientIPResolver authClientIPResolver,
 	authCookies *httpcookie.AuthCookies,
@@ -129,7 +122,6 @@ func NewAuthHandler(
 		authService:             authService,
 		userService:             userService,
 		profileService:          profileService,
-		subscriptionService:     subscriptionService,
 		oauthStateEncryptionKey: append([]byte(nil), cfg.OAuthStateEncryptionKey...),
 		clientIPResolver:        clientIPResolver,
 		authCookies:             authCookies,
@@ -1625,17 +1617,12 @@ func (h *authHandler) apiSessionForKnownUser(w http.ResponseWriter, r *http.Requ
 }
 
 func (h *authHandler) apiSessionForKnownUserAndProfile(w http.ResponseWriter, r *http.Request, status int, user *model.User, profile *model.Profile, sessionID string) error {
-	subscription, err := h.subscriptionService.Subscription(r.Context(), user.ID)
-	if err != nil {
-		return fmt.Errorf("load api session subscription: %w", err)
-	}
-
 	recentAuth, err := h.authService.RecentAuthState(r.Context(), sessionID)
 	if err != nil {
 		return fmt.Errorf("load api recent auth state: %w", err)
 	}
 
-	writeSessionResponse(r.Context(), w, status, ctxkeys.Get(r.Context(), ctxkeys.Config), user, profile, subscription, ctxkeys.Get(r.Context(), ctxkeys.CSRFToken), recentAuth)
+	writeSessionResponse(r.Context(), w, status, ctxkeys.Get(r.Context(), ctxkeys.Config), user, profile, ctxkeys.Get(r.Context(), ctxkeys.CSRFToken), recentAuth)
 
 	return nil
 }

@@ -1,0 +1,25 @@
+meta {
+  name: Session Scalar Reference
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{base_url}}/docs/session/
+  body: none
+  auth: none
+}
+
+headers {
+  Accept: text/html
+}
+
+assert {
+  res.status: eq 200
+}
+
+docs {
+  # Session Scalar Reference
+
+  Opens the non-production browser/session Scalar reference.
+}

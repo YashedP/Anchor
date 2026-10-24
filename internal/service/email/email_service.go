@@ -14,8 +14,6 @@ type EmailService interface {
 
 	SendRecentAuthCodeEmail(ctx context.Context, email, code string, expiry time.Duration) error
 
-	SubscribeNewsletter(ctx context.Context, email string) error
-
 	SendWelcomeEmail(ctx context.Context, email, name string) error
 
 	SendEmailChangeCodeEmail(ctx context.Context, newEmail, code, userName string, expiry time.Duration) error

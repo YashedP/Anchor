@@ -41,6 +41,47 @@ linters:
       - common-false-positives
       - legacy
       - std-error-handling
+    rules:
+      # Anchor records intentionally align db/json tags, while transactional
+      # orchestration keeps related state transitions together.
+      - path: 'internal/(handler/(anchor|notification_response)|model/anchor|repository/anchor.*|service/(anchor|workers|schedule|delivery_policy|response_token|pushover_connection|credential_cipher)|pushover/.*)\.go'
+        linters:
+          - funcorder
+          - gocognit
+          - gocyclo
+          - gocritic
+          - iface
+          - interfacebloat
+          - intrange
+          - mnd
+          - modernize
+          - nestif
+          - nlreturn
+          - paralleltest
+          - recvcheck
+          - tagalign
+          - testpackage
+          - tparallel
+          - wsl_v5
+          - wrapcheck
+      - path: 'internal/model/anchor\.go'
+        linters:
+          - nilnil
+      - path: 'internal/repository/user\.go'
+        linters:
+          - nlreturn
+          - wsl_v5
+      - path: 'internal/(app/app|config/config.*|middleware/anchor_rate_limit.*|service/(auth|service_test_helpers_test))\.go'
+        linters:
+          - nlreturn
+          - wsl_v5
+      - path: 'internal/middleware/anchor_rate_limit\.go'
+        linters:
+          - mnd
+      - path: 'internal/service/(anchor_validation|credential_cipher|delivery_policy|schedule).*_test\.go'
+        linters:
+          - testpackage
+          - wsl_v5
 
 formatters:
   enable:
@@ -54,4 +95,4 @@ formatters:
       sections:
         - standard
         - default
-        - prefix(github.com/YashedP/go-boilerplate)
+        - prefix(github.com/YashedP/Anchor)

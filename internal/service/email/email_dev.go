@@ -5,22 +5,20 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
+	"github.com/YashedP/Anchor/internal/ctxkeys"
 )
 
 type DevEmailService struct {
-	fromEmail  string
-	audienceID string
-	appName    string
+	fromEmail string
+	appName   string
 }
 
 var _ EmailService = (*DevEmailService)(nil)
 
-func NewDevEmailService(fromEmail, audienceID, appName string) *DevEmailService {
+func NewDevEmailService(fromEmail, appName string) *DevEmailService {
 	return &DevEmailService{
-		fromEmail:  fromEmail,
-		audienceID: audienceID,
-		appName:    appName,
+		fromEmail: fromEmail,
+		appName:   appName,
 	}
 }
 
@@ -44,12 +42,6 @@ func (s *DevEmailService) SendRecentAuthCodeEmail(ctx context.Context, email, co
 	subject, _ := recentAuthCodeEmailTemplate(code, s.appName, expiry)
 
 	slog.InfoContext(ctx, "email sent (dev mode)", "type", "recent_auth_code", "to", email, "subject", subject, "code", code)
-
-	return nil
-}
-
-func (s *DevEmailService) SubscribeNewsletter(ctx context.Context, email string) error {
-	slog.InfoContext(ctx, "newsletter subscription (dev mode)", "email", email)
 
 	return nil
 }

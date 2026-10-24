@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
-	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/repository"
-	"github.com/YashedP/go-boilerplate/internal/service"
-	"github.com/YashedP/go-boilerplate/internal/timestamp"
+	"github.com/YashedP/Anchor/internal/ctxkeys"
+	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/repository"
+	"github.com/YashedP/Anchor/internal/service"
+	"github.com/YashedP/Anchor/internal/timestamp"
 )
 
 const (
@@ -919,7 +919,7 @@ func testAuthenticateOAuthExistingEmailWithoutIdentity(t *testing.T) {
 func testAuthenticateOAuthNewAccountProvisioning(t *testing.T) {
 	t.Helper()
 
-	t.Run("new oauth account provisions user profile subscription and identity", func(t *testing.T) {
+	t.Run("new oauth account provisions user profile and identity", func(t *testing.T) {
 		t.Parallel()
 
 		fixture := newAuthServiceFixture(t)
@@ -933,8 +933,8 @@ func testAuthenticateOAuthNewAccountProvisioning(t *testing.T) {
 			t.Fatalf("AuthenticateOAuth() new user error = %v", err)
 		}
 
-		if user.Email != serviceTestNewEmail || fixture.authRepo.provisionedIdentity == nil || fixture.authRepo.provisionedSubscription.PlanID != model.SubscriptionPlanFree {
-			t.Fatalf("AuthenticateOAuth() user/identity/sub = %#v/%#v/%#v, want provisioned OAuth account", user, fixture.authRepo.provisionedIdentity, fixture.authRepo.provisionedSubscription)
+		if user.Email != serviceTestNewEmail || fixture.authRepo.provisionedIdentity == nil {
+			t.Fatalf("AuthenticateOAuth() user/identity = %#v/%#v, want provisioned OAuth account", user, fixture.authRepo.provisionedIdentity)
 		}
 	})
 }

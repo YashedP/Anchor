@@ -1,74 +1,22 @@
 ---
-title: Privacy Policy  
-description: How we collect, use, and protect your information
-lastUpdated: 2024-01-15
+title: Privacy Policy
+lastUpdated: 2026-07-24
 ---
 
-**Effective Date: [TODO: Add Date]**  
-**Last Updated: [TODO: Add Date]**
+Anchor stores the account, configuration, automations, notifications, and delivery records needed to provide the service.
 
-## Important Notice
+## Information processed
 
-[TODO: Add your customized Privacy Policy here. Ensure compliance with GDPR, CCPA, and other applicable privacy laws.]
+This includes your email address, display name, authentication methods, session metadata, API-key metadata, encrypted Pushover credentials, automation content, notification history, and operational request logs. OAuth providers may share the account identity you approve.
 
-## 1. Introduction
+## Service providers
 
-[TODO: Add company introduction and commitment to privacy]
+Anchor sends notification content to Pushover. Depending on deployment configuration, it may use an email delivery provider for authentication messages, OAuth providers for sign-in, and Sentry for error diagnostics. Those providers process information under their own terms.
 
-## 2. Information We Collect
+## Security and retention
 
-[TODO: List what data you collect]
+Credential secrets are encrypted or hashed where appropriate. Expired authentication grants, email challenges, and sessions are removed by scheduled maintenance. Automations and notification history remain until you delete the automation or account, subject to backup retention.
 
-## 3. How We Use Your Information
+## Your choices
 
-[TODO: Explain how you use collected data]
-
-## 4. Legal Basis for Processing
-
-[TODO: Add legal basis if GDPR applies]
-
-## 5. Data Sharing and Disclosure
-
-[TODO: Explain when and with whom you share data]
-
-## 6. Data Security
-
-[TODO: Describe security measures]
-
-## 7. Data Retention
-
-[TODO: Specify retention periods]
-
-## 8. Your Rights
-
-[TODO: List user rights based on jurisdiction]
-
-## 9. Cookies and Tracking
-
-[TODO: Explain cookie usage]
-
-See our [Cookie Policy](/legal/cookies) for details.
-
-## 10. Children's Privacy
-
-[TODO: Add age restrictions]
-
-## 11. International Data Transfers
-
-[TODO: Add if applicable]
-
-## 12. Changes to This Policy
-
-[TODO: Explain update process]
-
-## 13. Contact Information
-
-[TODO: Add privacy contact details]
-
----
-
-### Resources
-
-- [GDPR Information](https://gdpr.eu/)
-- [CCPA Resource](https://oag.ca.gov/privacy/ccpa)
-- [Privacy Policy Generators](https://www.privacypolicies.com/)
+You can update your profile and Pushover connection, revoke sessions and API keys, delete automations, or delete your account through Anchor. Contact the service operator using the support address published with your deployment for privacy questions.

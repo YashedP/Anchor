@@ -1,0 +1,23 @@
+meta {
+  name: Update Reminder Local Time
+  type: http
+  seq: 38
+}
+patch {
+  url: {{base_url}}/v1/reminders/{{reminder_id}}
+  body: json
+  auth: none
+}
+headers {
+  Authorization: Bearer {{api_key}}
+  Content-Type: application/merge-patch+json
+}
+body:json {
+  {
+    "local_due_at": "2026-11-02T10:30"
+  }
+}
+assert {
+  res.status: eq 200
+  res.body.due_at: isString
+}

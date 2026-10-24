@@ -1,70 +1,26 @@
 ---
 title: Terms of Service
-description: Terms and conditions for using our service
-lastUpdated: 2024-01-15
+lastUpdated: 2026-07-24
 ---
 
-**Effective Date: [TODO: Add Date]**
+By using Anchor, you agree to use the service lawfully and to protect the credentials associated with your account.
 
-## Important Notice
+## Service purpose
 
-[TODO: Add your customized Terms of Service here. Consult with legal counsel for your jurisdiction.]
+Anchor schedules and sends notifications through third-party providers. Delivery timing and availability depend partly on network and provider behavior. Anchor is not an emergency alerting service and must not be your only mechanism for safety-critical notifications.
 
-## 1. Acceptance of Terms
+## Your responsibilities
 
-[TODO: Add acceptance terms]
+You are responsible for the automations, messages, links, API clients, and Pushover credentials you configure. Do not use Anchor to send unlawful, abusive, or unauthorized content.
 
-## 2. Description of Service
+## Availability
 
-[TODO: Describe your service]
+The service may change, pause, or stop for maintenance or security reasons. No guarantee is made that every notification will arrive at a particular time.
 
-## 3. User Accounts
+## Account termination
 
-[TODO: Add account terms]
+You may delete your account through Anchor. The service operator may restrict access necessary to protect the service, its users, or third parties.
 
-## 4. Acceptable Use
+## Contact
 
-[TODO: Add acceptable use policy]
-
-## 5. Intellectual Property
-
-[TODO: Add IP terms]
-
-## 6. Privacy
-
-Your use of our Service is governed by our [Privacy Policy](/legal/privacy).
-
-## 7. Payment Terms
-
-[TODO: Add payment terms if applicable]
-
-## 8. Disclaimers
-
-[TODO: Add disclaimers]
-
-## 9. Limitation of Liability
-
-[TODO: Add liability limitations]
-
-## 10. Termination
-
-[TODO: Add termination terms]
-
-## 11. Changes to Terms
-
-[TODO: Add change notification process]
-
-## 12. Governing Law
-
-[TODO: Specify governing law and jurisdiction]
-
-## 13. Contact Information
-
-[TODO: Add contact information]
-
----
-
-### Resources
-
-- [Terms of Service Generator](https://www.termsfeed.com/terms-service-generator/)
-- [Termly](https://termly.io/products/terms-and-conditions-generator/)
+Questions should be directed to the support address published with the deployment.

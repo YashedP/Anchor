@@ -3,7 +3,7 @@ package authredirect
 import (
 	"net/url"
 
-	"github.com/YashedP/go-boilerplate/internal/config"
+	"github.com/YashedP/Anchor/internal/config"
 )
 
 const (

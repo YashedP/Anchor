@@ -1,0 +1,42 @@
+meta {
+  name: Create Automation
+  type: http
+  seq: 5
+}
+post {
+  url: {{base_url}}/v1/automations
+  body: json
+  auth: none
+}
+headers {
+  Authorization: Bearer {{api_key}}
+  Content-Type: application/json
+}
+body:json {
+  {
+    "name": "Morning review",
+    "state": "active",
+    "response_requirement": "acknowledge",
+    "initial_urgency": "routine",
+    "maximum_urgency": "emergency",
+    "emergency_escalation_enabled": true,
+    "important_escalation_threshold": 10,
+    "emergency_escalation_threshold": 20,
+    "maximum_prompts": 20,
+    "skip_enabled": true,
+    "snooze_enabled": true,
+    "overlap_enabled": false,
+    "title": "Review today",
+    "message": "Review the dashboard and acknowledge this notification.",
+    "schedule": {
+      "version": 1,
+      "kind": "daily",
+      "times": ["09:00"],
+      "active_start": "2026-01-01"
+    }
+  }
+}
+assert {
+  res.status: eq 201
+  res.body.id: isString
+}

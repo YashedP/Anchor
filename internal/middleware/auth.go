@@ -7,12 +7,12 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/YashedP/go-boilerplate/internal/api"
-	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
-	"github.com/YashedP/go-boilerplate/internal/httpcookie"
-	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/repository"
-	"github.com/YashedP/go-boilerplate/internal/service"
+	"github.com/YashedP/Anchor/internal/api"
+	"github.com/YashedP/Anchor/internal/ctxkeys"
+	"github.com/YashedP/Anchor/internal/httpcookie"
+	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/repository"
+	"github.com/YashedP/Anchor/internal/service"
 )
 
 type authSessionService interface {
@@ -149,6 +149,19 @@ func RequireAPIRecentAuth(authService recentAuthService, next api.HandlerFunc) a
 
 		return next(w, r.WithContext(ctx))
 	})
+}
+
+// RequireAPIRecentSessionOrAPIKey preserves recent-auth checks for browser
+// sessions while treating a verified, route-scoped API key as sufficient
+// machine authentication.
+func RequireAPIRecentSessionOrAPIKey(authService recentAuthService, next api.HandlerFunc) api.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		if ctxkeys.Get(r.Context(), ctxkeys.AuthKind) == model.AuthKindAPIKey {
+			return RequireAPIAuth(next)(w, r)
+		}
+
+		return RequireAPIRecentAuth(authService, next)(w, r)
+	}
 }
 
 func IsAPIRequest(r *http.Request) bool {

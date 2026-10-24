@@ -10,8 +10,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/YashedP/go-boilerplate/internal/api"
-	"github.com/YashedP/go-boilerplate/internal/middleware"
+	"github.com/YashedP/Anchor/internal/api"
+	"github.com/YashedP/Anchor/internal/middleware"
 )
 
 type authRateLimitScenario struct {

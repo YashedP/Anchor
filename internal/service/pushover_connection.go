@@ -1,0 +1,58 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/pushover"
+	"github.com/YashedP/Anchor/internal/repository"
+	"github.com/YashedP/Anchor/internal/timestamp"
+)
+
+type PushoverConnectionService struct {
+	repo     repository.AnchorRepository
+	anchor   *AnchorService
+	provider PushoverProvider
+	clock    Clock
+}
+
+func NewPushoverConnectionService(
+	repo repository.AnchorRepository,
+	anchor *AnchorService,
+	provider PushoverProvider,
+	clock Clock,
+) *PushoverConnectionService {
+	return &PushoverConnectionService{repo: repo, anchor: anchor, provider: provider, clock: clock}
+}
+
+func (s *PushoverConnectionService) Test(ctx context.Context, userID string) error {
+	token, userKey, err := s.anchor.PushoverCredentials(ctx, userID)
+	if err != nil {
+		return err
+	}
+
+	_, sendErr := s.provider.Send(ctx, pushover.SendRequest{
+		Token: token, User: userKey, Title: "Anchor test notification",
+		Message: "Your Anchor Pushover connection is working.", Priority: 0,
+	})
+	now := timestamp.From(s.clock.Now())
+	if sendErr != nil {
+		_ = s.repo.MarkConnectionHealth(ctx, userID, model.ConnectionUnhealthy, now)
+		switch {
+		case errors.Is(sendErr, pushover.ErrInvalidCredentials):
+			return fmt.Errorf("test Pushover connection: %w", pushover.ErrInvalidCredentials)
+		case errors.Is(sendErr, pushover.ErrInvalidContent):
+			return fmt.Errorf("test Pushover connection: %w", pushover.ErrInvalidContent)
+		default:
+			return fmt.Errorf("test Pushover connection: %w", pushover.ErrTemporary)
+		}
+	}
+
+	if err := s.repo.MarkConnectionHealth(ctx, userID, model.ConnectionHealthy, now); err != nil {
+		return fmt.Errorf("record healthy Pushover connection: %w", err)
+	}
+
+	return nil
+}

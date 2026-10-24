@@ -4,15 +4,14 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strconv"
 	"strings"
 
-	"github.com/YashedP/go-boilerplate/internal/api"
-	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
-	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/repository"
-	"github.com/YashedP/go-boilerplate/internal/service"
-	"github.com/YashedP/go-boilerplate/internal/timestamp"
+	"github.com/YashedP/Anchor/internal/api"
+	"github.com/YashedP/Anchor/internal/ctxkeys"
+	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/repository"
+	"github.com/YashedP/Anchor/internal/service"
+	"github.com/YashedP/Anchor/internal/timestamp"
 )
 
 type APIKeyHandler struct {
@@ -21,7 +20,7 @@ type APIKeyHandler struct {
 
 type apiKeyService interface {
 	Create(ctx context.Context, input service.APIKeyCreateInput) (*service.APIKeyCreateResult, error)
-	List(ctx context.Context, userID, status string, limit, offset int) ([]*model.APIKey, error)
+	List(ctx context.Context, userID string, input service.APIKeyListInput) (*service.APIKeyListPage, error)
 	ByID(ctx context.Context, userID, id string) (*model.APIKey, error)
 	Update(ctx context.Context, input service.APIKeyUpdateInput) (*model.APIKey, error)
 	Revoke(ctx context.Context, userID, id, reason string) error
@@ -34,8 +33,8 @@ func NewAPIKeyHandler(apiKeyService apiKeyService) *APIKeyHandler {
 }
 
 type apiKeyCreateRequest struct {
-	Name        string          `json:"name"                                                           validate:"required"`
-	Actions     []string        `enums:"account:read,billing_subscription:read,goals:read,goals:write" json:"actions"      validate:"required,min=1,dive,oneof=account:read billing_subscription:read goals:read goals:write"`
+	Name        string          `json:"name"                                                         validate:"required"`
+	Actions     []string        `enums:"account:read,anchor:read,anchor:manage,notifications:create" json:"actions"      validate:"required,min=1,dive,oneof=account:read anchor:read anchor:manage notifications:create"`
 	NotBefore   *timestamp.Time `json:"not_before,omitempty"`
 	ExpiresAt   *timestamp.Time `json:"expires_at,omitempty"`
 	IPAllowlist []string        `json:"ip_allowlist,omitempty"`
@@ -49,9 +48,13 @@ type apiKeyPatchRequest struct {
 }
 
 type apiKeyListRequest struct {
-	Limit  int    `query:"limit"  validate:"min=1,max=100"`
-	Cursor int    `query:"cursor" validate:"min=0"`
-	Status string `query:"status" validate:"oneof=active revoked all"`
+	Limit        int    `query:"limit"        validate:"min=1,max=100"`
+	Cursor       string `query:"cursor"`
+	Status       string `query:"status"       validate:"omitempty,oneof=active revoked all"`
+	Availability string `query:"availability" validate:"omitempty,oneof=active not_yet_valid expired suspended revoked all"`
+	Search       string `query:"search"       validate:"max=120"`
+	Sort         string `query:"sort"         validate:"oneof=created_at name last_used_at expires_at"`
+	Direction    string `query:"direction"    validate:"oneof=asc desc"`
 }
 
 type apiKeyPathRequest struct {
@@ -64,9 +67,13 @@ type apiKeyPathRequest struct {
 //	@Description	Lists metadata for API keys owned by the authenticated user. Raw secrets and hashes are never returned.
 //	@Tags			api-keys
 //	@Produce		json
-//	@Param			limit	query	int		false	"Page size"		default(25)		minimum(1)	maximum(100)
-//	@Param			cursor	query	int		false	"Offset cursor"	default(0)		minimum(0)
-//	@Param			status	query	string	false	"Status filter"	default(active)	Enums(active,revoked,all)
+//	@Param			limit			query	int		false	"Page size"	default(25)	minimum(1)	maximum(100)
+//	@Param			cursor			query	string	false	"Opaque pagination cursor"
+//	@Param			status			query	string	false	"Stored lifecycle status filter"		Enums(active,revoked,all)
+//	@Param			availability	query	string	false	"Effective availability filter"			Enums(active,not_yet_valid,expired,suspended,revoked,all)
+//	@Param			search			query	string	false	"Name or safe key identifier search"	maxlength(120)
+//	@Param			sort			query	string	false	"Sort field"							default(created_at)	Enums(created_at,name,last_used_at,expires_at)
+//	@Param			direction		query	string	false	"Sort direction"						default(desc)		Enums(asc,desc)
 //	@Security		SessionCookie
 //	@Success		200	{object}	model.APIKeyListResponse
 //	@Failure		401	{object}	api.Problem
@@ -77,32 +84,50 @@ func (h *APIKeyHandler) APIKeys(w http.ResponseWriter, r *http.Request) error {
 	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 
 	request := apiKeyListRequest{
-		Limit:  api.DefaultLimit,
-		Status: string(model.APIKeyStatusActive),
+		Limit:     api.DefaultLimit,
+		Sort:      "created_at",
+		Direction: "desc",
 	}
 	if err := api.ParseQuery(r, &request); err != nil {
 		return err //nolint:wrapcheck
+	}
+
+	request.Search = strings.TrimSpace(request.Search)
+	if request.Status == "" && request.Availability == "" {
+		request.Status = string(model.APIKeyStatusActive)
+	} else if request.Status == "" {
+		request.Status = service.APIKeyListStatusAll
+	}
+
+	if request.Availability == "" {
+		request.Availability = service.APIKeyListStatusAll
 	}
 
 	if err := api.Validate(request); err != nil {
 		return err //nolint:wrapcheck
 	}
 
-	keys, err := h.apiKeyService.List(r.Context(), userID, request.Status, request.Limit+1, request.Cursor)
+	page, err := h.apiKeyService.List(r.Context(), userID, service.APIKeyListInput{
+		Status:       request.Status,
+		Availability: request.Availability,
+		Search:       request.Search,
+		Sort:         request.Sort,
+		Direction:    request.Direction,
+		Limit:        request.Limit,
+		Cursor:       request.Cursor,
+		EvaluatedAt:  timestamp.Now(),
+	})
 	if err != nil {
 		return mapAPIKeyError(err)
 	}
 
-	nextCursor := ""
-	if len(keys) > request.Limit {
-		nextCursor = strconv.Itoa(request.Cursor + request.Limit)
-		keys = keys[:request.Limit]
-	}
-
 	api.WriteJSON(r.Context(), w, http.StatusOK, model.APIKeyListResponse{
-		Items:      keys,
-		Limit:      request.Limit,
-		NextCursor: nextCursor,
+		Items:          page.Items,
+		Limit:          page.Limit,
+		TotalCount:     page.TotalCount,
+		PageStart:      page.PageStart,
+		NextCursor:     page.NextCursor,
+		PreviousCursor: page.PreviousCursor,
 	})
 
 	return nil
@@ -270,6 +295,8 @@ func mapAPIKeyError(err error) error {
 		return api.Validation(map[string]string{"ip_allowlist": "IP allowlist must contain valid CIDR values."}) //nolint:wrapcheck
 	case errors.Is(err, service.ErrAPIKeyRevoked):
 		return api.Error(http.StatusConflict, "api_key_revoked", "API key revoked", "Revoked API keys cannot be modified.") //nolint:wrapcheck
+	case errors.Is(err, service.ErrInvalidAPIKeyCursor):
+		return api.Validation(map[string]string{"cursor": "Cursor is invalid for this API key view."}) //nolint:wrapcheck
 	default:
 		return err
 	}

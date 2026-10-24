@@ -3,51 +3,52 @@ package routes
 import (
 	"net/http"
 
-	"github.com/YashedP/go-boilerplate/internal/api"
-	"github.com/YashedP/go-boilerplate/internal/app"
-	"github.com/YashedP/go-boilerplate/internal/handler"
-	"github.com/YashedP/go-boilerplate/internal/middleware"
-	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/Anchor/internal/api"
+	"github.com/YashedP/Anchor/internal/app"
+	"github.com/YashedP/Anchor/internal/handler"
+	"github.com/YashedP/Anchor/internal/middleware"
+	"github.com/YashedP/Anchor/internal/model"
 )
 
 func SetupRoutes(app *app.App) http.Handler {
 	// Handlers
-	seo := handler.NewSEOHandler(app.SitemapService)
-	blog := handler.NewBlogHandler(app.BlogService)
+	authRateLimiter := middleware.NewAuthRateLimiter(app.ClientIPResolver, app.AuthCookies)
+	anchorRateLimiter := middleware.NewAnchorRateLimiter(app.ClientIPResolver)
+	auth := handler.NewAuthHandler(app.AuthService, app.UserService, app.ProfileService, app.Cfg, app.ClientIPResolver, app.AuthCookies)
+	account := handler.NewAccountHandler(app.AuthService, app.UserService, app.AuthCookies)
+	profile := handler.NewProfileHandler(app.ProfileService)
+	apiKey := handler.NewAPIKeyHandler(app.APIKeyService)
+	anchor := handler.NewAnchorHandler(app.AnchorService, app.PushoverConnectionService)
+	notificationResponse := handler.NewNotificationResponseHandler(app.ResponseTokenService)
+	pushoverCallback := handler.NewPushoverCallbackHandler(app.Workers)
+	me := handler.NewMeHandler(app.UserService, app.ProfileService)
+	apiSession := handler.NewSessionHandler(app.UserService, app.ProfileService, app.AuthService)
 	docs := handler.NewDocsHandler(app.DocsService)
 	legal := handler.NewLegalHandler(app.LegalService)
-	newsletter := handler.NewNewsletterHandler(app.EmailService)
-	authRateLimiter := middleware.NewAuthRateLimiter(app.ClientIPResolver, app.AuthCookies)
-	auth := handler.NewAuthHandler(app.AuthService, app.UserService, app.ProfileService, app.SubscriptionService, app.Cfg, app.ClientIPResolver, app.AuthCookies)
-	account := handler.NewAccountHandler(app.AuthService, app.UserService, app.FileService, app.AuthCookies)
-	profile := handler.NewProfileHandler(app.ProfileService)
-	goal := handler.NewGoalHandler(app.GoalService)
-	apiKey := handler.NewAPIKeyHandler(app.APIKeyService)
-	me := handler.NewMeHandler(app.UserService, app.ProfileService, app.SubscriptionService)
-	billing := handler.NewBillingHandler(app.SubscriptionService, app.UserService, app.PaymentService, app.Cfg.BillingEnabled)
-	apiSession := handler.NewSessionHandler(app.UserService, app.ProfileService, app.SubscriptionService, app.AuthService)
 
 	router := NewRouter()
 	requireRecentAuth := func(next api.HandlerFunc) api.HandlerFunc {
 		return middleware.RequireAPIRecentAuth(app.AuthService, next)
+	}
+	requireRecentSessionOrAPIKey := func(next api.HandlerFunc) api.HandlerFunc {
+		return middleware.RequireAPIRecentSessionOrAPIKey(app.AuthService, next)
 	}
 
 	// ============================================================================
 	// PUBLIC ROUTES
 	// ============================================================================
 
-	// SEO
-	router.HandleFunc("GET /robots.txt", seo.Robots)
-	router.HandleFunc("GET /sitemap.xml", seo.Sitemap)
-
 	// Operations
 	router.HandleFunc("GET /health", handler.Health)
 
-	// Swagger
-	registerSwaggerRoutes(router, app.Cfg.IsProduction())
+	// API documentation
+	registerDocumentationRoutes(router, app.Cfg.IsProduction())
 
 	// API
 	router.HandleAPI("GET /v1/session", apiSession.Session)
+	router.HandleAPI("GET /v1/content/docs", docs.APIDocs)
+	router.HandleAPI("GET /v1/content/docs/{path...}", docs.APIDocsPage)
+	router.HandleAPI("GET /v1/content/legal/{page}", legal.APIShowPage)
 	router.HandleAPI("POST /v1/auth/email-challenges", auth.APIStartEmailChallenge, authRateLimiter.LimitEmailChallengeSend)
 	router.HandleAPI("POST /v1/auth/email-challenges/{id}/verify", auth.APIVerifyEmailChallenge, authRateLimiter.LimitEmailCodeVerification)
 	router.HandleAPI("POST /v1/auth/password", auth.APIPasswordAuth, authRateLimiter.LimitPasswordLogin)
@@ -71,46 +72,53 @@ func SetupRoutes(app *app.App) http.Handler {
 	router.HandleAPI("GET /v1/account/sign-in-methods", auth.APISignInMethods, middleware.RequireAPIAuth)
 	router.HandleAPI("POST /v1/account/oauth/{provider}/connect", auth.APIStartOAuthConnect, requireRecentAuth)
 	router.HandleAPI("DELETE /v1/account/oauth/{provider}", auth.APIDisconnectOAuth, requireRecentAuth)
-	router.HandleAPI("GET /v1/account/avatar", account.APIAvatar, middleware.RequireAPIAuth)
-	router.HandleAPI("POST /v1/account/avatar", account.APIUploadAvatar, middleware.RequireAPIAuth)
-	router.HandleAPI("DELETE /v1/account/avatar", account.APIDeleteAvatar, middleware.RequireAPIAuth)
 	router.HandleAPI("DELETE /v1/account", account.APIDeleteAccount, requireRecentAuth)
 	router.HandleAPI("GET /v1/account/api-keys", apiKey.APIKeys, requireRecentAuth)
 	router.HandleAPI("POST /v1/account/api-keys", apiKey.APICreate, requireRecentAuth)
 	router.HandleAPI("PATCH /v1/account/api-keys/{id}", apiKey.APIUpdate, requireRecentAuth)
 	router.HandleAPI("DELETE /v1/account/api-keys/{id}", apiKey.APIRevoke, requireRecentAuth)
+	router.HandleAPIKey("GET /v1/anchor-settings", model.APIActionAnchorRead, anchor.APISettings, middleware.RequireAPIAuth)
+	router.HandleAPIKey("GET /v1/dashboard", model.APIActionAnchorRead, anchor.APIDashboard, middleware.RequireAPIAuth)
+	router.HandleAPIKey("PATCH /v1/anchor-settings", model.APIActionAnchorManage, anchor.APIUpdateSettings, requireRecentSessionOrAPIKey)
+	router.HandleAPIKey("POST /v1/anchor-settings/pushover-test", model.APIActionAnchorManage, anchor.APITestPushover, anchorRateLimiter.LimitOwnerAction, middleware.RequireAPIAuth)
+	router.HandleAPIKey("GET /v1/automations", model.APIActionAnchorRead, anchor.APIAutomations, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/automations", model.APIActionAnchorManage, anchor.APICreateAutomation, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/automations/preview", model.APIActionAnchorManage, anchor.APIAutomationPreview, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/automations/bulk-actions", model.APIActionAnchorManage, anchor.APIBulkAutomationAction, middleware.RequireAPIAuth)
+	router.HandleAPIKey("GET /v1/automations/{automation_id}", model.APIActionAnchorRead, anchor.APIAutomation, middleware.RequireAPIAuth)
+	router.HandleAPIKey("PATCH /v1/automations/{automation_id}", model.APIActionAnchorManage, anchor.APIUpdateAutomation, middleware.RequireAPIAuth)
+	router.HandleAPIKey("DELETE /v1/automations/{automation_id}", model.APIActionAnchorManage, anchor.APIDeleteAutomation, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/automations/{automation_id}/duplicate", model.APIActionAnchorManage, anchor.APIDuplicateAutomation, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/automations/{automation_id}/trigger", model.APIActionAnchorManage, anchor.APIManualTriggerAutomation, anchorRateLimiter.LimitOwnerAction, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/automations/{automation_id}/complete-next", model.APIActionAnchorManage, anchor.APICompleteNextAutomation, anchorRateLimiter.LimitOwnerAction, middleware.RequireAPIAuth)
+	router.HandleAPIKey("GET /v1/reminders", model.APIActionAnchorRead, anchor.APIReminders, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/reminders", model.APIActionAnchorManage, anchor.APICreateReminder, anchorRateLimiter.LimitReminderManagement, middleware.RequireAPIAuth)
+	router.HandleAPIKey("GET /v1/reminders/{reminder_id}", model.APIActionAnchorRead, anchor.APIReminder, middleware.RequireAPIAuth)
+	router.HandleAPIKey("PATCH /v1/reminders/{reminder_id}", model.APIActionAnchorManage, anchor.APIUpdateReminder, anchorRateLimiter.LimitReminderManagement, middleware.RequireAPIAuth)
+	router.HandleAPIKey("DELETE /v1/reminders/{reminder_id}", model.APIActionAnchorManage, anchor.APIDeleteReminder, anchorRateLimiter.LimitReminderManagement, middleware.RequireAPIAuth)
+	router.HandleAPIKey("GET /v1/birthday-policy", model.APIActionAnchorRead, anchor.APIBirthdayPolicy, middleware.RequireAPIAuth)
+	router.HandleAPIKey("PATCH /v1/birthday-policy", model.APIActionAnchorManage, anchor.APIUpdateBirthdayPolicy, anchorRateLimiter.LimitReminderManagement, middleware.RequireAPIAuth)
+	router.HandleAPIKey("GET /v1/notifications", model.APIActionAnchorRead, anchor.APINotifications, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/notifications", model.APIActionNotificationsCreate, anchor.APICreateNotification, anchorRateLimiter.LimitOwnerAction, middleware.RequireAPIAuth)
+	router.HandleAPIKey("GET /v1/notifications/{notification_id}", model.APIActionAnchorRead, anchor.APINotification, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/notifications/{notification_id}/acknowledge", model.APIActionAnchorManage, anchor.APIAcknowledgeNotification, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/notifications/{notification_id}/complete", model.APIActionAnchorManage, anchor.APICompleteNotification, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/notifications/{notification_id}/snooze", model.APIActionAnchorManage, anchor.APISnoozeNotification, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/notifications/{notification_id}/skip", model.APIActionAnchorManage, anchor.APISkipNotification, middleware.RequireAPIAuth)
+	router.HandleAPIKey("POST /v1/notifications/{notification_id}/cancel", model.APIActionAnchorManage, anchor.APICancelNotification, middleware.RequireAPIAuth)
+	router.HandleAPI("GET /v1/notification-responses/{notification_public_id}", notificationResponse.APIView, anchorRateLimiter.LimitResponse)
+	router.HandleAPI("POST /v1/notification-responses/{notification_public_id}/acknowledge", notificationResponse.APIAcknowledge, anchorRateLimiter.LimitResponse)
+	router.HandleAPI("POST /v1/notification-responses/{notification_public_id}/complete", notificationResponse.APIComplete, anchorRateLimiter.LimitResponse)
+	router.HandleAPI("POST /v1/notification-responses/{notification_public_id}/snooze", notificationResponse.APISnooze, anchorRateLimiter.LimitResponse)
+	router.HandleAPI("POST /v1/notification-responses/{notification_public_id}/skip", notificationResponse.APISkip, anchorRateLimiter.LimitResponse)
+	router.HandleAPI("POST /webhooks/pushover/receipts/{delivery_public_id}", pushoverCallback.APIReceipt, anchorRateLimiter.LimitCallback)
 	router.HandleAPIKey("GET /v1/me", model.APIActionAccountRead, me.APIGet, middleware.RequireAPIAuth)
-	router.HandleAPIKey("GET /v1/billing/subscription", model.APIActionBillingSubscriptionRead, billing.APISubscription, middleware.RequireAPIAuth)
-	router.HandleAPI("POST /v1/billing/checkout", billing.APICreateCheckout, middleware.RequireAPIAuth)
-	router.HandleAPI("POST /v1/billing/portal", billing.APICustomerPortal, middleware.RequireAPISessionAuth)
-	router.HandleAPIKey("GET /v1/goals", model.APIActionGoalsRead, goal.APIGoals, middleware.RequireAPIAuth)
-	router.HandleAPIKey("POST /v1/goals", model.APIActionGoalsWrite, goal.APICreate, middleware.RequireAPIAuth)
-	router.HandleAPIKey("GET /v1/goals/{id}", model.APIActionGoalsRead, goal.APIGoal, middleware.RequireAPIAuth)
-	router.HandleAPIKey("PATCH /v1/goals/{id}", model.APIActionGoalsWrite, goal.APIUpdate, middleware.RequireAPIAuth)
-	router.HandleAPIKey("DELETE /v1/goals/{id}", model.APIActionGoalsWrite, goal.APIDelete, middleware.RequireAPIAuth)
-	router.HandleAPIKey("POST /v1/goals/{id}/entries/{step}/complete", model.APIActionGoalsWrite, goal.APICompleteEntry, middleware.RequireAPIAuth)
-	router.HandleAPIKey("PATCH /v1/goals/{id}/entries/{step}", model.APIActionGoalsWrite, goal.APIUpdateEntry, middleware.RequireAPIAuth)
-	router.HandleAPIKey("DELETE /v1/goals/{id}/entries/{step}", model.APIActionGoalsWrite, goal.APIUncompleteEntry, middleware.RequireAPIAuth)
-	router.HandleAPI("GET /v1/content/blog/posts", blog.APIListPosts)
-	router.HandleAPI("GET /v1/content/blog/posts/{slug}", blog.APIShowPost)
-	router.HandleAPI("GET /v1/content/blog/tags/{tag}/posts", blog.APIListByTag)
-	router.HandleAPI("GET /v1/content/docs", docs.APIDocs)
-	router.HandleAPI("GET /v1/content/docs/{path...}", docs.APIDocsPage)
-	router.HandleAPI("GET /v1/content/legal/{page}", legal.APIShowPage)
-	router.HandleAPI("POST /v1/newsletter/subscribe", newsletter.APISubscribe)
 
 	// OAuth
 	router.HandleFunc("GET /auth/google", authRateLimiter.OAuthStartMiddleware(middleware.RequireGuest(auth.GoogleAuth)))
 	router.HandleFunc("GET /auth/google/callback", authRateLimiter.OAuthCallbackMiddleware(auth.GoogleCallback))
 	router.HandleFunc("GET /auth/github", authRateLimiter.OAuthStartMiddleware(middleware.RequireGuest(auth.GitHubAuth)))
 	router.HandleFunc("GET /auth/github/callback", authRateLimiter.OAuthCallbackMiddleware(auth.GitHubCallback))
-
-	// ============================================================================
-	// WEBHOOKS
-	// ============================================================================
-
-	// Stripe payment webhook
-	router.HandleFunc("POST /webhooks/payment/{provider}", billing.Webhook)
 
 	// ============================================================================
 	// FALLBACK

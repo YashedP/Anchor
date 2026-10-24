@@ -3,7 +3,7 @@ package middleware
 import (
 	"net/http"
 
-	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
+	"github.com/YashedP/Anchor/internal/ctxkeys"
 )
 
 // WithURLPath adds the current URL's path to the context

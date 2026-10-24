@@ -1,0 +1,16 @@
+meta {
+  name: Cancel Notification
+  type: http
+  seq: 18
+}
+post {
+  url: {{base_url}}/v1/notifications/{{notification_id}}/cancel
+  body: none
+  auth: none
+}
+headers {
+  Authorization: Bearer {{api_key}}
+}
+assert {
+  res.status: eq 200
+}

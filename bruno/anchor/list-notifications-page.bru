@@ -1,0 +1,25 @@
+meta {
+  name: List Notifications Page
+  type: http
+  seq: 13
+}
+
+get {
+  url: {{base_url}}/v1/notifications?limit=25&status_group=history&sort=resolved_at&direction=desc&cursor={{notification_cursor}}
+  body: none
+  auth: none
+}
+
+headers {
+  Authorization: Bearer {{api_key}}
+}
+
+vars:pre-request {
+  notification_cursor:
+}
+
+assert {
+  res.status: eq 200
+  res.body.items: isArray
+  res.body.page_start: isNumber
+}

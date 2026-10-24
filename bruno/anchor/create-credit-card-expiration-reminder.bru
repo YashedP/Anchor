@@ -1,0 +1,35 @@
+meta {
+  name: Create Credit Card Expiration Reminder
+  type: http
+  seq: 41
+}
+post {
+  url: {{base_url}}/v1/reminders
+  body: json
+  auth: none
+}
+headers {
+  Authorization: Bearer {{api_key}}
+  Content-Type: application/json
+}
+body:json {
+  {
+    "idempotency_key": "visa-1234-expiration-2030-05",
+    "kind": "expiration",
+    "name": "Visa ending in 1234",
+    "expiration": {
+      "date": "2030-05",
+      "date_precision": "month",
+      "steps": [
+        {"day_offset": -30, "local_time": "10:00", "urgency": "routine"},
+        {"day_offset": -7, "local_time": "10:00", "urgency": "important"}
+      ]
+    }
+  }
+}
+assert {
+  res.status: eq 201
+  res.body.kind: eq expiration
+  res.body.expiration.date: eq 2030-05
+  res.body.expiration.date_precision: eq month
+}

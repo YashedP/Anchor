@@ -1,9 +1,8 @@
 vars {
-  base_url: https://api.example.com
-  email:
+  base_url: https://anchor-api.yashjani.com
+  email: test
   new_email:
   display_name:
-  payment_provider: stripe
   provider: google
   api_key_id:
   account_session_id:
@@ -11,13 +10,12 @@ vars {
   recent_email_challenge_id:
   password_reset_challenge_id:
   email_change_challenge_id:
-  goal_id:
-  goal_step: 1
-  avatar_path:
-  blog_slug:
-  blog_tag:
-  docs_page: introduction
-  legal_page: privacy
+  automation_id:
+  notification_id:
+  notification_public_id:
+  delivery_public_id:
+  path: introduction
+  page: privacy
 }
 vars:secret [
   password,
@@ -27,5 +25,6 @@ vars:secret [
   recent_auth_email_code,
   password_reset_code,
   email_change_code,
-  api_key
+  api_key,
+  response_token
 ]

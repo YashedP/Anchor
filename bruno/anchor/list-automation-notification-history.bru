@@ -1,0 +1,21 @@
+meta {
+  name: List Automation Notification History
+  type: http
+  seq: 13
+}
+
+get {
+  url: {{base_url}}/v1/notifications?limit=25&status_group=history&automation_id={{automation_id}}&sort=resolved_at&direction=desc
+  body: none
+  auth: none
+}
+
+headers {
+  Authorization: Bearer {{api_key}}
+}
+
+assert {
+  res.status: eq 200
+  res.body.items: isArray
+  res.body.total_count: isNumber
+}

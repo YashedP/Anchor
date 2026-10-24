@@ -1,0 +1,16 @@
+meta {
+  name: Get Notification
+  type: http
+  seq: 13
+}
+get {
+  url: {{base_url}}/v1/notifications/{{notification_id}}
+  body: none
+  auth: none
+}
+headers {
+  Authorization: Bearer {{api_key}}
+}
+assert {
+  res.status: eq 200
+}

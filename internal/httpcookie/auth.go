@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/YashedP/go-boilerplate/internal/config"
+	"github.com/YashedP/Anchor/internal/config"
 )
 
 const (

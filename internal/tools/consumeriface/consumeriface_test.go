@@ -5,7 +5,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
-	"github.com/YashedP/go-boilerplate/internal/tools/consumeriface"
+	"github.com/YashedP/Anchor/internal/tools/consumeriface"
 )
 
 func TestAnalyzer(t *testing.T) {

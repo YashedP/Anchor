@@ -1,29 +1,40 @@
-# boilerplate
+# Anchor backend
 
-Backend-only Go API boilerplate for SaaS applications.
+Anchor is a private notification orchestration and accountability service. This
+Go API owns automations, schedules, notifications, durable Pushover delivery, response
+capabilities, browser authentication, and scoped API keys. The companion UI is
+in `Anchor-Frontend`.
 
-This service owns authentication, account management, billing, content APIs, storage, email, observability, and example product data. Any frontend stack can live outside this repo and call the backend through a same-site proxy.
+## Local development
 
-For a developer-facing summary of the current branch overhaul, see
-[`docs/Improvements.md`](docs/Improvements.md).
-
-## Quick Start
+Requirements: Go 1.26, Docker with Compose, and `openssl`.
 
 ```bash
+cp .env.example .env
 make setup
 make run
 ```
 
-Compose runs the API in the foreground and publishes it at
-`http://localhost:8090`. For a direct Go process instead, use
-`make run-native`; it uses the same address by default.
+`make setup` creates development encryption keys when absent. The API is at
+`http://localhost:8090`; the process-only health endpoint is `/health`.
+Alternatively, use `make run-native`. The server applies embedded migrations
+during startup. SQLite is the development default.
 
-## API Docs
+Configure the frontend origin in `FRONTEND_URL` and
+`CORS_ALLOWED_ORIGINS`. Pushover credentials are entered per owner in the UI,
+not in server environment variables. Automated tests never contact Pushover.
 
-Public API-key Swagger UI is available at `/docs/api/` when the server is running.
-Non-production environments also expose browser/session development docs at `/docs/session/`.
+## Contracts and verification
 
-Useful commands:
+The Scalar API reference at `/docs/api/` presents the API-key contract and
+includes the full owner-scoped Anchor product surface. Non-production
+environments also serve the browser/session reference at `/docs/session/`.
+The generated OpenAPI documents remain available at each reference page's
+`doc.json` URL. Run `make docs` after changing Swag annotations.
+
+The public frontend reads product guides and legal pages from
+`/v1/content/docs` and `/v1/content/legal/{page}`. Their Markdown sources live
+under `content/` and are copied into the production image.
 
 ```bash
 make help
@@ -34,37 +45,28 @@ make verify
 coverage, vulnerability scanning, linting, generated API contract checks, every
 shipped binary build, Compose validation, and the production Docker image build.
 
-## Dokploy Deployment
+Operational architecture, deployment, backup/restore, security boundaries, and
+incident procedures are documented in [docs/operations.md](docs/operations.md).
 
-Dokploy deploys the backend through the base `compose.yaml` definition only.
-The local `compose.development.yaml` overlay publishes port 8090 and must not be
-included in production. The container loads Dokploy-managed configuration,
-exposes only its internal port, and includes a process health check and database
-cleanup command. PostgreSQL, object storage, routing, certificates, and backups
-remain external deployment concerns.
+Backend startup applies any pending embedded Goose migrations before serving
+traffic.
 
-## Scheduled Cleanup
+## Scheduled authentication cleanup
 
-Expired authentication resources and queued object-storage deletions are
-processed by a standalone maintenance command rather than during HTTP requests:
+Expired authentication grants, email challenges, and sessions are removed by a
+bounded maintenance command:
 
 ```bash
-make db-cleanup
+make db-cleanup BATCH_SIZE=500 MAX_BATCHES=10
 ```
 
-Each run deletes at most 10 batches of 500 rows per resource by default. Override those bounds when needed:
+The production image includes `/app/dbcleanup`. Invoke it hourly through the
+deployment platform's scheduler with the same database configuration as the
+server:
 
 ```bash
-make db-cleanup BATCH_SIZE=250 MAX_BATCHES=4
+/app/dbcleanup -batch-size=500 -max-batches=10
 ```
 
-Production deployments can build the command once and invoke it hourly from cron or a systemd timer:
-
-```bash
-go build -o dbcleanup ./cmd/dbcleanup
-0 * * * * cd /path/to/app && ./dbcleanup -batch-size=500 -max-batches=10
-```
-
-The command uses the normal database and object-storage configuration, expects
-migrations to already be applied, and does not start the API server. Object
-deletions that still fail remain durable and are retried with capped backoff.
+The command does not start the API server or require Pushover or object-storage
+configuration. It exits non-zero if any resource cleanup fails.

@@ -1,7 +1,7 @@
 meta {
-  name: List Docs
+  name: List Product Docs
   type: http
-  seq: 4
+  seq: 1
 }
 
 get {
@@ -12,10 +12,12 @@ get {
 
 assert {
   res.status: eq 200
+  res.body.tree: isObject
+  res.body.page: isObject
 }
 
 docs {
-  # List Docs
+  # List Product Docs
 
-  Returns the documentation index and tree.
+  Returns Anchor's public documentation tree and default page.
 }

@@ -1,0 +1,36 @@
+meta {
+  name: Preview Automation
+  type: http
+  seq: 6
+}
+post {
+  url: {{base_url}}/v1/automations/preview
+  body: json
+  auth: none
+}
+headers {
+  Authorization: Bearer {{api_key}}
+  Content-Type: application/json
+}
+body:json {
+  {
+    "response_requirement": "acknowledge",
+    "initial_urgency": "routine",
+    "maximum_urgency": "emergency",
+    "emergency_escalation_enabled": true,
+    "repeat_seconds": 600,
+    "important_escalation_threshold": 2,
+    "emergency_escalation_threshold": 4,
+    "maximum_prompts": 4,
+    "schedule": {
+      "version": 1,
+      "kind": "daily",
+      "times": ["07:30"],
+      "active_start": "2026-01-01"
+    }
+  }
+}
+assert {
+  res.status: eq 200
+  res.body.prompts: isArray
+}

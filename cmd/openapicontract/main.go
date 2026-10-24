@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/YashedP/go-boilerplate/internal/tools/openapicontract"
+	"github.com/YashedP/Anchor/internal/tools/openapicontract"
 )
 
 const (

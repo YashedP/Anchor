@@ -20,10 +20,9 @@ var (
 	ErrInvalidFrontendURL    = errors.New("FRONTEND_URL must be an exact http or https origin")
 	ErrInvalidOAuthStateKey  = errors.New("OAUTH_STATE_ENCRYPTION_KEY must be base64-encoded 32 bytes")
 	ErrInvalidAPIKeyPepper   = errors.New("API_KEY_HASH_PEPPER must be base64-encoded 32 bytes")
-	ErrInvalidBillingEnabled = errors.New("BILLING_ENABLED must be exactly true or false")
+	ErrInvalidAnchorDataKey  = errors.New("ANCHOR_DATA_ENCRYPTION_KEY must be base64-encoded 32 bytes")
 	ErrInvalidCORSOrigin     = errors.New("CORS_ALLOWED_ORIGINS must contain exact http or https origins")
-	ErrS3CredentialPair      = errors.New("S3_ACCESS_KEY and S3_SECRET_KEY must be provided together")
-	ErrDuplicateStripePrice  = errors.New("configured Stripe Price IDs must be unique")
+	ErrInvalidPushoverURL    = errors.New("PUSHOVER_API_URL must be an exact HTTPS origin in production")
 	ErrProductionConfig      = errors.New("required configuration is missing")
 )
 
@@ -32,6 +31,7 @@ const (
 	defaultEmailTokenExpiry = 10 * time.Minute
 	oauthStateKeyBytes      = 32
 	apiKeyPepperBytes       = 32
+	anchorDataKeyBytes      = 32
 )
 
 const (
@@ -45,12 +45,11 @@ const (
 )
 
 const (
-	defaultFrontendAppPath     = "/app/dashboard"
-	defaultFrontendBillingPath = "/app/billing"
-	appEnvDevelopment          = "development"
-	appEnvProduction           = "production"
-	httpScheme                 = "http"
-	httpsScheme                = "https"
+	defaultFrontendAppPath = "/app/dashboard"
+	appEnvDevelopment      = "development"
+	appEnvProduction       = "production"
+	httpScheme             = "http"
+	httpsScheme            = "https"
 )
 
 type Config struct {
@@ -61,11 +60,9 @@ type Config struct {
 	FrontendURL  string
 	Port         string
 	SupportEmail string
-	ContentPath  string
 
 	// Frontend redirects
-	FrontendAppPath     string
-	FrontendBillingPath string
+	FrontendAppPath string
 
 	// Database (optional driver switch via ENV, default: sqlite)
 	DBDriver     string
@@ -84,6 +81,9 @@ type Config struct {
 	APIKeyRateLimitWindow             time.Duration
 	APIKeyFailedRateLimitWindow       time.Duration
 	APIKeyUsageMetadataUpdateInterval time.Duration
+	AnchorDataEncryptionKey           []byte
+	AnchorDataEncryptionKeyVersion    int
+	PushoverAPIURL                    string
 	CORSAllowedOrigins                []string
 	TrustedProxyCIDRs                 string
 	ClientIPStrategy                  string
@@ -95,36 +95,11 @@ type Config struct {
 	GitHubClientSecret string
 
 	// Email
-	EmailFrom        string
-	ResendAPIKey     string
-	ResendAudienceID string
-
-	// Payment - Stripe
-	BillingEnabled                            bool
-	StripeSecretKey                           string
-	StripeWebhookSecret                       string
-	StripePriceIDProMonthly                   string
-	StripePriceIDProYearly                    string
-	StripePriceIDEnterpriseMonthly            string
-	StripePriceIDEnterpriseYearly             string
-	StripeHistoricalPriceIDsProMonthly        []string
-	StripeHistoricalPriceIDsProYearly         []string
-	StripeHistoricalPriceIDsEnterpriseMonthly []string
-	StripeHistoricalPriceIDsEnterpriseYearly  []string
-	StripePortalConfigurationID               string
+	EmailFrom    string
+	ResendAPIKey string
 
 	// Observability (optional)
 	SentryDSN string
-
-	// Storage (S3-compatible: Cloudflare R2, AWS S3, DigitalOcean Spaces, Backblaze B2, etc.)
-	S3Region    string
-	S3Bucket    string
-	S3AccessKey string
-	S3SecretKey string
-	S3Endpoint  string // Optional: for non-AWS providers (R2, DO Spaces, B2, etc.)
-	// S3ForcePathStyle sends requests to /bucket/key instead of bucket.endpoint/key.
-	// SeaweedFS and many S3-compatible local providers require path-style access.
-	S3ForcePathStyle bool
 }
 
 func Load() (*Config, error) {
@@ -141,27 +116,23 @@ func Load() (*Config, error) {
 	appURL := envURLRequired(&missing, "APP_URL")
 	frontendURL := envURLStringRequiredIfProduction(&missing, isProduction, "FRONTEND_URL", appURL)
 	corsAllowedOrigins := envStringListRequiredIfProduction(&missing, isProduction, "CORS_ALLOWED_ORIGINS")
-	s3Endpoint := envURL("S3_ENDPOINT", "")
 	oauthStateKey, oauthStateKeyErr := envBase64KeyRequired(&missing, "OAUTH_STATE_ENCRYPTION_KEY", oauthStateKeyBytes, ErrInvalidOAuthStateKey)
 	apiKeyHashPepper, apiKeyPepperErr := envBase64KeyRequired(&missing, "API_KEY_HASH_PEPPER", apiKeyPepperBytes, ErrInvalidAPIKeyPepper)
-	billingEnabled, billingEnabledErr := envBillingEnabled(&missing, isProduction)
+	anchorDataKey, anchorDataKeyErr := envBase64KeyRequired(&missing, "ANCHOR_DATA_ENCRYPTION_KEY", anchorDataKeyBytes, ErrInvalidAnchorDataKey)
 
 	cfg := &Config{
 		// Application
-		AppName:      envString("APP_NAME", "Acme"),
-		AppEnv:       appEnv, // Required: 'development' or 'production'
-		AppURL:       appURL,
-		FrontendURL:  frontendURL,
-		Port:         envString("PORT", "8090"),
-		SupportEmail: envString("SUPPORT_EMAIL", "hello@example.com"),
-		ContentPath:  envString("CONTENT_PATH", "content"),
-
-		FrontendAppPath:     envPath("FRONTEND_APP_PATH", defaultFrontendAppPath),
-		FrontendBillingPath: envPath("FRONTEND_BILLING_PATH", defaultFrontendBillingPath),
+		AppName:         envString("APP_NAME", "Anchor"),
+		AppEnv:          appEnv, // Required: 'development' or 'production'
+		AppURL:          appURL,
+		FrontendURL:     frontendURL,
+		Port:            envString("PORT", "8090"),
+		SupportEmail:    envString("SUPPORT_EMAIL", "hello@example.com"),
+		FrontendAppPath: envPath("FRONTEND_APP_PATH", defaultFrontendAppPath),
 
 		// Database
 		DBDriver:     envString("DB_DRIVER", "sqlite"),
-		DBConnection: envString("DB_CONNECTION", "./data/acme.db?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"),
+		DBConnection: envString("DB_CONNECTION", "./data/anchor.db?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"),
 
 		// Security
 		SessionExpiry:                     envDuration("SESSION_EXPIRY", defaultSessionExpiry),
@@ -176,6 +147,9 @@ func Load() (*Config, error) {
 		APIKeyRateLimitWindow:             envDuration("API_KEY_RATE_LIMIT_WINDOW", defaultAPIKeyRateLimitWindow),
 		APIKeyFailedRateLimitWindow:       envDuration("API_KEY_FAILED_RATE_LIMIT_WINDOW", defaultAPIKeyFailedRateLimitWindow),
 		APIKeyUsageMetadataUpdateInterval: envDuration("API_KEY_USAGE_METADATA_UPDATE_INTERVAL", defaultAPIKeyUsageMetadataUpdateInterval),
+		AnchorDataEncryptionKey:           anchorDataKey,
+		AnchorDataEncryptionKeyVersion:    envInt("ANCHOR_DATA_ENCRYPTION_KEY_VERSION", 1),
+		PushoverAPIURL:                    envURL("PUSHOVER_API_URL", "https://api.pushover.net"),
 		CORSAllowedOrigins:                corsAllowedOrigins,
 		TrustedProxyCIDRs:                 envString("TRUSTED_PROXY_CIDRS", ""),
 		ClientIPStrategy:                  envString("CLIENT_IP_HEADER_STRATEGY", "generic"),
@@ -187,34 +161,11 @@ func Load() (*Config, error) {
 		GitHubClientSecret: envString("GITHUB_CLIENT_SECRET", ""),
 
 		// Email (Resend configuration optional in development, required in production)
-		EmailFrom:        envString("EMAIL_FROM", "noreply@example.com"),
-		ResendAPIKey:     envStringRequiredIfProduction(&missing, isProduction, "RESEND_API_KEY"),
-		ResendAudienceID: envStringRequiredIfProduction(&missing, isProduction, "RESEND_AUDIENCE_ID"),
-
-		// Payment
-		BillingEnabled:                            billingEnabled,
-		StripeSecretKey:                           envStringRequiredIf(&missing, billingEnabled, "STRIPE_SECRET_KEY"),
-		StripeWebhookSecret:                       envStringRequiredIf(&missing, billingEnabled, "STRIPE_WEBHOOK_SECRET"),
-		StripePriceIDProMonthly:                   envStringRequiredIf(&missing, billingEnabled, "STRIPE_PRICE_ID_PRO_MONTHLY"),
-		StripePriceIDProYearly:                    envStringRequiredIf(&missing, billingEnabled, "STRIPE_PRICE_ID_PRO_YEARLY"),
-		StripePriceIDEnterpriseMonthly:            envStringRequiredIf(&missing, billingEnabled, "STRIPE_PRICE_ID_ENTERPRISE_MONTHLY"),
-		StripePriceIDEnterpriseYearly:             envStringRequiredIf(&missing, billingEnabled, "STRIPE_PRICE_ID_ENTERPRISE_YEARLY"),
-		StripeHistoricalPriceIDsProMonthly:        envStringList("STRIPE_HISTORICAL_PRICE_IDS_PRO_MONTHLY"),
-		StripeHistoricalPriceIDsProYearly:         envStringList("STRIPE_HISTORICAL_PRICE_IDS_PRO_YEARLY"),
-		StripeHistoricalPriceIDsEnterpriseMonthly: envStringList("STRIPE_HISTORICAL_PRICE_IDS_ENTERPRISE_MONTHLY"),
-		StripeHistoricalPriceIDsEnterpriseYearly:  envStringList("STRIPE_HISTORICAL_PRICE_IDS_ENTERPRISE_YEARLY"),
-		StripePortalConfigurationID:               envStringRequiredIf(&missing, billingEnabled, "STRIPE_PORTAL_CONFIGURATION_ID"),
+		EmailFrom:    envString("EMAIL_FROM", "noreply@example.com"),
+		ResendAPIKey: envStringRequiredIfProduction(&missing, isProduction, "RESEND_API_KEY"),
 
 		// Observability
 		SentryDSN: envString("SENTRY_DSN", ""),
-
-		// Storage
-		S3Region:         envStringRequired(&missing, "S3_REGION"),
-		S3Bucket:         envStringRequired(&missing, "S3_BUCKET"),
-		S3AccessKey:      envString("S3_ACCESS_KEY", ""),
-		S3SecretKey:      envString("S3_SECRET_KEY", ""),
-		S3Endpoint:       s3Endpoint, // Optional: for non-AWS providers
-		S3ForcePathStyle: envBool("S3_FORCE_PATH_STYLE", s3Endpoint != ""),
 	}
 
 	if err := missing.Err(); err != nil {
@@ -229,8 +180,8 @@ func Load() (*Config, error) {
 		return nil, apiKeyPepperErr
 	}
 
-	if billingEnabledErr != nil {
-		return nil, billingEnabledErr
+	if anchorDataKeyErr != nil {
+		return nil, anchorDataKeyErr
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -292,26 +243,6 @@ func envStringRequiredIf(missing *missingConfig, required bool, key string) stri
 	return envString(key, "")
 }
 
-func envBillingEnabled(missing *missingConfig, isProduction bool) (bool, error) {
-	value := os.Getenv("BILLING_ENABLED")
-	if strings.TrimSpace(value) == "" {
-		if isProduction {
-			missing.add("BILLING_ENABLED")
-		}
-
-		return false, nil
-	}
-
-	switch value {
-	case "true":
-		return true, nil
-	case "false":
-		return false, nil
-	default:
-		return false, ErrInvalidBillingEnabled
-	}
-}
-
 func envBase64KeyRequired(missing *missingConfig, key string, expectedBytes int, invalidErr error) ([]byte, error) {
 	value := strings.TrimSpace(os.Getenv(key))
 	if value == "" {
@@ -366,24 +297,6 @@ func envStringListRequiredIfProduction(missing *missingConfig, isProduction bool
 
 		seen[item] = struct{}{}
 		values = append(values, item)
-	}
-
-	return values
-}
-
-func envStringList(key string) []string {
-	value := strings.TrimSpace(os.Getenv(key))
-	if value == "" {
-		return nil
-	}
-
-	parts := strings.Split(value, ",")
-	values := make([]string, 0, len(parts))
-
-	for _, part := range parts {
-		if item := strings.TrimSpace(part); item != "" {
-			values = append(values, item)
-		}
 	}
 
 	return values
@@ -471,24 +384,6 @@ func envDuration(key string, def time.Duration) time.Duration {
 	return d
 }
 
-func envBool(key string, def bool) bool {
-	value, ok := os.LookupEnv(key)
-	if !ok || strings.TrimSpace(value) == "" {
-		return def
-	}
-
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "true", "1", "yes", "y", "on":
-		return true
-	case "false", "0", "no", "n", "off":
-		return false
-	default:
-		slog.Warn("config invalid boolean, using default", "key", key, "value", value, "default", def)
-
-		return def
-	}
-}
-
 func (c *Config) IsDevelopment() bool {
 	return c.AppEnv == appEnvDevelopment
 }
@@ -513,8 +408,12 @@ func (c *Config) Validate() error {
 	c.AppURL = appURL
 	c.FrontendURL = frontendURL
 
-	if (c.S3AccessKey == "") != (c.S3SecretKey == "") {
-		return ErrS3CredentialPair
+	if c.PushoverAPIURL != "" {
+		pushoverURL, err := normalizeBaseURL(c.PushoverAPIURL, c.IsProduction(), ErrInvalidPushoverURL)
+		if err != nil {
+			return err
+		}
+		c.PushoverAPIURL = pushoverURL
 	}
 
 	normalizedOrigins := make([]string, 0, len(c.CORSAllowedOrigins))
@@ -535,37 +434,6 @@ func (c *Config) Validate() error {
 	}
 
 	c.CORSAllowedOrigins = normalizedOrigins
-
-	stripePrices := make([]string, 0,
-		4+
-			len(c.StripeHistoricalPriceIDsProMonthly)+
-			len(c.StripeHistoricalPriceIDsProYearly)+
-			len(c.StripeHistoricalPriceIDsEnterpriseMonthly)+
-			len(c.StripeHistoricalPriceIDsEnterpriseYearly),
-	)
-	stripePrices = append(stripePrices,
-		c.StripePriceIDProMonthly,
-		c.StripePriceIDProYearly,
-		c.StripePriceIDEnterpriseMonthly,
-		c.StripePriceIDEnterpriseYearly,
-	)
-	stripePrices = append(stripePrices, c.StripeHistoricalPriceIDsProMonthly...)
-	stripePrices = append(stripePrices, c.StripeHistoricalPriceIDsProYearly...)
-	stripePrices = append(stripePrices, c.StripeHistoricalPriceIDsEnterpriseMonthly...)
-	stripePrices = append(stripePrices, c.StripeHistoricalPriceIDsEnterpriseYearly...)
-	seenStripePrices := map[string]struct{}{}
-
-	for _, priceID := range stripePrices {
-		if priceID == "" {
-			continue
-		}
-
-		if _, exists := seenStripePrices[priceID]; exists {
-			return ErrDuplicateStripePrice
-		}
-
-		seenStripePrices[priceID] = struct{}{}
-	}
 
 	return nil
 }
@@ -595,21 +463,16 @@ func (c *Config) FrontendURLFor(path string) string {
 // Safe to expose in ctx, templates and client-facing contexts.
 func (c *Config) Sanitized() *Config {
 	return &Config{
-		AppName:      c.AppName,
-		AppEnv:       c.AppEnv,
-		AppURL:       c.AppURL,
-		FrontendURL:  c.FrontendURL,
-		Port:         c.Port,
-		SupportEmail: c.SupportEmail,
-		ContentPath:  c.ContentPath,
-
-		FrontendAppPath:     c.FrontendAppPath,
-		FrontendBillingPath: c.FrontendBillingPath,
-		CORSAllowedOrigins:  append([]string(nil), c.CORSAllowedOrigins...),
+		AppName:            c.AppName,
+		AppEnv:             c.AppEnv,
+		AppURL:             c.AppURL,
+		FrontendURL:        c.FrontendURL,
+		Port:               c.Port,
+		SupportEmail:       c.SupportEmail,
+		FrontendAppPath:    c.FrontendAppPath,
+		CORSAllowedOrigins: append([]string(nil), c.CORSAllowedOrigins...),
 
 		EmailFrom: c.EmailFrom,
-
-		BillingEnabled: c.BillingEnabled,
 
 		GoogleClientID: c.GoogleClientID,
 		GitHubClientID: c.GitHubClientID,

@@ -8,55 +8,47 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/repository"
-	"github.com/YashedP/go-boilerplate/internal/service/email"
-	"github.com/YashedP/go-boilerplate/internal/timestamp"
+	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/repository"
+	"github.com/YashedP/Anchor/internal/service/email"
 )
 
 var (
 	ErrInvalidCurrentPassword     = errors.New("current password is incorrect")
-	ErrActiveSubscription         = errors.New("cannot delete account with active subscription")
 	ErrPasswordlessPasswordUpdate = errors.New("passwordless account cannot update password")
 )
 
 type UserService struct {
-	authRepository      repository.AuthRepository
-	userRepository      repository.UserRepository
-	profileRepository   repository.ProfileRepository
-	objectCleanup       userObjectCleanupService
-	emailService        userEmailService
-	subscriptionService subscriptionReader
-}
-
-type userObjectCleanupService interface {
-	Process(ctx context.Context, jobs []*model.ObjectCleanupJob, attemptedAt timestamp.Time) (ObjectCleanupResult, error)
+	authRepository    repository.AuthRepository
+	userRepository    repository.UserRepository
+	profileRepository repository.ProfileRepository
+	emailService      userEmailService
+	accountCleanup    accountDeletionPreparer
 }
 
 type userEmailService interface {
 	SendAccountDeletedEmail(ctx context.Context, email, name string) error
 }
 
-var (
-	_ userObjectCleanupService = (*ObjectCleanupService)(nil)
-	_ userEmailService         = email.EmailService(nil)
-)
+type accountDeletionPreparer interface {
+	PrepareAccountDeletion(ctx context.Context, userID string) error
+}
+
+var _ userEmailService = email.EmailService(nil)
 
 func NewUserService(
 	authRepository repository.AuthRepository,
 	userRepository repository.UserRepository,
 	profileRepository repository.ProfileRepository,
-	objectCleanup userObjectCleanupService,
 	emailService userEmailService,
-	subscriptionService subscriptionReader,
+	accountCleanup accountDeletionPreparer,
 ) *UserService {
 	return &UserService{
-		authRepository:      authRepository,
-		userRepository:      userRepository,
-		profileRepository:   profileRepository,
-		objectCleanup:       objectCleanup,
-		emailService:        emailService,
-		subscriptionService: subscriptionService,
+		authRepository:    authRepository,
+		userRepository:    userRepository,
+		profileRepository: profileRepository,
+		emailService:      emailService,
+		accountCleanup:    accountCleanup,
 	}
 }
 
@@ -111,30 +103,24 @@ func (s *UserService) UpdatePassword(
 }
 
 func (s *UserService) DeleteAccount(ctx context.Context, userID string) error {
+	if s.accountCleanup != nil {
+		if err := s.accountCleanup.PrepareAccountDeletion(ctx, userID); err != nil {
+			return fmt.Errorf("prepare Anchor account deletion: %w", err)
+		}
+	}
+
 	// Delete authoritative database state before external side effects.
-	now := timestamp.Now()
-
-	deleted, err := s.userRepository.DeleteAccountIfAllowed(ctx, userID, now)
+	deleted, err := s.userRepository.DeleteAccount(ctx, userID)
 	if err != nil {
-		if errors.Is(err, repository.ErrAccountDeletionBlocked) {
-			return ErrActiveSubscription
-		}
-
-		if errors.Is(err, repository.ErrAccountCheckoutPending) {
-			return ErrCheckoutPending
-		}
-
 		return fmt.Errorf("failed to delete user: %w", err)
 	}
 
-	_, err = s.objectCleanup.Process(ctx, deleted.CleanupJobs, timestamp.Now())
-	if err != nil {
-		slog.WarnContext(ctx, "account object cleanup deferred", "user_id", userID, "error", err)
-	}
-
-	err = s.emailService.SendAccountDeletedEmail(ctx, deleted.Email, deleted.DisplayName)
-	if err != nil {
-		slog.WarnContext(ctx, "failed to send account deleted email", "user_id", userID, "email", deleted.Email, "error", err)
+	if err := s.emailService.SendAccountDeletedEmail(ctx, deleted.Email, deleted.DisplayName); err != nil {
+		slog.WarnContext(ctx, "failed to send account deleted email",
+			"user_id", userID,
+			"email", deleted.Email,
+			"error", err,
+		)
 	}
 
 	return nil

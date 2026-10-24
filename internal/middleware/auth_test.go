@@ -8,15 +8,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/YashedP/go-boilerplate/internal/api"
-	"github.com/YashedP/go-boilerplate/internal/config"
-	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
-	"github.com/YashedP/go-boilerplate/internal/httpcookie"
-	"github.com/YashedP/go-boilerplate/internal/middleware"
-	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/repository"
-	"github.com/YashedP/go-boilerplate/internal/service"
-	"github.com/YashedP/go-boilerplate/internal/timestamp"
+	"github.com/YashedP/Anchor/internal/api"
+	"github.com/YashedP/Anchor/internal/config"
+	"github.com/YashedP/Anchor/internal/ctxkeys"
+	"github.com/YashedP/Anchor/internal/httpcookie"
+	"github.com/YashedP/Anchor/internal/middleware"
+	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/repository"
+	"github.com/YashedP/Anchor/internal/service"
+	"github.com/YashedP/Anchor/internal/timestamp"
 )
 
 func TestAuthMiddlewareDoesNotOverwriteAPIKeyContext(t *testing.T) {
@@ -45,7 +45,7 @@ func TestAuthMiddlewareDoesNotOverwriteAPIKeyContext(t *testing.T) {
 
 	ctx := ctxkeys.Set(context.Background(), ctxkeys.AuthKind, model.AuthKindAPIKey)
 	ctx = ctxkeys.Set(ctx, ctxkeys.UserID, "api-user")
-	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/goals", nil)
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/automations", nil)
 	request.AddCookie(&http.Cookie{Name: authCookies.SessionCookieName(), Value: "session-token"})
 
 	response := httptest.NewRecorder()
@@ -143,7 +143,7 @@ func TestIsAPIRequestRecognizesOnlyVersionedAPIPaths(t *testing.T) {
 		want bool
 	}{
 		{name: "versioned API path", path: "/v1/session", want: true},
-		{name: "nested versioned API path", path: "/v1/goals/goal-1", want: true},
+		{name: "nested versioned API path", path: "/v1/automations/automation-1", want: true},
 		{name: "version prefix lookalike", path: "/v10/session"},
 		{name: "removed API prefix", path: "/api/v1/session"},
 		{name: "browser route", path: "/auth/google"},
@@ -397,6 +397,56 @@ func TestRequireAPIRecentAuth(t *testing.T) {
 
 			if test.wantRecentSession != "" && recentAuth.sessions[0] != test.wantRecentSession {
 				t.Fatalf("recent auth session = %q, want %q", recentAuth.sessions[0], test.wantRecentSession)
+			}
+		})
+	}
+}
+
+func TestRequireAPIRecentSessionOrAPIKey(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name            string
+		ctx             func() context.Context
+		recentAuthErr   error
+		wantStatus      int
+		wantCalled      bool
+		wantRecentCalls int
+	}{
+		{name: "missing auth rejected", ctx: context.Background, wantStatus: http.StatusUnauthorized},
+		{name: "verified api key accepted without recent auth", ctx: apiKeyAuthContext, wantStatus: http.StatusNoContent, wantCalled: true},
+		{name: "session still requires recent auth", ctx: sessionAuthContext, recentAuthErr: service.ErrRecentAuthRequired, wantStatus: http.StatusForbidden, wantRecentCalls: 1},
+		{name: "recent session accepted", ctx: sessionAuthContext, wantStatus: http.StatusNoContent, wantCalled: true, wantRecentCalls: 1},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			recentAuth := &recentAuthServiceStub{err: test.recentAuthErr}
+			called := false
+			handler := api.Handle(middleware.RequireAPIRecentSessionOrAPIKey(recentAuth, func(w http.ResponseWriter, _ *http.Request) error {
+				called = true
+
+				w.WriteHeader(http.StatusNoContent)
+
+				return nil
+			}))
+			request := httptest.NewRequestWithContext(test.ctx(), http.MethodPatch, "/v1/anchor-settings", nil)
+			response := httptest.NewRecorder()
+
+			handler.ServeHTTP(response, request)
+
+			if response.Code != test.wantStatus {
+				t.Fatalf("status = %d, want %d", response.Code, test.wantStatus)
+			}
+
+			if called != test.wantCalled {
+				t.Fatalf("handler called = %t, want %t", called, test.wantCalled)
+			}
+
+			if len(recentAuth.sessions) != test.wantRecentCalls {
+				t.Fatalf("recent auth calls = %d, want %d", len(recentAuth.sessions), test.wantRecentCalls)
 			}
 		})
 	}

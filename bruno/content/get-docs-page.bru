@@ -1,21 +1,22 @@
 meta {
-  name: Get Docs Page
+  name: Get Product Docs Page
   type: http
-  seq: 5
+  seq: 2
 }
 
 get {
-  url: {{base_url}}/v1/content/docs/{{docs_page}}
+  url: {{base_url}}/v1/content/docs/{{path}}
   body: none
   auth: none
 }
 
 assert {
   res.status: eq 200
+  res.body.page.slug: eq {{path}}
 }
 
 docs {
-  # Get Docs Page
+  # Get Product Docs Page
 
-  Returns one backend-owned docs markdown page.
+  Returns one Anchor product guide and its navigation context.
 }

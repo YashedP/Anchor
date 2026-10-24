@@ -1,21 +1,22 @@
 meta {
   name: Get Legal Page
   type: http
-  seq: 6
+  seq: 3
 }
 
 get {
-  url: {{base_url}}/v1/content/legal/{{legal_page}}
+  url: {{base_url}}/v1/content/legal/{{page}}
   body: none
   auth: none
 }
 
 assert {
   res.status: eq 200
+  res.body.slug: eq {{page}}
 }
 
 docs {
   # Get Legal Page
 
-  Returns a legal page such as privacy, terms, or cookies.
+  Returns Anchor's privacy, terms, or cookie document.
 }

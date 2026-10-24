@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/YashedP/go-boilerplate/internal/service"
+	"github.com/YashedP/Anchor/internal/service"
 )
 
 func TestLegalServiceConcurrentReloadAndRead(t *testing.T) {

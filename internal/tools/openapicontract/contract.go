@@ -114,14 +114,14 @@ var brunoOnlyOperations = map[operationKey]string{
 }
 
 var brunoAssertionOptionalOperations = map[operationKey]struct{}{
-	{"GET", "/auth/google"}:                  {},
-	{"GET", "/auth/google/callback"}:         {},
-	{"GET", "/auth/github"}:                  {},
-	{"GET", "/auth/github/callback"}:         {},
-	{"POST", "/webhooks/payment/{provider}"}: {},
+	{"GET", "/auth/google"}:                                      {},
+	{"GET", "/auth/google/callback"}:                             {},
+	{"GET", "/auth/github"}:                                      {},
+	{"GET", "/auth/github/callback"}:                             {},
+	{"POST", "/webhooks/pushover/receipts/{delivery_public_id}"}: {},
 }
 
-// Normalize rewrites only the known Swag OpenAPI 3 generation gaps.
+// Normalize rewrites known Swag OpenAPI 3 generation gaps.
 func Normalize(jsonPath, yamlPath, handlerDir string) error {
 	spec, err := readJSONSpec(jsonPath)
 	if err != nil {
@@ -139,46 +139,11 @@ func Normalize(jsonPath, yamlPath, handlerDir string) error {
 	if err := normalizeMultipartUploads(spec, contracts.MultipartUploads); err != nil {
 		return err
 	}
-	if err := normalizeEmptyObjectRequestBodyOneOfs(spec); err != nil {
-		return err
-	}
 	if err := normalizeSecurity(spec); err != nil {
 		return err
 	}
 	if err := writeSpecs(spec, jsonPath, yamlPath); err != nil {
 		return err
-	}
-
-	return nil
-}
-
-func normalizeEmptyObjectRequestBodyOneOfs(spec map[string]any) error {
-	operations, err := specOperations(spec)
-	if err != nil {
-		return err
-	}
-	for key := range operations {
-		operation, err := getOperation(spec, key)
-		if err != nil {
-			return err
-		}
-		requestBody, _ := object(operation["requestBody"])
-		content, _ := object(requestBody["content"])
-		for _, value := range content {
-			media, _ := object(value)
-			schema, _ := object(media["schema"])
-			if !isEmptyObjectRefOneOf(schema) {
-				continue
-			}
-			for _, candidate := range schema["oneOf"].([]any) { //nolint:forcetypeassert // Shape was verified above.
-				item, _ := object(candidate)
-				if _, ok := item["$ref"]; ok {
-					media["schema"] = item
-
-					break
-				}
-			}
-		}
 	}
 
 	return nil
@@ -808,7 +773,7 @@ func mergePatchRequestType(expression ast.Expr) (string, bool) {
 
 func isMergePatchSelector(expression ast.Expr) bool {
 	selector, ok := expression.(*ast.SelectorExpr)
-	if !ok || selector.Sel.Name != "MergePatch" {
+	if !ok || (selector.Sel.Name != "MergePatch" && selector.Sel.Name != "MergePatchWithFields") {
 		return false
 	}
 
@@ -1589,13 +1554,13 @@ func parseBrunoRequest(data []byte) (string, string, bool) {
 		name := strings.TrimSuffix(strings.TrimPrefix(value, "{{"), "}}")
 		aliases := map[string]string{
 			"account_session_id":          "id",
-			"blog_slug":                   "slug",
-			"blog_tag":                    "tag",
-			"docs_page":                   "path",
 			"api_key_id":                  "id",
 			"goal_id":                     "id",
 			"goal_step":                   "step",
-			"legal_page":                  "page",
+			"automation_id":               "automation_id",
+			"notification_id":             "notification_id",
+			"notification_public_id":      "notification_public_id",
+			"delivery_public_id":          "delivery_public_id",
 			"email_challenge_id":          "id",
 			"recent_email_challenge_id":   "id",
 			"password_reset_challenge_id": "id",
@@ -1732,6 +1697,11 @@ func verifyBrunoEnvironments(root string) error {
 		"api_key_id",
 		"account_session_id",
 		"goal_id",
+		"automation_id",
+		"notification_id",
+		"notification_public_id",
+		"delivery_public_id",
+		"response_token",
 	}
 
 	entries, err := os.ReadDir(root)

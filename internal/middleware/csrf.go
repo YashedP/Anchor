@@ -8,10 +8,10 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/YashedP/go-boilerplate/internal/api"
-	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
-	"github.com/YashedP/go-boilerplate/internal/httpcookie"
-	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/Anchor/internal/api"
+	"github.com/YashedP/Anchor/internal/ctxkeys"
+	"github.com/YashedP/Anchor/internal/httpcookie"
+	"github.com/YashedP/Anchor/internal/model"
 )
 
 const (
@@ -37,6 +37,14 @@ func CSRFProtection(resolver clientIPResolver, authCookies *httpcookie.AuthCooki
 
 			// Skip CSRF check for webhooks (external services)
 			if strings.HasPrefix(r.URL.Path, "/webhooks/") {
+				next.ServeHTTP(w, r)
+
+				return
+			}
+
+			// Notification response routes authenticate a narrow capability in a
+			// dedicated header and intentionally do not require a browser session.
+			if strings.HasPrefix(r.URL.Path, "/v1/notification-responses/") {
 				next.ServeHTTP(w, r)
 
 				return

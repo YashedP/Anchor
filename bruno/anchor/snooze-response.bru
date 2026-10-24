@@ -1,0 +1,28 @@
+meta {
+  name: Snooze Response Capability
+  type: http
+  seq: 22
+}
+post {
+  url: {{base_url}}/v1/notification-responses/{{notification_public_id}}/snooze
+  body: json
+  auth: none
+}
+headers {
+  Content-Type: application/json
+  X-Anchor-Response-Token: {{response_token}}
+}
+body:json {
+  {
+    "snoozed_until": "2026-07-25T12:00:00Z"
+  }
+}
+assert {
+  res.status: eq 200
+}
+docs {
+  # Snooze Response Capability
+
+  Replays the current escalation step and urgency at the requested time without consuming another escalation position.
+  The explicit time bypasses Anchor quiet hours and Automation delivery windows, but it must remain before any fixed deadline.
+}

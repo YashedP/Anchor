@@ -1,0 +1,36 @@
+meta {
+  name: Create Expiration Reminder
+  type: http
+  seq: 39
+}
+post {
+  url: {{base_url}}/v1/reminders
+  body: json
+  auth: none
+}
+headers {
+  Authorization: Bearer {{api_key}}
+  Content-Type: application/json
+}
+body:json {
+  {
+    "idempotency_key": "passport-expiration-2034",
+    "kind": "expiration",
+    "name": "Passport",
+    "expiration": {
+      "date": "2034-05-17",
+      "steps": [
+        {"day_offset": -30, "local_time": "10:00", "urgency": "routine"},
+        {"day_offset": -7, "local_time": "10:00", "urgency": "important"}
+      ],
+      "emergency_escalation_enabled": false,
+      "completion_grace_seconds": 300
+    }
+  }
+}
+assert {
+  res.status: eq 201
+  res.body.kind: eq expiration
+  res.body.expiration.date: eq 2034-05-17
+  res.body.expiration.date_precision: eq day
+}

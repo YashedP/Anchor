@@ -1,0 +1,22 @@
+meta {
+  name: Skip Notification
+  type: http
+  seq: 17
+}
+post {
+  url: {{base_url}}/v1/notifications/{{notification_id}}/skip
+  body: json
+  auth: none
+}
+headers {
+  Authorization: Bearer {{api_key}}
+  Content-Type: application/json
+}
+body:json {
+  {
+    "note": "Not applicable today."
+  }
+}
+assert {
+  res.status: eq 200
+}
