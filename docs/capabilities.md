@@ -15,7 +15,7 @@ A product requirement's silence is not authorization to remove reusable platform
 - Provisions accounts only after browser-bound email-code or OAuth email proof succeeds; requesting a code does not create an unverified user.
 - Uses `users.email` as the sole email authentication and ownership boundary; OAuth provider email remains metadata and never becomes an email login alias.
 - Keeps OAuth identity bound to the provider's stable subject rather than its mutable email.
-- Verifies Google identity from a signed OIDC ID token and requires GitHub's verified primary email before account creation or linking.
+- Verifies Google identity from a signed OIDC ID token through provider-neutral discovery and JWKS (issuer, audience, `azp`, expiry, PKCE, and state-bound nonce), and requires GitHub's verified primary email before account creation or linking.
 - Resolves concurrent email-code, OAuth, and email-change claims transactionally so one email cannot silently belong to multiple accounts.
 - Uses code-only email challenges that require an HttpOnly initiating-browser secret, preventing scanners or email contents alone from authenticating.
 - Routes callback outcomes through stable frontend handoffs (`/auth/complete` and `/auth/recent/complete`) with typed, client-safe error codes.

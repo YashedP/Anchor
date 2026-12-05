@@ -5,7 +5,6 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
-	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -20,7 +19,6 @@ import (
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/github"
 	"golang.org/x/oauth2/google"
-	"google.golang.org/api/idtoken"
 
 	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/authredirect"
@@ -30,6 +28,7 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
 	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/oidcverify"
 	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/service"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
@@ -64,6 +63,7 @@ type authHandler struct {
 	profileService          profileReader
 	subscriptionService     subscriptionReader
 	googleOAuthConfig       *oauth2.Config
+	googleIDTokens          idTokenVerifier
 	githubOAuthConfig       *oauth2.Config
 	oauthStateEncryptionKey []byte
 	clientIPResolver        authClientIPResolver
@@ -94,6 +94,12 @@ type authAuthService interface {
 	CompleteOnboarding(ctx context.Context, userID, name string) error
 }
 
+// idTokenVerifier checks an OIDC ID token's signature, issuer, audience,
+// expiry, and nonce. It is provider-neutral; Google is one configured issuer.
+type idTokenVerifier interface {
+	Verify(ctx context.Context, rawIDToken, expectedNonce string) (oidcverify.Claims, error)
+}
+
 type authClientIPResolver interface {
 	Resolve(request *http.Request) string
 }
@@ -113,6 +119,7 @@ type subscriptionReader interface {
 var (
 	_ authAuthService      = (*service.AuthService)(nil)
 	_ authClientIPResolver = (*clientip.Resolver)(nil)
+	_ idTokenVerifier      = (*oidcverify.Verifier)(nil)
 	_ userReader           = (*service.UserService)(nil)
 	_ profileReader        = (*service.ProfileService)(nil)
 	_ subscriptionReader   = (*service.SubscriptionService)(nil)
@@ -142,6 +149,8 @@ func NewAuthHandler(
 			Scopes:       []string{"openid", "email", "profile"},
 			Endpoint:     google.Endpoint,
 		},
+		// Discovery and JWKS load on the first callback, never at startup.
+		googleIDTokens: oidcverify.New(oidcverify.GoogleIssuer, cfg.GoogleClientID),
 		githubOAuthConfig: &oauth2.Config{
 			ClientID:     cfg.GitHubClientID,
 			ClientSecret: cfg.GitHubClientSecret,
@@ -525,7 +534,13 @@ func (h *authHandler) oauthCallback(
 
 	input, err := fetchIdentity(r.Context(), token, oauthConfig.Client(r.Context(), token), envelope.OIDCNonce)
 	if err != nil {
-		slog.WarnContext(r.Context(), "oauth provider identity unavailable", "error", err, "provider", provider)
+		level := slog.LevelWarn
+		if errors.Is(err, oidcverify.ErrDiscoveryUnavailable) {
+			// Operational, not user error: the issuer's discovery or keys are unreachable.
+			level = slog.LevelError
+		}
+
+		slog.Log(r.Context(), level, "oauth provider identity unavailable", "error", err, "provider", provider)
 		http.Redirect(w, r, oauthCallbackErrorRedirectURL(cfg, envelope, oauthIdentityErrorCode(err)), http.StatusSeeOther)
 
 		return
@@ -707,86 +722,32 @@ func (h *authHandler) fetchGoogleIdentity(ctx context.Context, token *oauth2.Tok
 		return service.OAuthIdentityInput{}, ErrProviderIdentityUnavailable
 	}
 
-	payload, err := idtoken.Validate(ctx, rawIDToken, h.googleOAuthConfig.ClientID)
+	claims, err := h.googleIDTokens.Verify(ctx, rawIDToken, expectedNonce)
 	if err != nil {
-		return service.OAuthIdentityInput{}, fmt.Errorf("validate google id token: %w", err)
+		return service.OAuthIdentityInput{}, fmt.Errorf("%w: verify google id token: %w", ErrProviderIdentityUnavailable, err)
 	}
 
-	if err := validateGoogleOIDCNonce(payload, expectedNonce); err != nil {
-		return service.OAuthIdentityInput{}, ErrProviderIdentityUnavailable
-	}
-
-	return googleIdentityFromIDTokenPayload(payload)
+	return oidcIdentityInput(model.OAuthProviderGoogle, claims)
 }
 
-func validateGoogleOIDCNonce(payload *idtoken.Payload, expectedNonce string) error {
-	nonce, err := googleIDTokenClaimString(payload, "nonce")
-	if err != nil || nonce == "" || expectedNonce == "" || subtle.ConstantTimeCompare([]byte(nonce), []byte(expectedNonce)) != 1 {
-		return ErrProviderIdentityUnavailable
-	}
-
-	return nil
-}
-
-func googleIdentityFromIDTokenPayload(payload *idtoken.Payload) (service.OAuthIdentityInput, error) {
-	subject := strings.TrimSpace(payload.Subject)
-	if subject == "" {
-		return service.OAuthIdentityInput{}, ErrProviderIdentityUnavailable
-	}
-
-	verified, err := googleIDTokenClaimBool(payload, "email_verified")
-	if err != nil {
-		return service.OAuthIdentityInput{}, err
-	}
-
+// oidcIdentityInput maps verified ID-token claims to the service's identity
+// input. An unverified email is dropped so only the subject reaches policy.
+func oidcIdentityInput(provider model.OAuthProvider, claims oidcverify.Claims) (service.OAuthIdentityInput, error) {
 	normalizedEmail := ""
 
-	if verified {
-		email, err := googleIDTokenClaimString(payload, "email")
-		if err != nil {
-			return service.OAuthIdentityInput{}, err
-		}
-
-		normalizedEmail = strings.TrimSpace(strings.ToLower(email))
+	if claims.EmailVerified {
+		normalizedEmail = strings.TrimSpace(strings.ToLower(claims.Email))
 		if err := validateProviderEmail(normalizedEmail); err != nil {
 			return service.OAuthIdentityInput{}, err
 		}
 	}
 
 	return service.OAuthIdentityInput{
-		Provider:              model.OAuthProviderGoogle,
-		ProviderSubject:       subject,
+		Provider:              provider,
+		ProviderSubject:       claims.Subject,
 		ProviderEmail:         normalizedEmail,
-		ProviderEmailVerified: verified,
+		ProviderEmailVerified: claims.EmailVerified,
 	}, nil
-}
-
-func googleIDTokenClaimString(payload *idtoken.Payload, key string) (string, error) {
-	value, ok := payload.Claims[key]
-	if !ok || value == nil {
-		return "", nil
-	}
-
-	str, ok := value.(string)
-	if !ok {
-		return "", ErrProviderIdentityUnavailable
-	}
-
-	return str, nil
-}
-
-func googleIDTokenClaimBool(payload *idtoken.Payload, key string) (bool, error) {
-	value, ok := payload.Claims[key]
-	if !ok || value == nil {
-		return false, nil
-	}
-
-	verified, ok := value.(bool)
-	if !ok {
-		return false, ErrProviderIdentityUnavailable
-	}
-
-	return verified, nil
 }
 
 //nolint:funcorder // OAuth helpers stay beside provider callbacks so the state flow is readable.

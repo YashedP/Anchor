@@ -25,6 +25,9 @@ does not create two accounts with the same email.
 ## OAuth Identity
 
 OAuth identities are keyed by the provider's stable subject, not by email.
+Google is an OpenID Connect provider: its ID token is verified by a
+provider-neutral verifier using the issuer's discovery document and published
+keys. GitHub stays plain OAuth2 and its verified primary email comes from its API.
 Provider email is metadata only: it does not become an email login, reserve an
 address, or authorize account access.
 

@@ -55,6 +55,8 @@ Every authenticated request carries one principal. Product code reads only its s
 ## Provider Safety
 
 - Protect OAuth state so browsers cannot read or alter backend-owned flow context.
+- Verify inbound OIDC ID tokens through `internal/oidcverify`: discovery and JWKS from the configured issuer, asymmetric algorithms only, exact issuer, audience plus `azp`, expiry, and the nonce bound in OAuth state. `email_verified` counts only as a JSON `true`.
+- Discovery loads on the first callback, never at startup, within a five-second bound; failures are not cached. An unreachable issuer hands off `oauth_identity_unavailable` and logs at error level.
 - Reserve `/webhooks/*` for authenticated server-to-server traffic that bypasses CSRF; never place browser, session, or API routes there.
 - Verify provider signatures or equivalent authentication, handle duplicates and reordering idempotently when safe, and document intentionally ignored errors with narrow lint comments.
 

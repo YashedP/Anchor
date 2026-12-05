@@ -3,7 +3,6 @@ package handler
 
 import (
 	"context"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +12,6 @@ import (
 	"time"
 
 	"golang.org/x/oauth2"
-	"google.golang.org/api/idtoken"
 
 	"github.com/YashedP/go-boilerplate/internal/authredirect"
 	"github.com/YashedP/go-boilerplate/internal/config"
@@ -108,21 +106,6 @@ func TestOAuthCallbackSendsProtectedPKCEVerifier(t *testing.T) {
 	}
 	if location := response.Header().Get("Location"); !strings.Contains(location, string(authredirect.ErrorOAuthIdentityUnavailable)) {
 		t.Fatalf("Location = %q, want identity-unavailable redirect", location)
-	}
-}
-
-func TestValidateGoogleOIDCNonce(t *testing.T) {
-	t.Parallel()
-
-	payload := &idtoken.Payload{Claims: map[string]any{"nonce": "expected"}}
-	if err := validateGoogleOIDCNonce(payload, "expected"); err != nil {
-		t.Fatalf("validateGoogleOIDCNonce() error = %v", err)
-	}
-
-	for _, value := range []string{"", "wrong"} {
-		if err := validateGoogleOIDCNonce(payload, value); !errors.Is(err, ErrProviderIdentityUnavailable) {
-			t.Fatalf("validateGoogleOIDCNonce(%q) error = %v, want identity unavailable", value, err)
-		}
 	}
 }
 

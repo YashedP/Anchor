@@ -112,7 +112,7 @@ Use targeted Make targets for fast iteration when useful, but before every commi
 | Dependency wiring | `internal/app/app.go` |
 | Config | `internal/config/config.go`, `.env.example` |
 | API helpers | `internal/api/` |
-| Auth/session/CSRF | `internal/service/auth.go`, `internal/repository/session.go`, `internal/middleware/`, `internal/model/principal.go` |
+| Auth/session/CSRF | `internal/service/auth.go`, `internal/repository/session.go`, `internal/middleware/`, `internal/model/principal.go`, `internal/oidcverify/` |
 | Billing | `internal/service/payment/stripe.go`, `internal/service/subscription.go` |
 | Content APIs | `internal/service/{blog,docs,legal}.go`, `internal/handler/content.go` |
 | Storage | `internal/storage/`, `internal/service/file.go` |
