@@ -24,6 +24,22 @@ Boilerplate keeps ownership explicit: handlers own HTTP contracts, services own 
 - Read the caller only from the request principal (`ctxkeys.Principal`); product handlers and services depend on its subject alone, while credential kind, session ID, and scopes stay in auth code.
 - Model provider acceptance, acknowledgment, expiration, retry, and cancellation separately; verify official semantics and test with fakes or local servers.
 
+## Identity And Product Boundary
+
+- Identity owns credentials, `users.email`, OAuth identities, sessions, email challenges, auth grants, API keys, signing keys, and the principal: `AuthService`, `APIKeyService`, `authtoken`, `oidcverify`, auth middleware, and the auth, session, and account-security handlers.
+- Product owns profiles, subscriptions and entitlements, goals, files, and content; its handlers and services take only the principal's subject as an owner ID.
+- `UserService` owns account lifecycle (onboarding and deletion); every credential change, including password change, lives in `AuthService`.
+- Route trust (session-only, recent-auth, API-key actions) lives in `internal/routes` and middleware, never in product code.
+
+Deliberate couplings, the map for extracting an auth service:
+
+- **Provisioning**: email-code and OAuth sign-up insert the user, an empty profile, and a free subscription in one auth transaction, so every account has product rows. A split needs product-side provisioning on first sight of a subject.
+- **Session contract**: `GET /v1/session` and the password, email-code, and reset sign-in responses return user, profile, subscription, and entitlements; `GET /v1/me` does the same for API keys. A split needs a composing endpoint.
+- **Display names**: auth emails (email change, OAuth connect and disconnect) read `profiles.name` for the greeting, falling back to `User`.
+- **Checkout email**: checkout reads `users.email` for the Stripe customer; access tokens carry no email claim.
+- **Deletion**: account deletion is product-led. `DeleteAccountIfAllowed` blocks on billing state, queues file cleanup, and deletes the user row, cascading identity rows and sessions.
+- **Onboarding**: `POST /v1/auth/onboarding` sets `users.onboarded_at` and `profiles.name` together; the path is contract, the code is account-owned.
+
 ## Persistence And Composition
 
 - Use context-aware `sqlx`, explicit columns, qualified shared columns in joins, `sql.ErrNoRows` and zero-row sentinel translations, and wrapped operational errors.

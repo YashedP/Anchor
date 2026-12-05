@@ -64,7 +64,7 @@ func SetupRoutes(app *app.App) http.Handler {
 	router.HandleAPI("POST /v1/auth/recent/oauth/{provider}", auth.APIStartRecentAuthOAuth, authRateLimiter.LimitRecentAuthOAuthStart, middleware.RequireAPISessionAuth)
 	router.HandleAPI("POST /v1/auth/refresh", auth.APIRefresh, authRateLimiter.LimitRefresh)
 	router.HandleAPI("POST /v1/auth/logout", auth.APILogout, middleware.RequireAPIAuth)
-	router.HandleAPI("POST /v1/auth/onboarding", auth.APICompleteOnboarding, middleware.RequireAPIAuth)
+	router.HandleAPI("POST /v1/auth/onboarding", account.APICompleteOnboarding, middleware.RequireAPIAuth)
 	router.HandleAPI("POST /v1/auth/password-reset/email-challenges", auth.APIStartPasswordResetChallenge, authRateLimiter.LimitForgotPasswordSend)
 	router.HandleAPI("POST /v1/auth/password-reset/email-challenges/{id}/verify", auth.APIVerifyPasswordResetChallenge, authRateLimiter.LimitEmailCodeVerification)
 	router.HandleAPI("POST /v1/auth/reset-password", auth.APIResetPassword, authRateLimiter.LimitResetPassword)

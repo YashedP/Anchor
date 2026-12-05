@@ -1033,7 +1033,7 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 		cfg.SessionExpiry,
 		cfg.EmailTokenExpiry,
 	)
-	userService := service.NewUserService(authRepo, userRepo, profileRepo, objectCleanupService, emailService, subscriptionService)
+	userService := service.NewUserService(userRepo, objectCleanupService, emailService)
 	profileService := service.NewProfileService(profileRepo)
 	authCookies := httpcookie.NewAuthCookies(cfg)
 

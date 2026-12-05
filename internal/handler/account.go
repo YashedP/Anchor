@@ -122,6 +122,7 @@ type AccountHandler struct {
 }
 
 type accountAuthService interface {
+	UpdatePassword(ctx context.Context, userID, currentSessionID, currentPassword, newPassword string) error
 	RequestEmailChange(ctx context.Context, userID, sessionID, newEmail string) (*service.EmailAuthChallengeStart, error)
 	CompleteEmailChange(ctx context.Context, challengeID, browserSecret, code, userID, sessionID string) (*model.User, error)
 	SetPassword(ctx context.Context, userID, newPassword string) error
@@ -131,7 +132,7 @@ type accountAuthService interface {
 }
 
 type accountUserService interface {
-	UpdatePassword(ctx context.Context, userID, currentSessionID, currentPassword, newPassword string) error
+	CompleteOnboarding(ctx context.Context, userID, name string) error
 	DeleteAccount(ctx context.Context, userID string) error
 }
 
@@ -160,6 +161,47 @@ func NewAccountHandler(
 		fileService: fileService,
 		authCookies: authCookies,
 	}
+}
+
+type apiOnboardingRequest struct {
+	Name string `json:"name" validate:"required,max=100"`
+}
+
+// APICompleteOnboarding completes onboarding for the current user.
+//
+//	@Summary		Complete onboarding
+//	@Description	Sets the current user's display name and onboarding state.
+//	@Tags			auth
+//	@Param			request	body	apiOnboardingRequest	true	"Onboarding request"
+//	@Security		SessionCookie && CSRFToken
+//	@Success		204
+//	@Failure		400	{object}	api.Problem
+//	@Failure		401	{object}	api.Problem
+//	@Failure		422	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
+//	@Router			/v1/auth/onboarding [post]
+func (h *AccountHandler) APICompleteOnboarding(w http.ResponseWriter, r *http.Request) error {
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
+
+	var body apiOnboardingRequest
+	if err := api.DecodeJSON(r, &body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	body.Name = strings.TrimSpace(body.Name)
+	if err := api.Validate(body); err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	if err := h.userService.CompleteOnboarding(r.Context(), userID, body.Name); err != nil {
+		slog.WarnContext(r.Context(), "api onboarding failed", "error", err, "user_id", userID)
+
+		return fmt.Errorf("complete onboarding: %w", err)
+	}
+
+	api.WriteNoContent(w)
+
+	return nil
 }
 
 // APIAccountSessions lists stored sessions for the current account.
@@ -395,7 +437,7 @@ func (h *AccountHandler) APIChangePassword(w http.ResponseWriter, r *http.Reques
 		return err //nolint:wrapcheck
 	}
 
-	if err := h.userService.UpdatePassword(r.Context(), userID, sessionID, body.CurrentPassword, body.NewPassword); err != nil {
+	if err := h.authService.UpdatePassword(r.Context(), userID, sessionID, body.CurrentPassword, body.NewPassword); err != nil {
 		slog.WarnContext(r.Context(), "api password change failed", "error", err, "user_id", userID)
 
 		switch {

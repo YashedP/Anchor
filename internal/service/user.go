@@ -6,27 +6,20 @@ import (
 	"fmt"
 	"log/slog"
 
-	"golang.org/x/crypto/bcrypt"
-
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/service/email"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
-var (
-	ErrInvalidCurrentPassword     = errors.New("current password is incorrect")
-	ErrActiveSubscription         = errors.New("cannot delete account with active subscription")
-	ErrPasswordlessPasswordUpdate = errors.New("passwordless account cannot update password")
-)
+var ErrActiveSubscription = errors.New("cannot delete account with active subscription")
 
+// UserService owns the account lifecycle around a user: onboarding and
+// deletion. Credentials and sessions belong to AuthService.
 type UserService struct {
-	authRepository      repository.AuthRepository
-	userRepository      repository.UserRepository
-	profileRepository   repository.ProfileRepository
-	objectCleanup       userObjectCleanupService
-	emailService        userEmailService
-	subscriptionService subscriptionReader
+	userRepository repository.UserRepository
+	objectCleanup  userObjectCleanupService
+	emailService   userEmailService
 }
 
 type userObjectCleanupService interface {
@@ -34,6 +27,7 @@ type userObjectCleanupService interface {
 }
 
 type userEmailService interface {
+	SendWelcomeEmail(ctx context.Context, email, name string) error
 	SendAccountDeletedEmail(ctx context.Context, email, name string) error
 }
 
@@ -43,20 +37,14 @@ var (
 )
 
 func NewUserService(
-	authRepository repository.AuthRepository,
 	userRepository repository.UserRepository,
-	profileRepository repository.ProfileRepository,
 	objectCleanup userObjectCleanupService,
 	emailService userEmailService,
-	subscriptionService subscriptionReader,
 ) *UserService {
 	return &UserService{
-		authRepository:      authRepository,
-		userRepository:      userRepository,
-		profileRepository:   profileRepository,
-		objectCleanup:       objectCleanup,
-		emailService:        emailService,
-		subscriptionService: subscriptionService,
+		userRepository: userRepository,
+		objectCleanup:  objectCleanup,
+		emailService:   emailService,
 	}
 }
 
@@ -67,47 +55,6 @@ func (s *UserService) ByID(ctx context.Context, id string) (*model.User, error) 
 	}
 
 	return user, nil
-}
-
-func (s *UserService) UpdatePassword(
-	ctx context.Context,
-	userID, currentSessionID, currentPassword, newPassword string,
-) error {
-	user, err := s.userRepository.ByID(ctx, userID)
-	if err != nil {
-		return fmt.Errorf("failed to get user: %w", err)
-	}
-
-	if !user.HasPasswordConfigured() {
-		return ErrPasswordlessPasswordUpdate
-	}
-
-	err = bcrypt.CompareHashAndPassword([]byte(*user.PasswordHash), []byte(currentPassword))
-	if err != nil {
-		return ErrInvalidCurrentPassword
-	}
-
-	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
-	if err != nil {
-		return fmt.Errorf("failed to hash password: %w", err)
-	}
-
-	hashStr := string(hashedPassword)
-	if err := s.authRepository.UpdatePasswordAndDeleteOtherSessions(
-		ctx,
-		userID,
-		currentSessionID,
-		*user.PasswordHash,
-		hashStr,
-	); err != nil {
-		if errors.Is(err, repository.ErrPasswordStateChanged) {
-			return ErrInvalidCurrentPassword
-		}
-
-		return fmt.Errorf("failed to update password: %w", err)
-	}
-
-	return nil
 }
 
 func (s *UserService) DeleteAccount(ctx context.Context, userID string) error {
@@ -136,6 +83,24 @@ func (s *UserService) DeleteAccount(ctx context.Context, userID string) error {
 	if err != nil {
 		slog.WarnContext(ctx, "failed to send account deleted email", "user_id", userID, "email", deleted.Email, "error", err)
 	}
+
+	return nil
+}
+
+// CompleteOnboarding records onboarding and the display name, then sends a
+// best-effort welcome email. Onboarding is account UX state, not auth.
+func (s *UserService) CompleteOnboarding(ctx context.Context, userID, name string) error {
+	email, err := s.userRepository.CompleteOnboarding(ctx, userID, name, timestamp.Now())
+	if err != nil {
+		return fmt.Errorf("complete onboarding: %w", err)
+	}
+
+	err = s.emailService.SendWelcomeEmail(ctx, email, name)
+	if err != nil {
+		slog.WarnContext(ctx, "failed to send welcome email", "error", err, "email", email)
+	}
+
+	slog.InfoContext(ctx, "onboarding completed", "user_id", userID)
 
 	return nil
 }

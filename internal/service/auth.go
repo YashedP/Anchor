@@ -47,6 +47,8 @@ var (
 	ErrRefreshTokenInvalid           = errors.New("refresh token invalid")
 	ErrUnsupportedOAuthProvider      = errors.New("unsupported oauth provider")
 	ErrForgotPasswordDelivery        = errors.New("forgot password email delivery failed")
+	ErrInvalidCurrentPassword        = errors.New("current password is incorrect")
+	ErrPasswordlessPasswordUpdate    = errors.New("passwordless account cannot update password")
 )
 
 const (
@@ -141,7 +143,6 @@ type authEmailService interface {
 	SendPasswordResetCodeEmail(ctx context.Context, email, code string, expiry time.Duration) error
 	SendSignInCodeEmail(ctx context.Context, email, code string, expiry time.Duration) error
 	SendRecentAuthCodeEmail(ctx context.Context, email, code string, expiry time.Duration) error
-	SendWelcomeEmail(ctx context.Context, email, name string) error
 	SendEmailChangeCodeEmail(ctx context.Context, newEmail, code, userName string, expiry time.Duration) error
 	SendEmailChangeNotification(ctx context.Context, oldEmail, newEmail, userName string) error
 	SendOAuthIdentityConnectedEmail(ctx context.Context, email, provider, providerEmail, userName string) error
@@ -556,6 +557,49 @@ func (s *AuthService) RemovePassword(ctx context.Context, userID string) (*model
 	return user, nil
 }
 
+// UpdatePassword changes a configured password after checking the current one
+// and deletes every other session of the user in the same transaction.
+func (s *AuthService) UpdatePassword(
+	ctx context.Context,
+	userID, currentSessionID, currentPassword, newPassword string,
+) error {
+	user, err := s.userRepository.ByID(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("failed to get user: %w", err)
+	}
+
+	if !user.HasPasswordConfigured() {
+		return ErrPasswordlessPasswordUpdate
+	}
+
+	err = bcrypt.CompareHashAndPassword([]byte(*user.PasswordHash), []byte(currentPassword))
+	if err != nil {
+		return ErrInvalidCurrentPassword
+	}
+
+	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
+	if err != nil {
+		return fmt.Errorf("failed to hash password: %w", err)
+	}
+
+	hashStr := string(hashedPassword)
+	if err := s.authRepository.UpdatePasswordAndDeleteOtherSessions(
+		ctx,
+		userID,
+		currentSessionID,
+		*user.PasswordHash,
+		hashStr,
+	); err != nil {
+		if errors.Is(err, repository.ErrPasswordStateChanged) {
+			return ErrInvalidCurrentPassword
+		}
+
+		return fmt.Errorf("failed to update password: %w", err)
+	}
+
+	return nil
+}
+
 // StartEmailSignIn creates a browser-bound challenge without provisioning an
 // account. Unknown emails become users only after a valid code is consumed.
 func (s *AuthService) StartEmailSignIn(ctx context.Context, email string) (*EmailAuthChallengeStart, error) {
@@ -835,23 +879,6 @@ func generateEmailAuthCode() (string, error) {
 
 func formatEmailAuthCode(code string) string {
 	return code[:4] + "-" + code[4:]
-}
-
-// CompleteOnboarding sets onboarding account state and the user's display name atomically.
-func (s *AuthService) CompleteOnboarding(ctx context.Context, userID, name string) error {
-	email, err := s.authRepository.CompleteOnboarding(ctx, userID, name, timestamp.Now())
-	if err != nil {
-		return fmt.Errorf("complete onboarding: %w", err)
-	}
-
-	err = s.emailService.SendWelcomeEmail(ctx, email, name)
-	if err != nil {
-		slog.WarnContext(ctx, "failed to send welcome email", "error", err, "email", email)
-	}
-
-	slog.InfoContext(ctx, "onboarding completed", "user_id", userID)
-
-	return nil
 }
 
 func (s *AuthService) AuthenticateOAuth(ctx context.Context, input OAuthIdentityInput) (*model.User, error) {

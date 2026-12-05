@@ -35,7 +35,6 @@ type AuthRepository interface {
 	RequestEmailChange(ctx context.Context, userID, sessionID string, challenge *model.EmailAuthChallenge) (*EmailChangeRequest, error)
 	CompleteEmailChange(ctx context.Context, challengeID, browserSecretHash, codeHash, userID, sessionID string, maxAttempts int, now timestamp.Time) (*model.User, error)
 	MarkOAuthIdentityUsed(ctx context.Context, identityID, userID, verifiedProviderEmail string, now timestamp.Time) error
-	CompleteOnboarding(ctx context.Context, userID, name string, now timestamp.Time) (string, error)
 	SetPasswordIfUnsetAndInvalidateRecovery(ctx context.Context, userID, passwordHash string) (*model.User, error)
 	RemovePasswordIfSetAndInvalidateRecovery(ctx context.Context, userID string) (*model.User, error)
 	UpdatePasswordAndDeleteOtherSessions(ctx context.Context, userID, currentSessionID, expectedPasswordHash, newPasswordHash string) error
@@ -662,49 +661,6 @@ func (r *authRepository) ConnectOAuthIdentity(ctx context.Context, identity *mod
 	}
 
 	return nil
-}
-
-func (r *authRepository) CompleteOnboarding(ctx context.Context, userID, name string, now timestamp.Time) (string, error) {
-	tx, err := r.db.BeginTxx(ctx, nil)
-	if err != nil {
-		return "", fmt.Errorf("begin onboarding transaction: %w", err)
-	}
-
-	defer func() { _ = tx.Rollback() }()
-
-	var email string
-
-	err = tx.QueryRowxContext(ctx, `
-		UPDATE users
-		SET onboarded_at = $1
-		WHERE id = $2
-		RETURNING email
-	`, now, userID).Scan(&email)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return "", ErrUserNotFound
-	case err != nil:
-		return "", fmt.Errorf("complete onboarding user: %w", err)
-	}
-
-	result, err := tx.ExecContext(ctx, `
-		UPDATE profiles
-		SET name = $1, updated_at = $2
-		WHERE user_id = $3
-	`, name, now, userID)
-	if err != nil {
-		return "", fmt.Errorf("complete onboarding profile: %w", err)
-	}
-
-	if err := requireAffectedRows(result, ErrProfileNotFound); err != nil {
-		return "", err
-	}
-
-	if err := tx.Commit(); err != nil {
-		return "", fmt.Errorf("commit onboarding transaction: %w", err)
-	}
-
-	return email, nil
 }
 
 func (r *authRepository) UpdatePasswordAndDeleteOtherSessions(

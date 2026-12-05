@@ -28,6 +28,7 @@ const (
 	serviceTestSessionID         = "session-1"
 	serviceTestNewEmail          = "new@example.com"
 	serviceTestDisplayName       = "Ada"
+	serviceTestOnboardingEmail   = "onboarding@example.com"
 	serviceTestGoalID            = "goal-1"
 	serviceTestAvatarContentType = "image/jpeg"
 )
@@ -109,22 +110,24 @@ type authServiceFixture struct {
 }
 
 type fakeUserRepo struct {
-	users                  map[string]*model.User
-	byIDErr                error
-	byEmailErr             error
-	updateErr              error
-	deleteErr              error
-	setPasswordErr         error
-	removePasswordErr      error
-	deleteAccountErr       error
-	accountDeletion        *repository.AccountDeletionData
-	lastByEmail            string
-	deletedID              string
-	setPasswordUserID      string
-	setPasswordHash        string
-	removePasswordUserID   string
-	deleteAccountUserID    string
-	deleteAccountCheckedAt timestamp.Time
+	users                     map[string]*model.User
+	byIDErr                   error
+	byEmailErr                error
+	updateErr                 error
+	deleteErr                 error
+	setPasswordErr            error
+	removePasswordErr         error
+	deleteAccountErr          error
+	accountDeletion           *repository.AccountDeletionData
+	lastByEmail               string
+	deletedID                 string
+	setPasswordUserID         string
+	setPasswordHash           string
+	removePasswordUserID      string
+	deleteAccountUserID       string
+	deleteAccountCheckedAt    timestamp.Time
+	completedOnboardingUserID string
+	completedOnboardingName   string
 }
 
 func newFakeUserRepo() *fakeUserRepo {
@@ -412,7 +415,6 @@ type fakeAuthRepo struct {
 	provisionOAuthErr             error
 	connectOAuthErr               error
 	requestEmailChangeErr         error
-	completeOnboardingErr         error
 	completeEmailChangeErr        error
 	markOAuthIdentityUsedErr      error
 	completeResetChallengeErr     error
@@ -420,9 +422,6 @@ type fakeAuthRepo struct {
 	updatePasswordErr             error
 	completePasswordResetErr      error
 	completePasswordResetUser     string
-	completedOnboardingUserID     string
-	completedOnboardingName       string
-	completedOnboardingAt         timestamp.Time
 	provisionedUser               *model.User
 	provisionedProfile            *model.Profile
 	provisionedSubscription       *model.Subscription
@@ -726,16 +725,11 @@ func (r *fakeAuthRepo) MarkOAuthIdentityUsed(_ context.Context, identityID, user
 	return nil
 }
 
-func (r *fakeAuthRepo) CompleteOnboarding(_ context.Context, userID, name string, now timestamp.Time) (string, error) {
-	if r.completeOnboardingErr != nil {
-		return "", r.completeOnboardingErr
-	}
-
+func (r *fakeUserRepo) CompleteOnboarding(_ context.Context, userID, name string, _ timestamp.Time) (string, error) {
 	r.completedOnboardingUserID = userID
 	r.completedOnboardingName = name
-	r.completedOnboardingAt = now
 
-	return "user@example.com", nil
+	return serviceTestOnboardingEmail, nil
 }
 
 func (r *fakeAuthRepo) UpdatePasswordAndDeleteOtherSessions(

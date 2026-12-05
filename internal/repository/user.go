@@ -43,6 +43,7 @@ type UserRepository interface {
 	Update(ctx context.Context, user *model.User) error
 	Delete(ctx context.Context, id string) error
 	DeleteAccountIfAllowed(ctx context.Context, userID string, now timestamp.Time) (*AccountDeletionData, error)
+	CompleteOnboarding(ctx context.Context, userID, name string, now timestamp.Time) (string, error)
 }
 
 type userRepository struct {
@@ -382,4 +383,49 @@ func classifyUserWriteError(err error) error {
 	}
 
 	return err
+}
+
+// CompleteOnboarding records onboarding and the chosen display name in one
+// transaction and returns the account email for the welcome message.
+func (r *userRepository) CompleteOnboarding(ctx context.Context, userID, name string, now timestamp.Time) (string, error) {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return "", fmt.Errorf("begin onboarding transaction: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	var email string
+
+	err = tx.QueryRowxContext(ctx, `
+		UPDATE users
+		SET onboarded_at = $1
+		WHERE id = $2
+		RETURNING email
+	`, now, userID).Scan(&email)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return "", ErrUserNotFound
+	case err != nil:
+		return "", fmt.Errorf("complete onboarding user: %w", err)
+	}
+
+	result, err := tx.ExecContext(ctx, `
+		UPDATE profiles
+		SET name = $1, updated_at = $2
+		WHERE user_id = $3
+	`, name, now, userID)
+	if err != nil {
+		return "", fmt.Errorf("complete onboarding profile: %w", err)
+	}
+
+	if err := requireAffectedRows(result, ErrProfileNotFound); err != nil {
+		return "", err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return "", fmt.Errorf("commit onboarding transaction: %w", err)
+	}
+
+	return email, nil
 }

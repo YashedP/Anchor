@@ -91,7 +91,6 @@ type authAuthService interface {
 	Refresh(ctx context.Context, refreshToken string) (*service.RefreshResult, error)
 	DeleteUserSession(ctx context.Context, userID, sessionID string) error
 	Login(ctx context.Context, email, password string) (*model.User, error)
-	CompleteOnboarding(ctx context.Context, userID, name string) error
 }
 
 // idTokenVerifier checks an OIDC ID token's signature, issuer, audience,
@@ -214,10 +213,6 @@ type apiResetPasswordRequest struct {
 
 func (r apiResetPasswordRequest) Validate() error {
 	return validateNewPassword(r.NewPassword)
-}
-
-type apiOnboardingRequest struct {
-	Name string `json:"name" validate:"required,max=100"`
 }
 
 type oauthCallbackQueryRequest struct {
@@ -1388,43 +1383,6 @@ func (h *authHandler) APIRefresh(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	setNoStore(w)
-	api.WriteNoContent(w)
-
-	return nil
-}
-
-// APICompleteOnboarding completes onboarding for the current user.
-//
-//	@Summary		Complete onboarding
-//	@Description	Sets the current user's display name and onboarding state.
-//	@Tags			auth
-//	@Param			request	body	apiOnboardingRequest	true	"Onboarding request"
-//	@Security		SessionCookie && CSRFToken
-//	@Success		204
-//	@Failure		400	{object}	api.Problem
-//	@Failure		401	{object}	api.Problem
-//	@Failure		422	{object}	api.Problem
-//	@Failure		500	{object}	api.Problem
-//	@Router			/v1/auth/onboarding [post]
-func (h *authHandler) APICompleteOnboarding(w http.ResponseWriter, r *http.Request) error {
-	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
-
-	var body apiOnboardingRequest
-	if err := api.DecodeJSON(r, &body); err != nil {
-		return err //nolint:wrapcheck
-	}
-
-	body.Name = strings.TrimSpace(body.Name)
-	if err := api.Validate(body); err != nil {
-		return err //nolint:wrapcheck
-	}
-
-	if err := h.authService.CompleteOnboarding(r.Context(), userID, body.Name); err != nil {
-		slog.WarnContext(r.Context(), "api onboarding failed", "error", err, "user_id", userID)
-
-		return fmt.Errorf("complete onboarding: %w", err)
-	}
-
 	api.WriteNoContent(w)
 
 	return nil

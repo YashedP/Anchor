@@ -14,6 +14,33 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
+const onboardingTestName = "Ada"
+
+func TestUserRepositoryCompleteOnboarding(t *testing.T) {
+	database := newRepositoryTestDB(t)
+	repo := repository.NewUserRepository(database)
+	seedUserWithEmail(t, database, "onboarding-user", "onboarding@example.com")
+	mustExec(t, database, `UPDATE users SET onboarded_at = NULL WHERE id = $1`, "onboarding-user")
+	now := timestamp.From(repositoryTestNow())
+	mustExec(t, database, `INSERT INTO profiles (id, user_id, name, created_at, updated_at) VALUES ($1, $2, '', $3, $3)`, "onboarding-profile", "onboarding-user", now)
+
+	email, err := repo.CompleteOnboarding(context.Background(), "onboarding-user", onboardingTestName, now)
+	if err != nil {
+		t.Fatalf("CompleteOnboarding() error = %v", err)
+	}
+	if email != "onboarding@example.com" {
+		t.Fatalf("CompleteOnboarding() email = %q", email)
+	}
+
+	var name string
+	if err := database.GetContext(context.Background(), &name, `SELECT name FROM profiles WHERE user_id = $1`, "onboarding-user"); err != nil {
+		t.Fatalf("load onboarding profile: %v", err)
+	}
+	if name != onboardingTestName {
+		t.Fatalf("onboarding profile name = %q, want Ada", name)
+	}
+}
+
 func TestAccountDeletionSerializesWithProviderTransitionPostgres(t *testing.T) {
 	database := newPostgresRepositoryTestDB(t)
 	seedUserWithEmail(t, database, "race-user", "race@example.com")

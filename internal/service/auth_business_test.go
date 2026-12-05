@@ -2,11 +2,9 @@
 package service_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
-	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -1156,27 +1154,12 @@ func testSignInMethodsReportAvailableMethods(t *testing.T) {
 	})
 }
 
-func TestAuthServiceOnboardingAndRecentAuth(t *testing.T) {
+func TestAuthServiceRequireRecentAuth(t *testing.T) {
 	t.Parallel()
 
 	fixture := newAuthServiceFixture(t)
 	user := testUser(t, serviceTestUserID, "user@example.com", "", true)
 	fixture.userRepo.users[user.ID] = user
-	fixture.profileRepo.profiles[user.ID] = &model.Profile{UserID: user.ID, Name: ""}
-
-	fixture.email.notificationErr = errWelcomeEmailDown
-	err := fixture.service.CompleteOnboarding(context.Background(), user.ID, serviceTestDisplayName)
-	if err != nil {
-		t.Fatalf("CompleteOnboarding() returned best-effort email error = %v", err)
-	}
-
-	if fixture.authRepo.completedOnboardingUserID != user.ID ||
-		fixture.authRepo.completedOnboardingName != serviceTestDisplayName ||
-		len(fixture.email.welcomeEmails) != 1 ||
-		fixture.email.welcomeEmails[0].email != user.Email ||
-		fixture.email.welcomeEmails[0].name != serviceTestDisplayName {
-		t.Fatalf("CompleteOnboarding() emails=%#v, want updated profile and welcome email attempt", fixture.email.welcomeEmails)
-	}
 
 	if err := fixture.service.RequireRecentAuth(ctxkeys.Set(context.Background(), ctxkeys.RecentAuthVerified, true), user.ID, ""); err != nil {
 		t.Fatalf("RequireRecentAuth() verified context error = %v", err)
@@ -1204,31 +1187,6 @@ func TestAuthServiceOnboardingAndRecentAuth(t *testing.T) {
 
 	if err := fixture.service.RequireRecentAuth(context.Background(), "user-2", "fresh-session"); !errors.Is(err, service.ErrSessionNotActive) {
 		t.Fatalf("RequireRecentAuth() another user's session error = %v, want ErrSessionNotActive", err)
-	}
-}
-
-func TestAuthServiceOnboardingLogOmitsDisplayName(t *testing.T) { //nolint:paralleltest // Temporarily replaces the process-global slog default.
-	const privateDisplayName = "Private Display Name"
-
-	var logs bytes.Buffer
-	originalLogger := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(originalLogger) })
-
-	fixture := newAuthServiceFixture(t)
-	if err := fixture.service.CompleteOnboarding(context.Background(), serviceTestUserID, privateDisplayName); err != nil {
-		t.Fatalf("CompleteOnboarding() error = %v", err)
-	}
-
-	output := logs.String()
-	if !strings.Contains(output, `"msg":"onboarding completed"`) || !strings.Contains(output, `"user_id":"`+serviceTestUserID+`"`) {
-		t.Fatalf("CompleteOnboarding() log = %q, want event and user_id", output)
-	}
-	if strings.Contains(output, privateDisplayName) || strings.Contains(output, `"name":`) {
-		t.Fatalf("CompleteOnboarding() log = %q, want no display name", output)
-	}
-	if fixture.authRepo.completedOnboardingName != privateDisplayName || len(fixture.email.welcomeEmails) != 1 || fixture.email.welcomeEmails[0].name != privateDisplayName {
-		t.Fatalf("CompleteOnboarding() did not preserve display name persistence and welcome email behavior")
 	}
 }
 

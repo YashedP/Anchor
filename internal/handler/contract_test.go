@@ -128,14 +128,14 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 	t.Run("onboarding trims name and uses authenticated user id", func(t *testing.T) {
 		t.Parallel()
 
-		authService := newContractAuthService()
-		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		userReader := newContractUserReader()
+		accountHandler := handler.NewAccountHandler(newContractAuthService(), userReader, &contractFileService{}, contractAuthCookies())
 		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/auth/onboarding", `{"name":"  Ada Lovelace  "}`, api.JSONContentType)
-		response := serveAPI(request, authHandler.APICompleteOnboarding)
+		response := serveAPI(request, accountHandler.APICompleteOnboarding)
 
 		assertStatus(t, response, http.StatusNoContent)
-		if authService.completeOnboardingUserID != contractUserID || authService.completeOnboardingName != "Ada Lovelace" {
-			t.Fatalf("CompleteOnboarding input = userID %q name %q", authService.completeOnboardingUserID, authService.completeOnboardingName)
+		if userReader.completeOnboardingUserID != contractUserID || userReader.completeOnboardingName != "Ada Lovelace" {
+			t.Fatalf("CompleteOnboarding input = userID %q name %q", userReader.completeOnboardingUserID, userReader.completeOnboardingName)
 		}
 		assertEmptyBody(t, response)
 	})
@@ -563,15 +563,15 @@ func TestAccountHandlerContracts(t *testing.T) {
 	t.Run("change password passes session scoped ownership", func(t *testing.T) {
 		t.Parallel()
 
-		userReader := newContractUserReader()
-		accountHandler := handler.NewAccountHandler(newContractAuthService(), userReader, &contractFileService{}, contractAuthCookies())
+		authService := newContractAuthService()
+		accountHandler := handler.NewAccountHandler(authService, newContractUserReader(), &contractFileService{}, contractAuthCookies())
 		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/account/password", `{"current_password":"old","new_password":"correct horse battery","confirm_password":"correct horse battery"}`, api.JSONContentType)
 		response := serveAPI(request, accountHandler.APIChangePassword)
 
 		assertStatus(t, response, http.StatusNoContent)
 		assertEmptyBody(t, response)
-		if userReader.updatePasswordUserID != contractUserID || userReader.updatePasswordSessionID != contractSessionID {
-			t.Fatalf("UpdatePassword scoped to userID %q sessionID %q", userReader.updatePasswordUserID, userReader.updatePasswordSessionID)
+		if authService.updatePasswordUserID != contractUserID || authService.updatePasswordSessionID != contractSessionID {
+			t.Fatalf("UpdatePassword scoped to userID %q sessionID %q", authService.updatePasswordUserID, authService.updatePasswordSessionID)
 		}
 	})
 
@@ -1423,7 +1423,6 @@ func newContractAuthHandler(authService *contractAuthService, userReader *contra
 	APIStartPasswordResetChallenge(w http.ResponseWriter, r *http.Request) error
 	APIVerifyPasswordResetChallenge(w http.ResponseWriter, r *http.Request) error
 	APIResetPassword(w http.ResponseWriter, r *http.Request) error
-	APICompleteOnboarding(w http.ResponseWriter, r *http.Request) error
 	APILogout(w http.ResponseWriter, r *http.Request) error
 	APISignInMethods(w http.ResponseWriter, r *http.Request) error
 	APIConfirmRecentAuthPassword(w http.ResponseWriter, r *http.Request) error
@@ -1653,8 +1652,8 @@ type contractAuthService struct {
 	deleteUserSessionID             string
 	deleteUserSessionErr            error
 
-	completeOnboardingUserID string
-	completeOnboardingName   string
+	updatePasswordUserID    string
+	updatePasswordSessionID string
 
 	emailChangeUserID      string
 	emailChangeSessionID   string
@@ -1956,9 +1955,9 @@ func (s *contractAuthService) ConfirmRecentAuthPassword(_ context.Context, userI
 	return authtoken.Token{Value: contractReissuedAccessToken, ExpiresAt: contractNow().Add(5 * time.Minute)}, nil
 }
 
-func (s *contractAuthService) CompleteOnboarding(_ context.Context, userID, name string) error {
-	s.completeOnboardingUserID = userID
-	s.completeOnboardingName = name
+func (s *contractAuthService) UpdatePassword(_ context.Context, userID, sessionID, _, _ string) error {
+	s.updatePasswordUserID = userID
+	s.updatePasswordSessionID = sessionID
 
 	return nil
 }
@@ -2001,11 +2000,11 @@ func (s *contractAuthService) RemovePassword(context.Context, string) (*model.Us
 }
 
 type contractUserReader struct {
-	byID                    string
-	updatePasswordUserID    string
-	updatePasswordSessionID string
-	deleteAccountUserID     string
-	deleteAccountErr        error
+	byID                     string
+	completeOnboardingUserID string
+	completeOnboardingName   string
+	deleteAccountUserID      string
+	deleteAccountErr         error
 }
 
 func newContractUserReader() *contractUserReader {
@@ -2018,9 +2017,9 @@ func (r *contractUserReader) ByID(_ context.Context, id string) (*model.User, er
 	return contractUser(), nil
 }
 
-func (r *contractUserReader) UpdatePassword(_ context.Context, userID, sessionID, _, _ string) error {
-	r.updatePasswordUserID = userID
-	r.updatePasswordSessionID = sessionID
+func (r *contractUserReader) CompleteOnboarding(_ context.Context, userID, name string) error {
+	r.completeOnboardingUserID = userID
+	r.completeOnboardingName = name
 
 	return nil
 }

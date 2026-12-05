@@ -170,7 +170,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		cfg.SessionExpiry,
 		cfg.EmailTokenExpiry,
 	)
-	userService := service.NewUserService(authRepository, userRepository, profileRepository, objectCleanupService, emailService, subscriptionService)
+	userService := service.NewUserService(userRepository, objectCleanupService, emailService)
 	profileService := service.NewProfileService(profileRepository)
 	blogService := service.NewBlogService(cfg.ContentPath)
 	docsService := service.NewDocsService(cfg.ContentPath)
