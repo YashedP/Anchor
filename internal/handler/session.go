@@ -44,8 +44,8 @@ func NewSessionHandler(userService userReader, profileService profileReader, sub
 //	@Router			/v1/session [get]
 func (h *SessionHandler) Session(w http.ResponseWriter, r *http.Request) error {
 	cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
-	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
+	sessionID := ctxkeys.Get(r.Context(), ctxkeys.Principal).SessionID
 	csrfToken := ctxkeys.Get(r.Context(), ctxkeys.CSRFToken)
 
 	if userID == "" {

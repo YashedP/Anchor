@@ -357,8 +357,10 @@ func TestEmailChallengeHandlerContracts(t *testing.T) {
 	t.Run("recent-auth challenge is bound to authenticated user and session", func(t *testing.T) {
 		authService := newContractAuthService()
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-		ctx := ctxkeys.Set(context.Background(), ctxkeys.UserID, contractUserID)
-		ctx = ctxkeys.Set(ctx, ctxkeys.SessionID, contractSessionID)
+		ctx := ctxkeys.Set(context.Background(), ctxkeys.Principal, model.Principal{
+			Subject:   contractUserID,
+			SessionID: contractSessionID,
+		})
 		startResponse := serveAPI(newAPIRequest(ctx, http.MethodPost, "/v1/auth/recent/email-challenges", "", ""), authHandler.APIStartRecentEmailChallenge)
 		assertStatus(t, startResponse, http.StatusAccepted)
 
@@ -441,7 +443,7 @@ func TestAccountSessionHandlerContracts(t *testing.T) {
 		authService := newContractAuthService()
 		accountHandler := handler.NewAccountHandler(authService, newContractUserReader(), &contractFileService{}, contractAuthCookies())
 		currentSessionID := "550e8400-e29b-41d4-a716-446655440000"
-		ctx := ctxkeys.Set(ctxkeys.Set(context.Background(), ctxkeys.UserID, contractUserID), ctxkeys.SessionID, currentSessionID)
+		ctx := ctxkeys.Set(context.Background(), ctxkeys.Principal, model.Principal{Subject: contractUserID, SessionID: currentSessionID})
 		request := newAPIRequest(ctx, http.MethodDelete, "/v1/account/sessions/"+currentSessionID, "", "")
 		request.SetPathValue("id", currentSessionID)
 		response := serveAPI(request, accountHandler.APIDeleteAccountSession)
@@ -1322,11 +1324,10 @@ func serveAPI(request *http.Request, next api.HandlerFunc) *httptest.ResponseRec
 }
 
 func contractCtx() context.Context {
-	ctx := context.Background()
-	ctx = ctxkeys.Set(ctx, ctxkeys.UserID, contractUserID)
-	ctx = ctxkeys.Set(ctx, ctxkeys.SessionID, contractSessionID)
-
-	return ctx
+	return ctxkeys.Set(context.Background(), ctxkeys.Principal, model.Principal{
+		Subject:   contractUserID,
+		SessionID: contractSessionID,
+	})
 }
 
 func contractConfigCtx(ctx context.Context) context.Context {

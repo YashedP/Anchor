@@ -42,7 +42,7 @@ func CSRFProtection(resolver clientIPResolver, authCookies *httpcookie.AuthCooki
 				return
 			}
 
-			if ctxkeys.Get(r.Context(), ctxkeys.AuthKind) == model.AuthKindAPIKey {
+			if ctxkeys.Get(r.Context(), ctxkeys.Principal).Kind == model.CredentialKindAPIKey {
 				next.ServeHTTP(w, r)
 
 				return

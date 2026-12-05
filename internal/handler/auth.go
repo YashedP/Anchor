@@ -574,8 +574,8 @@ func (h *authHandler) validateOAuthCallback(
 		Callback:  callback,
 		Envelope:  envelope,
 		Provider:  provider,
-		UserID:    ctxkeys.Get(r.Context(), ctxkeys.UserID),
-		SessionID: ctxkeys.Get(r.Context(), ctxkeys.SessionID),
+		UserID:    ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject,
+		SessionID: ctxkeys.Get(r.Context(), ctxkeys.Principal).SessionID,
 		CSRFToken: ctxkeys.Get(r.Context(), ctxkeys.CSRFToken),
 		Now:       time.Now(),
 	})
@@ -908,7 +908,7 @@ func validateProviderEmail(email string) error {
 //	@Failure		500	{object}	api.Problem
 //	@Router			/v1/account/sign-in-methods [get]
 func (h *authHandler) APISignInMethods(w http.ResponseWriter, r *http.Request) error {
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 
 	methods, err := h.authService.SignInMethods(r.Context(), userID)
 	if err != nil {
@@ -946,8 +946,8 @@ func (h *authHandler) APIConfirmRecentAuthPassword(w http.ResponseWriter, r *htt
 		return err //nolint:wrapcheck
 	}
 
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
-	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
+	sessionID := ctxkeys.Get(r.Context(), ctxkeys.Principal).SessionID
 
 	if err := h.authService.ConfirmRecentAuthPassword(r.Context(), userID, sessionID, body.Password); err != nil {
 		return mapRecentAuthError(err)
@@ -972,8 +972,8 @@ func (h *authHandler) APIConfirmRecentAuthPassword(w http.ResponseWriter, r *htt
 //	@Failure		500	{object}	api.Problem
 //	@Router			/v1/auth/recent/email-challenges [post]
 func (h *authHandler) APIStartRecentEmailChallenge(w http.ResponseWriter, r *http.Request) error {
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
-	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
+	sessionID := ctxkeys.Get(r.Context(), ctxkeys.Principal).SessionID
 
 	start, err := h.authService.StartRecentEmailAuth(r.Context(), userID, sessionID)
 	if err != nil {
@@ -1027,8 +1027,8 @@ func (h *authHandler) APIVerifyRecentEmailChallenge(w http.ResponseWriter, r *ht
 		return invalidEmailCodeError()
 	}
 
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
-	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
+	sessionID := ctxkeys.Get(r.Context(), ctxkeys.Principal).SessionID
 
 	if err := h.authService.CompleteRecentEmailAuth(r.Context(), path.ID, secret, body.Code, userID, sessionID); err != nil {
 		if errors.Is(err, service.ErrEmailAuthChallengeInvalid) {
@@ -1069,8 +1069,8 @@ func (h *authHandler) APIStartRecentAuthOAuth(w http.ResponseWriter, r *http.Req
 		return err //nolint:wrapcheck
 	}
 
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
-	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
+	sessionID := ctxkeys.Get(r.Context(), ctxkeys.Principal).SessionID
 
 	provider := model.OAuthProvider(path.Provider)
 
@@ -1108,8 +1108,8 @@ func (h *authHandler) APIStartOAuthConnect(w http.ResponseWriter, r *http.Reques
 		return err //nolint:wrapcheck
 	}
 
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
-	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
+	sessionID := ctxkeys.Get(r.Context(), ctxkeys.Principal).SessionID
 
 	authorizationURL, err := h.startOAuth(w, r, model.OAuthProvider(path.Provider), oauthModeConnect, userID, sessionID)
 	if err != nil {
@@ -1141,7 +1141,7 @@ func (h *authHandler) APIDisconnectOAuth(w http.ResponseWriter, r *http.Request)
 		return err //nolint:wrapcheck
 	}
 
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 
 	if err := h.authService.DisconnectOAuthIdentity(r.Context(), userID, model.OAuthProvider(path.Provider)); err != nil {
 		return mapAuthMethodMutationError(err)
@@ -1361,8 +1361,8 @@ func mapAuthMethodMutationError(err error) error {
 //	@Failure		500	{object}	api.Problem
 //	@Router			/v1/auth/logout [post]
 func (h *authHandler) APILogout(w http.ResponseWriter, r *http.Request) error {
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
-	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
+	sessionID := ctxkeys.Get(r.Context(), ctxkeys.Principal).SessionID
 
 	if err := h.authService.DeleteUserSession(r.Context(), userID, sessionID); err != nil {
 		if !errors.Is(err, repository.ErrSessionNotFound) {
@@ -1390,7 +1390,7 @@ func (h *authHandler) APILogout(w http.ResponseWriter, r *http.Request) error {
 //	@Failure		500	{object}	api.Problem
 //	@Router			/v1/auth/onboarding [post]
 func (h *authHandler) APICompleteOnboarding(w http.ResponseWriter, r *http.Request) error {
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 
 	var body apiOnboardingRequest
 	if err := api.DecodeJSON(r, &body); err != nil {

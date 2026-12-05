@@ -28,23 +28,25 @@ func TestAuthMiddlewareDoesNotOverwriteAPIKeyContext(t *testing.T) {
 		authService,
 		authCookies,
 	)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := ctxkeys.Get(r.Context(), ctxkeys.AuthKind); got != model.AuthKindAPIKey {
-			t.Fatalf("AuthKind = %q, want api_key", got)
+		if got := ctxkeys.Get(r.Context(), ctxkeys.Principal).Kind; got != model.CredentialKindAPIKey {
+			t.Fatalf("Principal.Kind = %q, want api_key", got)
 		}
 
-		if got := ctxkeys.Get(r.Context(), ctxkeys.SessionID); got != "" {
+		if got := ctxkeys.Get(r.Context(), ctxkeys.Principal).SessionID; got != "" {
 			t.Fatalf("SessionID = %q, want empty", got)
 		}
 
-		if got := ctxkeys.Get(r.Context(), ctxkeys.UserID); got != "api-user" {
+		if got := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject; got != "api-user" {
 			t.Fatalf("UserID = %q, want api-user", got)
 		}
 
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
-	ctx := ctxkeys.Set(context.Background(), ctxkeys.AuthKind, model.AuthKindAPIKey)
-	ctx = ctxkeys.Set(ctx, ctxkeys.UserID, "api-user")
+	ctx := ctxkeys.Set(context.Background(), ctxkeys.Principal, model.Principal{
+		Subject: "api-user",
+		Kind:    model.CredentialKindAPIKey,
+	})
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/goals", nil)
 	request.AddCookie(&http.Cookie{Name: authCookies.SessionCookieName(), Value: "session-token"})
 
@@ -72,15 +74,15 @@ func TestAuthMiddlewarePopulatesValidSessionContext(t *testing.T) {
 		authService,
 		authCookies,
 	)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := ctxkeys.Get(r.Context(), ctxkeys.AuthKind); got != model.AuthKindSession {
-			t.Fatalf("AuthKind = %q, want session", got)
+		if got := ctxkeys.Get(r.Context(), ctxkeys.Principal).Kind; got != model.CredentialKindSession {
+			t.Fatalf("Principal.Kind = %q, want session", got)
 		}
 
-		if got := ctxkeys.Get(r.Context(), ctxkeys.SessionID); got != "session-1" {
+		if got := ctxkeys.Get(r.Context(), ctxkeys.Principal).SessionID; got != "session-1" {
 			t.Fatalf("SessionID = %q, want session-1", got)
 		}
 
-		if got := ctxkeys.Get(r.Context(), ctxkeys.UserID); got != "user-1" {
+		if got := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject; got != "user-1" {
 			t.Fatalf("UserID = %q, want user-1", got)
 		}
 
@@ -115,7 +117,7 @@ func TestAuthMiddlewarePassesThroughMissingSessionUnauthenticated(t *testing.T) 
 		authService,
 		httpcookie.NewAuthCookies(&config.Config{}),
 	)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := ctxkeys.Get(r.Context(), ctxkeys.UserID); got != "" {
+		if got := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject; got != "" {
 			t.Fatalf("UserID = %q, want empty", got)
 		}
 
@@ -183,7 +185,7 @@ func TestAuthMiddlewareClearsInvalidSessionAndPassesThroughUnauthenticated(t *te
 				test.authService,
 				authCookies,
 			)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if got := ctxkeys.Get(r.Context(), ctxkeys.UserID); got != "" {
+				if got := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject; got != "" {
 					t.Fatalf("UserID = %q, want empty", got)
 				}
 
@@ -436,9 +438,11 @@ func (s *recentAuthServiceStub) RequireRecentAuth(_ context.Context, sessionID s
 }
 
 func apiKeyAuthContext() context.Context {
-	ctx := ctxkeys.Set(context.Background(), ctxkeys.AuthKind, model.AuthKindAPIKey)
-	ctx = ctxkeys.Set(ctx, ctxkeys.UserID, "api-user")
-	ctx = ctxkeys.Set(ctx, ctxkeys.APIKeyID, "key-1")
+	ctx := ctxkeys.Set(context.Background(), ctxkeys.Principal, model.Principal{
+		Subject:      "api-user",
+		Kind:         model.CredentialKindAPIKey,
+		CredentialID: "key-1",
+	})
 
 	return ctx
 }

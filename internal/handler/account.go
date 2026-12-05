@@ -174,8 +174,8 @@ func NewAccountHandler(
 //	@Failure		500	{object}	api.Problem
 //	@Router			/v1/account/sessions [get]
 func (h *AccountHandler) APIAccountSessions(w http.ResponseWriter, r *http.Request) error {
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
-	currentSessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
+	currentSessionID := ctxkeys.Get(r.Context(), ctxkeys.Principal).SessionID
 
 	sessions, err := h.authService.ListUserSessions(r.Context(), userID)
 	if err != nil {
@@ -214,8 +214,8 @@ func (h *AccountHandler) APIDeleteAccountSession(w http.ResponseWriter, r *http.
 		return err //nolint:wrapcheck
 	}
 
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
-	currentSessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
+	currentSessionID := ctxkeys.Get(r.Context(), ctxkeys.Principal).SessionID
 
 	if err := h.authService.DeleteUserSession(r.Context(), userID, path.ID); err != nil {
 		if errors.Is(err, repository.ErrSessionNotFound) {
@@ -262,8 +262,8 @@ func newAPIAccountSessionResponse(session *model.Session, currentSessionID strin
 //	@Failure		500	{object}	api.Problem
 //	@Router			/v1/account/email-challenges [post]
 func (h *AccountHandler) APIStartEmailChangeChallenge(w http.ResponseWriter, r *http.Request) error {
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
-	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
+	sessionID := ctxkeys.Get(r.Context(), ctxkeys.Principal).SessionID
 
 	var userEmail apiChangeEmailRequest
 
@@ -339,8 +339,8 @@ func (h *AccountHandler) APIVerifyEmailChangeChallenge(w http.ResponseWriter, r 
 		return invalidEmailCodeError()
 	}
 
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
-	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
+	sessionID := ctxkeys.Get(r.Context(), ctxkeys.Principal).SessionID
 
 	user, err := h.authService.CompleteEmailChange(r.Context(), path.ID, secret, body.Code, userID, sessionID)
 	if err != nil {
@@ -383,8 +383,8 @@ func (h *AccountHandler) APIVerifyEmailChangeChallenge(w http.ResponseWriter, r 
 //	@Failure		500	{object}	api.Problem
 //	@Router			/v1/account/password [post]
 func (h *AccountHandler) APIChangePassword(w http.ResponseWriter, r *http.Request) error {
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
-	sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
+	sessionID := ctxkeys.Get(r.Context(), ctxkeys.Principal).SessionID
 
 	var body apiChangePasswordRequest
 	if err := api.DecodeJSON(r, &body); err != nil {
@@ -428,7 +428,7 @@ func (h *AccountHandler) APIChangePassword(w http.ResponseWriter, r *http.Reques
 //	@Failure		500	{object}	api.Problem
 //	@Router			/v1/account/password/set [post]
 func (h *AccountHandler) APISetPassword(w http.ResponseWriter, r *http.Request) error {
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 
 	var body apiSetPasswordRequest
 	if err := api.DecodeJSON(r, &body); err != nil {
@@ -469,7 +469,7 @@ func (h *AccountHandler) APISetPassword(w http.ResponseWriter, r *http.Request) 
 //	@Failure		500	{object}	api.Problem
 //	@Router			/v1/account/password [delete]
 func (h *AccountHandler) APIRemovePassword(w http.ResponseWriter, r *http.Request) error {
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 
 	if _, err := h.authService.RemovePassword(r.Context(), userID); err != nil {
 		slog.WarnContext(r.Context(), "api remove password failed", "error", err, "user_id", userID)
@@ -500,7 +500,7 @@ func (h *AccountHandler) APIRemovePassword(w http.ResponseWriter, r *http.Reques
 //	@Failure		500	{object}	api.Problem
 //	@Router			/v1/account/avatar [get]
 func (h *AccountHandler) APIAvatar(w http.ResponseWriter, r *http.Request) error {
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 
 	avatar, err := h.fileService.Avatar(r.Context(), userID, "user", userID)
 	if err != nil {
@@ -621,7 +621,7 @@ func normalizeETag(value string) string {
 //	@Failure		500	{object}	api.Problem
 //	@Router			/v1/account/avatar [post]
 func (h *AccountHandler) APIUploadAvatar(w http.ResponseWriter, r *http.Request) error {
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 
 	r.Body = http.MaxBytesReader(w, r.Body, avatarMaxBytes)
 
@@ -715,7 +715,7 @@ func validateAvatarFile(header *multipart.FileHeader) error {
 //	@Failure		500	{object}	api.Problem
 //	@Router			/v1/account/avatar [delete]
 func (h *AccountHandler) APIDeleteAvatar(w http.ResponseWriter, r *http.Request) error {
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 
 	if err := h.fileService.DeleteUserAvatar(r.Context(), userID); err != nil {
 		slog.ErrorContext(r.Context(), "api avatar delete failed", "error", err, "user_id", userID)
@@ -745,7 +745,7 @@ func (h *AccountHandler) APIDeleteAvatar(w http.ResponseWriter, r *http.Request)
 //	@Failure		500	{object}	api.Problem
 //	@Router			/v1/account [delete]
 func (h *AccountHandler) APIDeleteAccount(w http.ResponseWriter, r *http.Request) error {
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 
 	var body apiDeleteAccountRequest
 	if err := api.DecodeJSON(r, &body); err != nil {

@@ -12,13 +12,6 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
-type AuthKind string
-
-const (
-	AuthKindSession AuthKind = "session"
-	AuthKindAPIKey  AuthKind = "api_key"
-)
-
 type APIKeyStatus string
 
 const (

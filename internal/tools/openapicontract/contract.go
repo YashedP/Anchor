@@ -36,8 +36,8 @@ const (
 )
 
 var (
-	routePattern       = regexp.MustCompile(`\.(?:Handle|HandleFunc|HandleAPI|HandleAPIKey)\("([A-Z]+) ([^"]+)"`)
-	apiKeyRoutePattern = regexp.MustCompile(`\.HandleAPIKey\("([A-Z]+) ([^"]+)"`)
+	routePattern       = regexp.MustCompile(`\.(?:Handle|HandleFunc|HandleAPI|HandleBearer)\("([A-Z]+) ([^"]+)"`)
+	bearerRoutePattern = regexp.MustCompile(`\.HandleBearer\("([A-Z]+) ([^"]+)"`)
 	brunoURLVar        = regexp.MustCompile(`\{\{([^}]+)\}\}`)
 	brunoAssertStatus  = regexp.MustCompile(`^res\.status:\s*eq\s*([0-9]{3})$`)
 	brunoTestStatus    = regexp.MustCompile(`expect\s*\(\s*res\.status\s*\)\s*\.to\.equal\s*\(\s*([0-9]{3})\s*\)\s*;?`)
@@ -1449,7 +1449,7 @@ func parseRoutes(path string) (map[operationKey]struct{}, error) {
 		key := operationKey{Method: match[1], Path: canonicalPath(match[2])}
 		routes[key] = struct{}{}
 	}
-	for _, match := range apiKeyRoutePattern.FindAllStringSubmatch(string(data), -1) {
+	for _, match := range bearerRoutePattern.FindAllStringSubmatch(string(data), -1) {
 		key := operationKey{Method: match[1], Path: canonicalPath(match[2])}
 		routes[key] = struct{}{}
 	}
@@ -1467,7 +1467,7 @@ func parseAPIKeyRoutes(path string) (map[operationKey]struct{}, error) {
 	}
 
 	routes := make(map[operationKey]struct{})
-	for _, match := range apiKeyRoutePattern.FindAllStringSubmatch(string(data), -1) {
+	for _, match := range bearerRoutePattern.FindAllStringSubmatch(string(data), -1) {
 		key := operationKey{Method: match[1], Path: canonicalPath(match[2])}
 		routes[key] = struct{}{}
 	}

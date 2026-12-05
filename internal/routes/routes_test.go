@@ -361,9 +361,11 @@ func TestCustomerPortalPOSTReturnsPrivateURLResponse(t *testing.T) {
 		middleware.RequireAPISessionAuth,
 	)
 
-	ctx := ctxkeys.Set(context.Background(), ctxkeys.AuthKind, model.AuthKindSession)
-	ctx = ctxkeys.Set(ctx, ctxkeys.SessionID, "portal-session-1")
-	ctx = ctxkeys.Set(ctx, ctxkeys.UserID, "portal-user-1")
+	ctx := ctxkeys.Set(context.Background(), ctxkeys.Principal, model.Principal{
+		Subject:   "portal-user-1",
+		Kind:      model.CredentialKindSession,
+		SessionID: "portal-session-1",
+	})
 	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/billing/portal", nil)
 	response := httptest.NewRecorder()
 	router.Handler().ServeHTTP(response, request)

@@ -851,24 +851,26 @@ func apiKeyFixture() *model.APIKey {
 }
 
 func withUserID(ctx context.Context, userID string) context.Context {
-	return ctxkeys.Set(ctx, ctxkeys.UserID, userID)
+	return ctxkeys.Set(ctx, ctxkeys.Principal, model.Principal{Subject: userID})
 }
 
 func withSessionAuth(ctx context.Context, sessionID, userID string) context.Context {
 	ctx = withUserID(ctx, userID)
-	ctx = ctxkeys.Set(ctx, ctxkeys.SessionID, sessionID)
-	ctx = ctxkeys.Set(ctx, ctxkeys.AuthKind, model.AuthKindSession)
+	principal := ctxkeys.Get(ctx, ctxkeys.Principal)
+	principal.Kind = model.CredentialKindSession
+	principal.SessionID = sessionID
 
-	return ctx
+	return ctxkeys.Set(ctx, ctxkeys.Principal, principal)
 }
 
 func withAPIKeyAuth(ctx context.Context, userID string) context.Context {
 	ctx = withUserID(ctx, userID)
-	ctx = ctxkeys.Set(ctx, ctxkeys.AuthKind, model.AuthKindAPIKey)
-	ctx = ctxkeys.Set(ctx, ctxkeys.APIKeyID, apiKeyIDForHandlerTest)
-	ctx = ctxkeys.Set(ctx, ctxkeys.APIKeyActions, model.APIKeyActions{model.APIActionGoalsRead})
+	principal := ctxkeys.Get(ctx, ctxkeys.Principal)
+	principal.Kind = model.CredentialKindAPIKey
+	principal.CredentialID = apiKeyIDForHandlerTest
+	principal.Scopes = model.APIKeyActions{model.APIActionGoalsRead}
 
-	return ctx
+	return ctxkeys.Set(ctx, ctxkeys.Principal, principal)
 }
 
 func apiKeyPatchRequest(ctx context.Context, body string) *http.Request {

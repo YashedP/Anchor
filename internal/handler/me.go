@@ -37,7 +37,7 @@ func NewMeHandler(userService userReader, profileService profileReader, subscrip
 //	@Failure		500	{object}	api.Problem
 //	@Router			/v1/me [get]
 func (h *MeHandler) APIGet(w http.ResponseWriter, r *http.Request) error {
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 
 	user, err := h.userService.ByID(r.Context(), userID)
 	if err != nil {

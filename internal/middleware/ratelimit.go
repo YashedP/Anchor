@@ -626,7 +626,7 @@ func (l *AuthRateLimiter) LimitPasswordLogin(next api.HandlerFunc) api.HandlerFu
 
 func (l *AuthRateLimiter) LimitRecentAuthPassword(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+		userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 		if err := l.CheckRecentAuthPassword(r, userID); err != nil {
 			l.WriteExceeded(w, r, err)
 
@@ -664,7 +664,7 @@ func (l *AuthRateLimiter) LimitEmailChallengeSend(next api.HandlerFunc) api.Hand
 
 func (l *AuthRateLimiter) LimitRecentEmailChallengeSend(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+		userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 		if err := l.CheckRecentEmailChallengeSend(r, userID); err != nil {
 			l.WriteExceeded(w, r, err)
 
@@ -769,7 +769,7 @@ func (l *AuthRateLimiter) LimitRecentAuthOAuthStart(next api.HandlerFunc) api.Ha
 			return err
 		}
 
-		userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+		userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 		if err := l.CheckRecentAuthOAuthStart(r, userID); err != nil {
 			l.WriteExceeded(w, r, err)
 

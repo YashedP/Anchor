@@ -12,17 +12,13 @@ type Key[T any] string
 
 const (
 	RequestID Key[string] = "request_id"
-	// SessionID identifies the server-side database session created during login.
-	SessionID          Key[string]              = "session_id"
-	UserID             Key[string]              = "user_id"
-	AuthKind           Key[model.AuthKind]      = "auth_kind"
-	APIKeyID           Key[string]              = "api_key_id"
-	APIKeyActions      Key[model.APIKeyActions] = "api_key_actions"
-	RecentAuthVerified Key[bool]                = "recent_auth_verified"
-	URLPath            Key[string]              = "url_path"
-	Config             Key[*config.Config]      = "config"
-	CSRFToken          Key[string]              = "csrf_token"
-	Nonce              Key[string]              = "nonce"
+	// Principal is the authenticated caller; the zero value is anonymous.
+	Principal          Key[model.Principal] = "principal"
+	RecentAuthVerified Key[bool]            = "recent_auth_verified"
+	URLPath            Key[string]          = "url_path"
+	Config             Key[*config.Config]  = "config"
+	CSRFToken          Key[string]          = "csrf_token"
+	Nonce              Key[string]          = "nonce"
 )
 
 func Set[T any](ctx context.Context, key Key[T], value T) context.Context {

@@ -489,7 +489,7 @@ func TestVerifyDetectsAPIKeyRouteDrift(t *testing.T) {
 			t,
 			fixture.routesPath,
 			`router.HandleAPI("PATCH /v1/account/profile"`,
-			`router.HandleAPIKey("PATCH /v1/account/profile"`,
+			`router.HandleBearer("PATCH /v1/account/profile"`,
 		)
 		assertContractError(t, fixture, "PATCH /v1/account/profile missing from api OpenAPI")
 	})
@@ -502,7 +502,7 @@ func TestVerifyDetectsAPIKeyRouteDrift(t *testing.T) {
 		replaceRouteRegistration(
 			t,
 			fixture.routesPath,
-			`router.HandleAPIKey("GET /v1/me"`,
+			`router.HandleBearer("GET /v1/me"`,
 			`router.HandleAPI("GET /v1/me"`,
 		)
 		assertContractError(t, fixture, "GET /v1/me missing from API-key routes")
@@ -1378,7 +1378,7 @@ func writeRoutes(t *testing.T, path string, routes []operationKey) {
 	builder.WriteString("package routes\n\nfunc setup() {\n")
 	for _, route := range routes {
 		if fixtureAPIKeyRoute(route) {
-			builder.WriteString("\trouter.HandleAPIKey(\"")
+			builder.WriteString("\trouter.HandleBearer(\"")
 		} else {
 			builder.WriteString("\trouter.HandleAPI(\"")
 		}

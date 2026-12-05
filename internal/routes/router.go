@@ -13,16 +13,16 @@ import (
 type Router struct {
 	appMux    *http.ServeMux
 	knownMux  *http.ServeMux
-	apiKeyMux *http.ServeMux
+	bearerMux *http.ServeMux
 }
 
-var _ middleware.APIKeyRoutePolicy = (*Router)(nil)
+var _ middleware.BearerRoutePolicy = (*Router)(nil)
 
 func NewRouter() *Router {
 	return &Router{
 		appMux:    http.NewServeMux(),
 		knownMux:  http.NewServeMux(),
-		apiKeyMux: http.NewServeMux(),
+		bearerMux: http.NewServeMux(),
 	}
 }
 
@@ -44,7 +44,7 @@ func (r *Router) HandleFunc(pattern string, handler http.HandlerFunc) {
 	r.appMux.HandleFunc(pattern, handler)
 }
 
-// HandleAPI registers a standard JSON API route that does not accept Bearer API-key auth.
+// HandleAPI registers a standard JSON API route that does not accept bearer credentials.
 func (r *Router) HandleAPI(
 	pattern string,
 	handler api.HandlerFunc,
@@ -54,20 +54,21 @@ func (r *Router) HandleAPI(
 	r.appMux.HandleFunc(pattern, api.Handle(wrapAPIHandler(handler, wrappers...)))
 }
 
-// HandleAPIKey registers a JSON API route that accepts Bearer API-key auth.
-func (r *Router) HandleAPIKey(
+// HandleBearer registers a JSON API route that also accepts bearer credentials
+// granted requiredScope.
+func (r *Router) HandleBearer(
 	pattern string,
-	requiredAction model.APIAction,
+	requiredScope model.APIAction,
 	handler api.HandlerFunc,
 	wrappers ...func(api.HandlerFunc) api.HandlerFunc,
 ) {
 	r.knownMux.HandleFunc(pattern, noopRouteHandler)
-	r.apiKeyMux.HandleFunc(pattern, noopRouteHandler)
+	r.bearerMux.HandleFunc(pattern, noopRouteHandler)
 
-	// Apply API access last so it runs first for API-key requests. This keeps
-	// insufficient_scope ahead of route wrappers.
+	// Apply the scope check last so it runs first for bearer requests. This
+	// keeps insufficient_scope ahead of route wrappers.
 	finalHandler := wrapAPIHandler(handler, wrappers...)
-	finalHandler = middleware.RequireAPIAccess(requiredAction, finalHandler)
+	finalHandler = middleware.RequireBearerScope(requiredScope, finalHandler)
 
 	r.appMux.HandleFunc(pattern, api.Handle(finalHandler))
 }
@@ -90,8 +91,8 @@ func (r *Router) Exists(method, path string) bool {
 	return muxMatches(r.knownMux, method, path)
 }
 
-func (r *Router) AllowsAPIKey(method, path string) bool {
-	return muxMatches(r.apiKeyMux, method, path)
+func (r *Router) AllowsBearer(method, path string) bool {
+	return muxMatches(r.bearerMux, method, path)
 }
 
 func muxMatches(mux *http.ServeMux, method, path string) bool {

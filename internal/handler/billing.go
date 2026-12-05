@@ -69,7 +69,7 @@ type WebhookResponse struct {
 //	@Failure		500	{object}	api.Problem
 //	@Router			/v1/billing/subscription [get]
 func (h *BillingHandler) APISubscription(w http.ResponseWriter, r *http.Request) error {
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 
 	subscription, err := h.subscriptionService.Subscription(r.Context(), userID)
 	if err != nil {
@@ -106,7 +106,7 @@ func (h *BillingHandler) APICreateCheckout(w http.ResponseWriter, r *http.Reques
 		return billingUnavailableError()
 	}
 
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 
 	var body apiCreateCheckoutRequest
 	if err := api.DecodeJSON(r, &body); err != nil {
@@ -202,7 +202,7 @@ func (h *BillingHandler) APICustomerPortal(w http.ResponseWriter, r *http.Reques
 		return billingUnavailableError()
 	}
 
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 
 	subscription, err := h.subscriptionService.Subscription(r.Context(), userID)
 	if err != nil {

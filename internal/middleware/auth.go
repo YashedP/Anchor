@@ -28,14 +28,14 @@ var (
 	_ recentAuthService  = (*service.AuthService)(nil)
 )
 
-// AuthMiddleware checks for an opaque session cookie and adds the auth snapshot to context if valid.
+// AuthMiddleware checks for an opaque session cookie and adds the session principal to context if valid.
 func AuthMiddleware(
 	authService authSessionService,
 	authCookies *httpcookie.AuthCookies,
 ) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if ctxkeys.Get(r.Context(), ctxkeys.AuthKind) == model.AuthKindAPIKey {
+			if ctxkeys.Get(r.Context(), ctxkeys.Principal).Kind == model.CredentialKindAPIKey {
 				next.ServeHTTP(w, r)
 
 				return
@@ -63,9 +63,11 @@ func AuthMiddleware(
 				return
 			}
 
-			ctx := ctxkeys.Set(r.Context(), ctxkeys.AuthKind, model.AuthKindSession)
-			ctx = ctxkeys.Set(ctx, ctxkeys.SessionID, session.ID)
-			ctx = ctxkeys.Set(ctx, ctxkeys.UserID, session.UserID)
+			ctx := ctxkeys.Set(r.Context(), ctxkeys.Principal, model.Principal{
+				Subject:   session.UserID,
+				Kind:      model.CredentialKindSession,
+				SessionID: session.ID,
+			})
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
@@ -85,9 +87,8 @@ func writeAuthInfrastructureError(w http.ResponseWriter, r *http.Request, err er
 func RequireGuest(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
-		userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
 
-		if userID != "" {
+		if ctxkeys.Get(r.Context(), ctxkeys.Principal).Authenticated() {
 			http.Redirect(w, r, cfg.FrontendURLFor(cfg.FrontendAppPath), http.StatusSeeOther)
 
 			return
@@ -100,8 +101,7 @@ func RequireGuest(next http.HandlerFunc) http.HandlerFunc {
 // RequireAPIAuth ensures API clients receive JSON Problem Details instead of redirects.
 func RequireAPIAuth(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
-		if userID == "" {
+		if !ctxkeys.Get(r.Context(), ctxkeys.Principal).Authenticated() {
 			return api.Unauthorized()
 		}
 
@@ -111,14 +111,16 @@ func RequireAPIAuth(next api.HandlerFunc) api.HandlerFunc {
 	}
 }
 
-func RequireAPIAccess(requiredAction model.APIAction, next api.HandlerFunc) api.HandlerFunc {
+// RequireBearerScope enforces the route's required scope on bearer-credential
+// principals; session principals pass through to the route's own checks.
+func RequireBearerScope(requiredScope model.APIAction, next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		if ctxkeys.Get(r.Context(), ctxkeys.AuthKind) != model.AuthKindAPIKey {
+		principal := ctxkeys.Get(r.Context(), ctxkeys.Principal)
+		if principal.Kind != model.CredentialKindAPIKey {
 			return next(w, r)
 		}
 
-		actions := ctxkeys.Get(r.Context(), ctxkeys.APIKeyActions)
-		if !model.APIActionAllows(actions, requiredAction) {
+		if !model.APIActionAllows(principal.Scopes, requiredScope) {
 			w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope"`)
 
 			return api.Forbidden("insufficient_scope", "The API key does not have access to this resource.")
@@ -131,7 +133,7 @@ func RequireAPIAccess(requiredAction model.APIAction, next api.HandlerFunc) api.
 // RequireAPIRecentAuth enforces a fresh session for sensitive account mutations.
 func RequireAPIRecentAuth(authService recentAuthService, next api.HandlerFunc) api.HandlerFunc {
 	return RequireAPISessionAuth(func(w http.ResponseWriter, r *http.Request) error {
-		sessionID := ctxkeys.Get(r.Context(), ctxkeys.SessionID)
+		sessionID := ctxkeys.Get(r.Context(), ctxkeys.Principal).SessionID
 		if err := authService.RequireRecentAuth(r.Context(), sessionID); err != nil {
 			if errors.Is(err, service.ErrRecentAuthRequired) {
 				return api.Error(
@@ -158,8 +160,7 @@ func IsAPIRequest(r *http.Request) bool {
 // RequireAPISessionAuth ensures the caller is authenticated through a browser session, not an API key.
 func RequireAPISessionAuth(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		if ctxkeys.Get(r.Context(), ctxkeys.AuthKind) != model.AuthKindSession ||
-			ctxkeys.Get(r.Context(), ctxkeys.SessionID) == "" {
+		if !ctxkeys.Get(r.Context(), ctxkeys.Principal).HasSession() {
 			return api.Unauthorized()
 		}
 
@@ -173,10 +174,10 @@ func setPrivateResponseCachePolicy(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Pragma", "no-cache")
 
-	switch ctxkeys.Get(r.Context(), ctxkeys.AuthKind) {
-	case model.AuthKindSession:
+	switch ctxkeys.Get(r.Context(), ctxkeys.Principal).Kind {
+	case model.CredentialKindSession:
 		addVary(w.Header(), "Cookie")
-	case model.AuthKindAPIKey:
+	case model.CredentialKindAPIKey:
 		addVary(w.Header(), "Authorization")
 	}
 }
