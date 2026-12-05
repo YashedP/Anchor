@@ -13,10 +13,11 @@ MAX_BATCHES ?= 10
 COMPOSE_PRODUCTION ?= docker compose -f compose.yaml
 COMPOSE ?= $(COMPOSE_PRODUCTION) -f compose.development.yaml
 VERIFY_IMAGE ?= go-boilerplate:verify
+ACCESS_TOKEN_ALG ?= ML-DSA-44
 
 .DEFAULT_GOAL := help
 
-.PHONY: help setup create-bucket deps tools run run-native db-cleanup test race coverage build docs govuln verify lint lint-interfaces compose-check container-build
+.PHONY: help setup create-bucket access-token-key deps tools run run-native db-cleanup test race coverage build docs govuln verify lint lint-interfaces compose-check container-build
 
 help: ## Show available commands
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make <target>\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*##/ {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -117,6 +118,9 @@ create-bucket: ## Create/select an S3 bucket: make create-bucket BUCKET=name
 	mv "$$tmp" .env; \
 	trap - 0 1 2 15; \
 	echo "S3_BUCKET=$(BUCKET) saved to .env"
+
+access-token-key: ## Print a single-line access-token signing key: make access-token-key [ACCESS_TOKEN_ALG=ML-DSA-44|ES256|RS256]
+	@$(GO) run ./cmd/accesstokenkey -alg "$(ACCESS_TOKEN_ALG)" -single-line
 
 deps: ## Download Go module dependencies
 	$(GO) mod download

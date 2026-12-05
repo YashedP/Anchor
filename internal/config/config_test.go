@@ -3,9 +3,12 @@ package config_test
 import (
 	"encoding/base64"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/YashedP/go-boilerplate/internal/config"
 )
@@ -301,6 +304,7 @@ func setRequiredProductionEnv(t *testing.T) {
 	t.Setenv("S3_REGION", "us-east-1")
 	t.Setenv("S3_BUCKET", "bucket")
 	t.Setenv("S3_ENDPOINT", "https://s3.example.com")
+	t.Setenv("ACCESS_TOKEN_SIGNING_KEY", "configured-signing-key-pem")
 }
 
 func setStripeEnv(t *testing.T) {
@@ -343,4 +347,93 @@ func clearStripeEnv(t *testing.T) {
 	} {
 		t.Setenv(key, "")
 	}
+}
+
+//nolint:paralleltest // These tests intentionally use t.Setenv for process-wide config loading.
+func TestAccessTokenKeyConfiguration(t *testing.T) {
+	t.Run("production refuses to start without a signing key", func(t *testing.T) {
+		setRequiredProductionEnv(t)
+		t.Setenv("ACCESS_TOKEN_SIGNING_KEY", "")
+
+		_, err := config.Load()
+		if !errors.Is(err, config.ErrProductionConfig) || !strings.Contains(err.Error(), "ACCESS_TOKEN_SIGNING_KEY") {
+			t.Fatalf("Load() error = %v, want missing ACCESS_TOKEN_SIGNING_KEY", err)
+		}
+	})
+
+	t.Run("development may omit the signing key", func(t *testing.T) {
+		setRequiredDevelopmentEnv(t)
+
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+
+		if len(cfg.AccessTokenSigningKey) != 0 || cfg.AccessTokenExpiry != 5*time.Minute {
+			t.Fatalf("access token config = key %d bytes, ttl %s", len(cfg.AccessTokenSigningKey), cfg.AccessTokenExpiry)
+		}
+	})
+
+	t.Run("reads keys from files and keeps them out of sanitized config", func(t *testing.T) {
+		setRequiredProductionEnv(t)
+
+		dir := t.TempDir()
+		signingPath := filepath.Join(dir, "signing.pem")
+		verificationPath := filepath.Join(dir, "verification.pem")
+
+		if err := os.WriteFile(signingPath, []byte("signing-from-file"), 0o600); err != nil {
+			t.Fatalf("write signing key: %v", err)
+		}
+
+		if err := os.WriteFile(verificationPath, []byte("verification-from-file"), 0o600); err != nil {
+			t.Fatalf("write verification keys: %v", err)
+		}
+
+		t.Setenv("ACCESS_TOKEN_SIGNING_KEY", "")
+		t.Setenv("ACCESS_TOKEN_SIGNING_KEY_FILE", signingPath)
+		t.Setenv("ACCESS_TOKEN_VERIFICATION_KEYS_FILE", verificationPath)
+
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+
+		if string(cfg.AccessTokenSigningKey) != "signing-from-file" || string(cfg.AccessTokenVerificationKeys) != "verification-from-file" {
+			t.Fatalf("keys = %q / %q", cfg.AccessTokenSigningKey, cfg.AccessTokenVerificationKeys)
+		}
+
+		sanitized := cfg.Sanitized()
+		if sanitized.AccessTokenSigningKey != nil || sanitized.AccessTokenVerificationKeys != nil {
+			t.Fatal("Sanitized() exposed access-token keys")
+		}
+	})
+
+	t.Run("rejects a value and a file for the same key", func(t *testing.T) {
+		setRequiredProductionEnv(t)
+		t.Setenv("ACCESS_TOKEN_SIGNING_KEY_FILE", filepath.Join(t.TempDir(), "signing.pem"))
+
+		if _, err := config.Load(); !errors.Is(err, config.ErrConflictingKeySource) {
+			t.Fatalf("Load() error = %v, want ErrConflictingKeySource", err)
+		}
+	})
+
+	t.Run("reports an unreadable key file without its contents", func(t *testing.T) {
+		setRequiredProductionEnv(t)
+		t.Setenv("ACCESS_TOKEN_SIGNING_KEY", "")
+		t.Setenv("ACCESS_TOKEN_SIGNING_KEY_FILE", filepath.Join(t.TempDir(), "missing.pem"))
+
+		if _, err := config.Load(); !errors.Is(err, config.ErrAccessTokenKeyFile) {
+			t.Fatalf("Load() error = %v, want ErrAccessTokenKeyFile", err)
+		}
+	})
+
+	t.Run("rejects an access token that outlives its session", func(t *testing.T) {
+		setRequiredDevelopmentEnv(t)
+		t.Setenv("SESSION_EXPIRY", "1h")
+		t.Setenv("ACCESS_TOKEN_EXPIRY", "2h")
+
+		if _, err := config.Load(); !errors.Is(err, config.ErrInvalidAccessTokenTTL) {
+			t.Fatalf("Load() error = %v, want ErrInvalidAccessTokenTTL", err)
+		}
+	})
 }
