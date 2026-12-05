@@ -37,6 +37,26 @@ Session, OAuth, API-key, email, storage, billing, and webhook secrets should be
 separate. Reusing one secret across unrelated features makes rotation harder and
 widens the blast radius of a leak.
 
+## Access-Token Keys
+
+The backend signs browser access tokens and is their issuer; `APP_URL` is both
+the issuer and the audience. `ACCESS_TOKEN_EXPIRY` sets the access-token
+lifetime (default `5m`, at most `SESSION_EXPIRY`), which is also how long
+revocation lags on ordinary routes.
+
+`ACCESS_TOKEN_SIGNING_KEY` holds the active PKCS #8 PEM private key: ML-DSA-44
+by default, or ES256 or RS256. Generate one with `make access-token-key`, which
+prints single-line PEM with literal `\n` separators for env files, or mount a
+PEM file and set `ACCESS_TOKEN_SIGNING_KEY_FILE` instead. Production refuses to
+start without it; development uses an ephemeral key, so tokens do not survive a
+restart and browsers refresh. Every instance must share the same key.
+
+To rotate, derive the old key's public PEM with
+`go run ./cmd/accesstokenkey -public < old.pem`, add it to
+`ACCESS_TOKEN_VERIFICATION_KEYS` (or `_FILE`), and set the new signing key.
+Remove the retired key after at least one access-token lifetime plus verifier
+cache time (five minutes for `/.well-known/jwks.json`).
+
 ## Providers
 
 Stripe, Resend, and S3-compatible storage are configured externally. The backend

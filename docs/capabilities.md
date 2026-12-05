@@ -31,7 +31,8 @@ A product requirement's silence is not authorization to remove reusable platform
 - Supports recent-auth confirmation with password, a session-bound email code, or an already-connected OAuth identity.
 - Tracks recent-auth freshness independently from session creation, allowing identity confirmation without creating a session; confirmation reissues the access token with a current `auth_time`.
 - Requires recent auth for sensitive operations including account deletion, email changes, password and OAuth method changes, API-key management, and session deletion.
-- Adds account APIs to list active browser sessions and delete an owned session; deleting the current session also clears its cookie.
+- Adds account APIs to list active browser sessions and delete an owned session; deleting the current session also clears its auth cookies.
+- Loads signing keys from PKCS #8 PEM env values or files, supports retired verification keys for rotation, and ships `make access-token-key`.
 - Uses authenticated session context for logout and session deletion rather than re-reading raw credentials.
 
 ## API Credentials

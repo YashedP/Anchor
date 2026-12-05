@@ -20,7 +20,9 @@ frontend rather than backend verification links.
 ## Production Readiness
 
 Before production, configure real database, storage, email, OAuth, cookie,
-CORS, and secret values. Set `BILLING_ENABLED` explicitly; Stripe configuration
+CORS, access-token signing key, and secret values. Every instance must use the
+same `ACCESS_TOKEN_SIGNING_KEY`; see [Configuration](../configuration.md) for
+generation and rotation. Set `BILLING_ENABLED` explicitly; Stripe configuration
 is required only when enabled.
 
 Instances sharing a database must use the same billing setting. Clear
@@ -63,3 +65,5 @@ provider webhook monitoring as normal production operations.
 
 The public Scalar API reference loads a pinned browser bundle from jsDelivr, while its OpenAPI document and all request-testing traffic remain on the deployed API origin.
 Verify `/docs/api/` after deployment and confirm `/docs/session/` returns `404` in production.
+Verify `/.well-known/jwks.json` publishes the expected `kid`. Deploying the
+JWT-session release ends existing browser sessions, so users sign in once.
