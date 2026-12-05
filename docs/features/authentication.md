@@ -7,7 +7,7 @@ order: 11
 # Authentication
 
 Authentication is built around verified ownership of an email address and
-server-side browser sessions.
+browser sessions that issue short-lived signed access tokens.
 
 ## Sign-In Methods
 
@@ -62,13 +62,16 @@ sent to the former address.
 ## Recent Auth
 
 Sensitive account changes require the current browser session to be freshly
-confirmed. Recent auth can be satisfied with password, a session-bound email
-code, or an already-connected OAuth identity
-without switching accounts or creating a new session.
+confirmed. These routes read the session row, so a revoked session fails at
+once. Recent auth can be satisfied with password, a session-bound email code, or
+an already-connected OAuth identity without switching accounts or creating a new
+session.
 
 ## Browser Sessions
 
-The browser stores an opaque HttpOnly cookie. The database stores only a hash of
-the session token. Mutating browser requests must include CSRF protection, and
-the session bootstrap flow gives the frontend the current account state it needs
-for routing.
+The browser stores a signed access token and an opaque refresh token in HttpOnly
+cookies; the database stores only a hash of the refresh token on the session row.
+The backend is the token issuer: other services verify access tokens offline
+through its published keys. Mutating browser requests must include CSRF
+protection, and the session bootstrap flow gives the frontend the current account
+state it needs for routing. See [Sessions](sessions.md) for the token model.

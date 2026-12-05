@@ -23,10 +23,13 @@ A product requirement's silence is not authorization to remove reusable platform
 
 ## Sessions And Recent Auth
 
-- Keeps browser sessions opaque, server-side, and hashed at rest.
-- Exposes recent-auth freshness through `GET /v1/session` so frontends can gate sensitive controls before submission.
+- Issues five-minute signed access tokens (ML-DSA-44 by default) and rotating opaque refresh tokens in HttpOnly cookies; session rows store only refresh-token hashes.
+- Detects refresh-token reuse after a short grace window for concurrent tabs and deletes the affected session.
+- Publishes verification keys at `/.well-known/jwks.json` and RFC 8414 metadata so other services can verify users offline.
+- Verifies ordinary routes by signature alone; recent-auth routes and `GET /v1/session` read the session row so revocation of sensitive access is immediate.
+- Exposes recent-auth freshness and `refresh_required` through `GET /v1/session` so frontends can gate sensitive controls and refresh before treating users as signed out.
 - Supports recent-auth confirmation with password, a session-bound email code, or an already-connected OAuth identity.
-- Tracks recent-auth freshness independently from session creation, allowing identity confirmation without rotating the session.
+- Tracks recent-auth freshness independently from session creation, allowing identity confirmation without creating a session; confirmation reissues the access token with a current `auth_time`.
 - Requires recent auth for sensitive operations including account deletion, email changes, password and OAuth method changes, API-key management, and session deletion.
 - Adds account APIs to list active browser sessions and delete an owned session; deleting the current session also clears its cookie.
 - Uses authenticated session context for logout and session deletion rather than re-reading raw credentials.
@@ -48,9 +51,9 @@ A product requirement's silence is not authorization to remove reusable platform
 - Handles malformed forwarded values, IPv4/IPv6, host-port forms, obfuscated hops, and multi-proxy chains without trusting attacker-selected headers.
 - Enforces exact-origin credentialed CORS and handles preflight before authentication and CSRF.
 - Requires CSRF tokens for browser mutations; verified API keys bypass CSRF only on allowlisted routes, while the reserved `/webhooks/*` namespace relies on provider signature verification.
-- Separates browser-session and API-key authorization so a populated `user_id` cannot accidentally broaden machine access.
+- Carries the caller as one principal whose credential kind separates browser-session and API-key authorization, so a populated subject cannot accidentally broaden machine access.
 - Rejects Bearer credentials on session-only security, account, checkout, portal, webhook, and API-key management routes.
-- Standardizes secure cookie creation and clearing across sessions, CSRF, email challenges, password-reset grants, and OAuth state.
+- Standardizes secure cookie creation and clearing across access and refresh tokens, CSRF, email challenges, password-reset grants, and OAuth state.
 - Adds CSP, frame, content-type, referrer, and permissions headers, with a constrained policy for the Scalar API reference.
 - Adds request IDs, sanitized request-scoped configuration, CSP nonces, and structured request logging without exposing secrets.
 

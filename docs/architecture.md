@@ -21,6 +21,7 @@ Boilerplate keeps ownership explicit: handlers own HTTP contracts, services own 
 - Wrap errors with `%w`, preserve sentinels for `errors.Is`, translate them at handler boundaries, and never compare error strings or expose internals.
 - Services resolve defaults, cross-field normalization, complete final state, workflows, and invariants before persistence; clients may omit values they do not intend to override.
 - Return known updated domain state instead of reloading it only to build a response.
+- Read the caller only from the request principal (`ctxkeys.Principal`); product handlers and services depend on its subject alone, while credential kind, session ID, and scopes stay in auth code.
 - Model provider acceptance, acknowledgment, expiration, retry, and cancellation separately; verify official semantics and test with fakes or local servers.
 
 ## Persistence And Composition

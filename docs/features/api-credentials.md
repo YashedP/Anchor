@@ -23,6 +23,9 @@ The credentials list supports server-side search, effective-availability filteri
 Keys are stored as hashes, not recoverable secrets. A small public identifier
 helps locate the key record, while the secret material proves possession.
 
+An API key authenticates as a principal whose scopes are its actions. Bearer
+headers carry API keys only; access tokens are never accepted there.
+
 API keys are intentionally narrower than user sessions. They can access selected
 machine-safe capabilities, but they cannot manage account security, create other
 keys, perform browser-only flows, or bypass product authorization.

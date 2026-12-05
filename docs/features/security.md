@@ -6,14 +6,43 @@ order: 16
 
 # Security
 
-Security uses server-side sessions, explicit browser protections, limited machine credentials, and narrow provider trust.
+Security uses signed access tokens anchored to server-side session rows, explicit browser protections, limited machine credentials, and narrow provider trust.
 
 ## Browser Safety
 
-- Keep session tokens in HttpOnly cookies, require CSRF for browser mutations, allow only trusted frontend origins, and minimize cookie scope.
+- Keep access and refresh tokens in HttpOnly cookies with the `__Host-` prefix in production, require CSRF for browser mutations, allow only trusted frontend origins, and minimize cookie scope.
+- Accept access tokens only from their cookie, never from `Authorization`; bearer headers carry API keys only.
 - Sensitive account changes require recent auth; password recovery revokes old sessions, and matching emails never authorize silent OAuth linking.
-- Hash session and browser-handoff secrets, expose raw values only to the cookie or handoff that needs them, and use constant-time comparisons where applicable.
+- Hash refresh tokens and browser-handoff secrets, expose raw values only to the cookie or handoff that needs them, and use constant-time comparisons where applicable.
 - Treat onboarding as frontend UX state stored in `users.onboarded_at`, not backend authorization, generic route gates, or state inferred from profiles or request context; `requires_onboarding` only informs frontend routing.
+
+## Route Access
+
+Every authenticated request carries one principal. Product code reads only its subject; credential kind, session, and scopes stay in middleware and auth code.
+
+| Routes | Trust | Session row read |
+| --- | --- | --- |
+| Content, newsletter, SEO, health, `/docs/*`, `/.well-known/*` | Anonymous | No |
+| `GET /v1/session` | Optional access token | Yes, when a token is present |
+| `POST /v1/auth/email-challenges`, `POST /v1/auth/password`, `POST /v1/auth/password-reset/email-challenges`, OAuth start | Anonymous; OAuth start is guest-only | No |
+| Sign-in email-code verify, password-reset verify, `POST /v1/auth/reset-password`, OAuth callbacks | Capability token cookie | No |
+| `POST /v1/auth/refresh` | Refresh token cookie | Yes |
+| Logout, onboarding, profile, avatar, password change, sign-in methods, checkout | Access token | No |
+| Recent-auth confirmation, session list, email-change verify, billing portal | Access token from a session principal; email-code steps also need their capability cookie | No; confirmation updates the row |
+| Session deletion, email-change start, password set/remove, OAuth connect/disconnect, account deletion, API-key management | Access token plus recent auth | Yes |
+| `GET /v1/me`, `GET /v1/billing/subscription`, `/v1/goals*` | Access token, or API key with the route's action | No |
+| `/webhooks/*` | Provider signature | No |
+
+- Routes not registered for bearer access reject `Authorization: Bearer` with `api_key_not_allowed`; the API-key allowlist is the only bearer surface.
+- API keys never satisfy session-only or recent-auth routes, and access tokens never authorize webhooks.
+
+## Token Signing
+
+- Sign access tokens with ML-DSA-44 by default; ES256 and RS256 are the only alternatives. The algorithm belongs to the key, never to the token header.
+- Publish one active key and any retired verification keys at `/.well-known/jwks.json`, with `kid` set to the RFC 7638 thumbprint. `/.well-known/oauth-authorization-server` lists only `issuer`, `jwks_uri`, and empty response and grant types; there is no OpenID discovery document.
+- Verify by `kid`, reject `none` and symmetric algorithms, ignore `jku`, `x5u`, `jwk`, and `x5c`, require `typ: at+jwt`, match `iss` and `aud` exactly, and enforce `exp` with only seconds of leeway.
+- Production refuses to start without a configured signing key; development generates an ephemeral ML-DSA-44 key and warns without logging it.
+- AES-256-GCM, HMAC-SHA256, and SHA-256 are not considered quantum-vulnerable. TLS terminates at the deployment proxy, so verify TLS 1.3 with post-quantum key exchange there. Google ID tokens use Google's algorithms, outside this repo's control.
 
 ## Ownership And Exposure
 
@@ -30,14 +59,14 @@ Security uses server-side sessions, explicit browser protections, limited machin
 
 - Preserve middleware order: correlation before logging, sanitized config before consumers, CSRF before protected handlers, and authentication before authorization.
 - When browser code adds a custom header, update CORS and test it through `Access-Control-Request-Headers`.
-- Rate-limit auth, API-key use, and failed credential checks.
+- Rate-limit auth, token refresh, API-key use, and failed credential checks.
 - Default to generic forwarded headers and trust forwarded or provider-specific headers only from configured proxy CIDRs.
 - In-memory rate limits support one instance; multiple instances require a shared limiter or enforcement by a proxy, load balancer, CDN, or WAF.
 
 ## Error Behavior
 
 - Return stable, safe client codes and generic bad-request messages; keep parser details and wrapped errors internal.
-- Never log tokens, secrets, credentials, authorization headers, provider secrets, or unsanitized request values.
+- Never log tokens, signing keys, secrets, credentials, authorization headers, provider secrets, or unsanitized request values.
 - Normalized account and recipient emails are the only intentional PII logging exception, so production access and retention must account for them.
 - Keep intentional development-only workflow logs out of production and log internal IDs only for diagnostics or audit.
 

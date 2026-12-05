@@ -23,7 +23,7 @@
 | Understanding or specializing the boilerplate, inventorying capabilities, or removing/replacing subsystems | [`docs/introduction.md`](docs/introduction.md), [`docs/capabilities.md`](docs/capabilities.md), [`docs/philosophy.md`](docs/philosophy.md) |
 | Backend architecture, handlers, services, repositories, API contracts, validation, contexts, timestamps, migrations, or dependency interfaces | [`docs/architecture.md`](docs/architecture.md) |
 | Local setup, configuration, environment variables, secrets, or provider wiring | [`docs/installation.md`](docs/installation.md), [`docs/configuration.md`](docs/configuration.md), [`docs/features/security.md`](docs/features/security.md) |
-| Authentication, OAuth, email codes, passwords, onboarding, sessions, or recent auth | [`docs/features/authentication.md`](docs/features/authentication.md), [`docs/features/sessions.md`](docs/features/sessions.md), [`docs/features/security.md`](docs/features/security.md) |
+| Authentication, OAuth, email codes, passwords, onboarding, sessions, access or refresh tokens, signing keys, principals, or recent auth | [`docs/features/authentication.md`](docs/features/authentication.md), [`docs/features/sessions.md`](docs/features/sessions.md), [`docs/features/security.md`](docs/features/security.md) |
 | Cookies, CSRF, CORS, middleware, client IPs, rate limits, or webhooks | [`docs/features/security.md`](docs/features/security.md) |
 | API credentials or machine authorization | [`docs/features/api-credentials.md`](docs/features/api-credentials.md), [`docs/features/security.md`](docs/features/security.md) |
 | Billing, subscriptions, entitlements, Checkout, Portal, or Stripe webhooks | [`docs/features/subscriptions.md`](docs/features/subscriptions.md), [`docs/guides/stripe.md`](docs/guides/stripe.md), [`docs/features/security.md`](docs/features/security.md) |
@@ -55,7 +55,7 @@ You are working inside **boilerplate**, a backend-only Go API boilerplate. This 
 - **Go 1.27**, standard library `net/http` router.
 - **sqlx** with raw SQL. SQLite by default, PostgreSQL through `DB_DRIVER=pgx`.
 - **goose** migrations embedded and run on startup.
-- **Server-side opaque sessions** stored in the database and sent as `session_id` HttpOnly cookies.
+- **Signed JWT access tokens** (five minutes, ML-DSA-44 by default) and rotating opaque refresh tokens in HttpOnly cookies, anchored to server-side session rows; the API is the token issuer.
 - **Problem Details JSON** for API errors.
 - **Stripe** for billing, **Resend** for email, S3-compatible storage, and optional Sentry error tracking.
 - **OpenAPI 3.1** generated with `swaggo/swag` and presented with Scalar; public API-key docs are served at `/docs/api/*`, and non-production browser/session development docs are served at `/docs/session/*`.
@@ -67,10 +67,11 @@ You are working inside **boilerplate**, a backend-only Go API boilerplate. This 
 - API routes live under `/v1/*` and return JSON resources or Problem Details errors.
 - New internal JSON keys use lower snake_case unless an external contract requires otherwise.
 - API mutations require `X-CSRF-Token`; `/v1/session` returns the current CSRF token.
-- Browser auth uses `session_id` cookies only. Do not reintroduce stateless browser token sessions.
+- Browser auth uses access- and refresh-token cookies backed by a session row. Accept access tokens only from their cookie, never from `Authorization`; recent-auth routes and `GET /v1/session` read the session row. Do not reintroduce opaque `session_id` cookies or tokens without a session row.
+- Handlers read the caller only from the request principal; product code depends on its subject alone.
 - Billing is Stripe-only. Do not reintroduce payment-provider abstractions for removed providers.
 - Do not add backend-rendered product UI, frontend assets, server-rendered product files, or frontend routes.
-- The stdlib-served Scalar shell under `/docs/*` is the narrow exception for presenting backend-owned API contracts.
+- The stdlib-served Scalar shell under `/docs/*` is the narrow exception for presenting backend-owned API contracts; `/.well-known/jwks.json` and `/.well-known/oauth-authorization-server` live outside `/v1` because their specifications fix the paths.
 - Keep dependencies boring and justified.
 
 ## Architecture
@@ -111,7 +112,7 @@ Use targeted Make targets for fast iteration when useful, but before every commi
 | Dependency wiring | `internal/app/app.go` |
 | Config | `internal/config/config.go`, `.env.example` |
 | API helpers | `internal/api/` |
-| Auth/session/CSRF | `internal/service/auth.go`, `internal/repository/session.go`, `internal/middleware/` |
+| Auth/session/CSRF | `internal/service/auth.go`, `internal/repository/session.go`, `internal/middleware/`, `internal/model/principal.go` |
 | Billing | `internal/service/payment/stripe.go`, `internal/service/subscription.go` |
 | Content APIs | `internal/service/{blog,docs,legal}.go`, `internal/handler/content.go` |
 | Storage | `internal/storage/`, `internal/service/file.go` |
@@ -119,4 +120,4 @@ Use targeted Make targets for fast iteration when useful, but before every commi
 
 ## Existing Backend Surface
 
-The repo currently includes auth, account/profile APIs, subscription billing, goals APIs, content APIs for blog/docs/legal markdown, newsletter signup, SEO endpoints, file uploads, Scalar API reference pages backed by generated OpenAPI, structured logging, and optional Sentry error tracking.
+The repo currently includes auth with JWT access tokens and JWKS discovery, account/profile APIs, subscription billing, goals APIs, content APIs for blog/docs/legal markdown, newsletter signup, SEO endpoints, file uploads, Scalar API reference pages backed by generated OpenAPI, structured logging, and optional Sentry error tracking.
