@@ -287,10 +287,16 @@ func TestMigrateDownSQLiteLatestMigrationAndBackUp(t *testing.T) {
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
 	assertSQLiteObjectExists(t, database, "table", "object_cleanup_jobs")
 
+	assertSQLiteColumnExists(t, database, "sessions", "previous_token_hash")
+
 	if err := MigrateDown(database, "sqlite"); err != nil {
 		t.Fatalf("MigrateDown() error = %v", err)
 	}
-	assertSQLiteObjectMissing(t, database, "index", "idx_api_keys_user_created")
+	assertSQLiteObjectMissing(t, database, "index", "idx_sessions_previous_token_hash")
+	if _, exists := sqliteColumnInfoIfExists(t, database, "sessions", "previous_token_hash"); exists {
+		t.Fatal("sessions.previous_token_hash survived MigrateDown")
+	}
+	assertSQLiteObjectExists(t, database, "index", "idx_api_keys_user_created")
 	assertSQLiteObjectExists(t, database, "table", "object_cleanup_jobs")
 	assertSQLiteColumnExists(t, database, "subscriptions", "provider")
 	assertSQLiteColumnExists(t, database, "subscriptions", "latest_provider_event_id")
@@ -302,8 +308,83 @@ func TestMigrateDownSQLiteLatestMigrationAndBackUp(t *testing.T) {
 	assertSQLiteColumnExists(t, database, "subscriptions", "provider")
 	assertSQLiteColumnExists(t, database, "subscriptions", "latest_provider_event_id")
 	assertSQLiteObjectExists(t, database, "index", "idx_api_keys_user_created")
+	assertSQLiteObjectExists(t, database, "index", "idx_sessions_previous_token_hash")
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
 	assertSQLiteObjectExists(t, database, "table", "object_cleanup_jobs")
+}
+
+// Hypothesis: the refresh-token migration loses unrelated data or leaves an
+// opaque legacy session row that the new code would misread as a refresh token.
+func TestSessionRefreshTokenMigrationEndsLegacySessionsOnlySQLite(t *testing.T) {
+	database := openSQLiteMigrationDB(t)
+	if err := setupGoose("sqlite"); err != nil {
+		t.Fatalf("setupGoose() error = %v", err)
+	}
+	if err := goose.UpTo(database, ".", 3); err != nil {
+		t.Fatalf("apply migrations through 003: %v", err)
+	}
+	seedSessionRefreshMigrationFixture(t, database)
+
+	if err := RunMigrations(database, "sqlite"); err != nil {
+		t.Fatalf("apply migration 004: %v", err)
+	}
+
+	assertSessionRefreshMigrationFixture(t, database)
+	assertSQLiteColumnExists(t, database, "sessions", "previous_token_hash")
+	assertSQLiteTextColumn(t, database, "sessions", "rotated_at")
+	assertSQLiteObjectExists(t, database, "index", "idx_sessions_previous_token_hash")
+}
+
+func seedSessionRefreshMigrationFixture(t *testing.T, database *sql.DB) {
+	t.Helper()
+
+	if _, err := database.ExecContext(context.Background(), `
+		INSERT INTO users (id, email, created_at)
+		VALUES ('refresh-user', 'refresh@example.com', '2026-07-25T12:00:00Z');
+		INSERT INTO profiles (id, user_id, name, created_at, updated_at)
+		VALUES ('refresh-profile', 'refresh-user', 'Refresh User', '2026-07-25T12:00:00Z', '2026-07-25T12:00:00Z');
+		INSERT INTO sessions (
+			id, user_id, token_hash, expires_at, created_at, last_seen_at, recent_auth_verified_at
+		) VALUES (
+			'legacy-session', 'refresh-user', 'legacy-opaque-hash',
+			'2026-08-01T12:00:00Z', '2026-07-25T12:00:00Z',
+			'2026-07-25T12:00:00Z', '2026-07-25T12:00:00Z'
+		);
+		INSERT INTO email_auth_challenges (
+			id, user_id, email, purpose, browser_secret_hash, code_hash, expires_at, created_at
+		) VALUES (
+			'unbound-challenge', 'refresh-user', 'refresh@example.com', 'password_reset',
+			'refresh-browser-hash', 'refresh-code-hash', '2026-07-26T12:00:00Z', '2026-07-25T12:00:00Z'
+		);
+	`); err != nil {
+		t.Fatalf("seed session refresh migration fixture: %v", err)
+	}
+}
+
+func assertSessionRefreshMigrationFixture(t *testing.T, database *sql.DB) {
+	t.Helper()
+
+	counts := map[string]string{
+		"legacy sessions":         `SELECT COUNT(*) FROM sessions`,
+		"users":                   `SELECT COUNT(*) FROM users WHERE id = 'refresh-user'`,
+		"profiles":                `SELECT COUNT(*) FROM profiles WHERE id = 'refresh-profile'`,
+		"session-free challenges": `SELECT COUNT(*) FROM email_auth_challenges WHERE id = 'unbound-challenge'`,
+	}
+	want := map[string]int{
+		"legacy sessions":         0,
+		"users":                   1,
+		"profiles":                1,
+		"session-free challenges": 1,
+	}
+	for name, query := range counts {
+		var count int
+		if err := database.QueryRowContext(context.Background(), query).Scan(&count); err != nil {
+			t.Fatalf("count %s: %v", name, err)
+		}
+		if count != want[name] {
+			t.Fatalf("%s = %d, want %d", name, count, want[name])
+		}
+	}
 }
 
 func TestInitialSchemaEnforcesCanonicalEmailAndAuthArtifactConstraints(t *testing.T) {
@@ -380,7 +461,7 @@ func TestMigrateDownSQLiteInitialSchemaWithChallengeAndSession(t *testing.T) {
 		t.Fatalf("seed challenge and session: %v", err)
 	}
 
-	for version := 3; version >= 1; version-- {
+	for version := 4; version >= 1; version-- {
 		if err := MigrateDown(database, "sqlite"); err != nil {
 			t.Fatalf("MigrateDown() version %d error = %v", version, err)
 		}
@@ -442,9 +523,17 @@ func TestRunMigrationsPostgresCompatibility(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed postgres API key index migration fixture: %v", err)
 	}
+	if err := goose.UpTo(database, ".", 3); err != nil {
+		t.Fatalf("apply postgres migration 003: %v", err)
+	}
+	seedSessionRefreshMigrationFixture(t, database)
 	if err := RunMigrations(database, "pgx"); err != nil {
 		t.Fatalf("RunMigrations(postgres) error = %v", err)
 	}
+	assertSessionRefreshMigrationFixture(t, database)
+	assertPostgresColumnExists(t, database, schema, "sessions", "previous_token_hash")
+	assertPostgresTimestampColumn(t, database, schema, "sessions", "rotated_at")
+	assertPostgresIndexExists(t, database, schema, "idx_sessions_previous_token_hash")
 	var preservedName string
 	if err := database.QueryRowContext(
 		context.Background(),

@@ -6,16 +6,23 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
+// Session is the server-side row anchoring one browser session: the session
+// list, revocation, absolute expiry, last_seen_at, and recent auth.
 type Session struct {
-	ID                   string         `db:"id"`
-	UserID               string         `db:"user_id"`
-	TokenHash            string         `db:"token_hash"`
-	UserAgent            string         `db:"user_agent"`
-	IPAddress            string         `db:"ip_address"`
-	ExpiresAt            timestamp.Time `db:"expires_at"`
-	CreatedAt            timestamp.Time `db:"created_at"`
-	LastSeenAt           timestamp.Time `db:"last_seen_at"`
-	RecentAuthVerifiedAt timestamp.Time `db:"recent_auth_verified_at"`
+	ID     string `db:"id"`
+	UserID string `db:"user_id"`
+	// TokenHash is the SHA-256 hash of the current refresh token.
+	TokenHash string `db:"token_hash"`
+	// PreviousTokenHash is the hash of the refresh token replaced by the last
+	// rotation; it is honoured only inside the grace window after RotatedAt.
+	PreviousTokenHash    *string         `db:"previous_token_hash"`
+	RotatedAt            *timestamp.Time `db:"rotated_at"`
+	UserAgent            string          `db:"user_agent"`
+	IPAddress            string          `db:"ip_address"`
+	ExpiresAt            timestamp.Time  `db:"expires_at"`
+	CreatedAt            timestamp.Time  `db:"created_at"`
+	LastSeenAt           timestamp.Time  `db:"last_seen_at"`
+	RecentAuthVerifiedAt timestamp.Time  `db:"recent_auth_verified_at"`
 }
 
 func (s *Session) IsActive(now time.Time) bool {
@@ -42,7 +49,10 @@ type EmailCodeSignInMethod struct {
 }
 
 type SessionResponse struct {
-	Authenticated      bool                `json:"authenticated"`
+	Authenticated bool `json:"authenticated"`
+	// RefreshRequired is true when no valid access token was presented but a
+	// refresh-token cookie was: call POST /v1/auth/refresh, then reload.
+	RefreshRequired    bool                `json:"refresh_required"`
 	RequiresOnboarding bool                `json:"requires_onboarding"`
 	CSRFToken          string              `json:"csrf_token"`
 	User               *UserResponse       `json:"user,omitempty"`

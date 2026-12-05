@@ -238,6 +238,7 @@ type fakeSessionRepo struct {
 	byIDErr              error
 	updateStaleErr       error
 	updateStaleOK        bool
+	activeByIDCalls      int
 	revokeErr            error
 	created              *model.Session
 	listUserID           string
@@ -344,6 +345,60 @@ func (r *fakeSessionRepo) UpdateRecentAuthVerifiedAt(_ context.Context, id, user
 
 	session.RecentAuthVerifiedAt = verifiedAt
 	r.sessionsByHash[session.TokenHash] = cloneSession(session)
+
+	return nil
+}
+
+func (r *fakeSessionRepo) ActiveByIDAndUser(_ context.Context, id, userID string, now timestamp.Time) (*model.Session, error) {
+	r.activeByIDCalls++
+	if r.byIDErr != nil {
+		return nil, r.byIDErr
+	}
+
+	session, ok := r.sessionsByID[id]
+	if !ok || session.UserID != userID || !session.ExpiresAt.After(now.Time) {
+		return nil, repository.ErrSessionNotFound
+	}
+
+	return cloneSession(session), nil
+}
+
+func (r *fakeSessionRepo) ActiveByPreviousTokenHash(_ context.Context, tokenHash string, now timestamp.Time) (*model.Session, error) {
+	for _, session := range r.sessionsByID {
+		if session.PreviousTokenHash != nil && *session.PreviousTokenHash == tokenHash && session.ExpiresAt.After(now.Time) {
+			return cloneSession(session), nil
+		}
+	}
+
+	return nil, repository.ErrSessionNotFound
+}
+
+func (r *fakeSessionRepo) RotateRefreshToken(_ context.Context, currentHash, newHash string, now timestamp.Time) (*model.Session, error) {
+	session, ok := r.sessionsByHash[currentHash]
+	if !ok || !session.ExpiresAt.After(now.Time) {
+		return nil, repository.ErrSessionNotFound
+	}
+
+	stored := r.sessionsByID[session.ID]
+	previous := stored.TokenHash
+	stored.PreviousTokenHash = &previous
+	stored.TokenHash = newHash
+	stored.RotatedAt = &now
+	stored.LastSeenAt = now
+	delete(r.sessionsByHash, currentHash)
+	r.sessionsByHash[newHash] = stored
+
+	return cloneSession(stored), nil
+}
+
+func (r *fakeSessionRepo) DeleteByIDAndPreviousTokenHash(_ context.Context, id, tokenHash string) error {
+	session, ok := r.sessionsByID[id]
+	if !ok || session.PreviousTokenHash == nil || *session.PreviousTokenHash != tokenHash {
+		return repository.ErrSessionNotFound
+	}
+
+	delete(r.sessionsByID, id)
+	delete(r.sessionsByHash, session.TokenHash)
 
 	return nil
 }
