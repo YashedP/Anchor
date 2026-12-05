@@ -274,8 +274,7 @@ func (h *BillingHandler) Webhook(w http.ResponseWriter, r *http.Request) {
 
 	payload, err := io.ReadAll(r.Body)
 	if err != nil {
-		var maxBytesErr *http.MaxBytesError
-		if errors.As(err, &maxBytesErr) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			http.Error(w, "Webhook payload too large", http.StatusRequestEntityTooLarge)
 
 			return

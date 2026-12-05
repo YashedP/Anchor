@@ -125,7 +125,7 @@ func TestUserRepositoryPersistenceAndSentinelErrors(t *testing.T) {
 	}
 
 	user.Email = "updated@example.com"
-	user.PendingEmail = stringPtr("pending@example.com")
+	user.PendingEmail = new("pending@example.com")
 	onboardedAt := timestamp.Ptr(now.Add(2 * time.Minute))
 	user.OnboardedAt = onboardedAt
 	if err := repo.Update(context.Background(), user); err != nil {

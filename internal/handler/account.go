@@ -625,9 +625,8 @@ func (h *AccountHandler) APIUploadAvatar(w http.ResponseWriter, r *http.Request)
 
 	r.Body = http.MaxBytesReader(w, r.Body, avatarMaxBytes)
 
-	if err := r.ParseMultipartForm(avatarMaxBytes); err != nil {
-		var maxBytesErr *http.MaxBytesError
-		if errors.As(err, &maxBytesErr) {
+	if err := r.ParseMultipartForm(avatarMaxBytes); err != nil { //nolint:gosec // G120: the body is bounded by MaxBytesReader above.
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			return api.Validation(map[string]string{ //nolint:wrapcheck
 				"avatar": fmt.Sprintf("avatar must be %dMB or smaller", avatarMaxMegabytes),
 			})

@@ -15,18 +15,20 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
+const subscriptionTestUserID = "user-1"
+
 func TestSubscriptionRepositoryCreateProviderLookupsAndUniqueness(t *testing.T) {
 	database := newRepositoryTestDB(t)
-	seedUser(t, database, "user-1")
+	seedUser(t, database, subscriptionTestUserID)
 	seedUser(t, database, "user-2")
 	repo := repository.NewSubscriptionRepository(database)
 	now := repositoryTestNow()
 	nowTimestamp := timestamp.From(now)
 
-	if _, err := repo.ByID(context.Background(), "user-1", "missing-subscription"); !errors.Is(err, repository.ErrSubscriptionNotFound) {
+	if _, err := repo.ByID(context.Background(), subscriptionTestUserID, "missing-subscription"); !errors.Is(err, repository.ErrSubscriptionNotFound) {
 		t.Fatalf("ByID() missing error = %v, want ErrSubscriptionNotFound", err)
 	}
-	if _, err := repo.ByUserID(context.Background(), "user-1"); !errors.Is(err, repository.ErrSubscriptionNotFound) {
+	if _, err := repo.ByUserID(context.Background(), subscriptionTestUserID); !errors.Is(err, repository.ErrSubscriptionNotFound) {
 		t.Fatalf("ByUserID() missing error = %v, want ErrSubscriptionNotFound", err)
 	}
 	if _, err := repo.ByProviderSubscriptionID(context.Background(), model.ProviderStripe, "missing-provider-sub"); !errors.Is(err, repository.ErrSubscriptionNotFound) {
@@ -41,7 +43,7 @@ func TestSubscriptionRepositoryCreateProviderLookupsAndUniqueness(t *testing.T) 
 	cancelAtPeriodEnd := true
 	sub := &model.Subscription{
 		ID:                     "subscription-1",
-		UserID:                 "user-1",
+		UserID:                 subscriptionTestUserID,
 		PlanID:                 model.SubscriptionPlanPro,
 		Status:                 model.SubscriptionStatusActive,
 		Provider:               model.ProviderStripe,
@@ -63,7 +65,7 @@ func TestSubscriptionRepositoryCreateProviderLookupsAndUniqueness(t *testing.T) 
 		t.Fatalf("ByID() wrong user error = %v, want ErrSubscriptionNotFound", err)
 	}
 
-	byUser, err := repo.ByUserID(context.Background(), "user-1")
+	byUser, err := repo.ByUserID(context.Background(), subscriptionTestUserID)
 	if err != nil {
 		t.Fatalf("ByUserID() error = %v", err)
 	}
@@ -76,7 +78,7 @@ func TestSubscriptionRepositoryCreateProviderLookupsAndUniqueness(t *testing.T) 
 	if err != nil {
 		t.Fatalf("ByProviderSubscriptionID() error = %v", err)
 	}
-	if byProviderSub.UserID != "user-1" {
+	if byProviderSub.UserID != subscriptionTestUserID {
 		t.Fatalf("ByProviderSubscriptionID() userID = %q, want user-1", byProviderSub.UserID)
 	}
 

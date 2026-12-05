@@ -150,8 +150,7 @@ func (e *ValidationError) Error() string {
 		return strings.Join(e.details, ", ")
 	}
 
-	var validationErrors validator.ValidationErrors
-	if errors.As(e.err, &validationErrors) {
+	if validationErrors, ok := errors.AsType[validator.ValidationErrors](e.err); ok {
 		failures := make([]string, len(validationErrors))
 		for i, fieldErr := range validationErrors {
 			failures[i] = developerValidationMessage(fieldErr)
@@ -178,7 +177,7 @@ func validationFieldName(field reflect.StructField) string {
 			continue
 		}
 
-		name := strings.Split(tag, ",")[0]
+		name, _, _ := strings.Cut(tag, ",")
 		if name != "" {
 			return name
 		}

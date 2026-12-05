@@ -63,7 +63,7 @@ func TestOAuthCallbackSendsProtectedPKCEVerifier(t *testing.T) {
 	verifierReceived := ""
 
 	tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := r.ParseForm(); err != nil { //nolint:gosec // Test server receives a fixed empty callback body.
+		if err := r.ParseForm(); err != nil {
 			t.Errorf("ParseForm() error = %v", err)
 		}
 		verifierReceived = r.Form.Get("code_verifier")

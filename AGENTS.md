@@ -52,7 +52,7 @@ You are working inside **boilerplate**, a backend-only Go API boilerplate. This 
 
 ## Stack
 
-- **Go 1.25**, standard library `net/http` router.
+- **Go 1.27**, standard library `net/http` router.
 - **sqlx** with raw SQL. SQLite by default, PostgreSQL through `DB_DRIVER=pgx`.
 - **goose** migrations embedded and run on startup.
 - **Server-side opaque sessions** stored in the database and sent as `session_id` HttpOnly cookies.

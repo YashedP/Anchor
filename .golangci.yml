@@ -9,6 +9,8 @@ linters:
   disable:
     - depguard
     - exhaustruct
+    - exhaustruct_v5
+    - gomodguard
     - godot
     - cyclop
     - dupl
@@ -23,6 +25,10 @@ linters:
   settings:
     exhaustive:
       default-signifies-exhaustive: true
+    goconst:
+      exclude-types:
+        - call
+        - compositelit
     gosec:
       excludes:
         - G104
@@ -36,6 +42,17 @@ linters:
       branch-max-lines: 2
   exclusions:
     generated: lax
+    rules:
+      # Test cookies are request inputs, not issued cookies.
+      - path: _test\.go
+        linters:
+          - gosec
+        text: G124
+      # authCookie always sets HttpOnly and SameSite; Secure follows the environment.
+      - path: internal/httpcookie/auth\.go
+        linters:
+          - gosec
+        text: G124
     presets:
       - comments
       - common-false-positives

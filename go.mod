@@ -1,8 +1,8 @@
 module github.com/YashedP/go-boilerplate
 
-go 1.25.0
+go 1.27.0
 
-toolchain go1.25.13
+toolchain go1.27.4
 
 require (
 	github.com/aws/aws-sdk-go-v2 v1.41.5

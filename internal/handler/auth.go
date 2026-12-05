@@ -297,7 +297,7 @@ func (h *authHandler) GoogleAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	http.Redirect(w, r, authorizationURL, http.StatusTemporaryRedirect)
+	http.Redirect(w, r, authorizationURL, http.StatusTemporaryRedirect) //nolint:gosec // G710: startOAuth builds the URL from configured provider endpoints.
 }
 
 // GoogleCallback handles the OAuth callback from Google.
@@ -336,7 +336,7 @@ func (h *authHandler) GitHubAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	http.Redirect(w, r, authorizationURL, http.StatusTemporaryRedirect)
+	http.Redirect(w, r, authorizationURL, http.StatusTemporaryRedirect) //nolint:gosec // G710: startOAuth builds the URL from configured provider endpoints.
 }
 
 // GitHubCallback handles the OAuth callback from GitHub.

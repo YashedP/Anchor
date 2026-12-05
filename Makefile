@@ -1,6 +1,7 @@
 GO ?= go
-GO_TOOLCHAIN ?= go1.25.13
+GO_TOOLCHAIN ?= go1.27.4
 GOVULNCHECK_VERSION ?= v1.6.0
+GOLANGCI_LINT_VERSION ?= v2.15.0
 SWAG_VERSION ?= v2.0.0-rc6
 SWAG ?= $(shell $(GO) env GOPATH)/bin/swag
 GOLANGCI_LINT ?= $(shell $(GO) env GOPATH)/bin/golangci-lint
@@ -121,8 +122,8 @@ deps: ## Download Go module dependencies
 	$(GO) mod download
 
 tools: ## Install local CLI tools used by Make targets
-	$(GO) install github.com/swaggo/swag/v2/cmd/swag@$(SWAG_VERSION)
-	$(GO) install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.11.4
+	GOTOOLCHAIN=$(GO_TOOLCHAIN) $(GO) install github.com/swaggo/swag/v2/cmd/swag@$(SWAG_VERSION)
+	GOTOOLCHAIN=$(GO_TOOLCHAIN) $(GO) install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 
 run: setup ## Run the Compose service in the foreground
 	$(COMPOSE) up --build --remove-orphans

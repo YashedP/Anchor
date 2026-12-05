@@ -18,6 +18,7 @@ import (
 const (
 	emailChangeTestNewEmail = "new@example.com"
 	passwordResetTestUserID = "reset-user"
+	onboardingTestName      = "Ada"
 )
 
 func TestAuthRepositoryCompleteOnboarding(t *testing.T) {
@@ -28,7 +29,7 @@ func TestAuthRepositoryCompleteOnboarding(t *testing.T) {
 	now := timestamp.From(repositoryTestNow())
 	mustExec(t, database, `INSERT INTO profiles (id, user_id, name, created_at, updated_at) VALUES ($1, $2, '', $3, $3)`, "onboarding-profile", "onboarding-user", now)
 
-	email, err := repo.CompleteOnboarding(context.Background(), "onboarding-user", "Ada", now)
+	email, err := repo.CompleteOnboarding(context.Background(), "onboarding-user", onboardingTestName, now)
 	if err != nil {
 		t.Fatalf("CompleteOnboarding() error = %v", err)
 	}
@@ -40,7 +41,7 @@ func TestAuthRepositoryCompleteOnboarding(t *testing.T) {
 	if err := database.GetContext(context.Background(), &name, `SELECT name FROM profiles WHERE user_id = $1`, "onboarding-user"); err != nil {
 		t.Fatalf("load onboarding profile: %v", err)
 	}
-	if name != "Ada" {
+	if name != onboardingTestName {
 		t.Fatalf("onboarding profile name = %q, want Ada", name)
 	}
 }

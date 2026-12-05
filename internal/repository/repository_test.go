@@ -381,7 +381,3 @@ func seedFile(t *testing.T, database *sqlx.DB, id, userID, ownerID string, fileT
 
 	return file
 }
-
-func stringPtr(value string) *string {
-	return &value
-}

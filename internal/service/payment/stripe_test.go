@@ -91,8 +91,8 @@ func newStripeSubscriptionFake() *stripeSubscriptionFake {
 		PlanID:                 model.SubscriptionPlanFree,
 		Status:                 model.SubscriptionStatusActive,
 		Provider:               model.ProviderNone,
-		ProviderCustomerID:     stringPtr(stripeTestCustomerID),
-		ProviderSubscriptionID: stringPtr(stripeTestProviderSubID),
+		ProviderCustomerID:     new(stripeTestCustomerID),
+		ProviderSubscriptionID: new(stripeTestProviderSubID),
 	}
 
 	return &stripeSubscriptionFake{
@@ -1652,8 +1652,4 @@ func assertProviderEvent(t *testing.T, got model.ProviderEvent, id, eventType st
 		!got.CreatedAt.Equal(time.Unix(stripeTestCreatedAt, 0)) {
 		t.Fatalf("provider event = %#v, want id=%q type=%q created=%s", got, id, eventType, time.Unix(stripeTestCreatedAt, 0))
 	}
-}
-
-func stringPtr(value string) *string {
-	return &value
 }
