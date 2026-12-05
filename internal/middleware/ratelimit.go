@@ -28,8 +28,11 @@ const (
 	authRateLimitRequests         = 5
 	authRateLimitWindow           = 15 * time.Minute
 	authRateLimitMaxJSONBodyBytes = 1 << 20
-	cleanupInterval               = 5 * time.Minute
-	retentionWindows              = 2
+	// refreshRateLimitFailures is higher than the other auth limits because
+	// every browser behind one NAT may present a stale refresh cookie once.
+	refreshRateLimitFailures = 20
+	cleanupInterval          = 5 * time.Minute
+	retentionWindows         = 2
 )
 
 const (
@@ -45,6 +48,7 @@ const (
 	authRateLimitPurposeOAuthStart       = "oauth_start"
 	authRateLimitPurposeOAuthCallback    = "oauth_callback"
 	authRateLimitPurposeRecentOAuthStart = "recent_oauth_start"
+	authRateLimitPurposeRefresh          = "refresh"
 )
 
 var (
@@ -255,6 +259,7 @@ type AuthRateLimiter struct {
 	oauthStart       *RateLimiter
 	oauthCallback    *RateLimiter
 	recentOAuthStart *RateLimiter
+	refresh          *RateLimiter
 }
 
 type passwordResetCookieReader interface {
@@ -281,6 +286,7 @@ func NewAuthRateLimiter(resolver clientIPResolver, passwordResetCookies ...passw
 		oauthStart:           NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
 		oauthCallback:        NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
 		recentOAuthStart:     NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		refresh:              NewRateLimiter(refreshRateLimitFailures, authRateLimitWindow),
 	}
 }
 
@@ -777,6 +783,26 @@ func (l *AuthRateLimiter) LimitRecentAuthOAuthStart(next api.HandlerFunc) api.Ha
 		}
 
 		return next(w, r)
+	}
+}
+
+// LimitRefresh throttles failed refresh-token exchanges per client IP.
+// Successful refreshes, which every signed-in browser makes, do not count.
+func (l *AuthRateLimiter) LimitRefresh(next api.HandlerFunc) api.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		key := l.ipKey(r, authRateLimitPurposeRefresh)
+		if err := l.checkFailure(r, l.refresh, key); err != nil {
+			l.WriteExceeded(w, r, err)
+
+			return nil
+		}
+
+		err := next(w, r)
+		if api.IsProblem(err, http.StatusUnauthorized, "invalid_refresh_token") {
+			l.recordFailure(r, l.refresh, key)
+		}
+
+		return err
 	}
 }
 

@@ -24,6 +24,7 @@ import (
 
 	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/authredirect"
+	"github.com/YashedP/go-boilerplate/internal/authtoken"
 	"github.com/YashedP/go-boilerplate/internal/clientip"
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
@@ -75,18 +76,19 @@ type authAuthService interface {
 	StartRecentEmailAuth(ctx context.Context, userID, sessionID string) (*service.EmailAuthChallengeStart, error)
 	StartPasswordReset(ctx context.Context, email string) (*service.EmailAuthChallengeStart, error)
 	CompleteEmailSignIn(ctx context.Context, challengeID, browserSecret, code string, info service.SessionRequestInfo) (*service.EmailSignInCompletion, error)
-	CompleteRecentEmailAuth(ctx context.Context, challengeID, browserSecret, code, userID, sessionID string) error
+	CompleteRecentEmailAuth(ctx context.Context, challengeID, browserSecret, code, userID, sessionID string) (authtoken.Token, error)
 	CompletePasswordResetChallenge(ctx context.Context, challengeID, browserSecret, code string) (*service.PasswordResetStart, error)
 	ResetPassword(ctx context.Context, grantSecret, newPassword string, info service.SessionRequestInfo) (*service.PasswordResetCompletion, error)
-	ConfirmRecentAuthPassword(ctx context.Context, userID, sessionID, password string) error
+	ConfirmRecentAuthPassword(ctx context.Context, userID, sessionID, password string) (authtoken.Token, error)
 	AuthenticateOAuth(ctx context.Context, input service.OAuthIdentityInput) (*model.User, error)
 	StartRecentAuthOAuth(ctx context.Context, userID string, provider model.OAuthProvider) error
-	CompleteRecentAuthOAuth(ctx context.Context, userID, sessionID string, input service.OAuthIdentityInput) error
+	CompleteRecentAuthOAuth(ctx context.Context, userID, sessionID string, input service.OAuthIdentityInput) (authtoken.Token, error)
 	ConnectOAuthIdentity(ctx context.Context, userID, sessionID string, input service.OAuthIdentityInput) error
 	DisconnectOAuthIdentity(ctx context.Context, userID string, provider model.OAuthProvider) error
 	SignInMethods(ctx context.Context, userID string) (*model.SignInMethods, error)
 	CreateSession(ctx context.Context, userID string, info service.SessionRequestInfo) (*service.SessionStart, error)
-	RecentAuthState(ctx context.Context, sessionID string) (*model.RecentAuthState, error)
+	RecentAuthStateOf(session *model.Session) *model.RecentAuthState
+	Refresh(ctx context.Context, refreshToken string) (*service.RefreshResult, error)
 	DeleteUserSession(ctx context.Context, userID, sessionID string) error
 	Login(ctx context.Context, email, password string) (*model.User, error)
 	CompleteOnboarding(ctx context.Context, userID, name string) error
@@ -262,10 +264,16 @@ func (v oauthCallbackStateValidation) Validate() error {
 	case oauthModeSignIn:
 		return nil
 	case oauthModeConnect, oauthModeRecentAuth:
+		// The five-minute access token can expire during the provider round
+		// trip, so an anonymous callback relies on the encrypted, CSRF-bound
+		// state envelope; the service then re-reads the session row. A
+		// different signed-in user or session is always rejected.
+		signedIn := v.UserID != "" || v.SessionID != ""
+
 		switch {
-		case v.UserID == "" || v.UserID != v.Envelope.UserID:
+		case v.Envelope.UserID == "" || (signedIn && v.UserID != v.Envelope.UserID):
 			return validation.Field("user_id", "OAuth state user binding is invalid") //nolint:wrapcheck
-		case v.SessionID == "" || v.SessionID != v.Envelope.SessionID:
+		case v.Envelope.SessionID == "" || (signedIn && v.SessionID != v.Envelope.SessionID):
 			return validation.Field("session_id", "OAuth state session binding is invalid") //nolint:wrapcheck
 		case v.CSRFToken == "" || v.CSRFToken != v.Envelope.CSRFToken:
 			return validation.Field("csrf_token", "OAuth state csrf binding is invalid") //nolint:wrapcheck
@@ -629,12 +637,16 @@ func (h *authHandler) completeOAuthConnect(w http.ResponseWriter, r *http.Reques
 //nolint:funcorder // OAuth helpers stay beside provider callbacks so the state flow is readable.
 func (h *authHandler) completeOAuthRecentAuth(w http.ResponseWriter, r *http.Request, envelope oauthStateEnvelope, input service.OAuthIdentityInput) {
 	cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
-	if err := h.authService.CompleteRecentAuthOAuth(r.Context(), envelope.UserID, envelope.SessionID, input); err != nil {
+
+	accessToken, err := h.authService.CompleteRecentAuthOAuth(r.Context(), envelope.UserID, envelope.SessionID, input)
+	if err != nil {
 		slog.WarnContext(r.Context(), "oauth recent auth failed", "error", err, "user_id", envelope.UserID, "provider", input.Provider)
 		http.Redirect(w, r, recentAuthErrorRedirectURL(cfg, oauthErrorCode(err)), http.StatusSeeOther)
 
 		return
 	}
+
+	h.authCookies.SetAccessToken(w, accessToken.Value, accessToken.ExpiresAt)
 
 	http.Redirect(w, r, recentAuthSuccessRedirectURL(cfg, authredirect.ResultOAuth), http.StatusSeeOther)
 }
@@ -671,7 +683,7 @@ func oauthErrorCode(err error) authredirect.ErrorCode {
 		return authredirect.ErrorOAuthIdentityAlreadyLinked
 	case errors.Is(err, service.ErrOAuthProviderAlreadyConnected):
 		return authredirect.ErrorOAuthProviderConnected
-	case errors.Is(err, service.ErrRecentAuthRequired):
+	case errors.Is(err, service.ErrRecentAuthRequired), errors.Is(err, service.ErrSessionNotActive):
 		return authredirect.ErrorRecentAuthRequired
 	case errors.Is(err, service.ErrEmailNotVerified):
 		return authredirect.ErrorEmailNotVerified
@@ -923,7 +935,7 @@ func (h *authHandler) APISignInMethods(w http.ResponseWriter, r *http.Request) e
 // APIConfirmRecentAuthPassword confirms recent auth with the current account password.
 //
 //	@Summary		Confirm recent auth with password
-//	@Description	Refreshes the current browser session's recent-auth window after verifying the current account password.
+//	@Description	Refreshes the current browser session's recent-auth window after verifying the current account password and reissues the access-token cookie with a current auth_time.
 //	@Tags			auth
 //	@Produce		json
 //	@Param			request	body	apiRecentAuthPasswordRequest	true	"Recent auth password request"
@@ -949,10 +961,12 @@ func (h *authHandler) APIConfirmRecentAuthPassword(w http.ResponseWriter, r *htt
 	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 	sessionID := ctxkeys.Get(r.Context(), ctxkeys.Principal).SessionID
 
-	if err := h.authService.ConfirmRecentAuthPassword(r.Context(), userID, sessionID, body.Password); err != nil {
-		return mapRecentAuthError(err)
+	accessToken, err := h.authService.ConfirmRecentAuthPassword(r.Context(), userID, sessionID, body.Password)
+	if err != nil {
+		return h.recentAuthError(w, err)
 	}
 
+	h.authCookies.SetAccessToken(w, accessToken.Value, accessToken.ExpiresAt)
 	api.WriteNoContent(w)
 
 	return nil
@@ -977,7 +991,7 @@ func (h *authHandler) APIStartRecentEmailChallenge(w http.ResponseWriter, r *htt
 
 	start, err := h.authService.StartRecentEmailAuth(r.Context(), userID, sessionID)
 	if err != nil {
-		return mapRecentAuthError(err)
+		return h.recentAuthError(w, err)
 	}
 
 	h.authCookies.SetRecentEmailChallenge(w, start.BrowserSecret, start.ExpiresAt.Time)
@@ -1030,7 +1044,8 @@ func (h *authHandler) APIVerifyRecentEmailChallenge(w http.ResponseWriter, r *ht
 	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 	sessionID := ctxkeys.Get(r.Context(), ctxkeys.Principal).SessionID
 
-	if err := h.authService.CompleteRecentEmailAuth(r.Context(), path.ID, secret, body.Code, userID, sessionID); err != nil {
+	accessToken, err := h.authService.CompleteRecentEmailAuth(r.Context(), path.ID, secret, body.Code, userID, sessionID)
+	if err != nil {
 		if errors.Is(err, service.ErrEmailAuthChallengeInvalid) {
 			h.authCookies.ClearRecentEmailChallenge(w)
 		}
@@ -1043,6 +1058,7 @@ func (h *authHandler) APIVerifyRecentEmailChallenge(w http.ResponseWriter, r *ht
 	}
 
 	h.authCookies.ClearRecentEmailChallenge(w)
+	h.authCookies.SetAccessToken(w, accessToken.Value, accessToken.ExpiresAt)
 	api.WriteNoContent(w)
 
 	return nil
@@ -1075,7 +1091,7 @@ func (h *authHandler) APIStartRecentAuthOAuth(w http.ResponseWriter, r *http.Req
 	provider := model.OAuthProvider(path.Provider)
 
 	if err := h.authService.StartRecentAuthOAuth(r.Context(), userID, provider); err != nil {
-		return mapRecentAuthError(err)
+		return h.recentAuthError(w, err)
 	}
 
 	authorizationURL, err := h.startOAuth(w, r, provider, oauthModeRecentAuth, userID, sessionID)
@@ -1198,7 +1214,7 @@ func (h *authHandler) APIStartEmailChallenge(w http.ResponseWriter, r *http.Requ
 // APIVerifyEmailChallenge verifies a browser-bound sign-in code.
 //
 //	@Summary		Verify email sign-in challenge
-//	@Description	Consumes the code and browser proof, provisions an unknown account if necessary, and creates a session.
+//	@Description	Consumes the code and browser proof, provisions an unknown account if necessary, creates a session, and sets the access-token and refresh-token cookies.
 //	@Tags			auth
 //	@Accept			json
 //	@Produce		json
@@ -1249,15 +1265,15 @@ func (h *authHandler) APIVerifyEmailChallenge(w http.ResponseWriter, r *http.Req
 	}
 
 	h.authCookies.ClearEmailSignInChallenge(w)
-	h.authCookies.SetSession(w, completion.SessionStart.Token, completion.SessionStart.Session.ExpiresAt.Time)
+	h.setSessionCookies(w, completion.SessionStart)
 
-	return h.apiSessionForKnownUser(w, r, http.StatusOK, completion.User, completion.SessionStart.Session.ID)
+	return h.apiSessionForKnownUser(w, r, http.StatusOK, completion.User, completion.SessionStart.Session)
 }
 
 // APIPasswordAuth signs in with email and password.
 //
 //	@Summary		Password login
-//	@Description	Authenticates a verified user with password credentials and sets a server-side session cookie.
+//	@Description	Authenticates a verified user with password credentials, creates a session, and sets the access-token and refresh-token cookies.
 //	@Tags			auth
 //	@Produce		json
 //	@Param			request	body	apiPasswordLoginRequest	true	"Password login request"
@@ -1294,9 +1310,9 @@ func (h *authHandler) APIPasswordAuth(w http.ResponseWriter, r *http.Request) er
 		return fmt.Errorf("create password login session: %w", err)
 	}
 
-	h.authCookies.SetSession(w, sessionStart.Token, sessionStart.Session.ExpiresAt.Time)
+	h.setSessionCookies(w, sessionStart)
 
-	return h.apiSessionForKnownUser(w, r, http.StatusOK, user, sessionStart.Session.ID)
+	return h.apiSessionForKnownUser(w, r, http.StatusOK, user, sessionStart.Session)
 }
 
 func invalidEmailCodeError() error {
@@ -1352,7 +1368,7 @@ func mapAuthMethodMutationError(err error) error {
 // APILogout deletes the current session.
 //
 //	@Summary		Logout
-//	@Description	Deletes the active server-side session and clears the session cookie.
+//	@Description	Deletes the current session row and clears the access-token and refresh-token cookies. Other services may accept the remaining access token until it expires.
 //	@Tags			auth
 //	@Produce		json
 //	@Security		SessionCookie && CSRFToken
@@ -1370,7 +1386,47 @@ func (h *authHandler) APILogout(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 
-	h.authCookies.ClearSession(w)
+	h.authCookies.ClearAuthTokens(w)
+	api.WriteNoContent(w)
+
+	return nil
+}
+
+// APIRefresh exchanges the refresh-token cookie for new session cookies.
+//
+//	@Summary		Refresh session tokens
+//	@Description	Reads only the HttpOnly refresh-token cookie and issues a new access-token cookie. The refresh token rotates and a new refresh-token cookie is set, except when a refresh token rotated within the last 30 seconds is presented (concurrent requests from one browser): then only the access-token cookie is set. Every failure returns 401 invalid_refresh_token and clears both auth cookies; replaying a rotated refresh token after the grace window also ends its session.
+//	@Tags			auth
+//	@Produce		json
+//	@Security		CSRFToken
+//	@Success		204
+//	@Failure		401	{object}	api.Problem
+//	@Failure		403	{object}	api.Problem
+//	@Failure		429	{object}	api.Problem
+//	@Failure		500	{object}	api.Problem
+//	@Router			/v1/auth/refresh [post]
+func (h *authHandler) APIRefresh(w http.ResponseWriter, r *http.Request) error {
+	refreshToken, ok := h.authCookies.RefreshToken(r)
+	if !ok {
+		return h.refreshFailure(w)
+	}
+
+	result, err := h.authService.Refresh(r.Context(), refreshToken)
+	if err != nil {
+		if errors.Is(err, service.ErrRefreshTokenInvalid) {
+			return h.refreshFailure(w)
+		}
+
+		return fmt.Errorf("refresh session tokens: %w", err)
+	}
+
+	h.authCookies.SetAccessToken(w, result.AccessToken.Value, result.AccessToken.ExpiresAt)
+
+	if result.RefreshToken != "" {
+		h.authCookies.SetRefreshToken(w, result.RefreshToken, result.Session.ExpiresAt.Time)
+	}
+
+	setNoStore(w)
 	api.WriteNoContent(w)
 
 	return nil
@@ -1544,7 +1600,7 @@ func paceForgotPasswordResponse(ctx context.Context, startedAt time.Time) {
 // APIResetPassword completes password recovery.
 //
 //	@Summary		Reset password
-//	@Description	Replaces the password using the HttpOnly reset-grant cookie and creates a new server-side session.
+//	@Description	Replaces the password using the HttpOnly reset-grant cookie, ends every existing session, creates a new session, and sets the access-token and refresh-token cookies.
 //	@Tags			auth
 //	@Produce		json
 //	@Param			request	body	apiResetPasswordRequest	true	"Password reset request"
@@ -1580,10 +1636,39 @@ func (h *authHandler) APIResetPassword(w http.ResponseWriter, r *http.Request) e
 		return fmt.Errorf("reset password: %w", err)
 	}
 
-	h.authCookies.SetSession(w, completion.SessionStart.Token, completion.SessionStart.Session.ExpiresAt.Time)
+	h.setSessionCookies(w, completion.SessionStart)
 	h.authCookies.ClearPasswordReset(w)
 
-	return h.apiSessionForUser(w, r, http.StatusOK, completion.UserID, completion.SessionStart.Session.ID)
+	return h.apiSessionForUser(w, r, http.StatusOK, completion.UserID, completion.SessionStart.Session)
+}
+
+// recentAuthError maps recent-auth failures. A session row that is gone
+// behind a still-valid access token is unauthenticated: clear its cookies.
+func (h *authHandler) recentAuthError(w http.ResponseWriter, err error) error {
+	if errors.Is(err, service.ErrSessionNotActive) {
+		h.authCookies.ClearAuthTokens(w)
+
+		return api.Unauthorized() //nolint:wrapcheck
+	}
+
+	return mapRecentAuthError(err)
+}
+
+func (h *authHandler) refreshFailure(w http.ResponseWriter) error {
+	h.authCookies.ClearAuthTokens(w)
+	setNoStore(w)
+
+	return api.Error( //nolint:wrapcheck
+		http.StatusUnauthorized,
+		"invalid_refresh_token",
+		"Session expired",
+		"The refresh token is missing, invalid, or expired. Sign in again.",
+	)
+}
+
+func setNoStore(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Pragma", "no-cache")
 }
 
 func (h *authHandler) startSession(w http.ResponseWriter, r *http.Request, userID string, source string) bool {
@@ -1594,9 +1679,16 @@ func (h *authHandler) startSession(w http.ResponseWriter, r *http.Request, userI
 		return false
 	}
 
-	h.authCookies.SetSession(w, sessionStart.Token, sessionStart.Session.ExpiresAt.Time)
+	h.setSessionCookies(w, sessionStart)
 
 	return true
+}
+
+// setSessionCookies stores a new session's access and refresh tokens. The
+// access cookie expires with its token; the refresh cookie with the session.
+func (h *authHandler) setSessionCookies(w http.ResponseWriter, start *service.SessionStart) {
+	h.authCookies.SetAccessToken(w, start.AccessToken.Value, start.AccessToken.ExpiresAt)
+	h.authCookies.SetRefreshToken(w, start.RefreshToken, start.Session.ExpiresAt.Time)
 }
 
 func (h *authHandler) sessionRequestInfo(r *http.Request) service.SessionRequestInfo {
@@ -1606,36 +1698,33 @@ func (h *authHandler) sessionRequestInfo(r *http.Request) service.SessionRequest
 	return info
 }
 
-func (h *authHandler) apiSessionForUser(w http.ResponseWriter, r *http.Request, status int, userID, sessionID string) error {
+func (h *authHandler) apiSessionForUser(w http.ResponseWriter, r *http.Request, status int, userID string, session *model.Session) error {
 	user, err := h.userService.ByID(r.Context(), userID)
 	if err != nil {
 		return fmt.Errorf("load api session user: %w", err)
 	}
 
-	return h.apiSessionForKnownUser(w, r, status, user, sessionID)
+	return h.apiSessionForKnownUser(w, r, status, user, session)
 }
 
-func (h *authHandler) apiSessionForKnownUser(w http.ResponseWriter, r *http.Request, status int, user *model.User, sessionID string) error {
+func (h *authHandler) apiSessionForKnownUser(w http.ResponseWriter, r *http.Request, status int, user *model.User, session *model.Session) error {
 	profile, err := h.profileService.ByUserID(r.Context(), user.ID)
 	if err != nil {
 		return fmt.Errorf("load api session profile: %w", err)
 	}
 
-	return h.apiSessionForKnownUserAndProfile(w, r, status, user, profile, sessionID)
-}
-
-func (h *authHandler) apiSessionForKnownUserAndProfile(w http.ResponseWriter, r *http.Request, status int, user *model.User, profile *model.Profile, sessionID string) error {
 	subscription, err := h.subscriptionService.Subscription(r.Context(), user.ID)
 	if err != nil {
 		return fmt.Errorf("load api session subscription: %w", err)
 	}
 
-	recentAuth, err := h.authService.RecentAuthState(r.Context(), sessionID)
-	if err != nil {
-		return fmt.Errorf("load api recent auth state: %w", err)
-	}
-
-	writeSessionResponse(r.Context(), w, status, ctxkeys.Get(r.Context(), ctxkeys.Config), user, profile, subscription, ctxkeys.Get(r.Context(), ctxkeys.CSRFToken), recentAuth)
+	writeSessionResponse(r.Context(), w, status, ctxkeys.Get(r.Context(), ctxkeys.Config), sessionResponseState{
+		user:         user,
+		profile:      profile,
+		subscription: subscription,
+		csrfToken:    ctxkeys.Get(r.Context(), ctxkeys.CSRFToken),
+		recentAuth:   h.authService.RecentAuthStateOf(session),
+	})
 
 	return nil
 }

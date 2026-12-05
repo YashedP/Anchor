@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/YashedP/go-boilerplate/internal/api"
+	"github.com/YashedP/go-boilerplate/internal/authtoken"
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/handler"
@@ -80,7 +81,8 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		if authService.createSessionInfo.UserAgent != "contract-agent" || authService.createSessionInfo.IPAddress != "203.0.113.10" {
 			t.Fatalf("CreateSession info = %#v", authService.createSessionInfo)
 		}
-		assertBodyNotContains(t, response, "password_hash", "hash-material", "session-token")
+		assertBodyNotContains(t, response, "password_hash", "hash-material", contractRefreshToken, contractAccessToken)
+		assertSessionCookiesSet(t, response)
 		assertJSONPath(t, response, "authenticated", true)
 		assertJSONPath(t, response, "recent_auth.verified", true)
 		assertJSONPath(t, response, "recent_auth.expires_at", contractNow().Add(15*time.Minute).Format(time.RFC3339))
@@ -115,14 +117,12 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		if authService.resetPasswordGrant != "reset-grant-secret" || authService.resetPasswordNewPassword != "correct horse battery" {
 			t.Fatalf("ResetPassword input = grant %q password %q", authService.resetPasswordGrant, authService.resetPasswordNewPassword)
 		}
-		if got := countSetCookies(response, "session_id"); got != 1 {
-			t.Fatalf("session cookie count = %d, want 1", got)
-		}
+		assertSessionCookiesSet(t, response)
 		if got := countSetCookies(response, "password_reset_grant"); got != 1 {
 			t.Fatalf("password reset clear cookie count = %d, want 1", got)
 		}
 		assertJSONPath(t, response, "recent_auth.verified", true)
-		assertBodyNotContains(t, response, "correct horse battery", "reset-grant-secret", "session-token", "password_hash")
+		assertBodyNotContains(t, response, "correct horse battery", "reset-grant-secret", contractRefreshToken, contractAccessToken, "password_hash")
 	})
 
 	t.Run("onboarding trims name and uses authenticated user id", func(t *testing.T) {
@@ -146,16 +146,15 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		authService := newContractAuthService()
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
 		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/auth/logout", "", "")
-		request.AddCookie(&http.Cookie{Name: "session_id", Value: "raw-session-token"})
+		request.AddCookie(&http.Cookie{Name: "access_token", Value: contractAccessToken})
+		request.AddCookie(&http.Cookie{Name: "refresh_token", Value: contractRefreshToken})
 		response := serveAPI(request, authHandler.APILogout)
 
 		assertStatus(t, response, http.StatusNoContent)
 		if authService.deleteUserSessionUserID != contractUserID || authService.deleteUserSessionID != contractSessionID {
 			t.Fatalf("DeleteUserSession input = userID %q sessionID %q", authService.deleteUserSessionUserID, authService.deleteUserSessionID)
 		}
-		if got := countSetCookies(response, "session_id"); got != 1 {
-			t.Fatalf("cleared session cookie count = %d, want 1", got)
-		}
+		assertSessionCookiesCleared(t, response)
 	})
 
 	t.Run("logout clears cookie when session row is gone", func(t *testing.T) {
@@ -168,9 +167,7 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		response := serveAPI(request, authHandler.APILogout)
 
 		assertStatus(t, response, http.StatusNoContent)
-		if got := countSetCookies(response, "session_id"); got != 1 {
-			t.Fatalf("cleared session cookie count = %d, want 1", got)
-		}
+		assertSessionCookiesCleared(t, response)
 	})
 
 	t.Run("logout propagates durable session deletion failures", func(t *testing.T) {
@@ -183,8 +180,8 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		response := serveAPI(request, authHandler.APILogout)
 
 		assertProblemResponse(t, response, http.StatusInternalServerError, "internal_error")
-		if got := countSetCookies(response, "session_id"); got != 0 {
-			t.Fatalf("cleared session cookie count = %d, want 0", got)
+		if cookies := response.Result().Cookies(); len(cookies) != 0 {
+			t.Fatalf("cookies after failed logout = %#v, want none", cookies)
 		}
 		assertBodyNotContains(t, response, errContractRepositoryDown.Error())
 	})
@@ -319,8 +316,9 @@ func TestEmailChallengeHandlerContracts(t *testing.T) {
 			t.Fatalf("verification proof = %q/%q, want normalized code and browser secret", authService.emailChallengeCode, authService.emailChallengeSecret)
 		}
 		assertJSONPath(t, response, "authenticated", true)
-		if countSetCookies(response, "session_id") != 1 || countSetCookies(response, "email_sign_in_challenge_secret") != 1 {
-			t.Fatalf("verification cookies = %#v, want session set and challenge cleared", response.Result().Cookies())
+		assertSessionCookiesSet(t, response)
+		if countSetCookies(response, "email_sign_in_challenge_secret") != 1 {
+			t.Fatalf("verification cookies = %#v, want challenge cleared", response.Result().Cookies())
 		}
 	})
 
@@ -359,6 +357,7 @@ func TestEmailChallengeHandlerContracts(t *testing.T) {
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
 		ctx := ctxkeys.Set(context.Background(), ctxkeys.Principal, model.Principal{
 			Subject:   contractUserID,
+			Kind:      model.CredentialKindSession,
 			SessionID: contractSessionID,
 		})
 		startResponse := serveAPI(newAPIRequest(ctx, http.MethodPost, "/v1/auth/recent/email-challenges", "", ""), authHandler.APIStartRecentEmailChallenge)
@@ -371,6 +370,13 @@ func TestEmailChallengeHandlerContracts(t *testing.T) {
 		assertStatus(t, response, http.StatusNoContent)
 		if authService.recentEmailChallengeCode != "JKMNPQRS" || authService.recentEmailChallengeUserID != contractUserID || authService.recentEmailChallengeSessionID != contractSessionID {
 			t.Fatalf("recent verification inputs = %q/%q/%q", authService.recentEmailChallengeCode, authService.recentEmailChallengeUserID, authService.recentEmailChallengeSessionID)
+		}
+		// Hypothesis: recent-auth confirmation leaves the old auth_time in the browser.
+		if got := setCookieValue(response, "access_token"); got != contractReissuedAccessToken {
+			t.Fatalf("access_token cookie = %q, want reissued token", got)
+		}
+		if countSetCookies(response, "refresh_token") != 0 {
+			t.Fatal("recent-auth confirmation rotated the refresh token")
 		}
 	})
 }
@@ -443,7 +449,7 @@ func TestAccountSessionHandlerContracts(t *testing.T) {
 		authService := newContractAuthService()
 		accountHandler := handler.NewAccountHandler(authService, newContractUserReader(), &contractFileService{}, contractAuthCookies())
 		currentSessionID := "550e8400-e29b-41d4-a716-446655440000"
-		ctx := ctxkeys.Set(context.Background(), ctxkeys.Principal, model.Principal{Subject: contractUserID, SessionID: currentSessionID})
+		ctx := ctxkeys.Set(context.Background(), ctxkeys.Principal, model.Principal{Subject: contractUserID, Kind: model.CredentialKindSession, SessionID: currentSessionID})
 		request := newAPIRequest(ctx, http.MethodDelete, "/v1/account/sessions/"+currentSessionID, "", "")
 		request.SetPathValue("id", currentSessionID)
 		response := serveAPI(request, accountHandler.APIDeleteAccountSession)
@@ -452,9 +458,7 @@ func TestAccountSessionHandlerContracts(t *testing.T) {
 		if authService.deleteUserSessionUserID != contractUserID || authService.deleteUserSessionID != currentSessionID {
 			t.Fatalf("DeleteUserSession input = userID %q sessionID %q", authService.deleteUserSessionUserID, authService.deleteUserSessionID)
 		}
-		if got := countSetCookies(response, "session_id"); got != 1 {
-			t.Fatalf("session clear cookie count = %d, want 1", got)
-		}
+		assertSessionCookiesCleared(t, response)
 	})
 
 	t.Run("delete other session does not clear current session cookie", func(t *testing.T) {
@@ -471,8 +475,8 @@ func TestAccountSessionHandlerContracts(t *testing.T) {
 		if authService.deleteUserSessionUserID != contractUserID || authService.deleteUserSessionID != otherSessionID {
 			t.Fatalf("DeleteUserSession input = userID %q sessionID %q", authService.deleteUserSessionUserID, authService.deleteUserSessionID)
 		}
-		if got := countSetCookies(response, "session_id"); got != 0 {
-			t.Fatalf("session clear cookie count = %d, want 0", got)
+		if cookies := response.Result().Cookies(); len(cookies) != 0 {
+			t.Fatalf("deleting another session changed cookies: %#v", cookies)
 		}
 	})
 
@@ -633,7 +637,7 @@ func TestAccountHandlerContracts(t *testing.T) {
 		userReader.deleteAccountErr = service.ErrActiveSubscription
 		accountHandler := handler.NewAccountHandler(authService, userReader, &contractFileService{}, contractAuthCookies())
 		request := newAPIRequest(contractCtx(), http.MethodDelete, "/v1/account", `{"delete_confirmation":" DELETE "}`, api.JSONContentType)
-		request.AddCookie(&http.Cookie{Name: "session_id", Value: "raw-session-token"})
+		request.AddCookie(&http.Cookie{Name: "access_token", Value: contractAccessToken})
 		response := serveAPI(request, accountHandler.APIDeleteAccount)
 
 		assertProblemResponse(t, response, http.StatusConflict, "active_subscription")
@@ -653,7 +657,7 @@ func TestAccountHandlerContracts(t *testing.T) {
 		userReader.deleteAccountErr = service.ErrCheckoutPending
 		accountHandler := handler.NewAccountHandler(authService, userReader, &contractFileService{}, contractAuthCookies())
 		request := newAPIRequest(contractCtx(), http.MethodDelete, "/v1/account", `{"delete_confirmation":"DELETE"}`, api.JSONContentType)
-		request.AddCookie(&http.Cookie{Name: "session_id", Value: "raw-session-token"})
+		request.AddCookie(&http.Cookie{Name: "access_token", Value: contractAccessToken})
 		response := serveAPI(request, accountHandler.APIDeleteAccount)
 
 		assertProblemResponse(t, response, http.StatusConflict, "checkout_pending")
@@ -678,9 +682,7 @@ func TestAccountHandlerContracts(t *testing.T) {
 		if authService.deleteUserSessionID != "" {
 			t.Fatalf("DeleteUserSession sessionID = %q, want cascade-only account cleanup", authService.deleteUserSessionID)
 		}
-		if got := countSetCookies(response, "session_id"); got != 1 {
-			t.Fatalf("cleared session cookie count = %d, want 1", got)
-		}
+		assertSessionCookiesCleared(t, response)
 	})
 }
 
@@ -796,12 +798,13 @@ func TestProfileSessionAndMeHandlerContracts(t *testing.T) {
 		userReader := newContractUserReader()
 		profileReader := newContractProfileReader()
 		subscriptionReader := newContractSubscriptionReader()
-		sessionHandler := handler.NewSessionHandler(userReader, profileReader, subscriptionReader, newContractAuthService())
+		sessionHandler := handler.NewSessionHandler(userReader, profileReader, subscriptionReader, newContractAuthService(), contractAuthCookies())
 		request := newAPIRequest(contractConfigCtx(context.Background()), http.MethodGet, "/v1/session", "", "")
 		response := serveAPI(request, sessionHandler.Session)
 
 		assertStatus(t, response, http.StatusOK)
 		assertJSONPath(t, response, "authenticated", false)
+		assertJSONPath(t, response, "refresh_required", false)
 		assertJSONPath(t, response, "csrf_token", "csrf-token-1")
 		assertJSONPath(t, response, "recent_auth.verified", false)
 		assertJSONPath(t, response, "recent_auth.expires_at", nil)
@@ -825,7 +828,7 @@ func TestProfileSessionAndMeHandlerContracts(t *testing.T) {
 		t.Parallel()
 
 		authService := newContractAuthService()
-		sessionHandler := handler.NewSessionHandler(newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader(), authService)
+		sessionHandler := handler.NewSessionHandler(newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader(), authService, contractAuthCookies())
 		request := newAPIRequest(contractConfigCtx(contractCtx()), http.MethodGet, "/v1/session", "", "")
 		response := serveAPI(request, sessionHandler.Session)
 
@@ -836,10 +839,70 @@ func TestProfileSessionAndMeHandlerContracts(t *testing.T) {
 		assertJSONPath(t, response, "public_config.billing_enabled", true)
 		assertJSONPath(t, response, "recent_auth.expires_at", contractNow().Add(15*time.Minute).Format(time.RFC3339))
 		assertJSONPath(t, response, "entitlements.can_export", true)
-		if authService.recentAuthSessionID != contractSessionID {
-			t.Fatalf("RecentAuthState session ID = %q, want %q", authService.recentAuthSessionID, contractSessionID)
+		assertJSONPath(t, response, "refresh_required", false)
+		if authService.currentSessionCalls != 1 || authService.recentAuthSessionID != contractSessionID {
+			t.Fatalf("session row reads = %d for %q, want one read of %q", authService.currentSessionCalls, authService.recentAuthSessionID, contractSessionID)
 		}
 		assertBodyNotContains(t, response, "password_hash", "hash-material")
+	})
+
+	t.Run("session reports refresh_required without a valid access token but with a refresh cookie", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		userReader := newContractUserReader()
+		sessionHandler := handler.NewSessionHandler(userReader, newContractProfileReader(), newContractSubscriptionReader(), authService, contractAuthCookies())
+		request := newAPIRequest(contractConfigCtx(context.Background()), http.MethodGet, "/v1/session", "", "")
+		request.AddCookie(&http.Cookie{Name: "refresh_token", Value: contractRefreshToken})
+		response := serveAPI(request, sessionHandler.Session)
+
+		assertStatus(t, response, http.StatusOK)
+		assertJSONPath(t, response, "authenticated", false)
+		assertJSONPath(t, response, "refresh_required", true)
+		if authService.currentSessionCalls != 0 || userReader.byID != "" {
+			t.Fatal("anonymous session response read the session row or user")
+		}
+		if cookies := response.Result().Cookies(); len(cookies) != 0 {
+			t.Fatalf("refresh-required response changed cookies: %#v", cookies)
+		}
+		assertBodyNotContains(t, response, contractRefreshToken)
+	})
+
+	// Hypothesis: a valid access token for a revoked session still reports the
+	// user as signed in, or reports refresh_required for a dead refresh token.
+	t.Run("session with a deleted row is unauthenticated and clears auth cookies", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authService.currentSessionErr = service.ErrSessionNotActive
+		userReader := newContractUserReader()
+		sessionHandler := handler.NewSessionHandler(userReader, newContractProfileReader(), newContractSubscriptionReader(), authService, contractAuthCookies())
+		request := newAPIRequest(contractConfigCtx(contractCtx()), http.MethodGet, "/v1/session", "", "")
+		request.AddCookie(&http.Cookie{Name: "refresh_token", Value: contractRefreshToken})
+		response := serveAPI(request, sessionHandler.Session)
+
+		assertStatus(t, response, http.StatusOK)
+		assertJSONPath(t, response, "authenticated", false)
+		assertJSONPath(t, response, "refresh_required", false)
+		assertJSONPath(t, response, "csrf_token", "csrf-token-1")
+		assertSessionCookiesCleared(t, response)
+		if userReader.byID != "" {
+			t.Fatal("revoked session response loaded the user")
+		}
+	})
+
+	t.Run("session row read failures are internal errors", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authService.currentSessionErr = errContractRepositoryDown
+		sessionHandler := handler.NewSessionHandler(newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader(), authService, contractAuthCookies())
+		response := serveAPI(newAPIRequest(contractConfigCtx(contractCtx()), http.MethodGet, "/v1/session", "", ""), sessionHandler.Session)
+
+		assertProblemResponse(t, response, http.StatusInternalServerError, "internal_error")
+		if cookies := response.Result().Cookies(); len(cookies) != 0 {
+			t.Fatalf("failed session read changed cookies: %#v", cookies)
+		}
 	})
 
 	t.Run("session authenticated response includes stale recent auth expiry", func(t *testing.T) {
@@ -848,7 +911,7 @@ func TestProfileSessionAndMeHandlerContracts(t *testing.T) {
 		expiresAt := contractNow().Add(-time.Minute)
 		authService := newContractAuthService()
 		authService.recentAuthState = &model.RecentAuthState{Verified: false, ExpiresAt: timestamp.Ptr(expiresAt)}
-		sessionHandler := handler.NewSessionHandler(newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader(), authService)
+		sessionHandler := handler.NewSessionHandler(newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader(), authService, contractAuthCookies())
 		request := newAPIRequest(contractConfigCtx(contractCtx()), http.MethodGet, "/v1/session", "", "")
 		response := serveAPI(request, sessionHandler.Session)
 
@@ -1326,6 +1389,7 @@ func serveAPI(request *http.Request, next api.HandlerFunc) *httptest.ResponseRec
 func contractCtx() context.Context {
 	return ctxkeys.Set(context.Background(), ctxkeys.Principal, model.Principal{
 		Subject:   contractUserID,
+		Kind:      model.CredentialKindSession,
 		SessionID: contractSessionID,
 	})
 }
@@ -1363,6 +1427,7 @@ func newContractAuthHandler(authService *contractAuthService, userReader *contra
 	APILogout(w http.ResponseWriter, r *http.Request) error
 	APISignInMethods(w http.ResponseWriter, r *http.Request) error
 	APIConfirmRecentAuthPassword(w http.ResponseWriter, r *http.Request) error
+	APIRefresh(w http.ResponseWriter, r *http.Request) error
 	APIStartRecentAuthOAuth(w http.ResponseWriter, r *http.Request) error
 	APIDisconnectOAuth(w http.ResponseWriter, r *http.Request) error
 	APIStartOAuthConnect(w http.ResponseWriter, r *http.Request) error
@@ -1576,6 +1641,12 @@ type contractAuthService struct {
 	createSessionInfo               service.SessionRequestInfo
 	recentAuthSessionID             string
 	recentAuthState                 *model.RecentAuthState
+	recentAuthPasswordErr           error
+	currentSessionCalls             int
+	currentSessionErr               error
+	refreshToken                    string
+	refreshErr                      error
+	refreshInGraceWindow            bool
 	sessions                        []*model.Session
 	listSessionsUserID              string
 	deleteUserSessionUserID         string
@@ -1601,6 +1672,71 @@ type contractAuthService struct {
 	disconnectOAuthErr      error
 
 	signInMethodsUserID string
+}
+
+const (
+	contractAccessToken         = "contract-access-token"
+	contractReissuedAccessToken = "contract-reissued-access-token"
+	contractRefreshToken        = "contract-refresh-token"
+	contractRotatedRefreshToken = "contract-rotated-refresh-token"
+)
+
+func contractAccessTokenGrant() authtoken.Token {
+	return authtoken.Token{Value: contractAccessToken, ExpiresAt: contractNow().Add(5 * time.Minute)}
+}
+
+func contractSession(userID string) *model.Session {
+	return &model.Session{
+		ID:                   contractSessionID,
+		UserID:               userID,
+		ExpiresAt:            timestamp.From(contractNow().Add(time.Hour)),
+		CreatedAt:            timestamp.From(contractNow()),
+		RecentAuthVerifiedAt: timestamp.From(contractNow()),
+	}
+}
+
+func assertSessionCookiesSet(t *testing.T, response *httptest.ResponseRecorder) {
+	t.Helper()
+
+	if got := setCookieValue(response, "access_token"); got != contractAccessToken {
+		t.Fatalf("access_token cookie = %q, want issued access token", got)
+	}
+
+	if got := setCookieValue(response, "refresh_token"); got != contractRefreshToken {
+		t.Fatalf("refresh_token cookie = %q, want issued refresh token", got)
+	}
+}
+
+func assertSessionCookiesCleared(t *testing.T, response *httptest.ResponseRecorder) {
+	t.Helper()
+
+	for _, name := range []string{"access_token", "refresh_token"} {
+		found := false
+
+		for _, cookie := range response.Result().Cookies() {
+			if cookie.Name == name {
+				found = true
+
+				if cookie.Value != "" || cookie.MaxAge != -1 {
+					t.Fatalf("%s cookie = %#v, want cleared", name, cookie)
+				}
+			}
+		}
+
+		if !found {
+			t.Fatalf("%s cookie was not cleared; cookies = %#v", name, response.Result().Cookies())
+		}
+	}
+}
+
+func setCookieValue(response *httptest.ResponseRecorder, name string) string {
+	for _, cookie := range response.Result().Cookies() {
+		if cookie.Name == name {
+			return cookie.Value
+		}
+	}
+
+	return ""
 }
 
 func newContractAuthService() *contractAuthService {
@@ -1640,20 +1776,25 @@ func (s *contractAuthService) CompleteEmailSignIn(_ context.Context, challengeID
 	return &service.EmailSignInCompletion{
 		User: contractUser(),
 		SessionStart: &service.SessionStart{
-			Token:   "session-token",
-			Session: &model.Session{ID: contractSessionID, UserID: contractUserID, ExpiresAt: timestamp.From(contractNow().Add(time.Hour)), CreatedAt: timestamp.From(contractNow())},
+			RefreshToken: contractRefreshToken,
+			AccessToken:  contractAccessTokenGrant(),
+			Session:      contractSession(contractUserID),
 		},
 	}, nil
 }
 
-func (s *contractAuthService) CompleteRecentEmailAuth(_ context.Context, challengeID, browserSecret, code, userID, sessionID string) error {
+func (s *contractAuthService) CompleteRecentEmailAuth(_ context.Context, challengeID, browserSecret, code, userID, sessionID string) (authtoken.Token, error) {
 	s.emailChallengeID = challengeID
 	s.emailChallengeSecret = browserSecret
 	s.recentEmailChallengeCode = code
 	s.recentEmailChallengeUserID = userID
 	s.recentEmailChallengeSessionID = sessionID
 
-	return s.recentEmailChallengeCompleteErr
+	if s.recentEmailChallengeCompleteErr != nil {
+		return authtoken.Token{}, s.recentEmailChallengeCompleteErr
+	}
+
+	return authtoken.Token{Value: contractReissuedAccessToken, ExpiresAt: contractNow().Add(5 * time.Minute)}, nil
 }
 
 func (s *contractAuthService) StartPasswordReset(_ context.Context, email string) (*service.EmailAuthChallengeStart, error) {
@@ -1688,8 +1829,9 @@ func (s *contractAuthService) ResetPassword(_ context.Context, grantSecret, newP
 	return &service.PasswordResetCompletion{
 		UserID: contractUserID,
 		SessionStart: &service.SessionStart{
-			Token:   "session-token",
-			Session: &model.Session{ID: contractSessionID, UserID: contractUserID, ExpiresAt: timestamp.From(contractNow().Add(time.Hour)), CreatedAt: timestamp.From(contractNow())},
+			RefreshToken: contractRefreshToken,
+			AccessToken:  contractAccessTokenGrant(),
+			Session:      contractSession(contractUserID),
 		},
 	}, nil
 }
@@ -1705,8 +1847,8 @@ func (s *contractAuthService) StartRecentAuthOAuth(_ context.Context, userID str
 	return nil
 }
 
-func (s *contractAuthService) CompleteRecentAuthOAuth(context.Context, string, string, service.OAuthIdentityInput) error {
-	return nil
+func (s *contractAuthService) CompleteRecentAuthOAuth(context.Context, string, string, service.OAuthIdentityInput) (authtoken.Token, error) {
+	return authtoken.Token{Value: contractReissuedAccessToken, ExpiresAt: contractNow().Add(5 * time.Minute)}, nil
 }
 
 func (s *contractAuthService) ConnectOAuthIdentity(context.Context, string, string, service.OAuthIdentityInput) error {
@@ -1737,19 +1879,46 @@ func (s *contractAuthService) CreateSession(_ context.Context, userID string, in
 	s.createSessionInfo = info
 
 	return &service.SessionStart{
-		Token:   "session-token",
-		Session: &model.Session{ID: contractSessionID, UserID: userID, ExpiresAt: timestamp.From(contractNow().Add(time.Hour)), CreatedAt: timestamp.From(contractNow())},
+		RefreshToken: contractRefreshToken,
+		AccessToken:  contractAccessTokenGrant(),
+		Session:      contractSession(userID),
 	}, nil
 }
 
-func (s *contractAuthService) RecentAuthState(_ context.Context, sessionID string) (*model.RecentAuthState, error) {
-	s.recentAuthSessionID = sessionID
+func (s *contractAuthService) RecentAuthStateOf(session *model.Session) *model.RecentAuthState {
+	s.recentAuthSessionID = session.ID
 	if s.recentAuthState != nil {
-		return s.recentAuthState, nil
+		return s.recentAuthState
 	}
 	expiresAt := contractNow().Add(15 * time.Minute)
 
-	return &model.RecentAuthState{Verified: sessionID != "", ExpiresAt: timestamp.Ptr(expiresAt)}, nil
+	return &model.RecentAuthState{Verified: true, ExpiresAt: timestamp.Ptr(expiresAt)}
+}
+
+func (s *contractAuthService) CurrentSession(_ context.Context, userID, sessionID string) (*model.Session, error) {
+	s.currentSessionCalls++
+	if s.currentSessionErr != nil {
+		return nil, s.currentSessionErr
+	}
+
+	session := contractSession(userID)
+	session.ID = sessionID
+
+	return session, nil
+}
+
+func (s *contractAuthService) Refresh(_ context.Context, refreshToken string) (*service.RefreshResult, error) {
+	s.refreshToken = refreshToken
+	if s.refreshErr != nil {
+		return nil, s.refreshErr
+	}
+
+	result := &service.RefreshResult{AccessToken: contractAccessTokenGrant(), Session: contractSession(contractUserID)}
+	if !s.refreshInGraceWindow {
+		result.RefreshToken = contractRotatedRefreshToken
+	}
+
+	return result, nil
 }
 
 func (s *contractAuthService) ListUserSessions(_ context.Context, userID string) ([]*model.Session, error) {
@@ -1775,12 +1944,16 @@ func (s *contractAuthService) Login(_ context.Context, email, password string) (
 	return contractUser(), nil
 }
 
-func (s *contractAuthService) ConfirmRecentAuthPassword(_ context.Context, userID, sessionID, password string) error {
+func (s *contractAuthService) ConfirmRecentAuthPassword(_ context.Context, userID, sessionID, password string) (authtoken.Token, error) {
 	s.recentAuthUserID = userID
 	s.recentAuthSessionIDInput = sessionID
 	s.recentAuthPassword = password
 
-	return nil
+	if s.recentAuthPasswordErr != nil {
+		return authtoken.Token{}, s.recentAuthPasswordErr
+	}
+
+	return authtoken.Token{Value: contractReissuedAccessToken, ExpiresAt: contractNow().Add(5 * time.Minute)}, nil
 }
 
 func (s *contractAuthService) CompleteOnboarding(_ context.Context, userID, name string) error {

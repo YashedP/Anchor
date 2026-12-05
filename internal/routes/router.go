@@ -3,6 +3,7 @@ package routes
 import (
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/YashedP/go-boilerplate/internal/api"
@@ -14,6 +15,8 @@ type Router struct {
 	appMux    *http.ServeMux
 	knownMux  *http.ServeMux
 	bearerMux *http.ServeMux
+	// apiWrappers wrap every JSON API route, outermost first.
+	apiWrappers []func(api.HandlerFunc) api.HandlerFunc
 }
 
 var _ middleware.BearerRoutePolicy = (*Router)(nil)
@@ -24,6 +27,12 @@ func NewRouter() *Router {
 		knownMux:  http.NewServeMux(),
 		bearerMux: http.NewServeMux(),
 	}
+}
+
+// UseAPI wraps every JSON API route registered afterwards. The first wrapper
+// added is the outermost.
+func (r *Router) UseAPI(wrapper func(api.HandlerFunc) api.HandlerFunc) {
+	r.apiWrappers = append(r.apiWrappers, wrapper)
 }
 
 func (r *Router) Handler() http.Handler {
@@ -51,7 +60,7 @@ func (r *Router) HandleAPI(
 	wrappers ...func(api.HandlerFunc) api.HandlerFunc,
 ) {
 	r.knownMux.HandleFunc(pattern, noopRouteHandler)
-	r.appMux.HandleFunc(pattern, api.Handle(wrapAPIHandler(handler, wrappers...)))
+	r.appMux.HandleFunc(pattern, api.Handle(r.wrapRouteHandler(wrapAPIHandler(handler, wrappers...))))
 }
 
 // HandleBearer registers a JSON API route that also accepts bearer credentials
@@ -70,7 +79,7 @@ func (r *Router) HandleBearer(
 	finalHandler := wrapAPIHandler(handler, wrappers...)
 	finalHandler = middleware.RequireBearerScope(requiredScope, finalHandler)
 
-	r.appMux.HandleFunc(pattern, api.Handle(finalHandler))
+	r.appMux.HandleFunc(pattern, api.Handle(r.wrapRouteHandler(finalHandler)))
 }
 
 func (r *Router) HandleFallback(pattern string, handler http.HandlerFunc) {
@@ -93,6 +102,14 @@ func (r *Router) Exists(method, path string) bool {
 
 func (r *Router) AllowsBearer(method, path string) bool {
 	return muxMatches(r.bearerMux, method, path)
+}
+
+func (r *Router) wrapRouteHandler(handler api.HandlerFunc) api.HandlerFunc {
+	for _, wrapper := range slices.Backward(r.apiWrappers) {
+		handler = wrapper(handler)
+	}
+
+	return handler
 }
 
 func muxMatches(mux *http.ServeMux, method, path string) bool {

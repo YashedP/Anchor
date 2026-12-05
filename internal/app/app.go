@@ -2,11 +2,14 @@ package app
 
 import (
 	"context"
+	"crypto"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/jmoiron/sqlx"
 
+	"github.com/YashedP/go-boilerplate/internal/authtoken"
 	"github.com/YashedP/go-boilerplate/internal/clientip"
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/db"
@@ -21,13 +24,18 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/storage"
 )
 
-var ErrBillingStatePresent = errors.New("billing cannot be disabled while provider state exists")
+var (
+	ErrBillingStatePresent      = errors.New("billing cannot be disabled while provider state exists")
+	ErrAccessTokenKeyMissing    = errors.New("ACCESS_TOKEN_SIGNING_KEY is required in production")
+	ErrInvalidAccessTokenKeySet = errors.New("invalid access-token key configuration")
+)
 
 type App struct {
 	Cfg                 *config.Config
 	DB                  *sqlx.DB
 	ClientIPResolver    *clientip.Resolver
 	AuthCookies         *httpcookie.AuthCookies
+	AccessTokens        *authtoken.Service
 	AuthService         *service.AuthService
 	UserService         *service.UserService
 	ProfileService      *service.ProfileService
@@ -45,6 +53,11 @@ type App struct {
 }
 
 func New(ctx context.Context, cfg *config.Config) (*App, error) {
+	accessTokens, err := newAccessTokenService(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+
 	clientIPResolver, err := clientip.NewResolver(clientip.Options{
 		TrustedProxyCIDRs: cfg.TrustedProxyCIDRs,
 		HeaderStrategy:    cfg.ClientIPStrategy,
@@ -153,6 +166,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		sessionRepository,
 		emailAuthChallengeRepository,
 		emailService,
+		accessTokens,
 		cfg.SessionExpiry,
 		cfg.EmailTokenExpiry,
 	)
@@ -168,6 +182,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		DB:                  database,
 		ClientIPResolver:    clientIPResolver,
 		AuthCookies:         authCookies,
+		AccessTokens:        accessTokens,
 		AuthService:         authService,
 		UserService:         userService,
 		ProfileService:      profileService,
@@ -183,6 +198,54 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		LegalService:        legalService,
 		SitemapService:      sitemapService,
 	}, nil
+}
+
+// newAccessTokenService loads the configured signing and retired verification
+// keys. Production refuses to start without a signing key; development
+// generates an ephemeral ML-DSA-44 key, so access tokens do not survive a
+// restart and browsers refresh them. Key material is never logged.
+func newAccessTokenService(ctx context.Context, cfg *config.Config) (*authtoken.Service, error) {
+	var (
+		signingKey crypto.Signer
+		err        error
+	)
+
+	switch {
+	case len(cfg.AccessTokenSigningKey) > 0:
+		signingKey, err = authtoken.ParsePrivateKeyPEM(cfg.AccessTokenSigningKey)
+		if err != nil {
+			return nil, fmt.Errorf("%w: ACCESS_TOKEN_SIGNING_KEY: %w", ErrInvalidAccessTokenKeySet, err)
+		}
+	case cfg.IsProduction():
+		return nil, ErrAccessTokenKeyMissing
+	default:
+		signingKey, err = authtoken.GenerateKey(authtoken.AlgorithmMLDSA44)
+		if err != nil {
+			return nil, fmt.Errorf("generate development access-token key: %w", err)
+		}
+	}
+
+	retired, err := authtoken.ParsePublicKeysPEM(cfg.AccessTokenVerificationKeys)
+	if err != nil {
+		return nil, fmt.Errorf("%w: ACCESS_TOKEN_VERIFICATION_KEYS: %w", ErrInvalidAccessTokenKeySet, err)
+	}
+
+	keys, err := authtoken.NewKeySet(signingKey, retired...)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidAccessTokenKeySet, err)
+	}
+
+	if len(cfg.AccessTokenSigningKey) == 0 {
+		slog.WarnContext(ctx, "ACCESS_TOKEN_SIGNING_KEY is not set; using an ephemeral development key, so access tokens will not survive a restart",
+			"kid", keys.ActiveKeyID(), "alg", keys.ActiveAlgorithm())
+	}
+
+	accessTokens, err := authtoken.NewService(keys, cfg.AppURL, cfg.AccessTokenExpiry)
+	if err != nil {
+		return nil, fmt.Errorf("initialize access tokens: %w", err)
+	}
+
+	return accessTokens, nil
 }
 
 type billingStateReader interface {

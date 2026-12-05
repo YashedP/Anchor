@@ -147,3 +147,62 @@ func oauthStateTestHandler() *authHandler {
 		},
 	}
 }
+
+// Hypothesis: relaxing the binding for an access token that expired during the
+// provider round trip lets another signed-in user or session complete the flow,
+// or lets a state without a bound session through.
+func TestOAuthCallbackStateBindingForAuthenticatedModes(t *testing.T) {
+	t.Parallel()
+
+	envelope := oauthStateEnvelope{
+		State:        "state-value",
+		Provider:     string(model.OAuthProviderGitHub),
+		Mode:         oauthModeConnect,
+		CSRFToken:    "csrf-token",
+		UserID:       "user-1",
+		SessionID:    "session-1",
+		PKCEVerifier: "verifier",
+		ExpiresAt:    timestamp.From(time.Now().Add(time.Minute)),
+	}
+
+	tests := []struct {
+		name      string
+		mutate    func(*oauthCallbackStateValidation)
+		wantValid bool
+	}{
+		{name: "matching signed-in session", wantValid: true},
+		{name: "access token expired in flight", wantValid: true, mutate: func(v *oauthCallbackStateValidation) { v.UserID, v.SessionID = "", "" }},
+		{name: "different signed-in user", mutate: func(v *oauthCallbackStateValidation) { v.UserID = "user-2" }},
+		{name: "different session of the same user", mutate: func(v *oauthCallbackStateValidation) { v.SessionID = "session-2" }},
+		{name: "missing csrf binding", mutate: func(v *oauthCallbackStateValidation) { v.CSRFToken = "" }},
+		{name: "envelope without user", mutate: func(v *oauthCallbackStateValidation) {
+			v.UserID, v.SessionID, v.Envelope.UserID = "", "", ""
+		}},
+		{name: "envelope without session", mutate: func(v *oauthCallbackStateValidation) {
+			v.UserID, v.SessionID, v.Envelope.SessionID = "", "", ""
+		}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			validation := oauthCallbackStateValidation{
+				Callback:  oauthCallbackQueryRequest{State: "state-value"},
+				Envelope:  envelope,
+				Provider:  string(model.OAuthProviderGitHub),
+				UserID:    "user-1",
+				SessionID: "session-1",
+				CSRFToken: "csrf-token",
+				Now:       time.Now(),
+			}
+			if test.mutate != nil {
+				test.mutate(&validation)
+			}
+
+			if err := validation.Validate(); (err == nil) != test.wantValid {
+				t.Fatalf("Validate() error = %v, want valid = %t", err, test.wantValid)
+			}
+		})
+	}
+}

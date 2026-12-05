@@ -858,8 +858,8 @@ func normalizeSecurity(spec map[string]any) error {
 		sessionCookieScheme: map[string]any{
 			"type":        "apiKey",
 			"in":          "cookie",
-			"name":        "session_id",
-			"description": "Opaque browser session cookie.",
+			"name":        "access_token",
+			"description": "HttpOnly signed access-token cookie (__Host-access_token in production). Refresh it with POST /v1/auth/refresh, which reads the refresh_token cookie.",
 		},
 		csrfTokenScheme: map[string]any{
 			"type":        "apiKey",
@@ -960,7 +960,7 @@ func verifySecuritySchemes(spec map[string]any) error {
 	}
 
 	expected := map[string]map[string]string{
-		sessionCookieScheme: {"type": "apiKey", "in": "cookie", "name": "session_id"},
+		sessionCookieScheme: {"type": "apiKey", "in": "cookie", "name": "access_token"},
 		csrfTokenScheme:     {"type": "apiKey", "in": "header", "name": "X-CSRF-Token"},
 		bearerAPIKeyScheme:  {"type": "http", "scheme": "bearer", "bearerFormat": "opaque"},
 	}

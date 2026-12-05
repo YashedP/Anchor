@@ -18,13 +18,9 @@ const sessionColumns = "id, user_id, token_hash, previous_token_hash, rotated_at
 
 // SessionRepository defines persistence operations for sessions.
 // consumeriface:ignore
-//
-//nolint:interfacebloat // Opaque-token lookups remain until the auth service stops using them.
 type SessionRepository interface {
 	Create(ctx context.Context, session *model.Session) error
 	ByID(ctx context.Context, id string) (*model.Session, error)
-	ByTokenHash(ctx context.Context, tokenHash string) (*model.Session, error)
-	UpdateLastSeenIfStale(ctx context.Context, id string, lastSeenAt, staleBefore timestamp.Time) (bool, error)
 	ActiveByIDAndUser(ctx context.Context, id, userID string, now timestamp.Time) (*model.Session, error)
 	ActiveByPreviousTokenHash(ctx context.Context, tokenHash string, now timestamp.Time) (*model.Session, error)
 	RotateRefreshToken(ctx context.Context, currentHash, newHash string, now timestamp.Time) (*model.Session, error)
@@ -89,37 +85,6 @@ func (r *sessionRepository) ByID(ctx context.Context, id string) (*model.Session
 	}
 
 	return session, nil
-}
-
-func (r *sessionRepository) ByTokenHash(ctx context.Context, tokenHash string) (*model.Session, error) {
-	session := &model.Session{}
-	query := `SELECT ` + sessionColumns + ` FROM sessions WHERE token_hash = $1`
-
-	err := r.db.GetContext(ctx, session, query, tokenHash)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return nil, ErrSessionNotFound
-	case err != nil:
-		return nil, fmt.Errorf("get session by token hash: %w", err)
-	}
-
-	return session, nil
-}
-
-func (r *sessionRepository) UpdateLastSeenIfStale(ctx context.Context, id string, lastSeenAt, staleBefore timestamp.Time) (bool, error) {
-	query := `UPDATE sessions SET last_seen_at = $1 WHERE id = $2 AND last_seen_at < $3`
-
-	result, err := r.db.ExecContext(ctx, query, lastSeenAt, id, staleBefore)
-	if err != nil {
-		return false, fmt.Errorf("update session last seen: %w", err)
-	}
-
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("check updated session last seen rows: %w", err)
-	}
-
-	return rows > 0, nil
 }
 
 // ActiveByIDAndUser loads an unexpired session owned by userID.
@@ -199,7 +164,7 @@ func (r *sessionRepository) ListActiveByUser(ctx context.Context, userID string,
 }
 
 func (r *sessionRepository) UpdateRecentAuthVerifiedAt(ctx context.Context, id, userID string, verifiedAt timestamp.Time) error {
-	query := `UPDATE sessions SET recent_auth_verified_at = $1 WHERE id = $2 AND user_id = $3`
+	query := `UPDATE sessions SET recent_auth_verified_at = $1 WHERE id = $2 AND user_id = $3 AND expires_at > $1`
 
 	result, err := r.db.ExecContext(ctx, query, verifiedAt, id, userID)
 	if err != nil {

@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/YashedP/go-boilerplate/internal/authtoken"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/service"
@@ -51,6 +52,7 @@ func newAuthServiceFixture(t *testing.T) *authServiceFixture {
 		sessionRepo:        newFakeSessionRepo(),
 		emailChallengeRepo: newFakeEmailAuthChallengeRepo(),
 		email:              &fakeEmailService{},
+		accessTokens:       newTestAccessTokens(t),
 	}
 	fixture.authRepo.identityRepo = fixture.identityRepo
 	fixture.authRepo.userRepo = fixture.userRepo
@@ -65,11 +67,33 @@ func newAuthServiceFixture(t *testing.T) *authServiceFixture {
 		fixture.sessionRepo,
 		fixture.emailChallengeRepo,
 		fixture.email,
+		fixture.accessTokens,
 		24*time.Hour,
 		time.Hour,
 	)
 
 	return fixture
+}
+
+func newTestAccessTokens(t *testing.T) *authtoken.Service {
+	t.Helper()
+
+	key, err := authtoken.GenerateKey(authtoken.AlgorithmES256)
+	if err != nil {
+		t.Fatalf("GenerateKey() error = %v", err)
+	}
+
+	keys, err := authtoken.NewKeySet(key)
+	if err != nil {
+		t.Fatalf("NewKeySet() error = %v", err)
+	}
+
+	accessTokens, err := authtoken.NewService(keys, "https://api.example.com", 5*time.Minute)
+	if err != nil {
+		t.Fatalf("NewService() error = %v", err)
+	}
+
+	return accessTokens
 }
 
 type authServiceFixture struct {
@@ -81,6 +105,7 @@ type authServiceFixture struct {
 	sessionRepo        *fakeSessionRepo
 	emailChallengeRepo *fakeEmailAuthChallengeRepo
 	email              *fakeEmailService
+	accessTokens       *authtoken.Service
 }
 
 type fakeUserRepo struct {
@@ -234,24 +259,17 @@ type fakeSessionRepo struct {
 	sessionsByID         map[string]*model.Session
 	sessionsByHash       map[string]*model.Session
 	createErr            error
-	byTokenHashErr       error
 	byIDErr              error
-	updateStaleErr       error
-	updateStaleOK        bool
 	activeByIDCalls      int
 	revokeErr            error
 	created              *model.Session
 	listUserID           string
-	lastTokenHash        string
 	listActiveNow        timestamp.Time
 	lastDeletedUserID    string
 	lastDeletedID        string
-	lastSeenSessionID    string
 	recentAuthSessionID  string
 	recentAuthUserID     string
 	recentAuthVerifiedAt timestamp.Time
-	lastSeenAt           timestamp.Time
-	staleBefore          timestamp.Time
 }
 
 func newFakeSessionRepo() *fakeSessionRepo {
@@ -286,20 +304,6 @@ func (r *fakeSessionRepo) ByID(_ context.Context, id string) (*model.Session, er
 	return cloneSession(session), nil
 }
 
-func (r *fakeSessionRepo) ByTokenHash(_ context.Context, tokenHash string) (*model.Session, error) {
-	r.lastTokenHash = tokenHash
-	if r.byTokenHashErr != nil {
-		return nil, r.byTokenHashErr
-	}
-
-	session, ok := r.sessionsByHash[tokenHash]
-	if !ok {
-		return nil, repository.ErrSessionNotFound
-	}
-
-	return cloneSession(session), nil
-}
-
 func (r *fakeSessionRepo) ListActiveByUser(_ context.Context, userID string, now timestamp.Time) ([]*model.Session, error) {
 	r.listUserID = userID
 	r.listActiveNow = now
@@ -312,25 +316,6 @@ func (r *fakeSessionRepo) ListActiveByUser(_ context.Context, userID string, now
 	}
 
 	return sessions, nil
-}
-
-func (r *fakeSessionRepo) UpdateLastSeenIfStale(_ context.Context, id string, lastSeenAt, staleBefore timestamp.Time) (bool, error) {
-	r.lastSeenSessionID = id
-	r.lastSeenAt = lastSeenAt
-	r.staleBefore = staleBefore
-	if r.updateStaleErr != nil {
-		return false, r.updateStaleErr
-	}
-
-	if r.updateStaleOK {
-		session, ok := r.sessionsByID[id]
-		if ok {
-			session.LastSeenAt = lastSeenAt
-			r.sessionsByHash[session.TokenHash] = cloneSession(session)
-		}
-	}
-
-	return r.updateStaleOK, nil
 }
 
 func (r *fakeSessionRepo) UpdateRecentAuthVerifiedAt(_ context.Context, id, userID string, verifiedAt timestamp.Time) error {

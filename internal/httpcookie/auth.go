@@ -8,7 +8,11 @@ import (
 )
 
 const (
-	sessionCookieName                = "session_id"
+	accessTokenCookieName  = "access_token"
+	refreshTokenCookieName = "refresh_token"
+	// legacySessionCookieName is the opaque-session cookie from before signed
+	// access tokens. It is never accepted; AuthMiddleware clears it when seen.
+	legacySessionCookieName          = "session_id"
 	emailSignInChallengeCookieName   = "email_sign_in_challenge_secret"
 	recentEmailChallengeCookieName   = "recent_auth_email_challenge_secret"
 	passwordResetChallengeCookieName = "password_reset_email_challenge_secret"
@@ -35,8 +39,16 @@ func NewAuthCookies(cfg *config.Config) *AuthCookies {
 	}
 }
 
-func (c *AuthCookies) SessionCookieName() string {
-	return c.cookieName(sessionCookieName)
+func (c *AuthCookies) AccessTokenCookieName() string {
+	return c.cookieName(accessTokenCookieName)
+}
+
+func (c *AuthCookies) RefreshTokenCookieName() string {
+	return c.cookieName(refreshTokenCookieName)
+}
+
+func (c *AuthCookies) LegacySessionCookieName() string {
+	return c.cookieName(legacySessionCookieName)
 }
 
 func (c *AuthCookies) CSRFCookieName() string {
@@ -67,8 +79,20 @@ func (c *AuthCookies) OAuthStateCookieName() string {
 	return c.cookieName(oauthStateCookieName)
 }
 
-func (c *AuthCookies) SessionToken(r *http.Request) (string, bool) {
-	return cookieValue(r, c.SessionCookieName())
+func (c *AuthCookies) AccessToken(r *http.Request) (string, bool) {
+	return cookieValue(r, c.AccessTokenCookieName())
+}
+
+func (c *AuthCookies) RefreshToken(r *http.Request) (string, bool) {
+	return cookieValue(r, c.RefreshTokenCookieName())
+}
+
+// HasLegacySession reports whether the request still carries a pre-JWT
+// session cookie, empty or not, so it can be cleared.
+func (c *AuthCookies) HasLegacySession(r *http.Request) bool {
+	_, err := r.Cookie(c.LegacySessionCookieName())
+
+	return err == nil
 }
 
 func (c *AuthCookies) CSRFToken(r *http.Request) (string, bool) {
@@ -99,17 +123,24 @@ func (c *AuthCookies) OAuthState(r *http.Request) (string, bool) {
 	return cookieValue(r, c.OAuthStateCookieName())
 }
 
-func (c *AuthCookies) SetSession(w http.ResponseWriter, token string, expiry time.Time) {
-	cookie := c.authCookie(c.SessionCookieName(), token)
-	cookie.Expires = expiry
-	http.SetCookie(w, cookie)
+// SetAccessToken stores a signed access token until the token itself expires.
+func (c *AuthCookies) SetAccessToken(w http.ResponseWriter, token string, expiry time.Time) {
+	c.setExpiringSecret(w, c.AccessTokenCookieName(), token, expiry)
 }
 
-func (c *AuthCookies) ClearSession(w http.ResponseWriter) {
-	cookie := c.authCookie(c.SessionCookieName(), "")
-	cookie.Expires = time.Unix(0, 0)
-	cookie.MaxAge = -1
-	http.SetCookie(w, cookie)
+// SetRefreshToken stores the opaque refresh token until the session expires.
+func (c *AuthCookies) SetRefreshToken(w http.ResponseWriter, token string, expiry time.Time) {
+	c.setExpiringSecret(w, c.RefreshTokenCookieName(), token, expiry)
+}
+
+// ClearAuthTokens removes both the access-token and refresh-token cookies.
+func (c *AuthCookies) ClearAuthTokens(w http.ResponseWriter) {
+	c.clear(w, c.AccessTokenCookieName())
+	c.clear(w, c.RefreshTokenCookieName())
+}
+
+func (c *AuthCookies) ClearLegacySession(w http.ResponseWriter) {
+	c.clear(w, c.LegacySessionCookieName())
 }
 
 func (c *AuthCookies) SetCSRF(w http.ResponseWriter, token string, maxAge int) {

@@ -86,7 +86,7 @@ func TestAPIKeyManagementRequiresSessionAndRecentAuth(t *testing.T) {
 			request := httptest.NewRequestWithContext(test.ctx(), http.MethodGet, "/v1/account/api-keys", nil)
 			response := httptest.NewRecorder()
 
-			api.Handle(middleware.RequireAPIRecentAuth(recentAuth, apiKeyHandler.APIKeys)).ServeHTTP(response, request)
+			api.Handle(middleware.RequireAPIRecentAuth(recentAuth, httpcookie.NewAuthCookies(&config.Config{}), apiKeyHandler.APIKeys)).ServeHTTP(response, request)
 
 			if response.Code != test.wantStatus {
 				t.Fatalf("status = %d, want %d", response.Code, test.wantStatus)
@@ -154,7 +154,7 @@ func TestAPIKeyManagementMutationsRequireCSRF(t *testing.T) {
 			apiKeyService := &fakeAPIKeyHandlerService{apiKey: apiKeyFixture()}
 			recentAuth := &fakeRecentAuthService{}
 			apiKeyHandler := handler.NewAPIKeyHandler(apiKeyService)
-			next := api.Handle(middleware.RequireAPIRecentAuth(recentAuth, test.handler(apiKeyHandler)))
+			next := api.Handle(middleware.RequireAPIRecentAuth(recentAuth, httpcookie.NewAuthCookies(&config.Config{}), test.handler(apiKeyHandler)))
 			handlerWithCSRF := middleware.CSRFProtection(fakeHandlerClientIPResolver{}, httpcookie.NewAuthCookies(&config.Config{}))(next)
 			request := httptest.NewRequestWithContext(
 				withSessionAuth(context.Background(), handlerTestSessionID, handlerTestUserID),
@@ -217,7 +217,7 @@ func TestAPIKeyManagementRejectsAPIKeyAuthForAllHandlers(t *testing.T) {
 
 			response := httptest.NewRecorder()
 
-			api.Handle(middleware.RequireAPIRecentAuth(&fakeRecentAuthService{}, test.handler(apiKeyHandler))).ServeHTTP(response, request)
+			api.Handle(middleware.RequireAPIRecentAuth(&fakeRecentAuthService{}, httpcookie.NewAuthCookies(&config.Config{}), test.handler(apiKeyHandler))).ServeHTTP(response, request)
 
 			if response.Code != http.StatusUnauthorized {
 				t.Fatalf("status = %d, want %d", response.Code, http.StatusUnauthorized)
@@ -817,7 +817,7 @@ type fakeRecentAuthService struct {
 	calls int
 }
 
-func (s *fakeRecentAuthService) RequireRecentAuth(context.Context, string) error {
+func (s *fakeRecentAuthService) RequireRecentAuth(context.Context, string, string) error {
 	s.calls++
 
 	return s.err

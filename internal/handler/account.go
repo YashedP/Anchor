@@ -226,7 +226,7 @@ func (h *AccountHandler) APIDeleteAccountSession(w http.ResponseWriter, r *http.
 	}
 
 	if path.ID == currentSessionID {
-		h.authCookies.ClearSession(w)
+		h.authCookies.ClearAuthTokens(w)
 	}
 
 	api.WriteNoContent(w)
@@ -771,7 +771,7 @@ func (h *AccountHandler) APIDeleteAccount(w http.ResponseWriter, r *http.Request
 		return fmt.Errorf("delete account: %w", err)
 	}
 
-	h.authCookies.ClearSession(w)
+	h.authCookies.ClearAuthTokens(w)
 	api.WriteNoContent(w)
 
 	return nil

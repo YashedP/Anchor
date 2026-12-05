@@ -13,8 +13,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jmoiron/sqlx"
+
 	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/app"
+	"github.com/YashedP/go-boilerplate/internal/authtoken"
 	"github.com/YashedP/go-boilerplate/internal/clientip"
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
@@ -438,7 +441,7 @@ func TestSetupRoutesRevokeAccountSessionRequiresCSRF(t *testing.T) {
 
 	request.Header.Set("Content-Type", api.JSONContentType)
 	request.AddCookie(&http.Cookie{Name: fixture.authCookies.CSRFCookieName(), Value: csrfToken})
-	request.AddCookie(&http.Cookie{Name: fixture.authCookies.SessionCookieName(), Value: fixture.sessionStart.Token})
+	request.AddCookie(&http.Cookie{Name: fixture.authCookies.AccessTokenCookieName(), Value: fixture.sessionStart.AccessToken.Value})
 
 	response := httptest.NewRecorder()
 	fixture.handler.ServeHTTP(response, request)
@@ -966,6 +969,8 @@ type authenticatedSecurityRouteFixture struct {
 	sessionStart *service.SessionStart
 	userRepo     repository.UserRepository
 	authService  *service.AuthService
+	accessTokens *authtoken.Service
+	database     *sqlx.DB
 	userID       string
 }
 
@@ -1015,6 +1020,7 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 		subscriptionRepo,
 		repository.NewCheckoutReservationRepository(database),
 	)
+	accessTokens := newRouteAccessTokens(t, cfg.AppURL)
 	authService := service.NewAuthService(
 		authRepo,
 		userRepo,
@@ -1023,6 +1029,7 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 		sessionRepo,
 		emailChallengeRepo,
 		emailService,
+		accessTokens,
 		cfg.SessionExpiry,
 		cfg.EmailTokenExpiry,
 	)
@@ -1085,12 +1092,18 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 		DB:                  database,
 		ClientIPResolver:    resolver,
 		AuthCookies:         authCookies,
+		AccessTokens:        accessTokens,
 		AuthService:         authService,
 		UserService:         userService,
 		ProfileService:      profileService,
 		EmailService:        emailService,
 		FileService:         fileService,
 		SubscriptionService: subscriptionService,
+		GoalService: service.NewGoalService(
+			repository.NewGoalRepository(database),
+			repository.NewGoalEntryRepository(database),
+			subscriptionService,
+		),
 		APIKeyRateLimiters: middleware.APIKeyRateLimiters{
 			PerKey:    routeAllowLimiter{},
 			PerUser:   routeAllowLimiter{},
@@ -1110,8 +1123,31 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 		sessionStart: sessionStart,
 		userRepo:     userRepo,
 		authService:  authService,
+		accessTokens: accessTokens,
+		database:     database,
 		userID:       user.ID,
 	}
+}
+
+func newRouteAccessTokens(t *testing.T, issuer string) *authtoken.Service {
+	t.Helper()
+
+	key, err := authtoken.GenerateKey(authtoken.AlgorithmMLDSA44)
+	if err != nil {
+		t.Fatalf("GenerateKey() error = %v", err)
+	}
+
+	keys, err := authtoken.NewKeySet(key)
+	if err != nil {
+		t.Fatalf("NewKeySet() error = %v", err)
+	}
+
+	accessTokens, err := authtoken.NewService(keys, issuer, 5*time.Minute)
+	if err != nil {
+		t.Fatalf("NewService() error = %v", err)
+	}
+
+	return accessTokens
 }
 
 func (f *authenticatedSecurityRouteFixture) authenticatedJSONRequest(method, path, body string) *http.Request {
@@ -1121,7 +1157,7 @@ func (f *authenticatedSecurityRouteFixture) authenticatedJSONRequest(method, pat
 	request.Header.Set("Content-Type", api.JSONContentType)
 	request.Header.Set("X-Csrf-Token", csrfToken)
 	request.AddCookie(&http.Cookie{Name: f.authCookies.CSRFCookieName(), Value: csrfToken})
-	request.AddCookie(&http.Cookie{Name: f.authCookies.SessionCookieName(), Value: f.sessionStart.Token})
+	request.AddCookie(&http.Cookie{Name: f.authCookies.AccessTokenCookieName(), Value: f.sessionStart.AccessToken.Value})
 
 	return request
 }

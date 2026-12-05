@@ -59,7 +59,7 @@ func TestNormalizeRewritesSwagGaps(t *testing.T) {
 	schemes := securitySchemes(t, spec)
 	assertSchemeField(t, schemes, sessionCookieScheme, "type", "apiKey")
 	assertSchemeField(t, schemes, sessionCookieScheme, "in", "cookie")
-	assertSchemeField(t, schemes, sessionCookieScheme, "name", "session_id")
+	assertSchemeField(t, schemes, sessionCookieScheme, "name", "access_token")
 	assertSchemeField(t, schemes, csrfTokenScheme, "type", "apiKey")
 	assertSchemeField(t, schemes, csrfTokenScheme, "in", "header")
 	assertSchemeField(t, schemes, csrfTokenScheme, "name", "X-CSRF-Token")
@@ -1124,7 +1124,7 @@ func expectedSecuritySchemes() map[string]any {
 		sessionCookieScheme: map[string]any{
 			"type": "apiKey",
 			"in":   "cookie",
-			"name": "session_id",
+			"name": "access_token",
 		},
 		csrfTokenScheme: map[string]any{
 			"type": "apiKey",

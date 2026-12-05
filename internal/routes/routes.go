@@ -25,11 +25,14 @@ func SetupRoutes(app *app.App) http.Handler {
 	apiKey := handler.NewAPIKeyHandler(app.APIKeyService)
 	me := handler.NewMeHandler(app.UserService, app.ProfileService, app.SubscriptionService)
 	billing := handler.NewBillingHandler(app.SubscriptionService, app.UserService, app.PaymentService, app.Cfg.BillingEnabled)
-	apiSession := handler.NewSessionHandler(app.UserService, app.ProfileService, app.SubscriptionService, app.AuthService)
+	apiSession := handler.NewSessionHandler(app.UserService, app.ProfileService, app.SubscriptionService, app.AuthService, app.AuthCookies)
+	wellKnown := handler.NewWellKnownHandler(app.AccessTokens)
 
 	router := NewRouter()
+	router.UseAPI(middleware.EndedSessionGuard(app.AuthService, app.AuthCookies))
+
 	requireRecentAuth := func(next api.HandlerFunc) api.HandlerFunc {
-		return middleware.RequireAPIRecentAuth(app.AuthService, next)
+		return middleware.RequireAPIRecentAuth(app.AuthService, app.AuthCookies, next)
 	}
 
 	// ============================================================================
@@ -46,6 +49,10 @@ func SetupRoutes(app *app.App) http.Handler {
 	// API documentation
 	registerDocumentationRoutes(router, app.Cfg.IsProduction())
 
+	// Token discovery: paths fixed by RFC 8414 and convention, outside /v1.
+	router.HandleAPI("GET /.well-known/jwks.json", wellKnown.JWKS)
+	router.HandleAPI("GET /.well-known/oauth-authorization-server", wellKnown.AuthorizationServerMetadata)
+
 	// API
 	router.HandleAPI("GET /v1/session", apiSession.Session)
 	router.HandleAPI("POST /v1/auth/email-challenges", auth.APIStartEmailChallenge, authRateLimiter.LimitEmailChallengeSend)
@@ -55,6 +62,7 @@ func SetupRoutes(app *app.App) http.Handler {
 	router.HandleAPI("POST /v1/auth/recent/email-challenges", auth.APIStartRecentEmailChallenge, authRateLimiter.LimitRecentEmailChallengeSend, middleware.RequireAPISessionAuth)
 	router.HandleAPI("POST /v1/auth/recent/email-challenges/{id}/verify", auth.APIVerifyRecentEmailChallenge, authRateLimiter.LimitEmailCodeVerification, middleware.RequireAPISessionAuth)
 	router.HandleAPI("POST /v1/auth/recent/oauth/{provider}", auth.APIStartRecentAuthOAuth, authRateLimiter.LimitRecentAuthOAuthStart, middleware.RequireAPISessionAuth)
+	router.HandleAPI("POST /v1/auth/refresh", auth.APIRefresh, authRateLimiter.LimitRefresh)
 	router.HandleAPI("POST /v1/auth/logout", auth.APILogout, middleware.RequireAPIAuth)
 	router.HandleAPI("POST /v1/auth/onboarding", auth.APICompleteOnboarding, middleware.RequireAPIAuth)
 	router.HandleAPI("POST /v1/auth/password-reset/email-challenges", auth.APIStartPasswordResetChallenge, authRateLimiter.LimitForgotPasswordSend)
@@ -130,7 +138,7 @@ func SetupRoutes(app *app.App) http.Handler {
 		middleware.RequestLogging(app.ClientIPResolver),
 		middleware.APIKeyAuthMiddleware(app.APIKeyService, app.Cfg.APIKeyPrefix, app.ClientIPResolver, app.APIKeyRateLimiters, router),
 		middleware.CSRFProtection(app.ClientIPResolver, app.AuthCookies), // CSRF protection for all state-changing requests
-		middleware.AuthMiddleware(app.AuthService, app.AuthCookies),
+		middleware.AuthMiddleware(app.AccessTokens, app.AuthCookies),
 		middleware.WithURLPath,
 	)
 

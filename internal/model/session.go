@@ -50,8 +50,8 @@ type EmailCodeSignInMethod struct {
 
 type SessionResponse struct {
 	Authenticated bool `json:"authenticated"`
-	// RefreshRequired is true when no valid access token was presented but a
-	// refresh-token cookie was: call POST /v1/auth/refresh, then reload.
+	// True when no valid access token was presented but a refresh-token cookie
+	// was: call POST /v1/auth/refresh, then request the session again.
 	RefreshRequired    bool                `json:"refresh_required"`
 	RequiresOnboarding bool                `json:"requires_onboarding"`
 	CSRFToken          string              `json:"csrf_token"`

@@ -523,7 +523,7 @@ func (r *authRepository) CompleteRecentEmailAuth(
 
 	result, err := tx.ExecContext(ctx, `
 		UPDATE sessions SET recent_auth_verified_at = $1
-		WHERE id = $2 AND user_id = $3
+		WHERE id = $2 AND user_id = $3 AND expires_at > $1
 	`, now, sessionID, userID)
 	if err != nil {
 		return fmt.Errorf("refresh recent email auth session: %w", err)

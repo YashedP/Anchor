@@ -20,6 +20,7 @@ const (
 	csrfTokenLen         = 32
 	csrfFormMaxBodyBytes = 1 << 20
 	csrfCookieMaxAge     = 7 * 24 * 60 * 60
+	wellKnownPathPrefix  = "/.well-known/"
 )
 
 // CSRFProtection validates CSRF tokens on all state-changing requests
@@ -28,6 +29,14 @@ func CSRFProtection(resolver clientIPResolver, authCookies *httpcookie.AuthCooki
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// Skip CSRF check for safe methods (GET, HEAD, OPTIONS)
 			if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
+				// Publicly cacheable discovery documents must not carry a
+				// per-browser Set-Cookie that a shared cache could replay.
+				if strings.HasPrefix(r.URL.Path, wellKnownPathPrefix) {
+					next.ServeHTTP(w, r)
+
+					return
+				}
+
 				token := getOrGenerateCSRFToken(w, r, authCookies)
 				ctx := ctxkeys.Set(r.Context(), ctxkeys.CSRFToken, token)
 				next.ServeHTTP(w, r.WithContext(ctx))

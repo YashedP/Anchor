@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/YashedP/go-boilerplate/internal/authtoken"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/repository"
@@ -42,17 +43,22 @@ var (
 	ErrOAuthIdentityAlreadyLinked    = errors.New("oauth identity already linked")
 	ErrOAuthProviderAlreadyConnected = errors.New("oauth provider already connected")
 	ErrRecentAuthRequired            = errors.New("recent auth required")
+	ErrSessionNotActive              = errors.New("session is not active")
+	ErrRefreshTokenInvalid           = errors.New("refresh token invalid")
 	ErrUnsupportedOAuthProvider      = errors.New("unsupported oauth provider")
 	ErrForgotPasswordDelivery        = errors.New("forgot password email delivery failed")
 )
 
 const (
-	sessionTokenBytes             = 32
-	passwordResetGrantExpiry      = 10 * time.Minute
-	recentAuthWindow              = 15 * time.Minute
-	sessionLastSeenUpdateInterval = time.Hour
-	emailAuthCodeLength           = 8
-	emailAuthMaxAttempts          = 5
+	sessionTokenBytes        = 32
+	passwordResetGrantExpiry = 10 * time.Minute
+	recentAuthWindow         = 15 * time.Minute
+	emailAuthCodeLength      = 8
+	emailAuthMaxAttempts     = 5
+	// RefreshGraceWindow is how long a just-rotated refresh token still yields
+	// an access token, so concurrent requests from one browser do not sign it
+	// out. Presenting it later is treated as theft and ends the session.
+	RefreshGraceWindow = 30 * time.Second
 )
 
 const emailAuthCodeAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -83,9 +89,21 @@ type SessionRequestInfo struct {
 	IPAddress string
 }
 
+// SessionStart carries the credentials for a newly created session. The raw
+// refresh token exists only here and in its cookie; the row stores its hash.
 type SessionStart struct {
-	Token   string
-	Session *model.Session
+	RefreshToken string
+	AccessToken  authtoken.Token
+	Session      *model.Session
+}
+
+// RefreshResult is the outcome of exchanging a refresh token. RefreshToken is
+// empty when a just-rotated token was presented inside the grace window: the
+// browser already holds the replacement, so no new refresh cookie is set.
+type RefreshResult struct {
+	AccessToken  authtoken.Token
+	RefreshToken string
+	Session      *model.Session
 }
 
 type PasswordResetCompletion struct {
@@ -108,9 +126,16 @@ type AuthService struct {
 	sessionRepository            repository.SessionRepository
 	emailAuthChallengeRepository repository.EmailAuthChallengeRepository
 	emailService                 authEmailService
+	accessTokens                 accessTokenIssuer
 	sessionExpiry                time.Duration
 	emailTokenExpiry             time.Duration
 }
+
+type accessTokenIssuer interface {
+	Issue(subject, sessionID string, authTime time.Time) (authtoken.Token, error)
+}
+
+var _ accessTokenIssuer = (*authtoken.Service)(nil)
 
 type authEmailService interface {
 	SendPasswordResetCodeEmail(ctx context.Context, email, code string, expiry time.Duration) error
@@ -133,6 +158,7 @@ func NewAuthService(
 	sessionRepository repository.SessionRepository,
 	emailAuthChallengeRepository repository.EmailAuthChallengeRepository,
 	emailService authEmailService,
+	accessTokens accessTokenIssuer,
 	sessionExpiry time.Duration,
 	emailTokenExpiry time.Duration,
 ) *AuthService {
@@ -144,6 +170,7 @@ func NewAuthService(
 		sessionRepository:            sessionRepository,
 		emailAuthChallengeRepository: emailAuthChallengeRepository,
 		emailService:                 emailService,
+		accessTokens:                 accessTokens,
 		sessionExpiry:                sessionExpiry,
 		emailTokenExpiry:             emailTokenExpiry,
 	}
@@ -180,18 +207,20 @@ func (s *AuthService) Login(ctx context.Context, email, password string) (*model
 	return user, nil
 }
 
-func (s *AuthService) ConfirmRecentAuthPassword(ctx context.Context, userID, sessionID, password string) error {
+// ConfirmRecentAuthPassword refreshes recent auth after a password check and
+// returns an access token whose auth_time reflects the confirmation.
+func (s *AuthService) ConfirmRecentAuthPassword(ctx context.Context, userID, sessionID, password string) (authtoken.Token, error) {
 	user, err := s.userRepository.ByID(ctx, userID)
 	if err != nil {
-		return fmt.Errorf("load recent auth password user: %w", err)
+		return authtoken.Token{}, fmt.Errorf("load recent auth password user: %w", err)
 	}
 
 	if !user.HasPasswordConfigured() {
-		return ErrPasswordlessAccount
+		return authtoken.Token{}, ErrPasswordlessAccount
 	}
 
 	if err := s.ComparePassword(password, *user.PasswordHash); err != nil {
-		return fmt.Errorf("invalid recent auth password: %w", ErrInvalidCredentials)
+		return authtoken.Token{}, fmt.Errorf("invalid recent auth password: %w", ErrInvalidCredentials)
 	}
 
 	return s.refreshRecentAuth(ctx, userID, sessionID)
@@ -224,12 +253,12 @@ func (s *AuthService) CreateSession(ctx context.Context, userID string, info Ses
 		return nil, fmt.Errorf("failed to create session: %w", err)
 	}
 
-	return start, nil
+	return s.withAccessToken(start)
 }
 
 //nolint:funcorder // Kept beside CreateSession because both construct the same session state.
 func (s *AuthService) newSession(userID string, info SessionRequestInfo) (*SessionStart, error) {
-	token, err := generateSessionToken()
+	refreshToken, err := generateSessionToken()
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +268,7 @@ func (s *AuthService) newSession(userID string, info SessionRequestInfo) (*Sessi
 	session := &model.Session{
 		ID:                   uuid.New().String(),
 		UserID:               userID,
-		TokenHash:            hashOpaqueToken(token),
+		TokenHash:            hashOpaqueToken(refreshToken),
 		UserAgent:            info.UserAgent,
 		IPAddress:            info.IPAddress,
 		ExpiresAt:            now.Add(s.sessionExpiry),
@@ -248,33 +277,113 @@ func (s *AuthService) newSession(userID string, info SessionRequestInfo) (*Sessi
 		RecentAuthVerifiedAt: now,
 	}
 
-	return &SessionStart{Token: token, Session: session}, nil
+	return &SessionStart{RefreshToken: refreshToken, Session: session}, nil
 }
 
-func (s *AuthService) VerifySession(ctx context.Context, token string) (*model.Session, error) {
-	decoded, err := base64.RawURLEncoding.DecodeString(token)
-	if err != nil || len(decoded) != sessionTokenBytes {
-		return nil, repository.ErrSessionNotFound
+// withAccessToken issues the first access token once the session row, and so
+// its owner, is persisted.
+//
+//nolint:funcorder // Kept beside the session constructors it completes.
+func (s *AuthService) withAccessToken(start *SessionStart) (*SessionStart, error) {
+	token, err := s.issueAccessToken(start.Session)
+	if err != nil {
+		return nil, err
 	}
 
-	session, err := s.sessionRepository.ByTokenHash(ctx, hashOpaqueToken(token))
+	start.AccessToken = token
+
+	return start, nil
+}
+
+//nolint:funcorder // Kept beside the session constructors it completes.
+func (s *AuthService) issueAccessToken(session *model.Session) (authtoken.Token, error) {
+	token, err := s.accessTokens.Issue(session.UserID, session.ID, session.RecentAuthVerifiedAt.Time)
 	if err != nil {
-		return nil, fmt.Errorf("get session by token hash: %w", err)
+		return authtoken.Token{}, fmt.Errorf("issue access token: %w", err)
+	}
+
+	return token, nil
+}
+
+// Refresh exchanges a refresh token for a new access token. The current token
+// rotates. The token replaced by the last rotation still yields an access token
+// inside RefreshGraceWindow, without rotating again; after the window it is
+// treated as stolen and the session is deleted. Every failure is
+// ErrRefreshTokenInvalid so callers cannot distinguish unknown from reused.
+func (s *AuthService) Refresh(ctx context.Context, refreshToken string) (*RefreshResult, error) {
+	if !validOpaqueToken(refreshToken) {
+		return nil, ErrRefreshTokenInvalid
+	}
+
+	presentedHash := hashOpaqueToken(refreshToken)
+
+	nextToken, err := generateSessionToken()
+	if err != nil {
+		return nil, err
 	}
 
 	now := timestamp.Now()
-	if !session.IsActive(now.Time) {
-		return nil, repository.ErrSessionNotFound
+
+	session, err := s.sessionRepository.RotateRefreshToken(ctx, presentedHash, hashOpaqueToken(nextToken), now)
+	switch {
+	case err == nil:
+		token, err := s.issueAccessToken(session)
+		if err != nil {
+			return nil, err
+		}
+
+		return &RefreshResult{AccessToken: token, RefreshToken: nextToken, Session: session}, nil
+	case !errors.Is(err, repository.ErrSessionNotFound):
+		return nil, fmt.Errorf("rotate refresh token: %w", err)
 	}
 
-	staleBefore := now.Add(-sessionLastSeenUpdateInterval)
-	if session.LastSeenAt.Before(staleBefore.Time) {
-		updated, err := s.sessionRepository.UpdateLastSeenIfStale(ctx, session.ID, now, staleBefore)
+	return s.refreshWithPreviousToken(ctx, presentedHash, now)
+}
+
+//nolint:funcorder // Kept beside Refresh, whose grace and reuse paths it owns.
+func (s *AuthService) refreshWithPreviousToken(ctx context.Context, presentedHash string, now timestamp.Time) (*RefreshResult, error) {
+	session, err := s.sessionRepository.ActiveByPreviousTokenHash(ctx, presentedHash, now)
+	if errors.Is(err, repository.ErrSessionNotFound) {
+		return nil, ErrRefreshTokenInvalid
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("load session by previous refresh token: %w", err)
+	}
+
+	if session.RotatedAt != nil && now.Before(session.RotatedAt.Add(RefreshGraceWindow).Time) {
+		token, err := s.issueAccessToken(session)
 		if err != nil {
-			slog.WarnContext(ctx, "failed to update session last seen", "error", err, "session_id", session.ID)
-		} else if updated {
-			session.LastSeenAt = now
+			return nil, err
 		}
+
+		return &RefreshResult{AccessToken: token, Session: session}, nil
+	}
+
+	err = s.sessionRepository.DeleteByIDAndPreviousTokenHash(ctx, session.ID, presentedHash)
+	if err != nil && !errors.Is(err, repository.ErrSessionNotFound) {
+		return nil, fmt.Errorf("end session after refresh token reuse: %w", err)
+	}
+
+	slog.WarnContext(ctx, "refresh token reuse detected; session ended", "user_id", session.UserID, "session_id", session.ID)
+
+	return nil, ErrRefreshTokenInvalid
+}
+
+// CurrentSession reads the active session row behind an access token. It
+// returns ErrSessionNotActive when the row is gone, expired, or not the user's.
+func (s *AuthService) CurrentSession(ctx context.Context, userID, sessionID string) (*model.Session, error) {
+	if userID == "" || sessionID == "" {
+		return nil, ErrSessionNotActive
+	}
+
+	session, err := s.sessionRepository.ActiveByIDAndUser(ctx, sessionID, userID, timestamp.Now())
+	if errors.Is(err, repository.ErrSessionNotFound) {
+		return nil, ErrSessionNotActive
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("load current session: %w", err)
 	}
 
 	return session, nil
@@ -299,6 +408,12 @@ func (s *AuthService) DeleteUserSession(ctx context.Context, userID, sessionID s
 	}
 
 	return nil
+}
+
+func validOpaqueToken(token string) bool {
+	decoded, err := base64.RawURLEncoding.DecodeString(token)
+
+	return err == nil && len(decoded) == sessionTokenBytes
 }
 
 func generateSessionToken() (string, error) {
@@ -665,10 +780,19 @@ func (s *AuthService) CompleteEmailSignIn(
 
 	slog.InfoContext(ctx, "user authenticated via email code", "user_id", authenticated.ID, "email", authenticated.Email)
 
+	sessionStart, err = s.withAccessToken(sessionStart)
+	if err != nil {
+		return nil, err
+	}
+
 	return &EmailSignInCompletion{User: authenticated, SessionStart: sessionStart}, nil
 }
 
-func (s *AuthService) CompleteRecentEmailAuth(ctx context.Context, challengeID, browserSecret, code, userID, sessionID string) error {
+// CompleteRecentEmailAuth confirms recent auth with a session-bound email code
+// and returns an access token whose auth_time reflects the confirmation.
+func (s *AuthService) CompleteRecentEmailAuth(ctx context.Context, challengeID, browserSecret, code, userID, sessionID string) (authtoken.Token, error) {
+	verifiedAt := timestamp.Now()
+
 	err := s.authRepository.CompleteRecentEmailAuth(
 		ctx,
 		challengeID,
@@ -677,22 +801,22 @@ func (s *AuthService) CompleteRecentEmailAuth(ctx context.Context, challengeID, 
 		userID,
 		sessionID,
 		emailAuthMaxAttempts,
-		timestamp.Now(),
+		verifiedAt,
 	)
 	if err != nil {
 		switch {
 		case errors.Is(err, repository.ErrEmailAuthCodeInvalid):
-			return ErrEmailAuthCodeInvalid
+			return authtoken.Token{}, ErrEmailAuthCodeInvalid
 		case errors.Is(err, repository.ErrEmailAuthChallengeNotFound):
-			return ErrEmailAuthChallengeInvalid
+			return authtoken.Token{}, ErrEmailAuthChallengeInvalid
 		default:
-			return fmt.Errorf("complete recent email auth: %w", err)
+			return authtoken.Token{}, fmt.Errorf("complete recent email auth: %w", err)
 		}
 	}
 
 	slog.InfoContext(ctx, "recent auth confirmed via email code", "user_id", userID)
 
-	return nil
+	return s.accessTokenAfterRecentAuth(userID, sessionID, verifiedAt)
 }
 
 func generateEmailAuthCode() (string, error) {
@@ -820,7 +944,7 @@ func (s *AuthService) ConnectOAuthIdentity(ctx context.Context, userID, sessionI
 		return err
 	}
 
-	if err := s.RequireRecentAuth(ctx, sessionID); err != nil {
+	if err := s.RequireRecentAuth(ctx, userID, sessionID); err != nil {
 		return err
 	}
 
@@ -912,33 +1036,36 @@ func (s *AuthService) StartRecentAuthOAuth(ctx context.Context, userID string, p
 	return nil
 }
 
-func (s *AuthService) CompleteRecentAuthOAuth(ctx context.Context, userID, sessionID string, input OAuthIdentityInput) error {
+// CompleteRecentAuthOAuth confirms recent auth with an already-connected OAuth
+// identity and returns an access token whose auth_time reflects it.
+func (s *AuthService) CompleteRecentAuthOAuth(ctx context.Context, userID, sessionID string, input OAuthIdentityInput) (authtoken.Token, error) {
 	if err := validateOAuthIdentityForExistingUse(input); err != nil {
-		return err
+		return authtoken.Token{}, err
 	}
 
 	identity, err := s.authIdentityRepository.ByProviderSubject(ctx, input.Provider, input.ProviderSubject)
 	switch {
 	case err == nil && identity.UserID != userID:
-		return ErrOAuthIdentityNotLinked
+		return authtoken.Token{}, ErrOAuthIdentityNotLinked
 	case errors.Is(err, repository.ErrAuthIdentityNotFound):
-		return ErrOAuthIdentityNotLinked
+		return authtoken.Token{}, ErrOAuthIdentityNotLinked
 	case err != nil:
-		return fmt.Errorf("load recent auth oauth identity by subject: %w", err)
+		return authtoken.Token{}, fmt.Errorf("load recent auth oauth identity by subject: %w", err)
 	}
 
 	now := timestamp.Now()
 	if err := s.markOAuthIdentityUsed(ctx, identity, input, now); err != nil {
-		return fmt.Errorf("mark recent auth oauth identity used: %w", err)
+		return authtoken.Token{}, fmt.Errorf("mark recent auth oauth identity used: %w", err)
 	}
 
-	if err := s.refreshRecentAuth(ctx, userID, sessionID); err != nil {
-		return fmt.Errorf("refresh recent auth after oauth: %w", err)
+	token, err := s.refreshRecentAuth(ctx, userID, sessionID)
+	if err != nil {
+		return authtoken.Token{}, fmt.Errorf("refresh recent auth after oauth: %w", err)
 	}
 
 	slog.InfoContext(ctx, "recent auth confirmed via oauth", "user_id", userID, "provider", input.Provider)
 
-	return nil
+	return token, nil
 }
 
 func (s *AuthService) SignInMethods(ctx context.Context, userID string) (*model.SignInMethods, error) {
@@ -961,66 +1088,58 @@ func (s *AuthService) SignInMethods(ctx context.Context, userID string) (*model.
 	}, nil
 }
 
-func (s *AuthService) RequireRecentAuth(ctx context.Context, sessionID string) error {
+// RequireRecentAuth reads the session row, so a revoked session fails at once.
+// It returns ErrSessionNotActive when the row is gone and ErrRecentAuthRequired
+// when the last confirmation is older than the recent-auth window.
+func (s *AuthService) RequireRecentAuth(ctx context.Context, userID, sessionID string) error {
 	if ctxkeys.Get(ctx, ctxkeys.RecentAuthVerified) {
 		return nil
 	}
 
-	if sessionID == "" {
-		return ErrRecentAuthRequired
-	}
-
-	session, err := s.sessionRepository.ByID(ctx, sessionID)
+	session, err := s.CurrentSession(ctx, userID, sessionID)
 	if err != nil {
-		if errors.Is(err, repository.ErrSessionNotFound) {
-			return ErrRecentAuthRequired
-		}
-
-		return fmt.Errorf("load recent auth session: %w", err)
+		return err
 	}
 
-	expiresAt := session.RecentAuthVerifiedAt.Add(recentAuthWindow)
-	if !timestamp.Now().Before(expiresAt.Time) {
+	if !s.RecentAuthStateOf(session).Verified {
 		return ErrRecentAuthRequired
 	}
 
 	return nil
 }
 
-func (s *AuthService) RecentAuthState(ctx context.Context, sessionID string) (*model.RecentAuthState, error) {
-	if sessionID == "" {
-		return &model.RecentAuthState{}, nil
-	}
-
-	session, err := s.sessionRepository.ByID(ctx, sessionID)
-	if err != nil {
-		if errors.Is(err, repository.ErrSessionNotFound) {
-			return &model.RecentAuthState{}, nil
-		}
-
-		return nil, fmt.Errorf("load recent auth session: %w", err)
-	}
-
+// RecentAuthStateOf reports recent-auth freshness from an already-read row.
+func (s *AuthService) RecentAuthStateOf(session *model.Session) *model.RecentAuthState {
 	expiresAt := session.RecentAuthVerifiedAt.Add(recentAuthWindow)
 
 	return &model.RecentAuthState{
 		Verified:  timestamp.Now().Before(expiresAt.Time),
 		ExpiresAt: &expiresAt,
-	}, nil
+	}
 }
 
 //nolint:funcorder // Shared recent-auth mutation helper stays next to recent-auth readers.
-func (s *AuthService) refreshRecentAuth(ctx context.Context, userID, sessionID string) error {
+func (s *AuthService) refreshRecentAuth(ctx context.Context, userID, sessionID string) (authtoken.Token, error) {
 	now := timestamp.Now()
 	if err := s.sessionRepository.UpdateRecentAuthVerifiedAt(ctx, sessionID, userID, now); err != nil {
 		if errors.Is(err, repository.ErrSessionNotFound) {
-			return ErrRecentAuthRequired
+			return authtoken.Token{}, ErrSessionNotActive
 		}
 
-		return fmt.Errorf("update recent auth verified at: %w", err)
+		return authtoken.Token{}, fmt.Errorf("update recent auth verified at: %w", err)
 	}
 
-	return nil
+	return s.accessTokenAfterRecentAuth(userID, sessionID, now)
+}
+
+//nolint:funcorder // Shared recent-auth helper stays next to recent-auth readers.
+func (s *AuthService) accessTokenAfterRecentAuth(userID, sessionID string, verifiedAt timestamp.Time) (authtoken.Token, error) {
+	token, err := s.accessTokens.Issue(userID, sessionID, verifiedAt.Time)
+	if err != nil {
+		return authtoken.Token{}, fmt.Errorf("reissue access token after recent auth: %w", err)
+	}
+
+	return token, nil
 }
 
 //nolint:funcorder // OAuth helpers stay beside the OAuth workflows they support.
@@ -1170,6 +1289,11 @@ func (s *AuthService) ResetPassword(
 		}
 
 		return nil, fmt.Errorf("complete password reset: %w", err)
+	}
+
+	sessionStart, err = s.withAccessToken(sessionStart)
+	if err != nil {
+		return nil, err
 	}
 
 	return &PasswordResetCompletion{UserID: userID, SessionStart: sessionStart}, nil

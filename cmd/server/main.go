@@ -33,7 +33,7 @@ const (
 //	@servers.description		Local development server
 //	@securityDefinitions.apikey	SessionCookie
 //	@in							cookie
-//	@name						session_id
+//	@name						access_token
 //	@securityDefinitions.apikey	CSRFToken
 //	@in							header
 //	@name						X-CSRF-Token

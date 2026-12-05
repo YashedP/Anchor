@@ -2,6 +2,7 @@ package middleware_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,35 +10,28 @@ import (
 	"time"
 
 	"github.com/YashedP/go-boilerplate/internal/api"
+	"github.com/YashedP/go-boilerplate/internal/authtoken"
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
 	"github.com/YashedP/go-boilerplate/internal/middleware"
 	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/service"
-	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
 func TestAuthMiddlewareDoesNotOverwriteAPIKeyContext(t *testing.T) {
 	t.Parallel()
 
 	authCookies := httpcookie.NewAuthCookies(&config.Config{})
-	authService := &authSessionServiceStub{}
+	tokens := newMiddlewareAccessTokens(t)
+	verifier := &countingVerifier{next: tokens}
 	handler := middleware.AuthMiddleware(
-		authService,
+		verifier,
 		authCookies,
 	)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := ctxkeys.Get(r.Context(), ctxkeys.Principal).Kind; got != model.CredentialKindAPIKey {
-			t.Fatalf("Principal.Kind = %q, want api_key", got)
-		}
-
-		if got := ctxkeys.Get(r.Context(), ctxkeys.Principal).SessionID; got != "" {
-			t.Fatalf("SessionID = %q, want empty", got)
-		}
-
-		if got := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject; got != "api-user" {
-			t.Fatalf("UserID = %q, want api-user", got)
+		principal := ctxkeys.Get(r.Context(), ctxkeys.Principal)
+		if principal.Kind != model.CredentialKindAPIKey || principal.SessionID != "" || principal.Subject != "api-user" {
+			t.Fatalf("Principal = %#v, want the API-key principal unchanged", principal)
 		}
 
 		w.WriteHeader(http.StatusNoContent)
@@ -48,7 +42,7 @@ func TestAuthMiddlewareDoesNotOverwriteAPIKeyContext(t *testing.T) {
 		Kind:    model.CredentialKindAPIKey,
 	})
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/goals", nil)
-	request.AddCookie(&http.Cookie{Name: authCookies.SessionCookieName(), Value: "session-token"})
+	request.AddCookie(&http.Cookie{Name: authCookies.AccessTokenCookieName(), Value: issueMiddlewareToken(t, tokens)})
 
 	response := httptest.NewRecorder()
 
@@ -58,39 +52,32 @@ func TestAuthMiddlewareDoesNotOverwriteAPIKeyContext(t *testing.T) {
 		t.Fatalf("status = %d, want %d", response.Code, http.StatusNoContent)
 	}
 
-	if authService.calls != 0 {
-		t.Fatalf("VerifySession calls = %d, want 0", authService.calls)
+	if verifier.calls != 0 {
+		t.Fatalf("Verify calls = %d, want 0", verifier.calls)
 	}
 }
 
-func TestAuthMiddlewarePopulatesValidSessionContext(t *testing.T) {
+// Hypothesis: the access-token path needs storage. AuthMiddleware depends on a
+// signature verifier alone, so this test also proves no database is reachable.
+func TestAuthMiddlewarePopulatesSessionPrincipalFromAccessToken(t *testing.T) {
 	t.Parallel()
 
 	authCookies := httpcookie.NewAuthCookies(&config.Config{})
-	authService := &authSessionServiceStub{
-		session: &model.Session{ID: "session-1", UserID: "user-1"},
-	}
+	tokens := newMiddlewareAccessTokens(t)
 	handler := middleware.AuthMiddleware(
-		authService,
+		tokens,
 		authCookies,
 	)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := ctxkeys.Get(r.Context(), ctxkeys.Principal).Kind; got != model.CredentialKindSession {
-			t.Fatalf("Principal.Kind = %q, want session", got)
-		}
-
-		if got := ctxkeys.Get(r.Context(), ctxkeys.Principal).SessionID; got != "session-1" {
-			t.Fatalf("SessionID = %q, want session-1", got)
-		}
-
-		if got := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject; got != "user-1" {
-			t.Fatalf("UserID = %q, want user-1", got)
+		principal := ctxkeys.Get(r.Context(), ctxkeys.Principal)
+		if principal.Kind != model.CredentialKindSession || principal.SessionID != "session-1" || principal.Subject != "user-1" {
+			t.Fatalf("Principal = %#v, want session principal for user-1/session-1", principal)
 		}
 
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/session", nil)
-	request.AddCookie(&http.Cookie{Name: authCookies.SessionCookieName(), Value: "session-token"})
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/goals", nil)
+	request.AddCookie(&http.Cookie{Name: authCookies.AccessTokenCookieName(), Value: issueMiddlewareToken(t, tokens)})
 
 	response := httptest.NewRecorder()
 
@@ -100,25 +87,21 @@ func TestAuthMiddlewarePopulatesValidSessionContext(t *testing.T) {
 		t.Fatalf("status = %d, want %d", response.Code, http.StatusNoContent)
 	}
 
-	if authService.calls != 1 {
-		t.Fatalf("VerifySession calls = %d, want 1", authService.calls)
-	}
-
-	if authService.tokens[0] != "session-token" {
-		t.Fatalf("VerifySession token = %q, want session-token", authService.tokens[0])
+	if cookies := response.Result().Cookies(); len(cookies) != 0 {
+		t.Fatalf("Set-Cookie = %#v, want none for a valid access token", cookies)
 	}
 }
 
-func TestAuthMiddlewarePassesThroughMissingSessionUnauthenticated(t *testing.T) {
+func TestAuthMiddlewarePassesThroughMissingAccessTokenUnauthenticated(t *testing.T) {
 	t.Parallel()
 
-	authService := &authSessionServiceStub{}
+	verifier := &countingVerifier{next: newMiddlewareAccessTokens(t)}
 	handler := middleware.AuthMiddleware(
-		authService,
+		verifier,
 		httpcookie.NewAuthCookies(&config.Config{}),
 	)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject; got != "" {
-			t.Fatalf("UserID = %q, want empty", got)
+		if got := ctxkeys.Get(r.Context(), ctxkeys.Principal); got.Authenticated() {
+			t.Fatalf("Principal = %#v, want anonymous", got)
 		}
 
 		w.WriteHeader(http.StatusNoContent)
@@ -131,8 +114,79 @@ func TestAuthMiddlewarePassesThroughMissingSessionUnauthenticated(t *testing.T) 
 		t.Fatalf("status = %d, want %d", response.Code, http.StatusNoContent)
 	}
 
-	if authService.calls != 0 {
-		t.Fatalf("VerifySession calls = %d, want 0", authService.calls)
+	if verifier.calls != 0 {
+		t.Fatalf("Verify calls = %d, want 0", verifier.calls)
+	}
+}
+
+// Hypothesis: a rejected access token, a legacy opaque cookie, or a JWT in the
+// Authorization header authenticates the request.
+func TestAuthMiddlewareRejectsInvalidLegacyAndHeaderTokens(t *testing.T) {
+	t.Parallel()
+
+	authCookies := httpcookie.NewAuthCookies(&config.Config{})
+	tokens := newMiddlewareAccessTokens(t)
+	foreignTokens := newMiddlewareAccessTokens(t)
+	valid := issueMiddlewareToken(t, tokens)
+
+	tests := []struct {
+		name            string
+		prepare         func(*http.Request)
+		wantLegacyClear bool
+	}{
+		{name: "garbage access token", prepare: func(r *http.Request) {
+			r.AddCookie(&http.Cookie{Name: authCookies.AccessTokenCookieName(), Value: "not-a-jwt"})
+		}},
+		{name: "token from another issuer key", prepare: func(r *http.Request) {
+			r.AddCookie(&http.Cookie{Name: authCookies.AccessTokenCookieName(), Value: issueMiddlewareToken(t, foreignTokens)})
+		}},
+		{name: "valid token in the legacy cookie", wantLegacyClear: true, prepare: func(r *http.Request) {
+			r.AddCookie(&http.Cookie{Name: authCookies.LegacySessionCookieName(), Value: valid})
+		}},
+		{name: "valid token in the authorization header", prepare: func(r *http.Request) {
+			r.Header.Set("Authorization", "Bearer "+valid)
+		}},
+		{name: "valid token in the refresh cookie", prepare: func(r *http.Request) {
+			r.AddCookie(&http.Cookie{Name: authCookies.RefreshTokenCookieName(), Value: valid})
+		}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			handler := middleware.AuthMiddleware(tokens, authCookies)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if got := ctxkeys.Get(r.Context(), ctxkeys.Principal); got.Authenticated() {
+					t.Fatalf("Principal = %#v, want anonymous", got)
+				}
+
+				w.WriteHeader(http.StatusNoContent)
+			}))
+
+			request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/session", nil)
+			test.prepare(request)
+
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+
+			if response.Code != http.StatusNoContent {
+				t.Fatalf("status = %d, want %d", response.Code, http.StatusNoContent)
+			}
+
+			cookies := response.Result().Cookies()
+			if !test.wantLegacyClear {
+				if len(cookies) != 0 {
+					t.Fatalf("Set-Cookie = %#v, want none", cookies)
+				}
+
+				return
+			}
+
+			cookie := findCookie(t, cookies, authCookies.LegacySessionCookieName())
+			if cookie.Value != "" || cookie.MaxAge != -1 {
+				t.Fatalf("legacy cookie = %#v, want cleared", cookie)
+			}
+		})
 	}
 }
 
@@ -158,54 +212,6 @@ func TestIsAPIRequestRecognizesOnlyVersionedAPIPaths(t *testing.T) {
 			request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, test.path, nil)
 			if got := middleware.IsAPIRequest(request); got != test.want {
 				t.Fatalf("IsAPIRequest(%q) = %t, want %t", test.path, got, test.want)
-			}
-		})
-	}
-}
-
-func TestAuthMiddlewareClearsInvalidSessionAndPassesThroughUnauthenticated(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name        string
-		authService *authSessionServiceStub
-	}{
-		{
-			name:        "session not found",
-			authService: &authSessionServiceStub{err: repository.ErrSessionNotFound},
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-
-			authCookies := httpcookie.NewAuthCookies(&config.Config{})
-			handler := middleware.AuthMiddleware(
-				test.authService,
-				authCookies,
-			)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if got := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject; got != "" {
-					t.Fatalf("UserID = %q, want empty", got)
-				}
-
-				w.WriteHeader(http.StatusNoContent)
-			}))
-
-			request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/session", nil)
-			request.AddCookie(&http.Cookie{Name: authCookies.SessionCookieName(), Value: "session-token"})
-
-			response := httptest.NewRecorder()
-
-			handler.ServeHTTP(response, request)
-
-			if response.Code != http.StatusNoContent {
-				t.Fatalf("status = %d, want %d", response.Code, http.StatusNoContent)
-			}
-
-			cookie := findCookie(t, response.Result().Cookies(), authCookies.SessionCookieName())
-			if cookie.Value != "" || cookie.MaxAge != -1 {
-				t.Fatalf("clear session cookie = %#v, want empty value and MaxAge=-1", cookie)
 			}
 		})
 	}
@@ -349,17 +355,19 @@ func TestRequireAPIRecentAuth(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name              string
-		ctx               func() context.Context
-		recentAuthErr     error
-		wantStatus        int
-		wantCalled        bool
-		wantRecentCalls   int
-		wantRecentSession string
+		name               string
+		ctx                func() context.Context
+		recentAuthErr      error
+		wantStatus         int
+		wantCalled         bool
+		wantRecentCalls    int
+		wantRecentSession  string
+		wantClearedCookies bool
 	}{
 		{name: "missing session rejected", ctx: context.Background, wantStatus: http.StatusUnauthorized},
 		{name: "api key auth rejected", ctx: apiKeyAuthContext, wantStatus: http.StatusUnauthorized},
 		{name: "recent auth required", ctx: sessionAuthContext, recentAuthErr: service.ErrRecentAuthRequired, wantStatus: http.StatusForbidden, wantRecentCalls: 1, wantRecentSession: "session-1"},
+		{name: "deleted session is unauthenticated", ctx: sessionAuthContext, recentAuthErr: service.ErrSessionNotActive, wantStatus: http.StatusUnauthorized, wantRecentCalls: 1, wantRecentSession: "session-1", wantClearedCookies: true},
 		{name: "session with recent auth accepted", ctx: sessionAuthContext, wantStatus: http.StatusNoContent, wantCalled: true, wantRecentCalls: 1, wantRecentSession: "session-1"},
 	}
 
@@ -369,7 +377,8 @@ func TestRequireAPIRecentAuth(t *testing.T) {
 
 			recentAuth := &recentAuthServiceStub{err: test.recentAuthErr}
 			called := false
-			handler := api.Handle(middleware.RequireAPIRecentAuth(recentAuth, func(w http.ResponseWriter, r *http.Request) error {
+			authCookies := httpcookie.NewAuthCookies(&config.Config{})
+			handler := api.Handle(middleware.RequireAPIRecentAuth(recentAuth, authCookies, func(w http.ResponseWriter, r *http.Request) error {
 				called = true
 
 				if got := ctxkeys.Get(r.Context(), ctxkeys.RecentAuthVerified); !got {
@@ -400,30 +409,133 @@ func TestRequireAPIRecentAuth(t *testing.T) {
 			if test.wantRecentSession != "" && recentAuth.sessions[0] != test.wantRecentSession {
 				t.Fatalf("recent auth session = %q, want %q", recentAuth.sessions[0], test.wantRecentSession)
 			}
+
+			if got := len(response.Result().Cookies()); test.wantClearedCookies != (got == 2) {
+				t.Fatalf("Set-Cookie count = %d, want auth cookies cleared = %t", got, test.wantClearedCookies)
+			}
 		})
 	}
 }
 
-type authSessionServiceStub struct {
-	session *model.Session
-	err     error
-	calls   int
-	tokens  []string
+// Hypothesis: a valid access token for a deleted user or session turns an
+// ordinary route's failure into a 500 instead of a clean 401.
+var errHandlerFailed = errors.New("foreign key constraint failed")
+
+func TestEndedSessionGuard(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name          string
+		ctx           func() context.Context
+		handlerErr    error
+		sessionErr    error
+		wantStatus    int
+		wantCode      string
+		wantReads     int
+		wantClearings int
+	}{
+		{name: "success never reads the session", ctx: sessionAuthContext, wantStatus: http.StatusNoContent},
+		{name: "problem errors pass through without a read", ctx: sessionAuthContext, handlerErr: api.Forbidden("forbidden", "no"), wantStatus: http.StatusForbidden, wantCode: "forbidden"},
+		{name: "failure for an ended session becomes 401", ctx: sessionAuthContext, handlerErr: errHandlerFailed, sessionErr: service.ErrSessionNotActive, wantStatus: http.StatusUnauthorized, wantCode: "unauthorized", wantReads: 1, wantClearings: 2},
+		{name: "failure for a live session stays 500", ctx: sessionAuthContext, handlerErr: errHandlerFailed, wantStatus: http.StatusInternalServerError, wantCode: "internal_error", wantReads: 1},
+		{name: "anonymous failure stays 500", ctx: context.Background, handlerErr: errHandlerFailed, wantStatus: http.StatusInternalServerError, wantCode: "internal_error"},
+		{name: "api key failure stays 500", ctx: apiKeyAuthContext, handlerErr: errHandlerFailed, wantStatus: http.StatusInternalServerError, wantCode: "internal_error"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			sessions := &currentSessionStub{err: test.sessionErr}
+			guard := middleware.EndedSessionGuard(sessions, httpcookie.NewAuthCookies(&config.Config{}))
+			handler := api.Handle(guard(func(w http.ResponseWriter, _ *http.Request) error {
+				if test.handlerErr != nil {
+					return test.handlerErr
+				}
+
+				w.WriteHeader(http.StatusNoContent)
+
+				return nil
+			}))
+
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequestWithContext(test.ctx(), http.MethodPost, "/v1/goals", nil))
+
+			if response.Code != test.wantStatus {
+				t.Fatalf("status = %d, want %d", response.Code, test.wantStatus)
+			}
+
+			if test.wantCode != "" && !strings.Contains(response.Body.String(), `"code":"`+test.wantCode+`"`) {
+				t.Fatalf("body = %s, want code %s", response.Body.String(), test.wantCode)
+			}
+
+			if sessions.calls != test.wantReads {
+				t.Fatalf("session reads = %d, want %d", sessions.calls, test.wantReads)
+			}
+
+			if got := len(response.Result().Cookies()); got != test.wantClearings {
+				t.Fatalf("Set-Cookie count = %d, want %d", got, test.wantClearings)
+			}
+		})
+	}
 }
 
-func (s *authSessionServiceStub) VerifySession(_ context.Context, token string) (*model.Session, error) {
+type countingVerifier struct {
+	next  *authtoken.Service
+	calls int
+}
+
+func (v *countingVerifier) Verify(token string) (authtoken.Claims, error) {
+	v.calls++
+
+	return v.next.Verify(token) //nolint:wrapcheck // Test double forwards the verifier's sentinel unchanged.
+}
+
+type currentSessionStub struct {
+	err   error
+	calls int
+}
+
+func (s *currentSessionStub) CurrentSession(_ context.Context, userID, sessionID string) (*model.Session, error) {
 	s.calls++
-	s.tokens = append(s.tokens, token)
 
 	if s.err != nil {
 		return nil, s.err
 	}
 
-	if s.session != nil {
-		return s.session, nil
+	return &model.Session{ID: sessionID, UserID: userID}, nil
+}
+
+func newMiddlewareAccessTokens(t *testing.T) *authtoken.Service {
+	t.Helper()
+
+	key, err := authtoken.GenerateKey(authtoken.AlgorithmES256)
+	if err != nil {
+		t.Fatalf("GenerateKey() error = %v", err)
 	}
 
-	return &model.Session{ID: "session-1", UserID: "user-1", ExpiresAt: timestamp.From(time.Now().Add(time.Hour))}, nil
+	keys, err := authtoken.NewKeySet(key)
+	if err != nil {
+		t.Fatalf("NewKeySet() error = %v", err)
+	}
+
+	tokens, err := authtoken.NewService(keys, "https://api.example.com", 5*time.Minute)
+	if err != nil {
+		t.Fatalf("NewService() error = %v", err)
+	}
+
+	return tokens
+}
+
+func issueMiddlewareToken(t *testing.T, tokens *authtoken.Service) string {
+	t.Helper()
+
+	token, err := tokens.Issue("user-1", "session-1", time.Now())
+	if err != nil {
+		t.Fatalf("Issue() error = %v", err)
+	}
+
+	return token.Value
 }
 
 type recentAuthServiceStub struct {
@@ -431,7 +543,7 @@ type recentAuthServiceStub struct {
 	sessions []string
 }
 
-func (s *recentAuthServiceStub) RequireRecentAuth(_ context.Context, sessionID string) error {
+func (s *recentAuthServiceStub) RequireRecentAuth(_ context.Context, _, sessionID string) error {
 	s.sessions = append(s.sessions, sessionID)
 
 	return s.err

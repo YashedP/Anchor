@@ -8,29 +8,37 @@ import (
 	"strings"
 
 	"github.com/YashedP/go-boilerplate/internal/api"
+	"github.com/YashedP/go-boilerplate/internal/authtoken"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
 	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/service"
 )
 
-type authSessionService interface {
-	VerifySession(ctx context.Context, token string) (*model.Session, error)
+type accessTokenVerifier interface {
+	Verify(token string) (authtoken.Claims, error)
 }
 
 type recentAuthService interface {
-	RequireRecentAuth(ctx context.Context, sessionID string) error
+	RequireRecentAuth(ctx context.Context, userID, sessionID string) error
+}
+
+type currentSessionReader interface {
+	CurrentSession(ctx context.Context, userID, sessionID string) (*model.Session, error)
 }
 
 var (
-	_ authSessionService = (*service.AuthService)(nil)
-	_ recentAuthService  = (*service.AuthService)(nil)
+	_ accessTokenVerifier  = (*authtoken.Service)(nil)
+	_ recentAuthService    = (*service.AuthService)(nil)
+	_ currentSessionReader = (*service.AuthService)(nil)
 )
 
-// AuthMiddleware checks for an opaque session cookie and adds the session principal to context if valid.
+// AuthMiddleware verifies the access-token cookie by signature and claims
+// alone, with no database read, and adds the session principal to context. An
+// invalid, expired, or missing token leaves the request anonymous. The legacy
+// opaque session cookie is never accepted and is cleared when seen.
 func AuthMiddleware(
-	authService authSessionService,
+	verifier accessTokenVerifier,
 	authCookies *httpcookie.AuthCookies,
 ) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
@@ -41,46 +49,65 @@ func AuthMiddleware(
 				return
 			}
 
-			sessionToken, ok := authCookies.SessionToken(r)
+			if authCookies.HasLegacySession(r) {
+				authCookies.ClearLegacySession(w)
+			}
+
+			accessToken, ok := authCookies.AccessToken(r)
 			if !ok {
-				// No cookie, continue without auth
 				next.ServeHTTP(w, r)
 
 				return
 			}
 
-			session, err := authService.VerifySession(r.Context(), sessionToken)
+			claims, err := verifier.Verify(accessToken)
 			if err != nil {
-				if errors.Is(err, repository.ErrSessionNotFound) {
-					authCookies.ClearSession(w)
-					next.ServeHTTP(w, r)
-
-					return
-				}
-
-				writeAuthInfrastructureError(w, r, err)
+				next.ServeHTTP(w, r)
 
 				return
 			}
 
 			ctx := ctxkeys.Set(r.Context(), ctxkeys.Principal, model.Principal{
-				Subject:   session.UserID,
+				Subject:   claims.Subject,
 				Kind:      model.CredentialKindSession,
-				SessionID: session.ID,
+				SessionID: claims.SessionID,
 			})
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
 }
 
-func writeAuthInfrastructureError(w http.ResponseWriter, r *http.Request, err error) {
-	if IsAPIRequest(r) {
-		api.WriteError(w, r, err)
+// EndedSessionGuard turns an unexpected failure on an access-token request
+// into 401 when the token's session row no longer exists. Ordinary routes
+// trust a valid access token without a database read, so a token can outlive
+// its deleted session or user by up to its lifetime; this keeps such requests
+// from surfacing as 500s. It reads the session row only on that error path.
+func EndedSessionGuard(sessions currentSessionReader, authCookies *httpcookie.AuthCookies) func(api.HandlerFunc) api.HandlerFunc {
+	return func(next api.HandlerFunc) api.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) error {
+			err := next(w, r)
+			if err == nil {
+				return nil
+			}
 
-		return
+			if _, ok := errors.AsType[*api.ProblemError](err); ok {
+				return err
+			}
+
+			principal := ctxkeys.Get(r.Context(), ctxkeys.Principal)
+			if !principal.HasSession() {
+				return err
+			}
+
+			if _, sessionErr := sessions.CurrentSession(r.Context(), principal.Subject, principal.SessionID); errors.Is(sessionErr, service.ErrSessionNotActive) {
+				authCookies.ClearAuthTokens(w)
+
+				return api.Unauthorized()
+			}
+
+			return err
+		}
 	}
-
-	http.Error(w, "Internal server error", http.StatusInternalServerError)
 }
 
 // RequireGuest ensures the user is not authenticated
@@ -130,21 +157,28 @@ func RequireBearerScope(requiredScope model.APIAction, next api.HandlerFunc) api
 	}
 }
 
-// RequireAPIRecentAuth enforces a fresh session for sensitive account mutations.
-func RequireAPIRecentAuth(authService recentAuthService, next api.HandlerFunc) api.HandlerFunc {
+// RequireAPIRecentAuth enforces a fresh session for sensitive account
+// mutations. It reads the session row, so a revoked session is rejected with
+// 401 and its auth cookies are cleared even while its access token is valid.
+func RequireAPIRecentAuth(authService recentAuthService, authCookies *httpcookie.AuthCookies, next api.HandlerFunc) api.HandlerFunc {
 	return RequireAPISessionAuth(func(w http.ResponseWriter, r *http.Request) error {
-		sessionID := ctxkeys.Get(r.Context(), ctxkeys.Principal).SessionID
-		if err := authService.RequireRecentAuth(r.Context(), sessionID); err != nil {
-			if errors.Is(err, service.ErrRecentAuthRequired) {
+		principal := ctxkeys.Get(r.Context(), ctxkeys.Principal)
+		if err := authService.RequireRecentAuth(r.Context(), principal.Subject, principal.SessionID); err != nil {
+			switch {
+			case errors.Is(err, service.ErrSessionNotActive):
+				authCookies.ClearAuthTokens(w)
+
+				return api.Unauthorized()
+			case errors.Is(err, service.ErrRecentAuthRequired):
 				return api.Error(
 					http.StatusForbidden,
 					"recent_auth_required",
 					"Recent authentication required",
 					"Sign in again before changing sign-in methods.",
 				)
+			default:
+				return fmt.Errorf("require recent auth: %w", err)
 			}
-
-			return fmt.Errorf("require recent auth: %w", err)
 		}
 
 		ctx := ctxkeys.Set(r.Context(), ctxkeys.RecentAuthVerified, true)
