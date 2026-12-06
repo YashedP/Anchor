@@ -27,16 +27,26 @@ Every authenticated request carries one principal. Product code reads only its s
 | `POST /v1/auth/email-challenges`, `POST /v1/auth/password`, `POST /v1/auth/password-reset/email-challenges`, OAuth start | Anonymous; OAuth start is guest-only | No |
 | Sign-in email-code verify, password-reset verify, `POST /v1/auth/reset-password`, OAuth callbacks | Capability token cookie; connect and recent-auth callbacks also bind the state's user and session | No; connect and recent-auth callbacks read or update the row |
 | `POST /v1/auth/refresh` | Refresh token cookie | Yes |
-| Logout, onboarding, profile, avatar, password change, sign-in methods, checkout | Access token | No |
+| `POST /v1/auth/logout` | Access token or refresh token cookie (current or previous) | Deletes the matching row |
+| Onboarding, profile, avatar, password change, sign-in methods, checkout | Access token | No |
 | Recent-auth confirmation, session list, email-change verify, billing portal | Access token from a session principal; email-code steps also need their capability cookie | No; confirmation updates the row |
 | Session deletion, email-change start, password set/remove, OAuth connect/disconnect, account deletion, API-key management | Access token plus recent auth | Yes |
 | `GET /v1/me`, `GET /v1/billing/subscription`, `/v1/goals*` | Access token, or API key with the route's action | No |
 | `/webhooks/*` | Provider signature | No |
 
 - Ordinary routes never read the session row on success. When one fails unexpectedly for a session principal, the route layer reads the row once and returns `401 unauthorized` if it is gone, so a token outliving its user or session never yields `500`.
-- `/.well-known/*` responses are public and cacheable for five minutes, so they never set the CSRF cookie.
-- Routes not registered for bearer access reject `Authorization: Bearer` with `api_key_not_allowed`; the API-key allowlist is the only bearer surface.
+- `/.well-known/*` responses are public and cacheable for five minutes, so they never carry `Set-Cookie` (no CSRF cookie and no legacy-cookie clear) and ignore request credentials, including an `Authorization` header.
+- Other routes not registered for bearer access reject `Authorization: Bearer` with `api_key_not_allowed`; the API-key allowlist is the only bearer surface.
 - API keys never satisfy session-only or recent-auth routes, and access tokens never authorize webhooks.
+
+## Refresh Tokens
+
+- Every refresh token a session issues stays recognisable, as a hash, until the session ends, so a superseded token is never mistaken for garbage. Only hashes are stored; no server secret is involved.
+- Reuse detection: a superseded token presented more than 30 seconds after it was superseded deletes the session, unless it is the previous token and the current token was never presented (a lost response, which rotates again). See [Sessions](sessions.md#refresh) for the full table.
+- Residual case: a stolen refresh token used exactly once by a thief before the owner's next refresh cannot be told apart from a lost response. The owner's next refresh evicts the thief rather than ending the session; the thief never obtains another refresh token and holds an access token for at most one access-token lifetime past its last successful refresh. That last refresh is its single use, or a grace-window access token if it presents its retired token within 30 seconds of the owner's recovery. No access token outlives the session, and presenting the retired token after those 30 seconds ends the session.
+- A session ends after superseding 4 × ⌈`SESSION_EXPIRY` / `ACCESS_TOKEN_EXPIRY`⌉ + 64 refresh tokens, which bounds stored hashes against a client looping on refresh.
+- Access tokens expire at the earlier of their lifetime and the session's expiry, wherever they are issued.
+- A session ID (the `sid` claim, or an entry in the session list) is not a credential: ending a session requires a valid access token, a genuine refresh token, or recent auth on the session list.
 
 ## Token Signing
 
@@ -56,7 +66,7 @@ Every authenticated request carries one principal. Product code reads only its s
 
 - Protect OAuth state so browsers cannot read or alter backend-owned flow context.
 - Verify inbound OIDC ID tokens through `internal/oidcverify`: discovery and JWKS from the configured issuer, asymmetric algorithms only, exact issuer, audience plus `azp`, expiry, and the nonce bound in OAuth state. `email_verified` counts only as a JSON `true`.
-- Discovery loads on the first callback, never at startup, within a five-second bound; failures are not cached. An unreachable issuer hands off `oauth_identity_unavailable` and logs at error level.
+- Discovery loads on the first callback, never at startup, within a five-second bound; failures are not cached. go-oidc fetches, caches, and verifies the issuer's keys; the verifier observes each call's key fetch, and a fetch that fails at the transport level, times out, or returns a non-2xx status, or a verification that exceeds its deadline, is an issuer outage rather than an invalid token. An unreachable issuer hands off `oauth_identity_unavailable` and logs at error level.
 - Reserve `/webhooks/*` for authenticated server-to-server traffic that bypasses CSRF; never place browser, session, or API routes there.
 - Verify provider signatures or equivalent authentication, handle duplicates and reordering idempotently when safe, and document intentionally ignored errors with narrow lint comments.
 
@@ -64,7 +74,8 @@ Every authenticated request carries one principal. Product code reads only its s
 
 - Preserve middleware order: correlation before logging, sanitized config before consumers, CSRF before protected handlers, and authentication before authorization.
 - When browser code adds a custom header, update CORS and test it through `Access-Control-Request-Headers`.
-- Rate-limit auth, token refresh, API-key use, and failed credential checks.
+- Rate-limit auth, token refresh, API-key use, and failed credential checks. The refresh limiter counts only presented-but-rejected refresh tokens and acts after the handler, so it never blocks a valid token.
+- Expose `Retry-After` through CORS so the frontend can honour rate-limit back-off.
 - Default to generic forwarded headers and trust forwarded or provider-specific headers only from configured proxy CIDRs.
 - In-memory rate limits support one instance; multiple instances require a shared limiter or enforcement by a proxy, load balancer, CDN, or WAF.
 
