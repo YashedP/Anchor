@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 )
 
@@ -130,7 +131,7 @@ func (r *Resolver) genericHeader(request *http.Request) netip.Addr {
 		return forwarded
 	}
 
-	if realIP := singleIPHeader(request.Header.Get("X-Real-Ip")); realIP.IsValid() {
+	if realIP := singleIPHeader(request.Header.Get("X-Real-IP")); realIP.IsValid() {
 		return realIP
 	}
 
@@ -161,8 +162,8 @@ func cloudFrontViewerAddress(value string) netip.Addr {
 
 func (r *Resolver) forwardedFor(value string) netip.Addr {
 	parts := strings.Split(value, ",")
-	for index := len(parts) - 1; index >= 0; index-- {
-		address := singleIPHeader(parts[index])
+	for _, part := range slices.Backward(parts) {
+		address := singleIPHeader(part)
 		if !address.IsValid() {
 			return netip.Addr{}
 		}
@@ -177,8 +178,8 @@ func (r *Resolver) forwardedFor(value string) netip.Addr {
 
 func (r *Resolver) forwarded(value string) netip.Addr {
 	parts := strings.Split(value, ",")
-	for index := len(parts) - 1; index >= 0; index-- {
-		address := forwardedForParam(parts[index])
+	for _, part := range slices.Backward(parts) {
+		address := forwardedForParam(part)
 		if !address.IsValid() {
 			continue
 		}

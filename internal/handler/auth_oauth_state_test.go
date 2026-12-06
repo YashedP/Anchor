@@ -3,7 +3,6 @@ package handler
 
 import (
 	"context"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,14 +12,13 @@ import (
 	"time"
 
 	"golang.org/x/oauth2"
-	"google.golang.org/api/idtoken"
 
 	"github.com/YashedP/go-boilerplate/internal/authredirect"
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
+	"github.com/YashedP/go-boilerplate/internal/identity"
 	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/service"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
@@ -63,7 +61,7 @@ func TestOAuthCallbackSendsProtectedPKCEVerifier(t *testing.T) {
 	verifierReceived := ""
 
 	tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := r.ParseForm(); err != nil { //nolint:gosec // Test server receives a fixed empty callback body.
+		if err := r.ParseForm(); err != nil {
 			t.Errorf("ParseForm() error = %v", err)
 		}
 		verifierReceived = r.Form.Get("code_verifier")
@@ -99,8 +97,8 @@ func TestOAuthCallbackSendsProtectedPKCEVerifier(t *testing.T) {
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/auth/github/callback?state=state-value&code=code-value", nil)
 	request.AddCookie(&http.Cookie{Name: handler.authCookies.OAuthStateCookieName(), Value: cookieValue})
 	response := httptest.NewRecorder()
-	handler.oauthCallback(response, request, string(model.OAuthProviderGitHub), oauthConfig, func(context.Context, *oauth2.Token, *http.Client, string) (service.OAuthIdentityInput, error) {
-		return service.OAuthIdentityInput{}, ErrProviderIdentityUnavailable
+	handler.oauthCallback(response, request, string(model.OAuthProviderGitHub), oauthConfig, func(context.Context, *oauth2.Token, *http.Client, string) (identity.OAuthIdentityInput, error) {
+		return identity.OAuthIdentityInput{}, ErrProviderIdentityUnavailable
 	})
 
 	if verifierReceived != envelope.PKCEVerifier {
@@ -108,21 +106,6 @@ func TestOAuthCallbackSendsProtectedPKCEVerifier(t *testing.T) {
 	}
 	if location := response.Header().Get("Location"); !strings.Contains(location, string(authredirect.ErrorOAuthIdentityUnavailable)) {
 		t.Fatalf("Location = %q, want identity-unavailable redirect", location)
-	}
-}
-
-func TestValidateGoogleOIDCNonce(t *testing.T) {
-	t.Parallel()
-
-	payload := &idtoken.Payload{Claims: map[string]any{"nonce": "expected"}}
-	if err := validateGoogleOIDCNonce(payload, "expected"); err != nil {
-		t.Fatalf("validateGoogleOIDCNonce() error = %v", err)
-	}
-
-	for _, value := range []string{"", "wrong"} {
-		if err := validateGoogleOIDCNonce(payload, value); !errors.Is(err, ErrProviderIdentityUnavailable) {
-			t.Fatalf("validateGoogleOIDCNonce(%q) error = %v, want identity unavailable", value, err)
-		}
 	}
 }
 
@@ -145,5 +128,89 @@ func oauthStateTestHandler() *authHandler {
 				TokenURL: "https://accounts.google.example/token",
 			},
 		},
+	}
+}
+
+// Hypothesis: relaxing the binding for an access token that expired during the
+// provider round trip lets another signed-in user or session complete the flow,
+// or lets a state without a bound session through.
+func TestOAuthCallbackStateBindingForAuthenticatedModes(t *testing.T) {
+	t.Parallel()
+
+	envelope := oauthStateEnvelope{
+		State:        "state-value",
+		Provider:     string(model.OAuthProviderGitHub),
+		Mode:         oauthModeConnect,
+		CSRFToken:    "csrf-token",
+		UserID:       "user-1",
+		SessionID:    "session-1",
+		PKCEVerifier: "verifier",
+		ExpiresAt:    timestamp.From(time.Now().Add(time.Minute)),
+	}
+
+	tests := []struct {
+		name      string
+		mutate    func(*oauthCallbackStateValidation)
+		wantValid bool
+	}{
+		{name: "matching signed-in session", wantValid: true},
+		{name: "matching access token and refresh cookie", wantValid: true, mutate: func(v *oauthCallbackStateValidation) {
+			v.RefreshOwner = &identity.RefreshTokenOwner{UserID: "user-1", SessionID: "session-1", Live: true}
+		}},
+		{name: "matching access token and an older refresh token of the session", wantValid: true, mutate: func(v *oauthCallbackStateValidation) {
+			v.RefreshOwner = &identity.RefreshTokenOwner{UserID: "user-1", SessionID: "session-1"}
+		}},
+		{name: "access token expired in flight, current or previous refresh token", wantValid: true, mutate: func(v *oauthCallbackStateValidation) {
+			v.UserID, v.SessionID = "", ""
+			v.RefreshOwner = &identity.RefreshTokenOwner{UserID: "user-1", SessionID: "session-1", Live: true}
+		}},
+		{name: "no credential at all", mutate: func(v *oauthCallbackStateValidation) { v.UserID, v.SessionID = "", "" }},
+		{name: "only a retired refresh token of the session", mutate: func(v *oauthCallbackStateValidation) {
+			v.UserID, v.SessionID = "", ""
+			v.RefreshOwner = &identity.RefreshTokenOwner{UserID: "user-1", SessionID: "session-1"}
+		}},
+		{name: "only another user's refresh cookie", mutate: func(v *oauthCallbackStateValidation) {
+			v.UserID, v.SessionID = "", ""
+			v.RefreshOwner = &identity.RefreshTokenOwner{UserID: "user-2", SessionID: "session-2", Live: true}
+		}},
+		{name: "only another session's refresh cookie of the same user", mutate: func(v *oauthCallbackStateValidation) {
+			v.UserID, v.SessionID = "", ""
+			v.RefreshOwner = &identity.RefreshTokenOwner{UserID: "user-1", SessionID: "session-2", Live: true}
+		}},
+		{name: "matching access token but another user's refresh cookie", mutate: func(v *oauthCallbackStateValidation) {
+			v.RefreshOwner = &identity.RefreshTokenOwner{UserID: "user-2", SessionID: "session-2", Live: true}
+		}},
+		{name: "different signed-in user", mutate: func(v *oauthCallbackStateValidation) { v.UserID = "user-2" }},
+		{name: "different session of the same user", mutate: func(v *oauthCallbackStateValidation) { v.SessionID = "session-2" }},
+		{name: "missing csrf binding", mutate: func(v *oauthCallbackStateValidation) { v.CSRFToken = "" }},
+		{name: "envelope without user", mutate: func(v *oauthCallbackStateValidation) {
+			v.UserID, v.SessionID, v.Envelope.UserID = "", "", ""
+		}},
+		{name: "envelope without session", mutate: func(v *oauthCallbackStateValidation) {
+			v.UserID, v.SessionID, v.Envelope.SessionID = "", "", ""
+		}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			validation := oauthCallbackStateValidation{
+				Callback:  oauthCallbackQueryRequest{State: "state-value"},
+				Envelope:  envelope,
+				Provider:  string(model.OAuthProviderGitHub),
+				UserID:    "user-1",
+				SessionID: "session-1",
+				CSRFToken: "csrf-token",
+				Now:       time.Now(),
+			}
+			if test.mutate != nil {
+				test.mutate(&validation)
+			}
+
+			if err := validation.Validate(); (err == nil) != test.wantValid {
+				t.Fatalf("Validate() error = %v, want valid = %t", err, test.wantValid)
+			}
+		})
 	}
 }

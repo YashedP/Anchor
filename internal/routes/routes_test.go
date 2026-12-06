@@ -13,14 +13,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jmoiron/sqlx"
+
 	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/app"
+	"github.com/YashedP/go-boilerplate/internal/authtoken"
 	"github.com/YashedP/go-boilerplate/internal/clientip"
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/db"
 	"github.com/YashedP/go-boilerplate/internal/handler"
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
+	"github.com/YashedP/go-boilerplate/internal/identity"
+	"github.com/YashedP/go-boilerplate/internal/identity/store"
 	"github.com/YashedP/go-boilerplate/internal/middleware"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/ratelimit"
@@ -361,9 +366,11 @@ func TestCustomerPortalPOSTReturnsPrivateURLResponse(t *testing.T) {
 		middleware.RequireAPISessionAuth,
 	)
 
-	ctx := ctxkeys.Set(context.Background(), ctxkeys.AuthKind, model.AuthKindSession)
-	ctx = ctxkeys.Set(ctx, ctxkeys.SessionID, "portal-session-1")
-	ctx = ctxkeys.Set(ctx, ctxkeys.UserID, "portal-user-1")
+	ctx := ctxkeys.Set(context.Background(), ctxkeys.Principal, model.Principal{
+		Subject:   "portal-user-1",
+		Kind:      model.CredentialKindSession,
+		SessionID: "portal-session-1",
+	})
 	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/billing/portal", nil)
 	response := httptest.NewRecorder()
 	router.Handler().ServeHTTP(response, request)
@@ -436,7 +443,7 @@ func TestSetupRoutesRevokeAccountSessionRequiresCSRF(t *testing.T) {
 
 	request.Header.Set("Content-Type", api.JSONContentType)
 	request.AddCookie(&http.Cookie{Name: fixture.authCookies.CSRFCookieName(), Value: csrfToken})
-	request.AddCookie(&http.Cookie{Name: fixture.authCookies.SessionCookieName(), Value: fixture.sessionStart.Token})
+	request.AddCookie(&http.Cookie{Name: fixture.authCookies.AccessTokenCookieName(), Value: fixture.sessionStart.AccessToken.Value})
 
 	response := httptest.NewRecorder()
 	fixture.handler.ServeHTTP(response, request)
@@ -492,7 +499,7 @@ func TestSetupRoutesRequiresRecentAuthForSensitiveAccountMutations(t *testing.T)
 			}
 
 			staleVerifiedAt := timestamp.Now().Add(-time.Hour)
-			if err := fixture.sessionRepo.UpdateRecentAuthVerifiedAt(
+			if _, err := fixture.sessionRepo.UpdateRecentAuthVerifiedAt(
 				context.Background(),
 				fixture.sessionStart.Session.ID,
 				fixture.userID,
@@ -563,7 +570,7 @@ func TestSetupRoutesFreshRecentAuthReachesSensitiveAccountHandlers(t *testing.T)
 				t.Helper()
 
 				_, err := fixture.userRepo.ByID(context.Background(), fixture.userID)
-				if !errors.Is(err, repository.ErrUserNotFound) {
+				if !errors.Is(err, store.ErrUserNotFound) {
 					t.Fatalf("user lookup error = %v, want ErrUserNotFound", err)
 				}
 			},
@@ -577,7 +584,7 @@ func TestSetupRoutesFreshRecentAuthReachesSensitiveAccountHandlers(t *testing.T)
 			assert: func(t *testing.T, fixture *authenticatedSecurityRouteFixture) {
 				t.Helper()
 
-				if _, err := fixture.sessionRepo.ByID(context.Background(), fixture.sessionStart.Session.ID); !errors.Is(err, repository.ErrSessionNotFound) {
+				if _, err := fixture.sessionRepo.ByID(context.Background(), fixture.sessionStart.Session.ID); !errors.Is(err, store.ErrSessionNotFound) {
 					t.Fatalf("ByID() after delete error = %v, want ErrSessionNotFound", err)
 				}
 			},
@@ -958,17 +965,27 @@ type authenticatedSecurityRouteFixture struct {
 	handler     http.Handler
 	authCookies *httpcookie.AuthCookies
 	sessionRepo interface {
-		UpdateRecentAuthVerifiedAt(ctx context.Context, sessionID, userID string, verifiedAt timestamp.Time) error
+		UpdateRecentAuthVerifiedAt(ctx context.Context, sessionID, userID string, verifiedAt timestamp.Time) (*model.Session, error)
 		ByID(ctx context.Context, id string) (*model.Session, error)
 	}
-	sessionStart *service.SessionStart
-	userRepo     repository.UserRepository
-	authService  *service.AuthService
+	sessionStart *identity.SessionStart
+	userRepo     store.UserRepository
+	authService  *identity.Service
+	accessTokens *authtoken.Service
+	database     *sqlx.DB
 	userID       string
 }
 
 func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRouteFixture {
 	t.Helper()
+
+	return newAuthenticatedSecurityRouteFixtureWithSQLiteOptions(t, "")
+}
+
+// newAuthenticatedSecurityRouteFixtureWithSQLiteOptions appends SQLite DSN
+// options, such as a journal mode, to the fixture's database file.
+func newAuthenticatedSecurityRouteFixtureWithSQLiteOptions(tb testing.TB, sqliteOptions string) *authenticatedSecurityRouteFixture {
+	tb.Helper()
 
 	ctx := context.Background()
 	cfg := &config.Config{
@@ -984,68 +1001,70 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 		EmailTokenExpiry: time.Hour,
 	}
 
-	database, err := db.Init(ctx, "sqlite", filepath.Join(t.TempDir(), "app.db"))
+	database, err := db.Init(ctx, "sqlite", filepath.Join(tb.TempDir(), "app.db")+sqliteOptions)
 	if err != nil {
-		t.Fatalf("db.Init() error = %v", err)
+		tb.Fatalf("db.Init() error = %v", err)
 	}
 
-	t.Cleanup(func() {
+	tb.Cleanup(func() {
 		_ = database.Close()
 	})
 
 	if err := db.RunMigrations(database.DB, "sqlite"); err != nil {
-		t.Fatalf("RunMigrations() error = %v", err)
+		tb.Fatalf("RunMigrations() error = %v", err)
 	}
 
-	authRepo := repository.NewAuthRepository(database)
-	userRepo := repository.NewUserRepository(database)
-	authIdentityRepo := repository.NewAuthIdentityRepository(database)
+	authRepo := store.NewAuthRepository(database)
+	userRepo := store.NewUserRepository(database)
+	authIdentityRepo := store.NewAuthIdentityRepository(database)
 	profileRepo := repository.NewProfileRepository(database)
-	sessionRepo := repository.NewSessionRepository(database)
-	emailChallengeRepo := repository.NewEmailAuthChallengeRepository(database)
-	fileRepo := repository.NewFileRepository(database)
+	sessionRepo := store.NewSessionRepository(database)
+	emailChallengeRepo := store.NewEmailAuthChallengeRepository(database)
+	fileRepo := repository.NewFileRepository(database, userRepo)
 	objectCleanupRepo := repository.NewObjectCleanupRepository(database)
-	subscriptionRepo := repository.NewSubscriptionRepository(database)
+	subscriptionRepo := repository.NewSubscriptionRepository(database, userRepo)
 	emailService := email.NewDevEmailService(cfg.EmailFrom, "", cfg.AppName)
 	fileService := service.NewFileService(fileRepo, routeNoopStorage{})
 	objectCleanupService := service.NewObjectCleanupService(objectCleanupRepo, routeNoopStorage{})
 	subscriptionService := service.NewSubscriptionService(
 		subscriptionRepo,
-		repository.NewCheckoutReservationRepository(database),
+		repository.NewCheckoutReservationRepository(database, userRepo),
 	)
-	authService := service.NewAuthService(
+	accessTokens := newRouteAccessTokens(tb, cfg.AppURL)
+	authService := identity.NewService(
 		authRepo,
 		userRepo,
 		authIdentityRepo,
-		profileRepo,
 		sessionRepo,
 		emailChallengeRepo,
+		service.NewAccountHooks(profileRepo),
 		emailService,
+		accessTokens,
 		cfg.SessionExpiry,
 		cfg.EmailTokenExpiry,
 	)
-	userService := service.NewUserService(authRepo, userRepo, profileRepo, objectCleanupService, emailService, subscriptionService)
+	userService := service.NewUserService(authService, profileRepo, objectCleanupService, emailService)
 	profileService := service.NewProfileService(profileRepo)
 	authCookies := httpcookie.NewAuthCookies(cfg)
 
 	resolver, err := clientip.NewResolver(clientip.Options{})
 	if err != nil {
-		t.Fatalf("NewResolver() error = %v", err)
+		tb.Fatalf("NewResolver() error = %v", err)
 	}
 
 	now := timestamp.Now()
 	user := &model.User{
-		ID:          "route-user",
-		Email:       "route@example.com",
-		OnboardedAt: &now,
-		CreatedAt:   now,
+		ID:        "route-user",
+		Email:     "route@example.com",
+		CreatedAt: now,
 	}
 	profile := &model.Profile{
-		ID:        "route-profile",
-		UserID:    user.ID,
-		Name:      "Route User",
-		CreatedAt: now,
-		UpdatedAt: now,
+		ID:          "route-profile",
+		UserID:      user.ID,
+		Name:        "Route User",
+		OnboardedAt: &now,
+		CreatedAt:   now,
+		UpdatedAt:   now,
 	}
 	subscription := &model.Subscription{
 		ID:        "route-subscription",
@@ -1057,7 +1076,7 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 		UpdatedAt: now,
 	}
 
-	identity := &model.AuthIdentity{
+	authIdentity := &model.AuthIdentity{
 		ID:              "route-identity",
 		UserID:          user.ID,
 		Provider:        model.OAuthProviderGoogle,
@@ -1066,16 +1085,16 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}
-	if err := authRepo.ProvisionOAuthAccount(ctx, user, profile, subscription, identity); err != nil {
-		t.Fatalf("provision route user: %v", err)
+	if err := authRepo.ProvisionOAuthAccount(ctx, user, authIdentity, &repository.AccountProvisioning{Profile: profile, Subscription: subscription}); err != nil {
+		tb.Fatalf("provision route user: %v", err)
 	}
 
-	sessionStart, err := authService.CreateSession(ctx, user.ID, service.SessionRequestInfo{
+	sessionStart, err := authService.CreateSession(ctx, user.ID, identity.SessionRequestInfo{
 		UserAgent: "route-test",
 		IPAddress: "127.0.0.1",
 	})
 	if err != nil {
-		t.Fatalf("CreateSession() error = %v", err)
+		tb.Fatalf("CreateSession() error = %v", err)
 	}
 
 	application := &app.App{
@@ -1083,21 +1102,27 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 		DB:                  database,
 		ClientIPResolver:    resolver,
 		AuthCookies:         authCookies,
-		AuthService:         authService,
+		AccessTokens:        accessTokens,
+		IdentityService:     authService,
 		UserService:         userService,
 		ProfileService:      profileService,
 		EmailService:        emailService,
 		FileService:         fileService,
 		SubscriptionService: subscriptionService,
+		GoalService: service.NewGoalService(
+			repository.NewGoalRepository(database, userRepo),
+			repository.NewGoalEntryRepository(database),
+			subscriptionService,
+		),
 		APIKeyRateLimiters: middleware.APIKeyRateLimiters{
 			PerKey:    routeAllowLimiter{},
 			PerUser:   routeAllowLimiter{},
 			FailedIP:  routeAllowLimiter{},
 			FailedKey: routeAllowLimiter{},
 		},
-		BlogService:    service.NewBlogService(t.TempDir()),
-		DocsService:    service.NewDocsService(t.TempDir()),
-		LegalService:   service.NewLegalService(t.TempDir()),
+		BlogService:    service.NewBlogService(tb.TempDir()),
+		DocsService:    service.NewDocsService(tb.TempDir()),
+		LegalService:   service.NewLegalService(tb.TempDir()),
 		SitemapService: service.NewSitemapService(cfg.AppURL),
 	}
 
@@ -1108,8 +1133,31 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 		sessionStart: sessionStart,
 		userRepo:     userRepo,
 		authService:  authService,
+		accessTokens: accessTokens,
+		database:     database,
 		userID:       user.ID,
 	}
+}
+
+func newRouteAccessTokens(tb testing.TB, issuer string) *authtoken.Service {
+	tb.Helper()
+
+	key, err := authtoken.GenerateKey(authtoken.AlgorithmMLDSA44)
+	if err != nil {
+		tb.Fatalf("GenerateKey() error = %v", err)
+	}
+
+	keys, err := authtoken.NewKeySet(key)
+	if err != nil {
+		tb.Fatalf("NewKeySet() error = %v", err)
+	}
+
+	accessTokens, err := authtoken.NewService(keys, issuer, 5*time.Minute)
+	if err != nil {
+		tb.Fatalf("NewService() error = %v", err)
+	}
+
+	return accessTokens
 }
 
 func (f *authenticatedSecurityRouteFixture) authenticatedJSONRequest(method, path, body string) *http.Request {
@@ -1119,7 +1167,7 @@ func (f *authenticatedSecurityRouteFixture) authenticatedJSONRequest(method, pat
 	request.Header.Set("Content-Type", api.JSONContentType)
 	request.Header.Set("X-Csrf-Token", csrfToken)
 	request.AddCookie(&http.Cookie{Name: f.authCookies.CSRFCookieName(), Value: csrfToken})
-	request.AddCookie(&http.Cookie{Name: f.authCookies.SessionCookieName(), Value: f.sessionStart.Token})
+	request.AddCookie(&http.Cookie{Name: f.authCookies.AccessTokenCookieName(), Value: f.sessionStart.AccessToken.Value})
 
 	return request
 }

@@ -69,7 +69,7 @@ type WebhookResponse struct {
 //	@Failure		500	{object}	api.Problem
 //	@Router			/v1/billing/subscription [get]
 func (h *BillingHandler) APISubscription(w http.ResponseWriter, r *http.Request) error {
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 
 	subscription, err := h.subscriptionService.Subscription(r.Context(), userID)
 	if err != nil {
@@ -87,7 +87,7 @@ func (h *BillingHandler) APISubscription(w http.ResponseWriter, r *http.Request)
 // APICreateCheckout creates a payment-provider checkout session.
 //
 //	@Summary		Create checkout session
-//	@Description	Durably reserves a checkout session with the selected payment provider and returns its URL. Identical pending requests reuse the URL.
+//	@Description	Durably reserves a checkout session with the selected payment provider and returns its URL. Identical pending requests reuse the URL. Requires a browser session whose row still exists, because the Stripe session outlives the access token: a revoked or expired session returns 401 unauthorized and clears both auth cookies.
 //	@Tags			billing
 //	@Produce		json
 //	@Param			request	body	apiCreateCheckoutRequest	true	"Checkout request"
@@ -106,7 +106,7 @@ func (h *BillingHandler) APICreateCheckout(w http.ResponseWriter, r *http.Reques
 		return billingUnavailableError()
 	}
 
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 
 	var body apiCreateCheckoutRequest
 	if err := api.DecodeJSON(r, &body); err != nil {
@@ -186,7 +186,7 @@ func (h *BillingHandler) APICreateCheckout(w http.ResponseWriter, r *http.Reques
 // APICustomerPortal creates the current subscription provider's customer portal session.
 //
 //	@Summary		Create customer portal session
-//	@Description	Creates a customer portal session using the provider associated with the current subscription.
+//	@Description	Creates a customer portal session using the provider associated with the current subscription. Requires a browser session whose row still exists, because the Stripe session outlives the access token: a revoked or expired session returns 401 unauthorized and clears both auth cookies.
 //	@Tags			billing
 //	@Produce		json
 //	@Security		SessionCookie && CSRFToken
@@ -202,7 +202,7 @@ func (h *BillingHandler) APICustomerPortal(w http.ResponseWriter, r *http.Reques
 		return billingUnavailableError()
 	}
 
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 
 	subscription, err := h.subscriptionService.Subscription(r.Context(), userID)
 	if err != nil {
@@ -274,8 +274,7 @@ func (h *BillingHandler) Webhook(w http.ResponseWriter, r *http.Request) {
 
 	payload, err := io.ReadAll(r.Body)
 	if err != nil {
-		var maxBytesErr *http.MaxBytesError
-		if errors.As(err, &maxBytesErr) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			http.Error(w, "Webhook payload too large", http.StatusRequestEntityTooLarge)
 
 			return

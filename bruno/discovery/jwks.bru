@@ -1,0 +1,24 @@
+meta {
+  name: Access Token Verification Keys
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{base_url}}/.well-known/jwks.json
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+  res.body.keys: isArray
+}
+
+docs {
+  # Access Token Verification Keys
+
+  Returns the JSON Web Key Set that other services use to verify access tokens
+  offline: the active signing key and any retired keys still accepted during a
+  rotation. Select a key by the token's `kid` and use only that key's `alg`.
+}

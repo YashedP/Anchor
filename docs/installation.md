@@ -18,6 +18,10 @@ developers who do not want to run the container. `make run` combines the
 internal-only base Compose definition with the development overlay and publishes
 the API at `http://localhost:8090`.
 
+Development does not need an access-token signing key: without
+`ACCESS_TOKEN_SIGNING_KEY` the backend generates an ephemeral ML-DSA-44 key at
+startup, so browsers refresh their access tokens after a restart.
+
 For file features, start a local S3-compatible service or point the backend at an
 existing development bucket. Create the configured bucket before starting the
 backend; the application does not create or manage buckets.

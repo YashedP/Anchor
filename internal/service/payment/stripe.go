@@ -183,11 +183,11 @@ func (s *StripeProvider) createReservedCheckout(
 	reservation *model.CheckoutReservation,
 ) (string, error) {
 	params := &stripe.CheckoutSessionParams{
-		Params:     stripe.Params{Context: ctx},
+		Context:    ctx,
 		Mode:       stripe.String(string(stripe.CheckoutSessionModeSubscription)),
 		SuccessURL: stripe.String(reservation.SuccessURL),
 		CancelURL:  stripe.String(reservation.CancelURL),
-		ExpiresAt:  stripe.Int64(reservation.ExpiresAt.Unix()),
+		ExpiresAt:  new(reservation.ExpiresAt.Unix()),
 		LineItems: []*stripe.CheckoutSessionLineItemParams{
 			{
 				Price:    stripe.String(reservation.ProviderPriceID),
@@ -209,7 +209,7 @@ func (s *StripeProvider) createReservedCheckout(
 				"plan_id":         string(reservation.PlanID),
 			},
 		},
-		AllowPromotionCodes: stripe.Bool(true),
+		AllowPromotionCodes: new(true),
 	}
 	params.SetIdempotencyKey("checkout_session:" + reservation.ID)
 
@@ -242,7 +242,7 @@ func (s *StripeProvider) recoverExpiredCheckout(
 	customerEmail string,
 	reservation *model.CheckoutReservation,
 ) (string, error) {
-	params := &stripe.CheckoutSessionParams{Params: stripe.Params{Context: ctx}}
+	params := &stripe.CheckoutSessionParams{Context: ctx}
 
 	sess, err := checkoutsession.Get(*reservation.ProviderSessionID, params)
 	if err != nil {
@@ -300,7 +300,7 @@ func (s *StripeProvider) CustomerPortalURL(ctx context.Context, userID string) (
 	returnURL := s.cfg.FrontendURLFor(s.cfg.FrontendBillingPath)
 
 	params := &stripe.BillingPortalSessionParams{
-		Params:        stripe.Params{Context: ctx},
+		Context:       ctx,
 		Customer:      stripe.String(*sub.ProviderCustomerID),
 		ReturnURL:     stripe.String(returnURL),
 		Configuration: stripe.String(s.cfg.StripePortalConfigurationID),

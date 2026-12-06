@@ -81,7 +81,7 @@ type apiKeyPathRequest struct {
 //	@Failure		500	{object}	api.Problem
 //	@Router			/v1/account/api-keys [get]
 func (h *APIKeyHandler) APIKeys(w http.ResponseWriter, r *http.Request) error {
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 
 	request := apiKeyListRequest{
 		Limit:     api.DefaultLimit,
@@ -149,7 +149,7 @@ func (h *APIKeyHandler) APIKeys(w http.ResponseWriter, r *http.Request) error {
 //	@Failure		500	{object}	api.Problem
 //	@Router			/v1/account/api-keys [post]
 func (h *APIKeyHandler) APICreate(w http.ResponseWriter, r *http.Request) error {
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 
 	var body apiKeyCreateRequest
 	if err := api.DecodeJSON(r, &body); err != nil {
@@ -201,7 +201,7 @@ func (h *APIKeyHandler) APICreate(w http.ResponseWriter, r *http.Request) error 
 //	@Failure		500	{object}	api.Problem
 //	@Router			/v1/account/api-keys/{id} [patch]
 func (h *APIKeyHandler) APIUpdate(w http.ResponseWriter, r *http.Request) error {
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 
 	path := apiKeyPathRequest{ID: r.PathValue("id")}
 	if err := api.Validate(path); err != nil {
@@ -267,7 +267,7 @@ func (h *APIKeyHandler) APIUpdate(w http.ResponseWriter, r *http.Request) error 
 //	@Failure		500	{object}	api.Problem
 //	@Router			/v1/account/api-keys/{id} [delete]
 func (h *APIKeyHandler) APIRevoke(w http.ResponseWriter, r *http.Request) error {
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 
 	path := apiKeyPathRequest{ID: r.PathValue("id")}
 	if err := api.Validate(path); err != nil {

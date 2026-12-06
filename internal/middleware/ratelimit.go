@@ -28,12 +28,15 @@ const (
 	authRateLimitRequests         = 5
 	authRateLimitWindow           = 15 * time.Minute
 	authRateLimitMaxJSONBodyBytes = 1 << 20
-	cleanupInterval               = 5 * time.Minute
-	retentionWindows              = 2
+	// refreshRateLimitFailures is higher than the other auth limits because
+	// every browser behind one NAT may present a stale refresh cookie once,
+	// to refresh or to log out.
+	refreshRateLimitFailures = 20
+	cleanupInterval          = 5 * time.Minute
+	retentionWindows         = 2
 )
 
 const (
-	authRateLimitPurposeLegacyAuth       = "auth"
 	authRateLimitPurposePassword         = "password"
 	authRateLimitPurposeRecentPassword   = "recent_password"
 	authRateLimitPurposeEmailChallenge   = "email_challenge"
@@ -45,10 +48,13 @@ const (
 	authRateLimitPurposeOAuthStart       = "oauth_start"
 	authRateLimitPurposeOAuthCallback    = "oauth_callback"
 	authRateLimitPurposeRecentOAuthStart = "recent_oauth_start"
+	authRateLimitPurposeRefresh          = "refresh"
+	authRateLimitPurposeUnmatchedLogout  = "unmatched_logout"
 )
 
 var (
 	errMissingPasswordResetCookieReader = errors.New("missing password reset cookie reader")
+	errMissingRefreshCookieReader       = errors.New("missing refresh-token cookie reader")
 	errJSONObjectKeyNotString           = errors.New("json object key is not a string")
 	errUnexpectedTrailingJSONToken      = errors.New("unexpected trailing json token")
 )
@@ -162,6 +168,20 @@ func (rl *RateLimiter) Record(ip string) {
 	rl.requests[ip] = validRequests
 }
 
+// Refund removes the most recent request counted for key, for a request that
+// was counted up front and turned out not to count.
+func (rl *RateLimiter) Refund(key string) {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+
+	validRequests := rl.validRequestsLocked(key, rl.now())
+	if len(validRequests) == 0 {
+		return
+	}
+
+	rl.requests[key] = validRequests[:len(validRequests)-1]
+}
+
 func (rl *RateLimiter) Reset(key string) {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
@@ -241,8 +261,8 @@ func (rl *RateLimiter) cleanup() {
 }
 
 type AuthRateLimiter struct {
-	resolver             clientIPResolver
-	passwordResetCookies passwordResetCookieReader
+	resolver    clientIPResolver
+	authCookies authCookieReader
 
 	passwordLogin    *RateLimiter
 	recentPassword   *RateLimiter
@@ -255,32 +275,40 @@ type AuthRateLimiter struct {
 	oauthStart       *RateLimiter
 	oauthCallback    *RateLimiter
 	recentOAuthStart *RateLimiter
+	refresh          *RateLimiter
+	unmatchedLogout  *RateLimiter
 }
 
-type passwordResetCookieReader interface {
+// authCookieReader reads the credential cookies whose failures are limited and
+// clears the OAuth state cookie when a callback is limited before its handler.
+type authCookieReader interface {
 	PasswordResetSecret(r *http.Request) (string, bool)
+	RefreshToken(r *http.Request) (string, bool)
+	ClearOAuthState(w http.ResponseWriter)
 }
 
-func NewAuthRateLimiter(resolver clientIPResolver, passwordResetCookies ...passwordResetCookieReader) *AuthRateLimiter {
-	var resetCookies passwordResetCookieReader
-	if len(passwordResetCookies) > 0 {
-		resetCookies = passwordResetCookies[0]
+func NewAuthRateLimiter(resolver clientIPResolver, authCookies ...authCookieReader) *AuthRateLimiter {
+	var cookies authCookieReader
+	if len(authCookies) > 0 {
+		cookies = authCookies[0]
 	}
 
 	return &AuthRateLimiter{
-		resolver:             resolver,
-		passwordResetCookies: resetCookies,
-		passwordLogin:        NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		recentPassword:       NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		emailChallenge:       NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		recentEmail:          NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		forgotPassword:       NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		emailChange:          NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		resetPassword:        NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		emailCode:            NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		oauthStart:           NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		oauthCallback:        NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		recentOAuthStart:     NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		resolver:         resolver,
+		authCookies:      cookies,
+		passwordLogin:    NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		recentPassword:   NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		emailChallenge:   NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		recentEmail:      NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		forgotPassword:   NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		emailChange:      NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		resetPassword:    NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		emailCode:        NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		oauthStart:       NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		oauthCallback:    NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		recentOAuthStart: NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		refresh:          NewRateLimiter(refreshRateLimitFailures, authRateLimitWindow),
+		unmatchedLogout:  NewRateLimiter(refreshRateLimitFailures, authRateLimitWindow),
 	}
 }
 
@@ -517,12 +545,6 @@ func validateRateLimitOAuthProvider(provider string) error {
 	return api.Validation(map[string]string{"provider": "Enter a valid provider."}) //nolint:wrapcheck
 }
 
-// RateLimitAuth creates middleware for legacy auth endpoints.
-// Limits: 5 failed authentication attempts inside any rolling 15-minute window.
-func RateLimitAuth(resolver clientIPResolver) func(http.HandlerFunc) http.HandlerFunc {
-	return NewAuthRateLimiter(resolver).FailureMiddleware(authRateLimitPurposeLegacyAuth, NewRateLimiter(authRateLimitRequests, authRateLimitWindow))
-}
-
 func RateLimitRecentAuthPassword(resolver clientIPResolver) func(http.HandlerFunc) http.HandlerFunc {
 	return NewAuthRateLimiter(resolver).RequestMiddleware(authRateLimitPurposeRecentPassword, NewRateLimiter(authRateLimitRequests, authRateLimitWindow))
 }
@@ -626,7 +648,7 @@ func (l *AuthRateLimiter) LimitPasswordLogin(next api.HandlerFunc) api.HandlerFu
 
 func (l *AuthRateLimiter) LimitRecentAuthPassword(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+		userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 		if err := l.CheckRecentAuthPassword(r, userID); err != nil {
 			l.WriteExceeded(w, r, err)
 
@@ -664,7 +686,7 @@ func (l *AuthRateLimiter) LimitEmailChallengeSend(next api.HandlerFunc) api.Hand
 
 func (l *AuthRateLimiter) LimitRecentEmailChallengeSend(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+		userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 		if err := l.CheckRecentEmailChallengeSend(r, userID); err != nil {
 			l.WriteExceeded(w, r, err)
 
@@ -711,11 +733,11 @@ func (l *AuthRateLimiter) LimitEmailChangeSend(next api.HandlerFunc) api.Handler
 
 func (l *AuthRateLimiter) LimitResetPassword(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		if l.passwordResetCookies == nil {
+		if l.authCookies == nil {
 			return errMissingPasswordResetCookieReader
 		}
 
-		grantSecret, ok := l.passwordResetCookies.PasswordResetSecret(r)
+		grantSecret, ok := l.authCookies.PasswordResetSecret(r)
 		if !ok {
 			return api.Unauthorized()
 		}
@@ -769,7 +791,7 @@ func (l *AuthRateLimiter) LimitRecentAuthOAuthStart(next api.HandlerFunc) api.Ha
 			return err
 		}
 
-		userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+		userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 		if err := l.CheckRecentAuthOAuthStart(r, userID); err != nil {
 			l.WriteExceeded(w, r, err)
 
@@ -780,12 +802,62 @@ func (l *AuthRateLimiter) LimitRecentAuthOAuthStart(next api.HandlerFunc) api.Ha
 	}
 }
 
+// LimitRefresh throttles invalid refresh tokens per client IP without ever
+// blocking a valid one. It acts only after the handler has rejected a token
+// the request actually presented: that failure is counted, and once the IP is
+// over the limit the rejection becomes 429 with Retry-After instead of 401.
+// Successful refreshes and requests without a refresh cookie never count.
+func (l *AuthRateLimiter) LimitRefresh(next api.HandlerFunc) api.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		if l.authCookies == nil {
+			return errMissingRefreshCookieReader
+		}
+
+		err := next(w, r)
+		if !api.IsProblem(err, http.StatusUnauthorized, "invalid_refresh_token") {
+			return err
+		}
+
+		if _, presented := l.authCookies.RefreshToken(r); !presented {
+			return err
+		}
+
+		if limitErr := l.checkRequest(r, l.refresh, l.ipKey(r, authRateLimitPurposeRefresh)); limitErr != nil {
+			l.WriteExceeded(w, r, limitErr)
+
+			return nil
+		}
+
+		return err
+	}
+}
+
+// LimitUnmatchedLogout counts a logout whose refresh-token cookie matched no
+// session against the client IP. Once the IP is over the limit it writes 429
+// with Retry-After and returns true; the caller has already ended nothing and
+// cleared the auth cookies. A logout that ends a session is never counted, so
+// a genuine credential is never limited.
+func (l *AuthRateLimiter) LimitUnmatchedLogout(w http.ResponseWriter, r *http.Request) bool {
+	if err := l.checkRequest(r, l.unmatchedLogout, l.ipKey(r, authRateLimitPurposeUnmatchedLogout)); err != nil {
+		return l.WriteExceeded(w, r, err)
+	}
+
+	return false
+}
+
 func (l *AuthRateLimiter) OAuthStartMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	return l.RequestMiddleware(authRateLimitPurposeOAuthStart, l.oauthStart)(next)
 }
 
+// OAuthCallbackMiddleware limits failed callbacks per client IP. A limited
+// callback never reaches its handler, so the single-use OAuth state cookie is
+// cleared here: every callback outcome ends the flow.
 func (l *AuthRateLimiter) OAuthCallbackMiddleware(next http.HandlerFunc) http.HandlerFunc {
-	return l.FailureMiddleware(authRateLimitPurposeOAuthCallback, l.oauthCallback)(next)
+	return l.failureMiddleware(authRateLimitPurposeOAuthCallback, l.oauthCallback, func(w http.ResponseWriter) {
+		if l.authCookies != nil {
+			l.authCookies.ClearOAuthState(w)
+		}
+	})(next)
 }
 
 func (l *AuthRateLimiter) RequestMiddleware(purpose string, limiter *RateLimiter) func(http.HandlerFunc) http.HandlerFunc {
@@ -805,26 +877,12 @@ func (l *AuthRateLimiter) RequestMiddleware(purpose string, limiter *RateLimiter
 	}
 }
 
+// FailureMiddleware limits failed outcomes per client IP. Each request counts
+// against the limit before the handler runs and the count is refunded when
+// the handler succeeds, so a concurrent burst of slow requests cannot all pass
+// the check before any of their failures is recorded.
 func (l *AuthRateLimiter) FailureMiddleware(purpose string, limiter *RateLimiter) func(http.HandlerFunc) http.HandlerFunc {
-	return func(next http.HandlerFunc) http.HandlerFunc {
-		return func(w http.ResponseWriter, r *http.Request) {
-			key := l.ipKey(r, purpose)
-
-			allowed, retryAfter := limiter.Peek(key)
-			if !allowed {
-				writeRateLimitExceeded(w, r, l.resolver.Resolve(r), retryAfter)
-
-				return
-			}
-
-			recorder := &statusRecordingResponseWriter{ResponseWriter: w}
-			next(recorder, r)
-
-			if isFailedAuthOutcome(recorder.status, recorder.Header().Get("Location")) {
-				limiter.Record(key)
-			}
-		}
-	}
+	return l.failureMiddleware(purpose, limiter, nil)
 }
 
 func (l *AuthRateLimiter) WriteExceeded(w http.ResponseWriter, r *http.Request, err error) bool {
@@ -836,6 +894,38 @@ func (l *AuthRateLimiter) WriteExceeded(w http.ResponseWriter, r *http.Request, 
 	writeRateLimitExceeded(w, r, l.resolver.Resolve(r), limitErr.retryAfter)
 
 	return true
+}
+
+// failureMiddleware is FailureMiddleware with a hook that runs before the 429
+// is written for a request over the limit.
+func (l *AuthRateLimiter) failureMiddleware(
+	purpose string,
+	limiter *RateLimiter,
+	beforeLimited func(http.ResponseWriter),
+) func(http.HandlerFunc) http.HandlerFunc {
+	return func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			key := l.ipKey(r, purpose)
+
+			allowed, retryAfter := limiter.Allow(key)
+			if !allowed {
+				if beforeLimited != nil {
+					beforeLimited(w)
+				}
+
+				writeRateLimitExceeded(w, r, l.resolver.Resolve(r), retryAfter)
+
+				return
+			}
+
+			recorder := &statusRecordingResponseWriter{ResponseWriter: w}
+			next(recorder, r)
+
+			if !isFailedAuthOutcome(recorder.status, recorder.Header().Get("Location")) {
+				limiter.Refund(key)
+			}
+		}
+	}
 }
 
 func (l *AuthRateLimiter) checkRequest(_ *http.Request, limiter *RateLimiter, keys ...string) error {

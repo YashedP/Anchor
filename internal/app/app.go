@@ -2,15 +2,20 @@ package app
 
 import (
 	"context"
+	"crypto"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/jmoiron/sqlx"
 
+	"github.com/YashedP/go-boilerplate/internal/authtoken"
 	"github.com/YashedP/go-boilerplate/internal/clientip"
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/db"
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
+	"github.com/YashedP/go-boilerplate/internal/identity"
+	"github.com/YashedP/go-boilerplate/internal/identity/store"
 	"github.com/YashedP/go-boilerplate/internal/middleware"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/ratelimit"
@@ -21,14 +26,27 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/storage"
 )
 
-var ErrBillingStatePresent = errors.New("billing cannot be disabled while provider state exists")
+var (
+	ErrBillingStatePresent      = errors.New("billing cannot be disabled while provider state exists")
+	ErrAccessTokenKeyMissing    = errors.New("ACCESS_TOKEN_SIGNING_KEY is required in production")
+	ErrInvalidAccessTokenKeySet = errors.New("invalid access-token key configuration")
+	// ErrAccessTokenCookieTooLarge reports an issuer and signing key whose
+	// widest access token would not fit a browser cookie, which browsers drop
+	// silently, signing every user out on each request.
+	ErrAccessTokenCookieTooLarge = errors.New("access-token cookie would exceed the 4096-byte browser limit; shorten APP_URL or use a smaller signing key")
+)
+
+// maxCookieBytes is the browser limit on a cookie's name plus value (RFC 6265bis
+// section 5.6; enforced by Chromium and Firefox).
+const maxCookieBytes = 4096
 
 type App struct {
 	Cfg                 *config.Config
 	DB                  *sqlx.DB
 	ClientIPResolver    *clientip.Resolver
 	AuthCookies         *httpcookie.AuthCookies
-	AuthService         *service.AuthService
+	AccessTokens        *authtoken.Service
+	IdentityService     *identity.Service
 	UserService         *service.UserService
 	ProfileService      *service.ProfileService
 	EmailService        email.EmailService
@@ -45,6 +63,11 @@ type App struct {
 }
 
 func New(ctx context.Context, cfg *config.Config) (*App, error) {
+	accessTokens, err := newAccessTokenService(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+
 	clientIPResolver, err := clientip.NewResolver(clientip.Options{
 		TrustedProxyCIDRs: cfg.TrustedProxyCIDRs,
 		HeaderStrategy:    cfg.ClientIPStrategy,
@@ -72,17 +95,17 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	}
 
 	// Repositories
-	userRepository := repository.NewUserRepository(database)
-	authRepository := repository.NewAuthRepository(database)
-	authIdentityRepository := repository.NewAuthIdentityRepository(database)
+	userRepository := store.NewUserRepository(database)
+	authRepository := store.NewAuthRepository(database)
+	authIdentityRepository := store.NewAuthIdentityRepository(database)
 	profileRepository := repository.NewProfileRepository(database)
-	sessionRepository := repository.NewSessionRepository(database)
-	emailAuthChallengeRepository := repository.NewEmailAuthChallengeRepository(database)
-	fileRepository := repository.NewFileRepository(database)
+	sessionRepository := store.NewSessionRepository(database)
+	emailAuthChallengeRepository := store.NewEmailAuthChallengeRepository(database)
+	fileRepository := repository.NewFileRepository(database, userRepository)
 	objectCleanupRepository := repository.NewObjectCleanupRepository(database)
-	subscriptionRepository := repository.NewSubscriptionRepository(database)
-	checkoutReservationRepository := repository.NewCheckoutReservationRepository(database)
-	goalRepository := repository.NewGoalRepository(database)
+	subscriptionRepository := repository.NewSubscriptionRepository(database, userRepository)
+	checkoutReservationRepository := repository.NewCheckoutReservationRepository(database, userRepository)
+	goalRepository := repository.NewGoalRepository(database, userRepository)
 	goalEntryRepository := repository.NewGoalEntryRepository(database)
 	apiKeyRepository := repository.NewAPIKeyRepository(database)
 
@@ -145,18 +168,19 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		FailedKey: ratelimit.NewMemoryLimiter(cfg.APIKeyFailedKeyRateLimitRequests, cfg.APIKeyFailedRateLimitWindow),
 	}
 	authCookies := httpcookie.NewAuthCookies(cfg)
-	authService := service.NewAuthService(
+	identityService := identity.NewService(
 		authRepository,
 		userRepository,
 		authIdentityRepository,
-		profileRepository,
 		sessionRepository,
 		emailAuthChallengeRepository,
+		service.NewAccountHooks(profileRepository),
 		emailService,
+		accessTokens,
 		cfg.SessionExpiry,
 		cfg.EmailTokenExpiry,
 	)
-	userService := service.NewUserService(authRepository, userRepository, profileRepository, objectCleanupService, emailService, subscriptionService)
+	userService := service.NewUserService(identityService, profileRepository, objectCleanupService, emailService)
 	profileService := service.NewProfileService(profileRepository)
 	blogService := service.NewBlogService(cfg.ContentPath)
 	docsService := service.NewDocsService(cfg.ContentPath)
@@ -168,7 +192,8 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		DB:                  database,
 		ClientIPResolver:    clientIPResolver,
 		AuthCookies:         authCookies,
-		AuthService:         authService,
+		AccessTokens:        accessTokens,
+		IdentityService:     identityService,
 		UserService:         userService,
 		ProfileService:      profileService,
 		EmailService:        emailService,
@@ -183,6 +208,59 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		LegalService:        legalService,
 		SitemapService:      sitemapService,
 	}, nil
+}
+
+// newAccessTokenService loads the configured signing and retired verification
+// keys. Production refuses to start without a signing key; development
+// generates an ephemeral ML-DSA-44 key, so access tokens do not survive a
+// restart and browsers refresh them. Key material is never logged.
+func newAccessTokenService(ctx context.Context, cfg *config.Config) (*authtoken.Service, error) {
+	var (
+		signingKey crypto.Signer
+		err        error
+	)
+
+	switch {
+	case len(cfg.AccessTokenSigningKey) > 0:
+		signingKey, err = authtoken.ParsePrivateKeyPEM(cfg.AccessTokenSigningKey)
+		if err != nil {
+			return nil, fmt.Errorf("%w: ACCESS_TOKEN_SIGNING_KEY: %w", ErrInvalidAccessTokenKeySet, err)
+		}
+	case cfg.IsProduction():
+		return nil, ErrAccessTokenKeyMissing
+	default:
+		signingKey, err = authtoken.GenerateKey(authtoken.AlgorithmMLDSA44)
+		if err != nil {
+			return nil, fmt.Errorf("generate development access-token key: %w", err)
+		}
+	}
+
+	retired, err := authtoken.ParsePublicKeysPEM(cfg.AccessTokenVerificationKeys)
+	if err != nil {
+		return nil, fmt.Errorf("%w: ACCESS_TOKEN_VERIFICATION_KEYS: %w", ErrInvalidAccessTokenKeySet, err)
+	}
+
+	keys, err := authtoken.NewKeySet(signingKey, retired...)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidAccessTokenKeySet, err)
+	}
+
+	if len(cfg.AccessTokenSigningKey) == 0 {
+		slog.WarnContext(ctx, "ACCESS_TOKEN_SIGNING_KEY is not set; using an ephemeral development key, so access tokens will not survive a restart",
+			"kid", keys.ActiveKeyID(), "alg", keys.ActiveAlgorithm())
+	}
+
+	accessTokens, err := authtoken.NewService(keys, cfg.AppURL, cfg.AccessTokenExpiry)
+	if err != nil {
+		return nil, fmt.Errorf("initialize access tokens: %w", err)
+	}
+
+	cookieName := httpcookie.NewAuthCookies(cfg).AccessTokenCookieName()
+	if size := len(cookieName) + accessTokens.MaxTokenBytes(); size > maxCookieBytes {
+		return nil, fmt.Errorf("%w: worst case is %d bytes (alg %s)", ErrAccessTokenCookieTooLarge, size, keys.ActiveAlgorithm())
+	}
+
+	return accessTokens, nil
 }
 
 type billingStateReader interface {

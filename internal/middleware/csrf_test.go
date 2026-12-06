@@ -184,9 +184,11 @@ func csrfTokenForTest() string {
 }
 
 func verifiedAPIKeyContext() context.Context {
-	ctx := ctxkeys.Set(context.Background(), ctxkeys.AuthKind, model.AuthKindAPIKey)
-	ctx = ctxkeys.Set(ctx, ctxkeys.UserID, "user-1")
-	ctx = ctxkeys.Set(ctx, ctxkeys.APIKeyID, "key-1")
+	ctx := ctxkeys.Set(context.Background(), ctxkeys.Principal, model.Principal{
+		Subject:      "user-1",
+		Kind:         model.CredentialKindAPIKey,
+		CredentialID: "key-1",
+	})
 
 	return ctx
 }

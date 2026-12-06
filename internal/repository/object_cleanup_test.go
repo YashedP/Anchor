@@ -85,7 +85,7 @@ func TestAccountDeletionObjectCleanupOutboxPostgres(t *testing.T) {
 func runAccountDeletionObjectCleanupOutbox(t *testing.T, database *sqlx.DB) {
 	t.Helper()
 
-	repo := repository.NewUserRepository(database)
+	repo := newAccountRepository(database)
 	now := repositoryTestNow()
 	nowTimestamp := timestamp.From(now)
 	userID := "object-cleanup-user"
@@ -160,7 +160,7 @@ func runAccountDeletionBatchesObjectCleanupJobs(t *testing.T, database *sqlx.DB)
 
 	const fileCount = 101
 
-	repo := repository.NewUserRepository(database)
+	repo := newAccountRepository(database)
 	now := repositoryTestNow()
 	userID := "object-cleanup-batch-user"
 
@@ -197,7 +197,7 @@ func runAccountDeletionBatchesObjectCleanupJobs(t *testing.T, database *sqlx.DB)
 
 func TestAccountDeletionRollsBackObjectCleanupJobs(t *testing.T) {
 	database := newRepositoryTestDB(t)
-	repo := repository.NewUserRepository(database)
+	repo := newAccountRepository(database)
 	now := repositoryTestNow()
 	userID := "object-cleanup-rollback"
 

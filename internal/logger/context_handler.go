@@ -16,8 +16,9 @@ var _ slog.Handler = contextHandler{}
 
 func (h contextHandler) Handle(ctx context.Context, record slog.Record) error {
 	requestID := ctxkeys.Get(ctx, ctxkeys.RequestID)
-	userID := ctxkeys.Get(ctx, ctxkeys.UserID)
-	sessionID := ctxkeys.Get(ctx, ctxkeys.SessionID)
+	principal := ctxkeys.Get(ctx, ctxkeys.Principal)
+	userID := principal.Subject
+	sessionID := principal.SessionID
 
 	if requestID == "" && userID == "" && sessionID == "" {
 		return h.handle(ctx, record)

@@ -15,11 +15,10 @@ import (
 )
 
 const (
-	csrfFormField        = "csrf_token"
-	csrfHeader           = "X-Csrf-Token"
-	csrfTokenLen         = 32
-	csrfFormMaxBodyBytes = 1 << 20
-	csrfCookieMaxAge     = 7 * 24 * 60 * 60
+	csrfHeader          = "X-Csrf-Token"
+	csrfTokenLen        = 32
+	csrfCookieMaxAge    = 7 * 24 * 60 * 60
+	wellKnownPathPrefix = "/.well-known/"
 )
 
 // CSRFProtection validates CSRF tokens on all state-changing requests
@@ -28,6 +27,14 @@ func CSRFProtection(resolver clientIPResolver, authCookies *httpcookie.AuthCooki
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// Skip CSRF check for safe methods (GET, HEAD, OPTIONS)
 			if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
+				// Publicly cacheable discovery documents must not carry a
+				// per-browser Set-Cookie that a shared cache could replay.
+				if isWellKnownPath(r) {
+					next.ServeHTTP(w, r)
+
+					return
+				}
+
 				token := getOrGenerateCSRFToken(w, r, authCookies)
 				ctx := ctxkeys.Set(r.Context(), ctxkeys.CSRFToken, token)
 				next.ServeHTTP(w, r.WithContext(ctx))
@@ -42,7 +49,7 @@ func CSRFProtection(resolver clientIPResolver, authCookies *httpcookie.AuthCooki
 				return
 			}
 
-			if ctxkeys.Get(r.Context(), ctxkeys.AuthKind) == model.AuthKindAPIKey {
+			if ctxkeys.Get(r.Context(), ctxkeys.Principal).Kind == model.CredentialKindAPIKey {
 				next.ServeHTTP(w, r)
 
 				return
@@ -52,13 +59,8 @@ func CSRFProtection(resolver clientIPResolver, authCookies *httpcookie.AuthCooki
 			token := getOrGenerateCSRFToken(w, r, authCookies)
 			ctx := ctxkeys.Set(r.Context(), ctxkeys.CSRFToken, token)
 
-			// API clients must send the token in X-CSRF-Token. Legacy form
-			// endpoints keep form-field compatibility until the frontend is removed.
+			// Every client sends the token in the X-CSRF-Token header.
 			submittedToken := r.Header.Get(csrfHeader)
-			if submittedToken == "" && !IsAPIRequest(r) {
-				r.Body = http.MaxBytesReader(w, r.Body, csrfFormMaxBodyBytes)
-				submittedToken = r.PostFormValue(csrfFormField)
-			}
 
 			// Validate token using constant-time comparison
 			if !validCSRFToken(token, submittedToken) {

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/YashedP/go-boilerplate/internal/identity"
 	"github.com/YashedP/go-boilerplate/internal/service"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
@@ -23,7 +24,7 @@ func TestDatabaseCleanupServiceUsesBoundedBatches(t *testing.T) {
 	objectCleanup := &fakeDatabaseObjectCleanup{
 		result: service.ObjectCleanupResult{Attempted: 2, Deleted: 2},
 	}
-	svc := service.NewDatabaseCleanupService(repo, objectCleanup)
+	svc := service.NewDatabaseCleanupService(identity.NewCleanup(repo), objectCleanup)
 	cutoff := timestamp.From(time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC))
 
 	result, err := svc.Run(context.Background(), cutoff, 2, 2)
@@ -56,7 +57,7 @@ func TestDatabaseCleanupServiceUsesBoundedBatches(t *testing.T) {
 func TestDatabaseCleanupServiceRejectsInvalidLimits(t *testing.T) {
 	t.Parallel()
 
-	svc := service.NewDatabaseCleanupService(&fakeDatabaseCleanupRepository{}, &fakeDatabaseObjectCleanup{})
+	svc := service.NewDatabaseCleanupService(identity.NewCleanup(&fakeDatabaseCleanupRepository{}), &fakeDatabaseObjectCleanup{})
 	for _, limits := range []struct {
 		batchSize  int
 		maxBatches int
@@ -75,7 +76,7 @@ func TestDatabaseCleanupServiceStopsAfterRepositoryFailure(t *testing.T) {
 		emailAuthChallenges: cleanupSequence{batches: []cleanupBatch{{err: errCleanupUnavailable}}},
 	}
 	objectCleanup := &fakeDatabaseObjectCleanup{}
-	svc := service.NewDatabaseCleanupService(repo, objectCleanup)
+	svc := service.NewDatabaseCleanupService(identity.NewCleanup(repo), objectCleanup)
 
 	result, err := svc.Run(context.Background(), timestamp.Now(), 2, 2)
 	if !errors.Is(err, errCleanupUnavailable) {
@@ -94,7 +95,7 @@ func TestDatabaseCleanupServiceReturnsObjectCleanupFailure(t *testing.T) {
 		result: service.ObjectCleanupResult{Attempted: 2, Deleted: 1, Failed: 1},
 		err:    errCleanupUnavailable,
 	}
-	svc := service.NewDatabaseCleanupService(&fakeDatabaseCleanupRepository{}, objectCleanup)
+	svc := service.NewDatabaseCleanupService(identity.NewCleanup(&fakeDatabaseCleanupRepository{}), objectCleanup)
 
 	result, err := svc.Run(context.Background(), timestamp.Now(), 2, 2)
 	if !errors.Is(err, errCleanupUnavailable) {

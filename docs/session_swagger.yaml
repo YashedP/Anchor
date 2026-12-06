@@ -247,6 +247,25 @@ components:
       - confirm_password
       - new_password
       type: object
+    handler.authorizationServerMetadata:
+      properties:
+        grant_types_supported:
+          items:
+            type: string
+          type: array
+          uniqueItems: false
+        issuer:
+          example: https://api.example.com
+          type: string
+        jwks_uri:
+          example: https://api.example.com/.well-known/jwks.json
+          type: string
+        response_types_supported:
+          items:
+            type: string
+          type: array
+          uniqueItems: false
+      type: object
     handler.blogPostsResponse:
       properties:
         items:
@@ -291,6 +310,44 @@ components:
           type: integer
         next_cursor:
           type: string
+      type: object
+    handler.jwkDocument:
+      properties:
+        alg:
+          enum:
+          - ML-DSA-44
+          - ES256
+          - RS256
+          type: string
+        crv:
+          type: string
+        e:
+          type: string
+        kid:
+          example: rFp6ZQ0V8f1b2Wn7l3cD9uE4hG5jK6mN7pQ8rS9tU0w
+          type: string
+        kty:
+          example: AKP
+          type: string
+        "n":
+          type: string
+        pub:
+          type: string
+        use:
+          example: sig
+          type: string
+        x:
+          type: string
+        "y":
+          type: string
+      type: object
+    handler.jwkSetDocument:
+      properties:
+        keys:
+          items:
+            $ref: '#/components/schemas/handler.jwkDocument'
+          type: array
+          uniqueItems: false
       type: object
     handler.oauthConnectStartResponse:
       properties:
@@ -586,6 +643,8 @@ components:
           type: string
         name:
           type: string
+        onboarded_at:
+          type: string
         updated_at:
           type: string
         user_id:
@@ -638,6 +697,11 @@ components:
           $ref: '#/components/schemas/model.SessionPublicConfig'
         recent_auth:
           $ref: '#/components/schemas/model.RecentAuthState'
+        refresh_required:
+          description: |-
+            True when no valid access token was presented but a refresh-token cookie
+            was: call POST /v1/auth/refresh, then request the session again.
+          type: boolean
         requires_onboarding:
           type: boolean
         subscription:
@@ -744,8 +808,6 @@ components:
           type: boolean
         id:
           type: string
-        onboarded_at:
-          type: string
         pending_email:
           type: string
       type: object
@@ -761,9 +823,10 @@ components:
       name: X-CSRF-Token
       type: apiKey
     SessionCookie:
-      description: Opaque browser session cookie.
+      description: HttpOnly signed access-token cookie (__Host-access_token in production).
+        Refresh it with POST /v1/auth/refresh, which reads the refresh_token cookie.
       in: cookie
-      name: session_id
+      name: access_token
       type: apiKey
 externalDocs:
   description: ""
@@ -775,6 +838,36 @@ info:
   version: 1.0.0
 openapi: 3.1.0
 paths:
+  /.well-known/jwks.json:
+    get:
+      description: 'Returns the JSON Web Key Set used to verify access tokens offline:
+        the active signing key and any retired keys still accepted during a rotation.
+        Select the key by the token''s kid and use only that key''s alg.'
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/handler.jwkSetDocument'
+          description: OK
+      summary: Get access-token verification keys
+      tags:
+      - discovery
+  /.well-known/oauth-authorization-server:
+    get:
+      description: Returns RFC 8414 metadata naming the access-token issuer and its
+        JWKS URI. There is no authorize or token endpoint, so the supported response
+        and grant types are empty.
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/handler.authorizationServerMetadata'
+          description: OK
+      summary: Get authorization server metadata
+      tags:
+      - discovery
   /auth/github:
     get:
       description: Starts a browser sign-in flow, stores an OAuth state cookie, and
@@ -794,8 +887,14 @@ paths:
       - auth
   /auth/github/callback:
     get:
-      description: Validates OAuth state, exchanges the provider code, and redirects
-        to the appropriate frontend handoff route.
+      description: 'Clears the OAuth state cookie on every outcome, including a cancel
+        or error at the provider, then validates the state, exchanges the provider
+        code, and redirects to the appropriate frontend handoff route. A connect or
+        recent-auth flow completes only when the browser presents a credential for
+        the session the flow started in: a valid access-token cookie for it, or a
+        refresh-token cookie that is its current or previous token; a credential for
+        any other session, or none, hands off oauth_state_invalid. Provider calls
+        are bounded by a timeout. Failed callbacks are limited per client IP.'
       parameters:
       - description: OAuth state
         in: query
@@ -840,8 +939,14 @@ paths:
       - auth
   /auth/google/callback:
     get:
-      description: Validates OAuth state, exchanges the provider code, and redirects
-        to the appropriate frontend handoff route.
+      description: 'Clears the OAuth state cookie on every outcome, including a cancel
+        or error at the provider, then validates the state, exchanges the provider
+        code, and redirects to the appropriate frontend handoff route. A connect or
+        recent-auth flow completes only when the browser presents a credential for
+        the session the flow started in: a valid access-token cookie for it, or a
+        refresh-token cookie that is its current or previous token; a credential for
+        any other session, or none, hands off oauth_state_invalid. Provider calls
+        are bounded by a timeout. Failed callbacks are limited per client IP.'
       parameters:
       - description: OAuth state
         in: query
@@ -1587,7 +1692,13 @@ paths:
       tags:
       - account
     post:
-      description: Changes password for an authenticated password account.
+      description: 'Changes password for an authenticated password account. Reads
+        the current session row: a revoked or expired session returns 401 unauthorized
+        and clears both auth cookies without checking the password. On success every
+        session of the user ends, the current one included, and the current browser
+        continues in a new session: the response sets new access-token and refresh-token
+        cookies, and every token of the old session, its refresh chain included, stops
+        working (other services may accept a remaining access token until it expires).'
       requestBody:
         content:
           application/json:
@@ -1843,7 +1954,8 @@ paths:
   /v1/auth/email-challenges/{id}/verify:
     post:
       description: Consumes the code and browser proof, provisions an unknown account
-        if necessary, and creates a session.
+        if necessary, creates a session, and sets the access-token and refresh-token
+        cookies.
       parameters:
       - description: Email challenge ID
         in: path
@@ -1904,16 +2016,32 @@ paths:
       - auth
   /v1/auth/logout:
     post:
-      description: Deletes the active server-side session and clears the session cookie.
+      description: 'Ends the browser session identified by either credential the browser
+        holds: a valid access-token cookie, or a refresh-token cookie that is the
+        session''s current token or any token it has superseded, so logout works after
+        the access token has expired and after another party rotated the session.
+        Always clears both auth cookies and any OAuth state cookie left by an abandoned
+        provider flow. Returns 204, also when no session matched. A request whose
+        refresh-token cookie matched no session and that ended no session counts toward
+        a per-IP limit; past it, such a request receives 429 rate_limited with Retry-After
+        instead of 204, still clearing both auth cookies. A logout that ends a session
+        is never limited. Other services may accept a remaining access token until
+        it expires.'
       responses:
         "204":
           description: No Content
-        "401":
+        "403":
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/api.Problem'
-          description: Unauthorized
+          description: Forbidden
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Too Many Requests
         "500":
           content:
             application/json:
@@ -1922,7 +2050,6 @@ paths:
           description: Internal Server Error
       security:
       - CSRFToken: []
-        SessionCookie: []
       summary: Logout
       tags:
       - auth
@@ -1973,8 +2100,8 @@ paths:
       - auth
   /v1/auth/password:
     post:
-      description: Authenticates a verified user with password credentials and sets
-        a server-side session cookie.
+      description: Authenticates a verified user with password credentials, creates
+        a session, and sets the access-token and refresh-token cookies.
       requestBody:
         content:
           application/json:
@@ -2277,7 +2404,8 @@ paths:
   /v1/auth/recent/password:
     post:
       description: Refreshes the current browser session's recent-auth window after
-        verifying the current account password.
+        verifying the current account password and reissues the access-token cookie
+        with a current auth_time.
       requestBody:
         content:
           application/json:
@@ -2332,10 +2460,65 @@ paths:
       summary: Confirm recent auth with password
       tags:
       - auth
+  /v1/auth/refresh:
+    post:
+      description: 'Reads only the HttpOnly refresh-token cookie. Returns 204 and
+        sets a new access-token cookie in every success case. A current refresh token
+        rotates and a new refresh-token cookie is also set. A superseded refresh token
+        presented within 30 seconds of its grace timestamp (when it was superseded,
+        or when a lost-response recovery consumed it) sets only the access-token cookie
+        and leaves the refresh-token cookie untouched; concurrent requests from one
+        browser take this path. The immediately preceding refresh token, presented
+        more than 30 seconds and at most the recovery window (the access-token lifetime
+        plus 60 seconds) after it was superseded, while its replacement has never
+        been presented, means the rotating response was lost: the session rotates
+        again, both cookies are set, and the presented token is consumed so it can
+        never recover again. Any other superseded refresh token is reuse: the session
+        ends. A session that has superseded its maximum number of refresh tokens also
+        ends. Reuse, an unknown token, an expired or ended session, or the per-session
+        limit returns 401 invalid_refresh_token and clears both auth cookies; a request
+        without a refresh-token cookie returns 401 invalid_refresh_token and sets
+        no cookies. Only requests that present an invalid refresh token count toward
+        the per-IP failure limit; past it they receive 429 rate_limited with Retry-After
+        instead of 401, still clearing both auth cookies, and a valid refresh token
+        is never limited.'
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Forbidden
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Too Many Requests
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
+      security:
+      - CSRFToken: []
+      summary: Refresh session tokens
+      tags:
+      - auth
   /v1/auth/reset-password:
     post:
-      description: Replaces the password using the HttpOnly reset-grant cookie and
-        creates a new server-side session.
+      description: Replaces the password using the HttpOnly reset-grant cookie, ends
+        every existing session, creates a new session, and sets the access-token and
+        refresh-token cookies.
       requestBody:
         content:
           application/json:
@@ -2389,8 +2572,11 @@ paths:
       - auth
   /v1/billing/checkout:
     post:
-      description: Durably reserves a checkout session with the selected payment provider
-        and returns its URL. Identical pending requests reuse the URL.
+      description: 'Durably reserves a checkout session with the selected payment
+        provider and returns its URL. Identical pending requests reuse the URL. Requires
+        a browser session whose row still exists, because the Stripe session outlives
+        the access token: a revoked or expired session returns 401 unauthorized and
+        clears both auth cookies.'
       requestBody:
         content:
           application/json:
@@ -2457,8 +2643,10 @@ paths:
       - billing
   /v1/billing/portal:
     post:
-      description: Creates a customer portal session using the provider associated
-        with the current subscription.
+      description: 'Creates a customer portal session using the provider associated
+        with the current subscription. Requires a browser session whose row still
+        exists, because the Stripe session outlives the access token: a revoked or
+        expired session returns 401 unauthorized and clears both auth cookies.'
       responses:
         "200":
           content:
@@ -3397,8 +3585,12 @@ paths:
       - profile
   /v1/session:
     get:
-      description: Returns authenticated user, profile, subscription, entitlement,
-        public config, and CSRF boot state.
+      description: 'Returns authenticated user, profile, subscription, entitlement,
+        public config, recent-auth, and CSRF boot state. A valid access-token cookie
+        is checked against its session row; if the row is gone the response is unauthenticated
+        and both auth cookies are cleared. refresh_required is true when no valid
+        access token was sent but a refresh-token cookie was: call POST /v1/auth/refresh,
+        then request the session again.'
       responses:
         "200":
           content:
@@ -3406,6 +3598,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/model.SessionResponse'
           description: OK
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/api.Problem'
+          description: Internal Server Error
       summary: Get current session
       tags:
       - session

@@ -37,6 +37,46 @@ Session, OAuth, API-key, email, storage, billing, and webhook secrets should be
 separate. Reusing one secret across unrelated features makes rotation harder and
 widens the blast radius of a leak.
 
+## Access-Token Keys
+
+The backend signs browser access tokens and is their issuer; `APP_URL` is both
+the issuer and the audience. `ACCESS_TOKEN_EXPIRY` sets the access-token
+lifetime (default `5m`), which is also how long revocation lags on ordinary
+routes. Startup fails unless it is between `30s` and `15m` and no longer than
+`SESSION_EXPIRY`.
+
+Startup also fails if the widest access token the configured `APP_URL` and
+signing key can produce, plus the cookie name, would exceed the 4,096-byte
+browser cookie limit; browsers silently drop larger cookies. With ML-DSA-44 the
+token is about 3.7 KB, which leaves room for an `APP_URL` of roughly 100 bytes.
+
+`ACCESS_TOKEN_SIGNING_KEY` holds the active PKCS #8 PEM private key: ML-DSA-44
+by default, or ES256 or RS256. Generate one with `make access-token-key`, which
+prints single-line PEM with literal `\n` separators for env files, or mount a
+PEM file and set `ACCESS_TOKEN_SIGNING_KEY_FILE` instead. Production refuses to
+start without it; development uses an ephemeral key, so tokens do not survive a
+restart and browsers refresh. Every instance must share the same key.
+
+Rotate in two phases, so that no verifier ever sees a token signed by a key it
+does not know yet:
+
+1. **Publish.** Generate the new key and derive its public PEM with
+   `go run ./cmd/accesstokenkey -public < new.pem`. Add that public key to
+   `ACCESS_TOKEN_VERIFICATION_KEYS` (or `_FILE`) on every instance, keep
+   signing with the old key, and wait longer than the JWKS cache lifetime
+   (five minutes for `/.well-known/jwks.json`, or longer if an outside
+   verifier caches longer).
+2. **Switch.** Set the new key as `ACCESS_TOKEN_SIGNING_KEY` on every instance
+   and keep the old key's public PEM (`-public < old.pem`) in
+   `ACCESS_TOKEN_VERIFICATION_KEYS`; a verification key equal to the active key
+   is ignored, so the new key's entry may stay. Remove the old public key only
+   after one access-token lifetime plus the 5-second leeway and the JWKS cache
+   lifetime have passed.
+
+Outside verifiers should refetch the JWKS when they meet an unknown `kid`, at
+most about once a minute, and key any revocation list on `jti` or `sid`, never
+on the token string.
+
 ## Providers
 
 Stripe, Resend, and S3-compatible storage are configured externally. The backend

@@ -31,6 +31,13 @@ challenge ID and the development email code into the environment, run
 `auth/verify-password-reset-challenge`, then run `auth/reset-password` in the
 same Bruno cookie jar.
 
+Access tokens last five minutes. When `session/get-current-session` returns
+`refresh_required: true`, run `auth/refresh-session` in the same cookie jar and
+repeat the request. Development servers without `ACCESS_TOKEN_SIGNING_KEY` use
+an ephemeral key, so a restart also requires a refresh.
+
+Token discovery documents are under `discovery/`.
+
 Requests that depend on a created goal use `goal_id`. After running
 `goals/create-goal`, copy the returned `id` into the environment.
 

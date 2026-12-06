@@ -27,6 +27,8 @@ When authorized to synchronize a product:
 
 Do not cherry-pick or manually recreate changes; the merge commit records upstream ancestry.
 
+When a merge brings in the identity boundary (`internal/identity`), product code that imported identity repositories from `internal/repository` or queried identity tables fails `make verify`; move that work behind an `internal/identity` method, a `TxHook`, or `AccountLocker` rather than adding lint or test exceptions.
+
 ## Repair A Legacy Copied Repository
 
 Use `--allow-unrelated-histories` only for the first repair of a copied repository, review that merge closely, and preserve its ancestry thereafter.

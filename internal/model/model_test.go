@@ -613,7 +613,6 @@ func TestUserPasswordHelpers(t *testing.T) {
 
 	emptyHash := ""
 	hash := "hashed-password"
-	onboardedAt := timestamp.Now()
 
 	if (&model.User{}).HasPasswordConfigured() {
 		t.Fatal("HasPasswordConfigured() with nil hash = true, want false")
@@ -623,7 +622,7 @@ func TestUserPasswordHelpers(t *testing.T) {
 		t.Fatal("HasPasswordConfigured() with empty hash = true, want false")
 	}
 
-	user := &model.User{PasswordHash: &hash, OnboardedAt: &onboardedAt}
+	user := &model.User{PasswordHash: &hash}
 	if !user.HasPasswordConfigured() {
 		t.Fatal("HasPasswordConfigured() with non-empty hash = false, want true")
 	}
@@ -641,36 +640,32 @@ func TestUserPasswordHelpers(t *testing.T) {
 		t.Fatal("NewUserResponse() HasPassword = false, want true")
 	}
 
-	if response.OnboardedAt == nil || !response.OnboardedAt.Equal(onboardedAt.Time) {
-		t.Fatalf("NewUserResponse() OnboardedAt = %#v, want preserved", response.OnboardedAt)
-	}
-
 	var nilUser *model.User
 	if model.NewUserResponse(nilUser) != nil {
 		t.Fatal("NewUserResponse() on nil user returned non-nil")
 	}
 }
 
-func TestUserRequiresOnboarding(t *testing.T) {
+func TestProfileRequiresOnboarding(t *testing.T) {
 	t.Parallel()
 
 	onboardedAt := timestamp.Now()
 
 	tests := []struct {
-		name string
-		user *model.User
-		want bool
+		name    string
+		profile *model.Profile
+		want    bool
 	}{
-		{name: "nil user", want: true},
-		{name: "nil onboarded at", user: &model.User{}, want: true},
-		{name: "onboarded", user: &model.User{OnboardedAt: &onboardedAt}},
+		{name: "nil profile", want: true},
+		{name: "nil onboarded at", profile: &model.Profile{}, want: true},
+		{name: "onboarded", profile: &model.Profile{OnboardedAt: &onboardedAt}},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			if got := tt.user.RequiresOnboarding(); got != tt.want {
+			if got := tt.profile.RequiresOnboarding(); got != tt.want {
 				t.Fatalf("RequiresOnboarding() = %v, want %v", got, tt.want)
 			}
 		})

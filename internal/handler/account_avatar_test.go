@@ -136,9 +136,11 @@ func TestAPIAvatarConditionalRequests(t *testing.T) {
 func serveAvatar(t *testing.T, fileService *avatarFileService, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
 
-	ctx := ctxkeys.Set(context.Background(), ctxkeys.AuthKind, model.AuthKindSession)
-	ctx = ctxkeys.Set(ctx, ctxkeys.SessionID, "avatar-session-1")
-	ctx = ctxkeys.Set(ctx, ctxkeys.UserID, avatarTestUserID)
+	ctx := ctxkeys.Set(context.Background(), ctxkeys.Principal, model.Principal{
+		Subject:   avatarTestUserID,
+		Kind:      model.CredentialKindSession,
+		SessionID: "avatar-session-1",
+	})
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/account/avatar", nil)
 	for name, value := range headers {
 		request.Header.Set(name, value)

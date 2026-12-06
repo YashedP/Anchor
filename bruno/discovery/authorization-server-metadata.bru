@@ -1,0 +1,25 @@
+meta {
+  name: Authorization Server Metadata
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{base_url}}/.well-known/oauth-authorization-server
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+  res.body.issuer: isString
+  res.body.jwks_uri: isString
+}
+
+docs {
+  # Authorization Server Metadata
+
+  Returns RFC 8414 metadata naming the access-token issuer (`APP_URL`) and its
+  JWKS URI. There is no authorize or token endpoint, so the supported response
+  and grant types are empty.
+}

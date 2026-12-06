@@ -13,6 +13,8 @@ import (
 
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/db"
+	"github.com/YashedP/go-boilerplate/internal/identity"
+	"github.com/YashedP/go-boilerplate/internal/identity/store"
 	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/service"
 	"github.com/YashedP/go-boilerplate/internal/storage"
@@ -69,7 +71,7 @@ func runMain() error {
 		objectStorage,
 	)
 	cleanupService := service.NewDatabaseCleanupService(
-		repository.NewDatabaseCleanupRepository(database),
+		identity.NewCleanup(store.NewDatabaseCleanupRepository(database)),
 		objectCleanupService,
 	)
 	startedAt := time.Now()

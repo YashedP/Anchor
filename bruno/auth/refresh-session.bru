@@ -1,0 +1,37 @@
+meta {
+  name: Refresh Session
+  type: http
+  seq: 15
+}
+
+post {
+  url: {{base_url}}/v1/auth/refresh
+  body: none
+  auth: none
+}
+
+headers {
+  X-CSRF-Token: {{csrf_token}}
+}
+
+assert {
+  res.status: eq 204
+}
+
+docs {
+  # Refresh Session
+
+  Exchanges the HttpOnly `refresh_token` cookie for a new `access_token` cookie
+  and rotates the refresh token. Run it when `session/get-current-session`
+  reports `refresh_required: true`. Any superseded refresh token presented
+  within 30 seconds of its grace timestamp (when it was superseded, or when a
+  recovery consumed it) returns a new access token only and leaves the refresh
+  cookie untouched. The immediately preceding token presented more than 30
+  seconds and at most the recovery window (access-token lifetime plus 60
+  seconds) after it was superseded, while its replacement was never used,
+  rotates again once (a lost response) and is consumed. Any other superseded
+  token ends the session. Rejecting a presented token returns
+  `401 invalid_refresh_token` (or `429 rate_limited` past the per-IP failure
+  limit) and clears both auth cookies; without a refresh cookie it returns
+  `401` and sets no cookies.
+}

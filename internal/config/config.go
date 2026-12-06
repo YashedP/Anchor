@@ -25,10 +25,20 @@ var (
 	ErrS3CredentialPair      = errors.New("S3_ACCESS_KEY and S3_SECRET_KEY must be provided together")
 	ErrDuplicateStripePrice  = errors.New("configured Stripe Price IDs must be unique")
 	ErrProductionConfig      = errors.New("required configuration is missing")
+	ErrConflictingKeySource  = errors.New("set either the access-token key value or its _FILE path, not both")
+	ErrAccessTokenKeyFile    = errors.New("access-token key file could not be read")
+	ErrInvalidAccessTokenTTL = errors.New("ACCESS_TOKEN_EXPIRY must be between 30s and 15m and no longer than SESSION_EXPIRY")
 )
 
 const (
-	defaultSessionExpiry    = 7 * 24 * time.Hour
+	defaultSessionExpiry  = 7 * 24 * time.Hour
+	defaultAccessTokenTTL = 5 * time.Minute
+	// MinAccessTokenTTL and MaxAccessTokenTTL bound ACCESS_TOKEN_EXPIRY: below
+	// the minimum, browsers refresh constantly and the 30-second refresh grace
+	// window exceeds the token lifetime; above the maximum, revocation on
+	// ordinary routes lags too long.
+	MinAccessTokenTTL       = 30 * time.Second
+	MaxAccessTokenTTL       = 15 * time.Minute
 	defaultEmailTokenExpiry = 10 * time.Minute
 	oauthStateKeyBytes      = 32
 	apiKeyPepperBytes       = 32
@@ -72,7 +82,15 @@ type Config struct {
 	DBConnection string
 
 	// Security
-	SessionExpiry                     time.Duration
+	SessionExpiry time.Duration
+	// AccessTokenExpiry is the signed access-token lifetime.
+	AccessTokenExpiry time.Duration
+	// AccessTokenSigningKey is the active PKCS #8 PEM private key. Empty in
+	// development selects an ephemeral ML-DSA-44 key; production requires it.
+	AccessTokenSigningKey []byte
+	// AccessTokenVerificationKeys holds retired PKIX PEM public keys that still
+	// verify tokens during a rotation overlap.
+	AccessTokenVerificationKeys       []byte
 	EmailTokenExpiry                  time.Duration
 	OAuthStateEncryptionKey           []byte
 	APIKeyPrefix                      string
@@ -145,6 +163,12 @@ func Load() (*Config, error) {
 	oauthStateKey, oauthStateKeyErr := envBase64KeyRequired(&missing, "OAUTH_STATE_ENCRYPTION_KEY", oauthStateKeyBytes, ErrInvalidOAuthStateKey)
 	apiKeyHashPepper, apiKeyPepperErr := envBase64KeyRequired(&missing, "API_KEY_HASH_PEPPER", apiKeyPepperBytes, ErrInvalidAPIKeyPepper)
 	billingEnabled, billingEnabledErr := envBillingEnabled(&missing, isProduction)
+	signingKey, signingKeyErr := envSecretOrFile("ACCESS_TOKEN_SIGNING_KEY")
+	verificationKeys, verificationKeysErr := envSecretOrFile("ACCESS_TOKEN_VERIFICATION_KEYS")
+
+	if isProduction && len(signingKey) == 0 && signingKeyErr == nil {
+		missing.add("ACCESS_TOKEN_SIGNING_KEY")
+	}
 
 	cfg := &Config{
 		// Application
@@ -165,6 +189,9 @@ func Load() (*Config, error) {
 
 		// Security
 		SessionExpiry:                     envDuration("SESSION_EXPIRY", defaultSessionExpiry),
+		AccessTokenExpiry:                 envDuration("ACCESS_TOKEN_EXPIRY", defaultAccessTokenTTL),
+		AccessTokenSigningKey:             signingKey,
+		AccessTokenVerificationKeys:       verificationKeys,
 		EmailTokenExpiry:                  envDuration("EMAIL_TOKEN_EXPIRY", defaultEmailTokenExpiry),
 		OAuthStateEncryptionKey:           oauthStateKey,
 		APIKeyPrefix:                      envStringRequired(&missing, "API_KEY_PREFIX"),
@@ -231,6 +258,14 @@ func Load() (*Config, error) {
 
 	if billingEnabledErr != nil {
 		return nil, billingEnabledErr
+	}
+
+	if err := errors.Join(signingKeyErr, verificationKeysErr); err != nil {
+		return nil, err
+	}
+
+	if cfg.AccessTokenExpiry < MinAccessTokenTTL || cfg.AccessTokenExpiry > MaxAccessTokenTTL || cfg.AccessTokenExpiry > cfg.SessionExpiry {
+		return nil, ErrInvalidAccessTokenTTL
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -326,6 +361,29 @@ func envBase64KeyRequired(missing *missingConfig, key string, expectedBytes int,
 	}
 
 	return decoded, nil
+}
+
+// envSecretOrFile reads key from its value or from the file named by key_FILE.
+// Neither value nor file content is ever logged.
+func envSecretOrFile(key string) ([]byte, error) {
+	value := strings.TrimSpace(os.Getenv(key))
+	path := strings.TrimSpace(os.Getenv(key + "_FILE"))
+
+	switch {
+	case value != "" && path != "":
+		return nil, fmt.Errorf("%w: %s", ErrConflictingKeySource, key)
+	case path != "":
+		data, err := os.ReadFile(path) //nolint:gosec // Operator-configured secret path.
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s_FILE", ErrAccessTokenKeyFile, key)
+		}
+
+		return data, nil
+	case value != "":
+		return []byte(value), nil
+	default:
+		return nil, nil
+	}
 }
 
 func envInt(key string, def int) int {

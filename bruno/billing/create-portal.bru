@@ -25,5 +25,6 @@ docs {
   Creates the current subscription provider's customer portal session. Before a
   paid checkout creates a provider customer, expect
   `422 billing_portal_unavailable`; disabled billing returns
-  `503 billing_unavailable`.
+  `503 billing_unavailable`. Reads the session row: a revoked session returns
+  `401` and clears both auth cookies.
 }

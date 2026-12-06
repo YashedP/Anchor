@@ -36,8 +36,8 @@ const (
 )
 
 var (
-	routePattern       = regexp.MustCompile(`\.(?:Handle|HandleFunc|HandleAPI|HandleAPIKey)\("([A-Z]+) ([^"]+)"`)
-	apiKeyRoutePattern = regexp.MustCompile(`\.HandleAPIKey\("([A-Z]+) ([^"]+)"`)
+	routePattern       = regexp.MustCompile(`\.(?:Handle|HandleFunc|HandleAPI|HandleBearer)\("([A-Z]+) ([^"]+)"`)
+	bearerRoutePattern = regexp.MustCompile(`\.HandleBearer\("([A-Z]+) ([^"]+)"`)
 	brunoURLVar        = regexp.MustCompile(`\{\{([^}]+)\}\}`)
 	brunoAssertStatus  = regexp.MustCompile(`^res\.status:\s*eq\s*([0-9]{3})$`)
 	brunoTestStatus    = regexp.MustCompile(`expect\s*\(\s*res\.status\s*\)\s*\.to\.equal\s*\(\s*([0-9]{3})\s*\)\s*;?`)
@@ -858,8 +858,8 @@ func normalizeSecurity(spec map[string]any) error {
 		sessionCookieScheme: map[string]any{
 			"type":        "apiKey",
 			"in":          "cookie",
-			"name":        "session_id",
-			"description": "Opaque browser session cookie.",
+			"name":        "access_token",
+			"description": "HttpOnly signed access-token cookie (__Host-access_token in production). Refresh it with POST /v1/auth/refresh, which reads the refresh_token cookie.",
 		},
 		csrfTokenScheme: map[string]any{
 			"type":        "apiKey",
@@ -960,7 +960,7 @@ func verifySecuritySchemes(spec map[string]any) error {
 	}
 
 	expected := map[string]map[string]string{
-		sessionCookieScheme: {"type": "apiKey", "in": "cookie", "name": "session_id"},
+		sessionCookieScheme: {"type": "apiKey", "in": "cookie", "name": "access_token"},
 		csrfTokenScheme:     {"type": "apiKey", "in": "header", "name": "X-CSRF-Token"},
 		bearerAPIKeyScheme:  {"type": "http", "scheme": "bearer", "bearerFormat": "opaque"},
 	}
@@ -1449,7 +1449,7 @@ func parseRoutes(path string) (map[operationKey]struct{}, error) {
 		key := operationKey{Method: match[1], Path: canonicalPath(match[2])}
 		routes[key] = struct{}{}
 	}
-	for _, match := range apiKeyRoutePattern.FindAllStringSubmatch(string(data), -1) {
+	for _, match := range bearerRoutePattern.FindAllStringSubmatch(string(data), -1) {
 		key := operationKey{Method: match[1], Path: canonicalPath(match[2])}
 		routes[key] = struct{}{}
 	}
@@ -1467,7 +1467,7 @@ func parseAPIKeyRoutes(path string) (map[operationKey]struct{}, error) {
 	}
 
 	routes := make(map[operationKey]struct{})
-	for _, match := range apiKeyRoutePattern.FindAllStringSubmatch(string(data), -1) {
+	for _, match := range bearerRoutePattern.FindAllStringSubmatch(string(data), -1) {
 		key := operationKey{Method: match[1], Path: canonicalPath(match[2])}
 		routes[key] = struct{}{}
 	}

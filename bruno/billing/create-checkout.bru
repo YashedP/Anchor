@@ -35,5 +35,6 @@ docs {
   URL. Identical retries reuse the reserved URL. A different selection while
   checkout remains pending returns `409 checkout_pending`.
   Use a configured provider for the happy-path assertion; disabled billing
-  returns `503 billing_unavailable`.
+  returns `503 billing_unavailable`. Reads the session row: a revoked session
+  returns `401` and clears both auth cookies.
 }

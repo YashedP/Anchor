@@ -7,7 +7,7 @@ import (
 
 	"github.com/YashedP/go-boilerplate/internal/authredirect"
 	"github.com/YashedP/go-boilerplate/internal/config"
-	"github.com/YashedP/go-boilerplate/internal/service"
+	"github.com/YashedP/go-boilerplate/internal/identity"
 )
 
 var (
@@ -18,11 +18,11 @@ var (
 func TestOAuthErrorCodeEmailNotVerified(t *testing.T) {
 	t.Parallel()
 
-	if got := oauthErrorCode(service.ErrEmailNotVerified); got != authredirect.ErrorEmailNotVerified {
+	if got := oauthErrorCode(identity.ErrEmailNotVerified); got != authredirect.ErrorEmailNotVerified {
 		t.Fatalf("oauthErrorCode() = %q, want %q", got, authredirect.ErrorEmailNotVerified)
 	}
 
-	wrapped := errors.Join(errTestProviderRejectedEmail, service.ErrEmailNotVerified)
+	wrapped := errors.Join(errTestProviderRejectedEmail, identity.ErrEmailNotVerified)
 	if got := oauthErrorCode(wrapped); got != authredirect.ErrorEmailNotVerified {
 		t.Fatalf("oauthErrorCode() wrapped = %q, want %q", got, authredirect.ErrorEmailNotVerified)
 	}

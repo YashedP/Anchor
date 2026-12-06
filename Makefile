@@ -1,6 +1,7 @@
 GO ?= go
-GO_TOOLCHAIN ?= go1.25.13
+GO_TOOLCHAIN ?= go1.27.4
 GOVULNCHECK_VERSION ?= v1.6.0
+GOLANGCI_LINT_VERSION ?= v2.15.0
 SWAG_VERSION ?= v2.0.0-rc6
 SWAG ?= $(shell $(GO) env GOPATH)/bin/swag
 GOLANGCI_LINT ?= $(shell $(GO) env GOPATH)/bin/golangci-lint
@@ -12,10 +13,11 @@ MAX_BATCHES ?= 10
 COMPOSE_PRODUCTION ?= docker compose -f compose.yaml
 COMPOSE ?= $(COMPOSE_PRODUCTION) -f compose.development.yaml
 VERIFY_IMAGE ?= go-boilerplate:verify
+ACCESS_TOKEN_ALG ?= ML-DSA-44
 
 .DEFAULT_GOAL := help
 
-.PHONY: help setup create-bucket deps tools run run-native db-cleanup test race coverage build docs govuln verify lint lint-interfaces compose-check container-build
+.PHONY: help setup create-bucket access-token-key deps tools run run-native db-cleanup test race coverage build docs govuln verify lint lint-interfaces compose-check container-build
 
 help: ## Show available commands
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make <target>\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*##/ {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -117,12 +119,15 @@ create-bucket: ## Create/select an S3 bucket: make create-bucket BUCKET=name
 	trap - 0 1 2 15; \
 	echo "S3_BUCKET=$(BUCKET) saved to .env"
 
+access-token-key: ## Print a single-line access-token signing key: make access-token-key [ACCESS_TOKEN_ALG=ML-DSA-44|ES256|RS256]
+	@$(GO) run ./cmd/accesstokenkey -alg "$(ACCESS_TOKEN_ALG)" -single-line
+
 deps: ## Download Go module dependencies
 	$(GO) mod download
 
 tools: ## Install local CLI tools used by Make targets
-	$(GO) install github.com/swaggo/swag/v2/cmd/swag@$(SWAG_VERSION)
-	$(GO) install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.11.4
+	GOTOOLCHAIN=$(GO_TOOLCHAIN) $(GO) install github.com/swaggo/swag/v2/cmd/swag@$(SWAG_VERSION)
+	GOTOOLCHAIN=$(GO_TOOLCHAIN) $(GO) install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 
 run: setup ## Run the Compose service in the foreground
 	$(COMPOSE) up --build --remove-orphans

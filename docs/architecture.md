@@ -21,7 +21,41 @@ Boilerplate keeps ownership explicit: handlers own HTTP contracts, services own 
 - Wrap errors with `%w`, preserve sentinels for `errors.Is`, translate them at handler boundaries, and never compare error strings or expose internals.
 - Services resolve defaults, cross-field normalization, complete final state, workflows, and invariants before persistence; clients may omit values they do not intend to override.
 - Return known updated domain state instead of reloading it only to build a response.
+- Read the caller only from the request principal (`ctxkeys.Principal`); product handlers and services depend on its subject alone, while credential kind, session ID, and scopes stay in auth code.
 - Model provider acceptance, acknowledgment, expiration, retry, and cancellation separately; verify official semantics and test with fakes or local servers.
+
+## Identity And Product Boundary
+
+One process plays three roles, separated so identity can later move to its own auth server:
+
+| Role | Packages | Owns |
+| --- | --- | --- |
+| Identity | `internal/identity` (`identity.Service`, `identity.Cleanup`) | Sign-in methods, sessions, refresh rotation, recent auth, password and email changes, OAuth identities, and the single token-issuance path |
+| Identity storage | `internal/identity/store` | All SQL for `users`, `sessions`, `superseded_refresh_tokens`, `email_auth_challenges`, `auth_grants`, and `auth_identities` |
+| Web session | `internal/httpcookie`, `internal/middleware`, the auth, account-security, and session handlers | Cookies, CSRF, and turning identity results into browser responses |
+| Product API | `internal/service`, `internal/repository`, other handlers | Profiles, subscriptions and entitlements, goals, files, content, and API keys; sees only the principal's subject |
+
+- `authtoken` and `oidcverify` serve identity; API keys stay product-side as machine credentials verified by middleware.
+- `internal/routes` registers identity-owned routes in `registerIdentityRoutes`; routes composing product state (`GET /v1/session`, `GET /v1/me`, onboarding, account deletion, profile, avatar, API keys) stay in `SetupRoutes`.
+- `UserService` owns account lifecycle (onboarding and deletion) and calls identity through its own interface; every credential change lives in `identity.Service`.
+- Route trust (session-only, recent-auth, API-key actions) lives in `internal/routes` and middleware, never in product code.
+
+Crossing points, each explicit:
+
+- **`TxHook`** (`store.TxHook`, aliased as `identity.TxHook`): product work identity storage runs inside its own transaction, so a change spanning identity and product rows commits or rolls back as one. Account deletion passes one.
+- **`accountProducts`**: the consumer-owned interface identity declares for product work it needs (provisioning a new account's profile and free subscription, and reading the profile name auth emails greet by); `service.AccountHooks` implements it.
+- **`AccountLocker`** (`internal/repository`, implemented by identity storage): product transactions take the owner's `users` row lock so they serialize with account deletion. `LockUserOwning` takes the owner as a product scalar subquery; it is the one place product SQL text crosses into identity storage.
+
+Enforcement: `depguard` in `.golangci.yml` lets only `internal/identity/...`, `internal/app`, and `cmd/...` import `internal/identity/store` (test files exempt), and forbids `internal/identity/...` from importing service, repository, handler, middleware, or routes packages. `internal/identity/boundary_test.go` fails when non-test SQL in repository, service, handler, or middleware names an identity table, or identity SQL names a product table (every other table the migrations create). Foreign keys in migrations are out of scope.
+
+Deliberate couplings, the map for extracting an auth service:
+
+- **Provisioning**: email-code and OAuth sign-up insert the user, an empty profile, and a free subscription in one identity transaction through `accountProducts`, so every account has product rows. A split needs product-side provisioning on first sight of a subject.
+- **Session contract**: `GET /v1/session` and the password, email-code, and reset sign-in responses return user, profile, subscription, and entitlements; `GET /v1/me` does the same for API keys. A split needs a composing endpoint.
+- **Display names**: auth emails (email change, OAuth connect and disconnect) read `profiles.name` for the greeting, falling back to `User`.
+- **Checkout email**: checkout reads `users.email` through identity for the Stripe customer; access tokens carry no email claim.
+- **Deletion**: account deletion is product-led. `UserService` checks billing state and queues file cleanup in a `TxHook`; identity deletes the user row, cascading identity rows, sessions, and product rows.
+- **Onboarding**: `POST /v1/auth/onboarding` sets `profiles.onboarded_at` and `profiles.name` without touching identity, then reads the account email through identity for the welcome message. The path is contract; the code is product-owned. `users` holds identity columns only.
 
 ## Persistence And Composition
 
@@ -38,7 +72,7 @@ Boilerplate keeps ownership explicit: handlers own HTTP contracts, services own 
 
 - Consumers define narrow interfaces containing only methods they call, and constructors accept those interfaces while concrete implementations remain structs.
 - Handlers and middleware define consumed service interfaces; services define interfaces for consumed services.
-- Repositories are the exception: `internal/repository` owns cohesive `*Repository` interfaces, concrete SQL repositories assert them, and services depend on them.
+- Repositories are the exception: `internal/repository` and `internal/identity/store` own cohesive `*Repository` interfaces, concrete SQL repositories assert them, and services depend on them.
 - Use compile-time assertions only for important cross-package contracts; avoid broad producer interfaces and assertions for every fake.
 - Put `//consumeriface:ignore` directly above intentional producer-owned repository, storage, or provider contracts; never add analyzer exceptions by path or name.
 

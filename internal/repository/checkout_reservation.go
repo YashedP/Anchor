@@ -52,13 +52,14 @@ type CheckoutReservationRepository interface {
 }
 
 type checkoutReservationRepository struct {
-	db *sqlx.DB
+	db       *sqlx.DB
+	accounts AccountLocker
 }
 
 var _ CheckoutReservationRepository = (*checkoutReservationRepository)(nil)
 
-func NewCheckoutReservationRepository(db *sqlx.DB) *checkoutReservationRepository {
-	return &checkoutReservationRepository{db: db}
+func NewCheckoutReservationRepository(db *sqlx.DB, accounts AccountLocker) *checkoutReservationRepository {
+	return &checkoutReservationRepository{db: db, accounts: accounts}
 }
 
 func (r *checkoutReservationRepository) Acquire(
@@ -73,7 +74,7 @@ func (r *checkoutReservationRepository) Acquire(
 
 	defer func() { _ = tx.Rollback() }()
 
-	if _, err := lockUserReturning(ctx, tx, userID, ErrUserNotFound); err != nil {
+	if err := lockUser(ctx, r.accounts, tx, userID); err != nil {
 		return nil, fmt.Errorf("lock checkout user: %w", err)
 	}
 
@@ -158,7 +159,7 @@ func (r *checkoutReservationRepository) Finalize(
 		return nil, err
 	}
 
-	if err := lockSubscriptionOwner(ctx, tx, reservation.SubscriptionID); err != nil {
+	if err := lockSubscriptionOwner(ctx, r.accounts, tx, reservation.SubscriptionID); err != nil {
 		return nil, err
 	}
 
@@ -219,7 +220,7 @@ func (r *checkoutReservationRepository) ConfirmExpired(
 		return false, err
 	}
 
-	if err := lockSubscriptionOwner(ctx, tx, reservation.SubscriptionID); err != nil {
+	if err := lockSubscriptionOwner(ctx, r.accounts, tx, reservation.SubscriptionID); err != nil {
 		return false, err
 	}
 
@@ -265,7 +266,7 @@ func (r *checkoutReservationRepository) Complete(
 
 	defer func() { _ = tx.Rollback() }()
 
-	if err := lockSubscriptionOwner(ctx, tx, completion.SubscriptionID); err != nil {
+	if err := lockSubscriptionOwner(ctx, r.accounts, tx, completion.SubscriptionID); err != nil {
 		return false, err
 	}
 
@@ -390,7 +391,7 @@ func (r *checkoutReservationRepository) Expire(
 
 	defer func() { _ = tx.Rollback() }()
 
-	if err := lockSubscriptionOwner(ctx, tx, expiration.SubscriptionID); err != nil {
+	if err := lockSubscriptionOwner(ctx, r.accounts, tx, expiration.SubscriptionID); err != nil {
 		return false, err
 	}
 

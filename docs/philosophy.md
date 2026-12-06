@@ -12,7 +12,7 @@ Boilerplate favors a small, explicit backend that products can specialize direct
 
 - Prefer clear ownership over framework magic.
 - Keep business behavior in services and persistence behavior in repositories.
-- Use opaque server-side sessions for browser auth.
+- Authenticate browsers with short-lived signed access tokens anchored to server-side session rows, so other services can verify users offline while sensitive actions still revoke immediately.
 - Keep provider integrations replaceable at the product boundary.
 - Treat generated API contracts as developer tooling, not narrative docs.
 - Let the frontend own product experience and visual design.

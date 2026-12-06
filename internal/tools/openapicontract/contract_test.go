@@ -59,7 +59,7 @@ func TestNormalizeRewritesSwagGaps(t *testing.T) {
 	schemes := securitySchemes(t, spec)
 	assertSchemeField(t, schemes, sessionCookieScheme, "type", "apiKey")
 	assertSchemeField(t, schemes, sessionCookieScheme, "in", "cookie")
-	assertSchemeField(t, schemes, sessionCookieScheme, "name", "session_id")
+	assertSchemeField(t, schemes, sessionCookieScheme, "name", "access_token")
 	assertSchemeField(t, schemes, csrfTokenScheme, "type", "apiKey")
 	assertSchemeField(t, schemes, csrfTokenScheme, "in", "header")
 	assertSchemeField(t, schemes, csrfTokenScheme, "name", "X-CSRF-Token")
@@ -489,7 +489,7 @@ func TestVerifyDetectsAPIKeyRouteDrift(t *testing.T) {
 			t,
 			fixture.routesPath,
 			`router.HandleAPI("PATCH /v1/account/profile"`,
-			`router.HandleAPIKey("PATCH /v1/account/profile"`,
+			`router.HandleBearer("PATCH /v1/account/profile"`,
 		)
 		assertContractError(t, fixture, "PATCH /v1/account/profile missing from api OpenAPI")
 	})
@@ -502,7 +502,7 @@ func TestVerifyDetectsAPIKeyRouteDrift(t *testing.T) {
 		replaceRouteRegistration(
 			t,
 			fixture.routesPath,
-			`router.HandleAPIKey("GET /v1/me"`,
+			`router.HandleBearer("GET /v1/me"`,
 			`router.HandleAPI("GET /v1/me"`,
 		)
 		assertContractError(t, fixture, "GET /v1/me missing from API-key routes")
@@ -1124,7 +1124,7 @@ func expectedSecuritySchemes() map[string]any {
 		sessionCookieScheme: map[string]any{
 			"type": "apiKey",
 			"in":   "cookie",
-			"name": "session_id",
+			"name": "access_token",
 		},
 		csrfTokenScheme: map[string]any{
 			"type": "apiKey",
@@ -1378,7 +1378,7 @@ func writeRoutes(t *testing.T, path string, routes []operationKey) {
 	builder.WriteString("package routes\n\nfunc setup() {\n")
 	for _, route := range routes {
 		if fixtureAPIKeyRoute(route) {
-			builder.WriteString("\trouter.HandleAPIKey(\"")
+			builder.WriteString("\trouter.HandleBearer(\"")
 		} else {
 			builder.WriteString("\trouter.HandleAPI(\"")
 		}
