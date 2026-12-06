@@ -11,6 +11,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -31,6 +32,9 @@ type fakeIssuer struct {
 	key            *rsa.PrivateKey
 	discoveryHits  atomic.Int32
 	discoveryFails atomic.Bool
+	jwksHits       atomic.Int32
+	jwksFails      atomic.Bool
+	jwksHangs      atomic.Bool
 }
 
 func newFakeIssuer(t *testing.T) *fakeIssuer {
@@ -60,7 +64,21 @@ func newFakeIssuer(t *testing.T) *fakeIssuer {
 			"id_token_signing_alg_values_supported": []string{"RS256"},
 		})
 	})
-	mux.HandleFunc("GET /jwks", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /jwks", func(w http.ResponseWriter, r *http.Request) {
+		issuer.jwksHits.Add(1)
+
+		if issuer.jwksHangs.Load() {
+			<-r.Context().Done()
+
+			return
+		}
+
+		if issuer.jwksFails.Load() {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+
+			return
+		}
+
 		writeJSON(t, w, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{
 			{Key: &key.PublicKey, KeyID: testKeyID, Algorithm: string(jose.RS256), Use: "sig"},
 		}})
@@ -254,8 +272,8 @@ func TestVerifyDiscoversLazilyAndRetriesAfterFailure(t *testing.T) {
 	}
 
 	token := issuer.sign(t, issuer.claims())
-	if _, err := verifier.Verify(context.Background(), token, testNonce); !errors.Is(err, ErrDiscoveryUnavailable) {
-		t.Fatalf("Verify() error = %v, want ErrDiscoveryUnavailable", err)
+	if _, err := verifier.Verify(context.Background(), token, testNonce); !errors.Is(err, ErrIssuerUnavailable) {
+		t.Fatalf("Verify() error = %v, want ErrIssuerUnavailable", err)
 	}
 
 	issuer.discoveryFails.Store(false)
@@ -295,8 +313,8 @@ func TestVerifyBoundsHangingDiscovery(t *testing.T) {
 	started := time.Now()
 
 	_, err := verifier.Verify(context.Background(), "header.payload.signature", testNonce)
-	if !errors.Is(err, ErrDiscoveryUnavailable) {
-		t.Fatalf("Verify() error = %v, want ErrDiscoveryUnavailable", err)
+	if !errors.Is(err, ErrIssuerUnavailable) {
+		t.Fatalf("Verify() error = %v, want ErrIssuerUnavailable", err)
 	}
 
 	if elapsed := time.Since(started); elapsed > 2*time.Second {
@@ -312,7 +330,116 @@ func TestVerifyRejectsDiscoveryIssuerMismatch(t *testing.T) {
 	issuer := newFakeIssuer(t)
 
 	_, err := New(issuer.server.URL+"/", testClientID).Verify(context.Background(), issuer.sign(t, issuer.claims()), testNonce)
-	if !errors.Is(err, ErrDiscoveryUnavailable) {
-		t.Fatalf("Verify() error = %v, want ErrDiscoveryUnavailable", err)
+	if !errors.Is(err, ErrIssuerUnavailable) {
+		t.Fatalf("Verify() error = %v, want ErrIssuerUnavailable", err)
+	}
+}
+
+// Hypothesis: an issuer key outage (key endpoint down, failing, or hanging) is
+// reported as an invalid token, so an operational incident is logged and
+// handled as a user's bad credential.
+func TestVerifyReportsSigningKeyOutageAsIssuerUnavailable(t *testing.T) {
+	t.Parallel()
+
+	for name, configure := range map[string]func(*fakeIssuer){
+		"non-2xx": func(issuer *fakeIssuer) { issuer.jwksFails.Store(true) },
+		"hanging": func(issuer *fakeIssuer) { issuer.jwksHangs.Store(true) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			issuer := newFakeIssuer(t)
+			configure(issuer)
+
+			verifier := New(issuer.server.URL, testClientID)
+			verifier.timeout = 300 * time.Millisecond
+			verifier.client.Timeout = 300 * time.Millisecond
+
+			_, err := verifier.Verify(context.Background(), issuer.sign(t, issuer.claims()), testNonce)
+			if !errors.Is(err, ErrIssuerUnavailable) || errors.Is(err, ErrInvalidIDToken) {
+				t.Fatalf("Verify() error = %v, want only ErrIssuerUnavailable", err)
+			}
+		})
+	}
+
+	t.Run("connection refused", func(t *testing.T) {
+		t.Parallel()
+
+		issuer := newFakeIssuer(t)
+		verifier := New(issuer.server.URL, testClientID)
+
+		// Discover first, then take the key endpoint away.
+		if _, err := verifier.idTokenVerifier(context.Background()); err != nil {
+			t.Fatalf("discovery error = %v", err)
+		}
+
+		issuer.server.Close()
+
+		_, err := verifier.Verify(context.Background(), issuer.sign(t, issuer.claims()), testNonce)
+		if !errors.Is(err, ErrIssuerUnavailable) {
+			t.Fatalf("Verify() error = %v, want ErrIssuerUnavailable", err)
+		}
+	})
+}
+
+// Hypothesis: the outage classification leaks between concurrent sign-ins,
+// so a genuinely bad token is reported as an outage because another
+// verification's key fetch failed at the same time.
+func TestVerifyClassifiesKeyOutagePerCall(t *testing.T) {
+	t.Parallel()
+
+	issuer := newFakeIssuer(t)
+	verifier := New(issuer.server.URL, testClientID)
+	verifier.timeout = 2 * time.Second
+
+	// Warm discovery and the key cache.
+	if _, err := verifier.Verify(context.Background(), issuer.sign(t, issuer.claims()), testNonce); err != nil {
+		t.Fatalf("warm Verify() error = %v", err)
+	}
+
+	issuer.jwksFails.Store(true)
+
+	otherKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("GenerateKey() error = %v", err)
+	}
+
+	// A token under an unknown kid forces a key fetch, which fails.
+	rotatedKeyToken := signWith(t, jose.SigningKey{Algorithm: jose.RS256, Key: jose.JSONWebKey{Key: otherKey, KeyID: "rotated"}}, issuer.claims())
+	// A token whose signature verifies against the cached key but whose claims
+	// are bad never needs the key endpoint.
+	expired := issuer.claims()
+	expired["exp"] = time.Now().Add(-time.Minute).Unix()
+	expiredToken := issuer.sign(t, expired)
+
+	const rounds = 8
+
+	var wait sync.WaitGroup
+
+	for range rounds {
+		wait.Go(func() {
+			if _, err := verifier.Verify(context.Background(), rotatedKeyToken, testNonce); !errors.Is(err, ErrIssuerUnavailable) {
+				t.Errorf("rotated-key Verify() error = %v, want ErrIssuerUnavailable", err)
+			}
+		})
+		wait.Go(func() {
+			_, err := verifier.Verify(context.Background(), expiredToken, testNonce)
+			if !errors.Is(err, ErrInvalidIDToken) || errors.Is(err, ErrIssuerUnavailable) {
+				t.Errorf("expired Verify() error = %v, want only ErrInvalidIDToken during a concurrent outage", err)
+			}
+		})
+	}
+
+	wait.Wait()
+
+	if hits := issuer.jwksHits.Load(); hits < 2 {
+		t.Fatalf("jwks hits = %d, want the outage to have been exercised", hits)
+	}
+
+	// After recovery, a bad signature under a fetched key set is invalid.
+	issuer.jwksFails.Store(false)
+
+	if _, err := verifier.Verify(context.Background(), rotatedKeyToken, testNonce); !errors.Is(err, ErrInvalidIDToken) || errors.Is(err, ErrIssuerUnavailable) {
+		t.Fatalf("Verify() after recovery error = %v, want only ErrInvalidIDToken", err)
 	}
 }

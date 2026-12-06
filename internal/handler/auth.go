@@ -530,7 +530,7 @@ func (h *authHandler) oauthCallback(
 	input, err := fetchIdentity(r.Context(), token, oauthConfig.Client(r.Context(), token), envelope.OIDCNonce)
 	if err != nil {
 		level := slog.LevelWarn
-		if errors.Is(err, oidcverify.ErrDiscoveryUnavailable) {
+		if errors.Is(err, oidcverify.ErrIssuerUnavailable) {
 			// Operational, not user error: the issuer's discovery or keys are unreachable.
 			level = slog.LevelError
 		}
