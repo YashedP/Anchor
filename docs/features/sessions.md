@@ -20,11 +20,13 @@ token, both in HttpOnly cookies. A server-side session row anchors the pair.
 - **Refresh token**: an opaque random secret, stored only as a hash, exchanged at `POST /v1/auth/refresh` for a new access token and usually a new refresh token. The session row holds the current token's hash.
 - **Rotation**: replacing the refresh token on every refresh of the current token. Exactly one of several concurrent rotations wins.
 - **Superseded token**: any refresh token the session has replaced. Every one stays recognisable, as a hash in `superseded_refresh_tokens` with its supersession time, until the session ends; the rows cascade with the session, so logout, session deletion, password change or reset, account deletion, and expiry cleanup remove them.
-- **Previous token**: the token that was presented to obtain the current one (`sessions.previous_token_hash`). A token retired without ever being delivered is superseded but never previous.
+- **Previous token**: the token that was presented to obtain the current one (`sessions.previous_token_hash`), until a recovery consumes it; the session then has none. A token retired without ever being delivered is superseded but never previous.
+- **Grace timestamp**: when a superseded token was superseded, or when a recovery consumed it (`superseded_refresh_tokens.superseded_at`).
 - **Cookies**: `access_token` and `refresh_token` in development, `__Host-access_token` and `__Host-refresh_token` in production; both HttpOnly, `Path=/`, `SameSite=Lax`, and `Secure` in production. The access cookie expires with its token and the refresh cookie with the session. The ML-DSA-44 access cookie is about 3.7 KB, so keep the claim set and `APP_URL` short.
-- **Grace window**: the 30 seconds after a token is superseded during which presenting it yields an access token only, without rotating and without touching the refresh cookie, so concurrent requests from one browser do not sign it out.
-- **Lost response**: the previous token presented after its grace window while the current token has never been presented. The response that carried the current token never arrived, so the session rotates again from the previous token and the undelivered token is retired as superseded.
-- **Refresh reuse**: any other superseded token presented after its grace window. It is treated as theft and deletes the session, locking out every holder.
+- **Grace window** (`GRACE`, 30 seconds): after a token's grace timestamp, presenting it yields an access token only, without rotating, without touching the refresh cookie, and without a database write, so concurrent requests from one browser do not sign it out.
+- **Recovery window** (`RECOVERY`): the access-token lifetime plus two grace windows, 6 minutes by default. A browser whose rotating response was lost recovers on its next scheduled refresh inside it.
+- **Lost response**: the previous token presented more than `GRACE` and at most `RECOVERY` after it was superseded; the current token has then never been presented, because presenting it would have rotated it. The session rotates again from the previous token, retires the undelivered token as superseded, and consumes the previous token: it stops being previous and its grace timestamp moves to now, so it can recover only once.
+- **Refresh reuse**: any other superseded token presented after its grace window, including a consumed token, a retired undelivered token, and a previous token presented after `RECOVERY`. It is treated as theft and deletes the session, locking out every holder.
 - **Refresh limit**: a session may supersede at most 4 × ⌈`SESSION_EXPIRY` / `ACCESS_TOKEN_EXPIRY`⌉ + 64 refresh tokens (8,128 with the defaults). A browser refreshes about once per access-token lifetime, so only a client looping on refresh reaches it; the session then ends and the client must sign in again. This bounds the hashes stored per session.
 - **Recent auth**: a freshness check confirmed by password, a session-bound email code, or a connected OAuth identity. The row's time is authoritative; the access token's `auth_time` mirrors it.
 - **Issuer and audience**: `APP_URL` is both the `iss` value and the default `aud` value.
@@ -37,9 +39,9 @@ token, both in HttpOnly cookies. A server-side session row anchors the pair.
 - **Ordinary request**: the backend verifies the access token's signature and claims without a database read.
 - **Access token expires**: `GET /v1/session` reports `refresh_required: true` when no valid access token is present but a refresh cookie is. The frontend calls `POST /v1/auth/refresh` before treating the user as signed out.
 - **Concurrent refresh**: several tabs refresh with the same token. One rotates and sets both cookies; the others, inside the grace window, receive a fresh access token and leave the refresh cookie alone.
-- **Lost response**: a rotating response never reaches the browser. A retry inside the grace window receives an access token only; the next refresh after it rotates again from the token the browser still holds, so the user stays signed in.
-- **Stolen refresh token**: once the thief's and the owner's tokens diverge, whichever presents a retired token after its grace window deletes the session and both must sign in again. A thief who replays the previous token through the lost-response path retires the owner's token, so the owner's next refresh is reuse and ends the session.
-- **Single use before the owner's next refresh**: a thief who uses a stolen current token exactly once, before the owner refreshes, is indistinguishable from a lost response. The owner's next refresh recovers the session and retires the thief's unused replacement, evicting the thief instead of ending the session. The thief never gets another refresh token; it keeps the access token from that one refresh, and can obtain access tokens only by presenting its retired token within 30 seconds of the owner's recovery. Each expires within one access-token lifetime and never after the session, and presenting the retired token later deletes the session.
+- **Lost response**: a rotating response never reaches the browser. A retry inside the grace window receives an access token only; the next refresh after it and within `RECOVERY` rotates again from the token the browser still holds, so the user stays signed in. Sibling tabs retrying at the same moment share that one recovery: one tab gets both cookies, the others an access token only.
+- **Stolen refresh token**: once the thief's and the owner's tokens diverge, whichever presents a retired token after its grace window deletes the session and both must sign in again. A thief who recovers from the previous token before the owner retires the owner's token, so the owner's next refresh is reuse and ends the session.
+- **Single use before the owner's next refresh**: a thief who uses a stolen current token exactly once, with the owner refreshing within `RECOVERY`, is indistinguishable from a lost response. The owner's refresh recovers the session, retires the thief's unused replacement, and consumes the stolen token, evicting the thief instead of ending the session. The thief keeps the access token from its one use and can obtain more access tokens only by presenting the retired replacement or the stolen token within `GRACE` of the owner's recovery; presenting either later ends the session, and neither ever yields another refresh token.
 - **Revocation**: logout, session deletion, password reset, and account deletion delete session rows. Recent-auth routes and `GET /v1/session` read the row, so they fail at once; ordinary routes accept the remaining access token until it expires, at most five minutes by default. A valid token for a deleted user or session yields `401` or `404`, never `500`.
 - **Sensitive change**: a recent-auth route reads the session row and requires a fresh confirmation. Confirming recent auth updates the row and reissues the access token with a current `auth_time`.
 - **Legacy cookie**: a `session_id` cookie from the opaque-session release is not accepted and is cleared when seen; migration 004 ends every existing session, so affected users sign in again.
@@ -66,28 +68,57 @@ so a token outliving its user or session never surfaces as a `500`.
 
 `POST /v1/auth/refresh` reads only the refresh cookie and requires the CSRF
 header like any mutation. Every success returns `204` and sets an access cookie
-that expires with its token, which never outlives the session:
+that expires with its token, which never outlives the session. One read
+classifies the presented token; only rotation, recovery, and reuse write:
 
-| Presented refresh token | Result |
-| --- | --- |
-| Current | Rotate, update `last_seen_at`, set both cookies |
-| Superseded at most 30 seconds ago | Set the access cookie only; the refresh cookie is untouched |
-| Previous, superseded longer ago, current never presented | Lost response: rotate again, set both cookies, retire the undelivered token |
-| Any other superseded token | Reuse: delete the session, `401 invalid_refresh_token`, clear both cookies |
-| Unknown, or of an expired or ended session | `401 invalid_refresh_token`, clear both cookies |
-| Rotation past the refresh limit | Delete the session, `401 invalid_refresh_token`, clear both cookies |
-| No refresh cookie | `401 invalid_refresh_token`, no cookies set |
+| Presented refresh token | Result | Database |
+| --- | --- | --- |
+| Current | Rotate, update `last_seen_at`, set both cookies | Write |
+| Superseded, grace timestamp at most `GRACE` ago | Set the access cookie only; the refresh cookie is untouched | Read only |
+| Previous, superseded more than `GRACE` and at most `RECOVERY` ago | Lost response: rotate again, set both cookies, retire the undelivered token, consume the presented one | Write |
+| Any other superseded token | Reuse: delete the session, `401 invalid_refresh_token`, clear both cookies, log a warning without the token | Write |
+| Unknown, or of an expired or ended session | `401 invalid_refresh_token`, clear both cookies | Read only |
+| Rotation or recovery past the refresh limit | Delete the session, `401 invalid_refresh_token`, clear both cookies | Write |
+| No refresh cookie | `401 invalid_refresh_token`, no cookies set or cleared | None |
 
 Every rejection of a presented token clears both cookies, so a later
-`GET /v1/session` reports `refresh_required: false`. Rotations are conditional
-transactions that lock the session row first, so concurrent requests, whatever
-branches they take, leave one consistent row with exactly one rotation winner.
+`GET /v1/session` reports `refresh_required: false`. Rotation, recovery, and
+reuse are conditional transactions that lock the session row first and apply
+only if the row still matches the state that was read; otherwise the token is
+classified again. Concurrent requests, whatever branches they take, leave one
+consistent row and issue at most one new refresh token.
 
 Refresh rate limiting never blocks a valid token: only presented-but-rejected
 tokens count, 20 per client IP per 15 minutes, and requests without a refresh
 cookie do not count. Past the limit a rejected token gets `429 rate_limited`
 with `Retry-After` (exposed through CORS) instead of `401`, and its cookies are
 still cleared.
+
+### Theft Bounds
+
+`L` is the access-token lifetime (5 minutes by default), `GRACE` 30 seconds,
+and `RECOVERY` `L` + 2 × `GRACE`. Every access token lives at most `L` and never
+past the session's absolute expiry. The worst case for the holder of one stolen
+refresh token:
+
+| Stolen token | Thief keeps access until at most |
+| --- | --- |
+| Current, used once; the owner refreshes within `RECOVERY` | The owner's recovery + `GRACE` + `L`; the owner keeps the session |
+| Current, used once; the owner stays away longer than `RECOVERY` | Its use + `GRACE` + `L`; the owner's next refresh ends the session |
+| Current, used more than once | The owner's next refresh + `L`, which ends the session for both |
+| Previous, presented within `RECOVERY` of its supersession | The owner's next refresh + `L`, which ends the session for both (within `GRACE` it yields access tokens only) |
+| Previous, presented only after `RECOVERY` | No access; the session ends |
+| Consumed, retired, or older | Its grace timestamp + `GRACE` + `L`, access tokens only; later the session ends |
+
+"The owner's next refresh" is bounded only by the owner's return or the
+session's absolute expiry: a stolen current token used while the owner is away
+cannot be detected earlier, which is inherent to rotation. Logout from any
+token the owner still holds ends the session at once, and recent-auth routes
+and `GET /v1/session` stop accepting its access tokens immediately.
+
+Accepted costs: two rotating responses lost in a row from the same token, or
+one lost response followed by the browser staying away longer than `RECOVERY`,
+signs the legitimate user out.
 
 ## Recent Auth
 
@@ -104,9 +135,14 @@ recent_auth_required`.
 Users can review and remove their active sessions. Removing the current session
 signs out the current browser and clears both auth cookies. Logout
 (`POST /v1/auth/logout`, CSRF required) works from either credential: a valid
-access token, or a refresh cookie matching the session's current or previous
-refresh token, so it works after the access token has expired. It deletes the
-matching session, always clears both auth cookies, and returns `204` even when
-no session matched. A session ID alone never ends a session. Password reset and
+access token, or a refresh cookie that is the session's current token or any
+token it has superseded, so it works after the access token has expired and
+after another party rotated the session. It resolves the session from the
+token with a read, deletes it by ID, always clears both auth cookies, and
+returns `204` even when no session matched. A request whose refresh cookie
+matched no session and that ended no session counts toward a limit of 20 per
+client IP per 15 minutes; past it, such a request gets `429 rate_limited` with
+`Retry-After`, still clearing both cookies. A logout that ends a session is
+never limited. A session ID alone never ends a session. Password reset and
 account deletion delete sessions as part of protecting the account; other
 sessions' access tokens keep working on ordinary routes until they expire.

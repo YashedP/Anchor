@@ -26,8 +26,8 @@ Every authenticated request carries one principal. Product code reads only its s
 | `GET /v1/session` | Optional access token; the refresh cookie's presence sets `refresh_required` | Yes, when a valid token is present |
 | `POST /v1/auth/email-challenges`, `POST /v1/auth/password`, `POST /v1/auth/password-reset/email-challenges`, OAuth start | Anonymous; OAuth start is guest-only | No |
 | Sign-in email-code verify, password-reset verify, `POST /v1/auth/reset-password`, OAuth callbacks | Capability token cookie; connect and recent-auth callbacks also bind the state's user and session | No; connect and recent-auth callbacks read or update the row |
-| `POST /v1/auth/refresh` | Refresh token cookie | Yes |
-| `POST /v1/auth/logout` | Access token or refresh token cookie (current or previous) | Deletes the matching row |
+| `POST /v1/auth/refresh` | Refresh token cookie | Reads; writes only to rotate, recover, or end the session on reuse |
+| `POST /v1/auth/logout` | Access token, or refresh token cookie (current or any superseded token of the session) | Reads, then deletes the matching row; writes nothing when nothing matches |
 | Onboarding, profile, avatar, password change, sign-in methods, checkout | Access token | No |
 | Recent-auth confirmation, session list, email-change verify, billing portal | Access token from a session principal; email-code steps also need their capability cookie | No; confirmation updates the row |
 | Session deletion, email-change start, password set/remove, OAuth connect/disconnect, account deletion, API-key management | Access token plus recent auth | Yes |
@@ -42,11 +42,13 @@ Every authenticated request carries one principal. Product code reads only its s
 ## Refresh Tokens
 
 - Every refresh token a session issues stays recognisable, as a hash, until the session ends, so a superseded token is never mistaken for garbage. Only hashes are stored; no server secret is involved.
-- Reuse detection: a superseded token presented more than 30 seconds after it was superseded deletes the session, unless it is the previous token and the current token was never presented (a lost response, which rotates again). See [Sessions](sessions.md#refresh) for the full table.
-- Residual case: a stolen refresh token used exactly once by a thief before the owner's next refresh cannot be told apart from a lost response. The owner's next refresh evicts the thief rather than ending the session; the thief never obtains another refresh token and holds an access token for at most one access-token lifetime past its last successful refresh. That last refresh is its single use, or a grace-window access token if it presents its retired token within 30 seconds of the owner's recovery. No access token outlives the session, and presenting the retired token after those 30 seconds ends the session.
+- Reuse detection: a superseded token presented more than 30 seconds after its grace timestamp deletes the session. The one exception is the previous token presented within the recovery window (the access-token lifetime plus 60 seconds): a lost response, which rotates again once and consumes that token, so replaying it later is reuse. See [Sessions](sessions.md#refresh) for the full table and the [theft bounds](sessions.md#theft-bounds).
+- Residual cases, inherent to rotation: a stolen current token used while the owner is away is undetectable until the owner's next refresh, which then ends the session for both; a stolen current token used exactly once, with the owner refreshing within the recovery window, cannot be told apart from a lost response, so the owner's refresh evicts the thief instead of ending the session. The evicted thief never obtains another refresh token; it can mint access tokens only within 30 seconds of the owner's recovery, and each lives at most one access-token lifetime and never past the session.
+- Accepted cost: two rotating responses lost in a row, or one lost response followed by more than the recovery window away, signs the user out.
+- The grace and unknown-token paths only read. A refresh or logout cookie that matches nothing never opens a write transaction, so anonymous floods cannot hold SQLite's write lock.
 - A session ends after superseding 4 × ⌈`SESSION_EXPIRY` / `ACCESS_TOKEN_EXPIRY`⌉ + 64 refresh tokens, which bounds stored hashes against a client looping on refresh.
 - Access tokens expire at the earlier of their lifetime and the session's expiry, wherever they are issued.
-- A session ID (the `sid` claim, or an entry in the session list) is not a credential: ending a session requires a valid access token, a genuine refresh token, or recent auth on the session list.
+- A session ID (the `sid` claim, or an entry in the session list) is not a credential: ending a session requires a valid access token, a genuine refresh token, or recent auth on the session list. Any refresh token the session has issued, current or superseded, logs it out.
 
 ## Token Signing
 
@@ -74,7 +76,7 @@ Every authenticated request carries one principal. Product code reads only its s
 
 - Preserve middleware order: correlation before logging, sanitized config before consumers, CSRF before protected handlers, and authentication before authorization.
 - When browser code adds a custom header, update CORS and test it through `Access-Control-Request-Headers`.
-- Rate-limit auth, token refresh, API-key use, and failed credential checks. The refresh limiter counts only presented-but-rejected refresh tokens and acts after the handler, so it never blocks a valid token.
+- Rate-limit auth, token refresh, API-key use, and failed credential checks. The refresh limiter counts only presented-but-rejected refresh tokens and acts after the handler, so it never blocks a valid token. Logout limits, per client IP, requests whose refresh cookie matched no session and that ended no session (20 per 15 minutes, then `429` with cookies still cleared); a logout that ends a session is never limited.
 - Expose `Retry-After` through CORS so the frontend can honour rate-limit back-off.
 - Default to generic forwarded headers and trust forwarded or provider-specific headers only from configured proxy CIDRs.
 - In-memory rate limits support one instance; multiple instances require a shared limiter or enforcement by a proxy, load balancer, CDN, or WAF.

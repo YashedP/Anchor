@@ -75,7 +75,8 @@ session.
 The browser stores a signed access token and an opaque refresh token in HttpOnly
 cookies; the database stores only hashes of the current refresh token and of
 every token the session has superseded, so replaying any old token is detected.
-Logout works from either cookie.
+Logout works from either cookie, including any refresh token the session has
+superseded.
 The backend is the token issuer: other services verify access tokens offline
 through its published keys. Mutating browser requests must include CSRF
 protection, and the session bootstrap flow gives the frontend the current account
