@@ -137,7 +137,7 @@ func TestNewAccessTokenServiceKeySources(t *testing.T) {
 		t.Fatalf("development ephemeral key error = %v", err)
 	}
 
-	token, err := ephemeral.Issue("user-1", "session-1", time.Now())
+	token, err := ephemeral.Issue("user-1", "session-1", time.Now(), time.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatalf("Issue() error = %v", err)
 	}

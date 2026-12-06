@@ -113,7 +113,7 @@ func TestIssueAndVerifyRoundTripForEverySupportedAlgorithm(t *testing.T) {
 			service := newTestService(t, algorithm)
 			authTime := time.Now().Add(-time.Minute)
 
-			token, err := service.Issue(testSubject, testSessionID, authTime)
+			token, err := service.Issue(testSubject, testSessionID, authTime, time.Now().Add(time.Hour))
 			if err != nil {
 				t.Fatalf("Issue() error = %v", err)
 			}
@@ -144,7 +144,7 @@ func TestMLDSA44AccessTokenCookieStaysUnderSizeBudget(t *testing.T) {
 
 	service := newTestService(t, AlgorithmMLDSA44)
 
-	token, err := service.Issue(testSubject, testSessionID, time.Now())
+	token, err := service.Issue(testSubject, testSessionID, time.Now(), time.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatalf("Issue() error = %v", err)
 	}
@@ -192,7 +192,7 @@ func TestIssuedHeaderIsMinimalAndPinned(t *testing.T) {
 
 	service := newTestService(t, AlgorithmMLDSA44)
 
-	token, err := service.Issue(testSubject, testSessionID, time.Now())
+	token, err := service.Issue(testSubject, testSessionID, time.Now(), time.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatalf("Issue() error = %v", err)
 	}
@@ -402,7 +402,7 @@ func TestVerifyRejectsTamperedAndMalformedTokens(t *testing.T) {
 
 	service := newTestService(t, AlgorithmMLDSA44)
 
-	token, err := service.Issue(testSubject, testSessionID, time.Now())
+	token, err := service.Issue(testSubject, testSessionID, time.Now(), time.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatalf("Issue() error = %v", err)
 	}
@@ -431,7 +431,7 @@ func TestRetiredKeysVerifyButOnlyTheActiveKeySigns(t *testing.T) {
 
 	previous := newTestService(t, AlgorithmMLDSA44)
 
-	oldToken, err := previous.Issue(testSubject, testSessionID, time.Now())
+	oldToken, err := previous.Issue(testSubject, testSessionID, time.Now(), time.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatalf("Issue() error = %v", err)
 	}
@@ -441,7 +441,7 @@ func TestRetiredKeysVerifyButOnlyTheActiveKeySigns(t *testing.T) {
 		t.Fatalf("Verify(token from retired key) error = %v", err)
 	}
 
-	newToken, err := rotated.Issue(testSubject, testSessionID, time.Now())
+	newToken, err := rotated.Issue(testSubject, testSessionID, time.Now(), time.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatalf("Issue() error = %v", err)
 	}

@@ -23,8 +23,13 @@ const (
 	maxTokenBytes = 8 << 10
 )
 
-// ErrInvalidToken reports any access token that must not authenticate a request.
-var ErrInvalidToken = errors.New("invalid access token")
+var (
+	// ErrInvalidToken reports any access token that must not authenticate a request.
+	ErrInvalidToken = errors.New("invalid access token")
+	// ErrSessionEnded reports that the session expires before an access token
+	// issued now could live a whole second, so no token is issued.
+	ErrSessionEnded = errors.New("session ends before an access token can be issued")
+)
 
 // acceptedAlgorithms is the parser allowlist. It excludes none and every
 // symmetric algorithm; the key found by kid then pins the exact algorithm.
@@ -102,15 +107,30 @@ func (s *Service) JWKS() []byte {
 	return s.keys.JWKS()
 }
 
-// Issue signs an access token for one session.
-func (s *Service) Issue(subject, sessionID string, authTime time.Time) (Token, error) {
+// Lifetime is the configured access-token lifetime.
+func (s *Service) Lifetime() time.Duration {
+	return s.ttl
+}
+
+// Issue signs an access token for one session. The token expires after the
+// configured lifetime or at sessionExpiresAt, whichever is earlier, so it never
+// outlives its session.
+func (s *Service) Issue(subject, sessionID string, authTime, sessionExpiresAt time.Time) (Token, error) {
+	now := s.now().UTC().Truncate(time.Second)
+
+	expiresAt := now.Add(s.ttl)
+	if limit := sessionExpiresAt.UTC().Truncate(time.Second); limit.Before(expiresAt) {
+		expiresAt = limit
+	}
+
+	if !expiresAt.After(now) {
+		return Token{}, ErrSessionEnded
+	}
+
 	tokenID, err := newTokenID()
 	if err != nil {
 		return Token{}, err
 	}
-
-	now := s.now().UTC().Truncate(time.Second)
-	expiresAt := now.Add(s.ttl)
 
 	value, err := jwt.Signed(s.signer).Claims(wireClaims{
 		Issuer:    s.issuer,

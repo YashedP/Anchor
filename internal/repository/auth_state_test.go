@@ -187,7 +187,7 @@ func TestAuthRepositoryEmailChangeChallengeInvalidatesOldAddressRecovery(t *test
 	if err := repo.CompletePasswordResetChallenge(context.Background(), resetChallenge.ID, resetChallenge.BrowserSecretHash, resetChallenge.CodeHash, 5, grant, now); !errors.Is(err, repository.ErrEmailAuthChallengeNotFound) {
 		t.Fatalf("stale password reset challenge error = %v, want ErrEmailAuthChallengeNotFound", err)
 	}
-	if err := repo.CompleteRecentEmailAuth(context.Background(), recentChallenge.ID, recentChallenge.BrowserSecretHash, recentChallenge.CodeHash, userID, sessionID, 5, now); !errors.Is(err, repository.ErrEmailAuthChallengeNotFound) {
+	if _, err := repo.CompleteRecentEmailAuth(context.Background(), recentChallenge.ID, recentChallenge.BrowserSecretHash, recentChallenge.CodeHash, userID, sessionID, 5, now); !errors.Is(err, repository.ErrEmailAuthChallengeNotFound) {
 		t.Fatalf("stale recent-auth challenge error = %v, want ErrEmailAuthChallengeNotFound", err)
 	}
 	provisionedUser, profile, subscription, signInSession := newEmailAuthProvisioning("stale-sign-in-user", now)
@@ -322,7 +322,7 @@ func TestAuthRepositoryEmailChangeWinsAgainstOldCredentialConsumersPostgres(t *t
 	}()
 	recentResult := make(chan error, 1)
 	go func() {
-		recentResult <- authRepo.CompleteRecentEmailAuth(
+		_, recentErr := authRepo.CompleteRecentEmailAuth(
 			ctx,
 			recentChallenge.ID,
 			recentChallenge.BrowserSecretHash,
@@ -332,6 +332,7 @@ func TestAuthRepositoryEmailChangeWinsAgainstOldCredentialConsumersPostgres(t *t
 			5,
 			now,
 		)
+		recentResult <- recentErr
 	}()
 
 	if err := locker.Rollback(); err != nil {

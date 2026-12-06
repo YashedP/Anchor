@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -170,8 +171,29 @@ func TestSetupRoutesDeletedUserTokenFailsCleanly(t *testing.T) {
 	}
 }
 
+// ageSupersession moves the session's superseded refresh tokens past the grace window.
+func (f *authenticatedSecurityRouteFixture) ageSupersession(t *testing.T) {
+	t.Helper()
+
+	f.mustExec(t, `UPDATE superseded_refresh_tokens SET superseded_at = $1 WHERE session_id = $2`,
+		timestamp.Now().Add(-service.RefreshGraceWindow-2*time.Second), f.sessionStart.Session.ID)
+}
+
+func (f *authenticatedSecurityRouteFixture) rotateOverHTTP(t *testing.T, refreshToken string) string {
+	t.Helper()
+
+	response := f.serve(f.refreshRequest(refreshToken))
+
+	cookie, ok := responseCookie(response, f.authCookies.RefreshTokenCookieName())
+	if response.Code != http.StatusNoContent || !ok || cookie.Value == "" {
+		t.Fatalf("refresh = %d %s, want 204 with a rotated refresh cookie", response.Code, response.Body.String())
+	}
+
+	return cookie.Value
+}
+
 // Hypothesis: refresh does not rotate, a concurrent refresh locks the browser
-// out, or a replayed token keeps the session alive.
+// out, or a token two rotations old keeps the session alive (finding 2).
 func TestSetupRoutesRefreshRotationGraceAndReuse(t *testing.T) {
 	fixture := newAuthenticatedSecurityRouteFixture(t)
 	original := fixture.sessionStart.RefreshToken
@@ -201,12 +223,12 @@ func TestSetupRoutesRefreshRotationGraceAndReuse(t *testing.T) {
 		t.Fatalf("grace-window refresh status = %d, want 204", concurrent.Code)
 	}
 
-	if _, ok := responseCookie(concurrent, fixture.authCookies.RefreshTokenCookieName()); ok {
-		t.Fatal("grace-window refresh set a refresh cookie that could overwrite the rotated token")
+	if cookies := concurrent.Result().Cookies(); len(cookies) != 1 || cookies[0].Name != fixture.authCookies.AccessTokenCookieName() {
+		t.Fatalf("grace-window refresh cookies = %#v, want only the access token; the refresh cookie must be untouched", cookies)
 	}
 
-	fixture.mustExec(t, `UPDATE sessions SET rotated_at = $1 WHERE id = $2`,
-		timestamp.Now().Add(-service.RefreshGraceWindow-time.Second), fixture.sessionStart.Session.ID)
+	latest := fixture.rotateOverHTTP(t, rotated.Value)
+	fixture.ageSupersession(t)
 
 	replay := fixture.serve(fixture.refreshRequest(original))
 	assertRouteProblem(t, replay, http.StatusUnauthorized, "invalid_refresh_token")
@@ -216,8 +238,20 @@ func TestSetupRoutesRefreshRotationGraceAndReuse(t *testing.T) {
 		t.Fatalf("session after reuse = %v, want ended", err)
 	}
 
-	stolen := fixture.serve(fixture.refreshRequest(rotated.Value))
-	assertRouteProblem(t, stolen, http.StatusUnauthorized, "invalid_refresh_token")
+	assertRouteProblem(t, fixture.serve(fixture.refreshRequest(latest)), http.StatusUnauthorized, "invalid_refresh_token")
+}
+
+// Hypothesis: a lost rotating response signs the browser out (finding 1).
+func TestSetupRoutesRefreshRecoversLostResponse(t *testing.T) {
+	fixture := newAuthenticatedSecurityRouteFixture(t)
+	held := fixture.sessionStart.RefreshToken
+
+	fixture.rotateOverHTTP(t, held) // the response never reaches the browser
+	fixture.ageSupersession(t)
+
+	recovered := fixture.rotateOverHTTP(t, held)
+	fixture.ageSupersession(t)
+	fixture.rotateOverHTTP(t, recovered)
 }
 
 func TestSetupRoutesRefreshRequiresCSRFAndRefreshCookie(t *testing.T) {
@@ -227,9 +261,15 @@ func TestSetupRoutesRefreshRequiresCSRFAndRefreshCookie(t *testing.T) {
 	withoutCSRF.AddCookie(&http.Cookie{Name: fixture.authCookies.RefreshTokenCookieName(), Value: fixture.sessionStart.RefreshToken})
 	assertRouteProblem(t, fixture.serve(withoutCSRF), http.StatusForbidden, "invalid_csrf_token")
 
+	// No refresh cookie: 401 with nothing to clear.
 	missing := fixture.serve(fixture.refreshRequest(""))
 	assertRouteProblem(t, missing, http.StatusUnauthorized, "invalid_refresh_token")
-	assertRouteAuthCookiesCleared(t, fixture, missing)
+
+	for _, name := range []string{fixture.authCookies.AccessTokenCookieName(), fixture.authCookies.RefreshTokenCookieName()} {
+		if cookie, ok := responseCookie(missing, name); ok {
+			t.Fatalf("missing-cookie refresh set %#v", cookie)
+		}
+	}
 
 	session, err := fixture.authService.CurrentSession(context.Background(), fixture.userID, fixture.sessionStart.Session.ID)
 	if err != nil || session.TokenHash != fixture.sessionStart.Session.TokenHash {
@@ -237,35 +277,120 @@ func TestSetupRoutesRefreshRequiresCSRFAndRefreshCookie(t *testing.T) {
 	}
 }
 
-// Hypothesis: failed refreshes are unthrottled, or legitimate refreshes from a
-// busy client exhaust the failure budget.
-func TestSetupRoutesRefreshRateLimitCountsOnlyFailures(t *testing.T) {
+// Hypothesis: some rejection of a presented refresh token leaves the refresh
+// cookie in place, so GET /v1/session keeps reporting refresh_required and the
+// frontend, which lifts its "refresh rejected" block on that signal, loops.
+func TestSetupRoutesRefreshRejectionsAlwaysClearRefreshCookie(t *testing.T) {
+	cases := map[string]struct {
+		prepare    func(t *testing.T, f *authenticatedSecurityRouteFixture) string
+		wantStatus int
+		wantCode   string
+	}{
+		"unknown token": {
+			prepare:    func(*testing.T, *authenticatedSecurityRouteFixture) string { return "unknown-refresh-token" },
+			wantStatus: http.StatusUnauthorized, wantCode: "invalid_refresh_token",
+		},
+		"expired session": {
+			prepare: func(t *testing.T, f *authenticatedSecurityRouteFixture) string {
+				t.Helper()
+
+				f.mustExec(t, `UPDATE sessions SET expires_at = $1 WHERE id = $2`, timestamp.Now().Add(-time.Minute), f.sessionStart.Session.ID)
+
+				return f.sessionStart.RefreshToken
+			},
+			wantStatus: http.StatusUnauthorized, wantCode: "invalid_refresh_token",
+		},
+		"reuse": {
+			prepare: func(t *testing.T, f *authenticatedSecurityRouteFixture) string {
+				t.Helper()
+
+				f.rotateOverHTTP(t, f.rotateOverHTTP(t, f.sessionStart.RefreshToken))
+				f.ageSupersession(t)
+
+				return f.sessionStart.RefreshToken
+			},
+			wantStatus: http.StatusUnauthorized, wantCode: "invalid_refresh_token",
+		},
+		"per-session limit": {
+			prepare: func(t *testing.T, f *authenticatedSecurityRouteFixture) string {
+				t.Helper()
+
+				// SESSION_EXPIRY 1h over a 5m access-token lifetime: 4*12+64.
+				for index := range 4*12 + 64 {
+					f.mustExec(t, `INSERT INTO superseded_refresh_tokens (token_hash, session_id, superseded_at) VALUES ($1, $2, $3)`,
+						"filler-"+strconv.Itoa(index), f.sessionStart.Session.ID, timestamp.Now().Add(-time.Hour))
+				}
+
+				return f.sessionStart.RefreshToken
+			},
+			wantStatus: http.StatusUnauthorized, wantCode: "invalid_refresh_token",
+		},
+		"rate limited": {
+			prepare: func(t *testing.T, f *authenticatedSecurityRouteFixture) string {
+				t.Helper()
+
+				for range 20 {
+					assertRouteProblem(t, f.serve(f.refreshRequest("unknown-refresh-token")), http.StatusUnauthorized, "invalid_refresh_token")
+				}
+
+				return "another-unknown-refresh-token"
+			},
+			wantStatus: http.StatusTooManyRequests, wantCode: "rate_limited",
+		},
+	}
+
+	for name, test := range cases {
+		t.Run(name, func(t *testing.T) {
+			fixture := newAuthenticatedSecurityRouteFixture(t)
+			token := test.prepare(t, fixture)
+
+			response := fixture.serve(fixture.refreshRequest(token))
+			assertRouteProblem(t, response, test.wantStatus, test.wantCode)
+			assertRouteAuthCookiesCleared(t, fixture, response)
+
+			// The browser now sends no refresh cookie, so the session read
+			// no longer asks for a refresh.
+			session := fixture.serve(httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/session", nil))
+			if !strings.Contains(session.Body.String(), `"refresh_required":false`) {
+				t.Fatalf("GET /v1/session after rejection = %s, want refresh_required false", session.Body.String())
+			}
+		})
+	}
+}
+
+// Hypothesis: requests without a refresh cookie exhaust the failure budget,
+// or the limiter blocks a valid refresh token (finding 4).
+func TestSetupRoutesRefreshRateLimitNeverBlocksValidTokens(t *testing.T) {
 	fixture := newAuthenticatedSecurityRouteFixture(t)
 	refreshToken := fixture.sessionStart.RefreshToken
 
 	for range 25 {
-		response := fixture.serve(fixture.refreshRequest(refreshToken))
-		if response.Code != http.StatusNoContent {
-			t.Fatalf("successful refresh status = %d, want 204", response.Code)
-		}
+		refreshToken = fixture.rotateOverHTTP(t, refreshToken)
+	}
 
-		cookie, _ := responseCookie(response, fixture.authCookies.RefreshTokenCookieName())
-		refreshToken = cookie.Value
+	for range 30 {
+		assertRouteProblem(t, fixture.serve(fixture.refreshRequest("")), http.StatusUnauthorized, "invalid_refresh_token")
 	}
 
 	for attempt := range 20 {
 		response := fixture.serve(fixture.refreshRequest("unknown-refresh-token"))
 		if response.Code != http.StatusUnauthorized {
-			t.Fatalf("failed refresh %d status = %d, want 401", attempt+1, response.Code)
+			t.Fatalf("failed refresh %d status = %d, want 401 (cookie-less requests must not count)", attempt+1, response.Code)
 		}
 	}
 
-	limited := fixture.serve(fixture.refreshRequest(refreshToken))
+	limited := fixture.serve(fixture.refreshRequest("unknown-refresh-token"))
 	assertRouteProblem(t, limited, http.StatusTooManyRequests, "rate_limited")
 
 	if limited.Header().Get("Retry-After") == "" {
 		t.Fatal("rate-limited refresh has no Retry-After")
 	}
+
+	// A valid token from the same IP is never limited.
+	fixture.rotateOverHTTP(t, refreshToken)
+
+	// A request with no cookie is still a plain 401.
+	assertRouteProblem(t, fixture.serve(fixture.refreshRequest("")), http.StatusUnauthorized, "invalid_refresh_token")
 }
 
 func TestSetupRoutesSessionReportsRefreshRequired(t *testing.T) {
@@ -314,23 +439,36 @@ func TestSetupRoutesRejectsLegacyCookieAndBearerAccessTokens(t *testing.T) {
 	}
 }
 
+// Hypothesis: publicly cacheable discovery responses carry Set-Cookie (the
+// legacy-cookie clear, findings 6) or reject a request that happens to carry
+// an Authorization header (finding 8).
 func TestSetupRoutesServesCacheableDiscoveryWithoutCookies(t *testing.T) {
 	fixture := newAuthenticatedSecurityRouteFixture(t)
 
 	for _, path := range []string{"/.well-known/jwks.json", "/.well-known/oauth-authorization-server"} {
-		request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, path, nil)
-		response := fixture.serve(request)
+		for name, decorate := range map[string]func(*http.Request){
+			"plain": func(*http.Request) {},
+			"with credentials": func(request *http.Request) {
+				request.Header.Set("Authorization", "Bearer gbp_not_an_api_key")
+				request.AddCookie(&http.Cookie{Name: fixture.authCookies.LegacySessionCookieName(), Value: "legacy"})
+				request.AddCookie(&http.Cookie{Name: fixture.authCookies.AccessTokenCookieName(), Value: fixture.sessionStart.AccessToken.Value})
+			},
+		} {
+			request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, path, nil)
+			decorate(request)
+			response := fixture.serve(request)
 
-		if response.Code != http.StatusOK || response.Header().Get("Content-Type") != api.JSONContentType {
-			t.Fatalf("GET %s = %d %q", path, response.Code, response.Header().Get("Content-Type"))
-		}
+			if response.Code != http.StatusOK || response.Header().Get("Content-Type") != api.JSONContentType {
+				t.Fatalf("GET %s (%s) = %d %q %s", path, name, response.Code, response.Header().Get("Content-Type"), response.Body.String())
+			}
 
-		if got := response.Header().Get("Cache-Control"); got != "public, max-age=300" {
-			t.Fatalf("GET %s Cache-Control = %q, want public, max-age=300", path, got)
-		}
+			if got := response.Header().Get("Cache-Control"); got != "public, max-age=300" {
+				t.Fatalf("GET %s (%s) Cache-Control = %q, want public, max-age=300", path, name, got)
+			}
 
-		if cookies := response.Result().Cookies(); len(cookies) != 0 {
-			t.Fatalf("GET %s set cookies %#v on a publicly cacheable response", path, cookies)
+			if values := response.Header().Values("Set-Cookie"); len(values) != 0 {
+				t.Fatalf("GET %s (%s) set cookies %q on a publicly cacheable response", path, name, values)
+			}
 		}
 	}
 
@@ -365,6 +503,98 @@ func TestSetupRoutesLogoutEndsSessionAndClearsBothCookies(t *testing.T) {
 	}
 }
 
+func (f *authenticatedSecurityRouteFixture) logoutRequest(accessToken, refreshToken string) *http.Request {
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/v1/auth/logout", nil)
+	request.Header.Set("X-Csrf-Token", routeCSRFToken)
+	request.AddCookie(&http.Cookie{Name: f.authCookies.CSRFCookieName(), Value: routeCSRFToken})
+
+	if accessToken != "" {
+		request.AddCookie(&http.Cookie{Name: f.authCookies.AccessTokenCookieName(), Value: accessToken})
+	}
+
+	if refreshToken != "" {
+		request.AddCookie(&http.Cookie{Name: f.authCookies.RefreshTokenCookieName(), Value: refreshToken})
+	}
+
+	return request
+}
+
+// Hypothesis: with an expired access token, logout returns 401 and neither
+// ends the session nor clears cookies, so the next page load refreshes the
+// user back in (finding 3).
+func TestSetupRoutesLogoutWorksFromRefreshCookie(t *testing.T) {
+	for name, prepare := range map[string]func(t *testing.T, f *authenticatedSecurityRouteFixture){
+		"current refresh token": func(*testing.T, *authenticatedSecurityRouteFixture) {},
+		"previous refresh token after a lost rotation": func(t *testing.T, f *authenticatedSecurityRouteFixture) {
+			t.Helper()
+
+			f.rotateOverHTTP(t, f.sessionStart.RefreshToken)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newAuthenticatedSecurityRouteFixture(t)
+			prepare(t, fixture)
+
+			response := fixture.serve(fixture.logoutRequest("expired-or-invalid-access-token", fixture.sessionStart.RefreshToken))
+			if response.Code != http.StatusNoContent {
+				t.Fatalf("logout status = %d, want 204; body = %s", response.Code, response.Body.String())
+			}
+
+			assertRouteAuthCookiesCleared(t, fixture, response)
+
+			if _, err := fixture.authService.CurrentSession(context.Background(), fixture.userID, fixture.sessionStart.Session.ID); !errors.Is(err, service.ErrSessionNotActive) {
+				t.Fatalf("session after refresh-cookie logout = %v, want ended", err)
+			}
+		})
+	}
+
+	t.Run("requires CSRF", func(t *testing.T) {
+		fixture := newAuthenticatedSecurityRouteFixture(t)
+		request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/v1/auth/logout", nil)
+		request.AddCookie(&http.Cookie{Name: fixture.authCookies.RefreshTokenCookieName(), Value: fixture.sessionStart.RefreshToken})
+		assertRouteProblem(t, fixture.serve(request), http.StatusForbidden, "invalid_csrf_token")
+	})
+
+	t.Run("no credentials still 204 and clears cookies", func(t *testing.T) {
+		fixture := newAuthenticatedSecurityRouteFixture(t)
+
+		response := fixture.serve(fixture.logoutRequest("", ""))
+		if response.Code != http.StatusNoContent {
+			t.Fatalf("logout status = %d, want 204", response.Code)
+		}
+
+		assertRouteAuthCookiesCleared(t, fixture, response)
+	})
+}
+
+// Hypothesis: knowing a session ID (the sid claim, or the session list) is
+// enough to end a session through logout.
+func TestSetupRoutesLogoutNeedsAGenuineCredential(t *testing.T) {
+	fixture := newAuthenticatedSecurityRouteFixture(t)
+
+	// An access token for the same sid and subject, signed by a key the API
+	// does not trust.
+	forged := newRouteAccessTokens(t, "https://api.example.com")
+
+	token, err := forged.Issue(fixture.userID, fixture.sessionStart.Session.ID, time.Now(), time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatalf("Issue() error = %v", err)
+	}
+
+	for _, refreshToken := range []string{"", fixture.sessionStart.Session.ID, "unknown-refresh-token"} {
+		response := fixture.serve(fixture.logoutRequest(token.Value, refreshToken))
+		if response.Code != http.StatusNoContent {
+			t.Fatalf("forged logout status = %d, want 204", response.Code)
+		}
+	}
+
+	if _, err := fixture.authService.CurrentSession(context.Background(), fixture.userID, fixture.sessionStart.Session.ID); err != nil {
+		t.Fatalf("session after forged logouts = %v, want intact", err)
+	}
+
+	fixture.rotateOverHTTP(t, fixture.sessionStart.RefreshToken)
+}
+
 // Hypothesis: a token or key reaches the logs through request logging, the
 // reuse warning, or a failed verification. It replaces the process-global
 // slog default, which the file-level paralleltest exemption permits.
@@ -383,8 +613,8 @@ func TestSetupRoutesSessionTokenFlowsNeverLogTokens(t *testing.T) {
 	rotated, _ := responseCookie(first, fixture.authCookies.RefreshTokenCookieName())
 	access, _ := responseCookie(first, fixture.authCookies.AccessTokenCookieName())
 
-	fixture.mustExec(t, `UPDATE sessions SET rotated_at = $1 WHERE id = $2`,
-		timestamp.Now().Add(-service.RefreshGraceWindow-time.Second), fixture.sessionStart.Session.ID)
+	fixture.rotateOverHTTP(t, rotated.Value)
+	fixture.ageSupersession(t)
 	fixture.serve(fixture.refreshRequest(originalRefresh))
 	fixture.serve(fixture.refreshRequest("garbage-refresh-token"))
 

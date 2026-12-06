@@ -58,28 +58,37 @@ func TestRefreshHandlerContracts(t *testing.T) {
 		}
 	})
 
-	for name, refreshErr := range map[string]error{
-		"missing cookie":          nil,
-		"invalid or reused token": service.ErrRefreshTokenInvalid,
-	} {
-		t.Run(name+" is 401 and clears auth cookies", func(t *testing.T) {
-			authService := newContractAuthService()
-			authService.refreshErr = refreshErr
-			authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-			request := newAPIRequest(context.Background(), http.MethodPost, "/v1/auth/refresh", "", "")
-			if refreshErr != nil {
-				request.AddCookie(&http.Cookie{Name: "refresh_token", Value: contractRefreshToken})
-			}
-			response := serveAPI(request, authHandler.APIRefresh)
+	// Hypothesis: a rejected refresh token stays in the browser, so a later
+	// session read keeps reporting refresh_required and the frontend loops.
+	t.Run("rejected presented token is 401 and clears auth cookies", func(t *testing.T) {
+		authService := newContractAuthService()
+		authService.refreshErr = service.ErrRefreshTokenInvalid
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(context.Background(), http.MethodPost, "/v1/auth/refresh", "", "")
+		request.AddCookie(&http.Cookie{Name: "refresh_token", Value: contractRefreshToken})
+		response := serveAPI(request, authHandler.APIRefresh)
 
-			assertProblemResponse(t, response, http.StatusUnauthorized, "invalid_refresh_token")
-			assertSessionCookiesCleared(t, response)
-			assertBodyNotContains(t, response, contractRefreshToken)
-			if refreshErr == nil && authService.refreshToken != "" {
-				t.Fatal("Refresh() called without a refresh cookie")
-			}
-		})
-	}
+		assertProblemResponse(t, response, http.StatusUnauthorized, "invalid_refresh_token")
+		assertSessionCookiesCleared(t, response)
+		assertBodyNotContains(t, response, contractRefreshToken)
+	})
+
+	// Hypothesis: a request without a refresh cookie reaches the service or
+	// sets cookies although there is nothing to clear.
+	t.Run("missing cookie is 401 and sets no cookies", func(t *testing.T) {
+		authService := newContractAuthService()
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(context.Background(), http.MethodPost, "/v1/auth/refresh", "", "")
+		response := serveAPI(request, authHandler.APIRefresh)
+
+		assertProblemResponse(t, response, http.StatusUnauthorized, "invalid_refresh_token")
+		if cookies := response.Result().Cookies(); len(cookies) != 0 {
+			t.Fatalf("missing-cookie refresh set cookies: %#v", cookies)
+		}
+		if authService.refreshToken != "" {
+			t.Fatal("Refresh() called without a refresh cookie")
+		}
+	})
 
 	t.Run("operational failure is 500 and keeps cookies", func(t *testing.T) {
 		authService := newContractAuthService()

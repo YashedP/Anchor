@@ -497,7 +497,7 @@ func TestSetupRoutesRequiresRecentAuthForSensitiveAccountMutations(t *testing.T)
 			}
 
 			staleVerifiedAt := timestamp.Now().Add(-time.Hour)
-			if err := fixture.sessionRepo.UpdateRecentAuthVerifiedAt(
+			if _, err := fixture.sessionRepo.UpdateRecentAuthVerifiedAt(
 				context.Background(),
 				fixture.sessionStart.Session.ID,
 				fixture.userID,
@@ -963,7 +963,7 @@ type authenticatedSecurityRouteFixture struct {
 	handler     http.Handler
 	authCookies *httpcookie.AuthCookies
 	sessionRepo interface {
-		UpdateRecentAuthVerifiedAt(ctx context.Context, sessionID, userID string, verifiedAt timestamp.Time) error
+		UpdateRecentAuthVerifiedAt(ctx context.Context, sessionID, userID string, verifiedAt timestamp.Time) (*model.Session, error)
 		ByID(ctx context.Context, id string) (*model.Session, error)
 	}
 	sessionStart *service.SessionStart

@@ -140,7 +140,7 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		assertEmptyBody(t, response)
 	})
 
-	t.Run("logout deletes context session and clears cookie", func(t *testing.T) {
+	t.Run("logout passes both credentials and clears both cookies", func(t *testing.T) {
 		t.Parallel()
 
 		authService := newContractAuthService()
@@ -151,19 +151,38 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		response := serveAPI(request, authHandler.APILogout)
 
 		assertStatus(t, response, http.StatusNoContent)
-		if authService.deleteUserSessionUserID != contractUserID || authService.deleteUserSessionID != contractSessionID {
-			t.Fatalf("DeleteUserSession input = userID %q sessionID %q", authService.deleteUserSessionUserID, authService.deleteUserSessionID)
+		if authService.logoutUserID != contractUserID || authService.logoutSessionID != contractSessionID ||
+			authService.logoutRefreshToken != contractRefreshToken {
+			t.Fatalf("Logout input = userID %q sessionID %q refresh token present %t",
+				authService.logoutUserID, authService.logoutSessionID, authService.logoutRefreshToken != "")
 		}
 		assertSessionCookiesCleared(t, response)
 	})
 
-	t.Run("logout clears cookie when session row is gone", func(t *testing.T) {
+	// Hypothesis: logout needs a valid access token, so a browser whose access
+	// token expired cannot sign out and keeps a usable refresh cookie.
+	t.Run("logout without an access token uses the refresh cookie and clears both cookies", func(t *testing.T) {
 		t.Parallel()
 
 		authService := newContractAuthService()
-		authService.deleteUserSessionErr = repository.ErrSessionNotFound
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
-		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/auth/logout", "", "")
+		request := newAPIRequest(context.Background(), http.MethodPost, "/v1/auth/logout", "", "")
+		request.AddCookie(&http.Cookie{Name: "refresh_token", Value: contractRefreshToken})
+		response := serveAPI(request, authHandler.APILogout)
+
+		assertStatus(t, response, http.StatusNoContent)
+		if authService.logoutUserID != "" || authService.logoutSessionID != "" || authService.logoutRefreshToken != contractRefreshToken {
+			t.Fatalf("Logout input = userID %q sessionID %q, want refresh-cookie logout", authService.logoutUserID, authService.logoutSessionID)
+		}
+		assertSessionCookiesCleared(t, response)
+	})
+
+	t.Run("logout with no credentials still returns 204 and clears cookies", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
+		request := newAPIRequest(context.Background(), http.MethodPost, "/v1/auth/logout", "", "")
 		response := serveAPI(request, authHandler.APILogout)
 
 		assertStatus(t, response, http.StatusNoContent)
@@ -174,7 +193,7 @@ func TestAuthHandlerRequestContracts(t *testing.T) {
 		t.Parallel()
 
 		authService := newContractAuthService()
-		authService.deleteUserSessionErr = errContractRepositoryDown
+		authService.logoutErr = errContractRepositoryDown
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
 		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/auth/logout", "", "")
 		response := serveAPI(request, authHandler.APILogout)
@@ -1651,6 +1670,10 @@ type contractAuthService struct {
 	deleteUserSessionUserID         string
 	deleteUserSessionID             string
 	deleteUserSessionErr            error
+	logoutUserID                    string
+	logoutSessionID                 string
+	logoutRefreshToken              string
+	logoutErr                       error
 
 	updatePasswordUserID    string
 	updatePasswordSessionID string
@@ -1924,6 +1947,14 @@ func (s *contractAuthService) ListUserSessions(_ context.Context, userID string)
 	s.listSessionsUserID = userID
 
 	return s.sessions, nil
+}
+
+func (s *contractAuthService) Logout(_ context.Context, userID, sessionID, refreshToken string) error {
+	s.logoutUserID = userID
+	s.logoutSessionID = sessionID
+	s.logoutRefreshToken = refreshToken
+
+	return s.logoutErr
 }
 
 func (s *contractAuthService) DeleteUserSession(_ context.Context, userID, sessionID string) error {

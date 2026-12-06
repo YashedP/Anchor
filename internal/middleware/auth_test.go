@@ -530,7 +530,7 @@ func newMiddlewareAccessTokens(t *testing.T) *authtoken.Service {
 func issueMiddlewareToken(t *testing.T, tokens *authtoken.Service) string {
 	t.Helper()
 
-	token, err := tokens.Issue("user-1", "session-1", time.Now())
+	token, err := tokens.Issue("user-1", "session-1", time.Now(), time.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatalf("Issue() error = %v", err)
 	}

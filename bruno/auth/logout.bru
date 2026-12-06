@@ -21,6 +21,9 @@ assert {
 docs {
   # Logout
 
-  Deletes the current session row and clears the `access_token` and
-  `refresh_token` cookies.
+  Ends the browser session identified by a valid `access_token` cookie or by a
+  `refresh_token` cookie matching the session's current or immediately
+  preceding refresh token, so it works after the access token has expired.
+  Always clears both auth cookies and returns `204`, also when no session
+  matched.
 }

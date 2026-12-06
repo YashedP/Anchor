@@ -270,11 +270,11 @@ func TestRecentEmailAuthRequiresInitiatingUserAndSession(t *testing.T) {
 	if err := challengeRepo.Create(context.Background(), challenge); err != nil {
 		t.Fatalf("Create() error = %v", err)
 	}
-	if err := authRepo.CompleteRecentEmailAuth(context.Background(), challenge.ID, challenge.BrowserSecretHash, challenge.CodeHash, userID, "other-session", 5, now); !errors.Is(err, repository.ErrEmailAuthChallengeNotFound) {
+	if _, err := authRepo.CompleteRecentEmailAuth(context.Background(), challenge.ID, challenge.BrowserSecretHash, challenge.CodeHash, userID, "other-session", 5, now); !errors.Is(err, repository.ErrEmailAuthChallengeNotFound) {
 		t.Fatalf("wrong session error = %v, want terminal challenge error", err)
 	}
 	verifiedAt := now.Add(time.Minute)
-	if err := authRepo.CompleteRecentEmailAuth(context.Background(), challenge.ID, challenge.BrowserSecretHash, challenge.CodeHash, userID, sessionID, 5, verifiedAt); err != nil {
+	if _, err := authRepo.CompleteRecentEmailAuth(context.Background(), challenge.ID, challenge.BrowserSecretHash, challenge.CodeHash, userID, sessionID, 5, verifiedAt); err != nil {
 		t.Fatalf("CompleteRecentEmailAuth() error = %v", err)
 	}
 	var refreshed timestamp.Time

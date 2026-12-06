@@ -53,6 +53,7 @@ const (
 
 var (
 	errMissingPasswordResetCookieReader = errors.New("missing password reset cookie reader")
+	errMissingRefreshCookieReader       = errors.New("missing refresh-token cookie reader")
 	errJSONObjectKeyNotString           = errors.New("json object key is not a string")
 	errUnexpectedTrailingJSONToken      = errors.New("unexpected trailing json token")
 )
@@ -245,8 +246,8 @@ func (rl *RateLimiter) cleanup() {
 }
 
 type AuthRateLimiter struct {
-	resolver             clientIPResolver
-	passwordResetCookies passwordResetCookieReader
+	resolver    clientIPResolver
+	authCookies authCookieReader
 
 	passwordLogin    *RateLimiter
 	recentPassword   *RateLimiter
@@ -262,31 +263,33 @@ type AuthRateLimiter struct {
 	refresh          *RateLimiter
 }
 
-type passwordResetCookieReader interface {
+// authCookieReader reads the credential cookies whose failures are limited.
+type authCookieReader interface {
 	PasswordResetSecret(r *http.Request) (string, bool)
+	RefreshToken(r *http.Request) (string, bool)
 }
 
-func NewAuthRateLimiter(resolver clientIPResolver, passwordResetCookies ...passwordResetCookieReader) *AuthRateLimiter {
-	var resetCookies passwordResetCookieReader
-	if len(passwordResetCookies) > 0 {
-		resetCookies = passwordResetCookies[0]
+func NewAuthRateLimiter(resolver clientIPResolver, authCookies ...authCookieReader) *AuthRateLimiter {
+	var cookies authCookieReader
+	if len(authCookies) > 0 {
+		cookies = authCookies[0]
 	}
 
 	return &AuthRateLimiter{
-		resolver:             resolver,
-		passwordResetCookies: resetCookies,
-		passwordLogin:        NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		recentPassword:       NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		emailChallenge:       NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		recentEmail:          NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		forgotPassword:       NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		emailChange:          NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		resetPassword:        NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		emailCode:            NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		oauthStart:           NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		oauthCallback:        NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		recentOAuthStart:     NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		refresh:              NewRateLimiter(refreshRateLimitFailures, authRateLimitWindow),
+		resolver:         resolver,
+		authCookies:      cookies,
+		passwordLogin:    NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		recentPassword:   NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		emailChallenge:   NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		recentEmail:      NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		forgotPassword:   NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		emailChange:      NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		resetPassword:    NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		emailCode:        NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		oauthStart:       NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		oauthCallback:    NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		recentOAuthStart: NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
+		refresh:          NewRateLimiter(refreshRateLimitFailures, authRateLimitWindow),
 	}
 }
 
@@ -717,11 +720,11 @@ func (l *AuthRateLimiter) LimitEmailChangeSend(next api.HandlerFunc) api.Handler
 
 func (l *AuthRateLimiter) LimitResetPassword(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		if l.passwordResetCookies == nil {
+		if l.authCookies == nil {
 			return errMissingPasswordResetCookieReader
 		}
 
-		grantSecret, ok := l.passwordResetCookies.PasswordResetSecret(r)
+		grantSecret, ok := l.authCookies.PasswordResetSecret(r)
 		if !ok {
 			return api.Unauthorized()
 		}
@@ -786,20 +789,30 @@ func (l *AuthRateLimiter) LimitRecentAuthOAuthStart(next api.HandlerFunc) api.Ha
 	}
 }
 
-// LimitRefresh throttles failed refresh-token exchanges per client IP.
-// Successful refreshes, which every signed-in browser makes, do not count.
+// LimitRefresh throttles invalid refresh tokens per client IP without ever
+// blocking a valid one. It acts only after the handler has rejected a token
+// the request actually presented: that failure is counted, and once the IP is
+// over the limit the rejection becomes 429 with Retry-After instead of 401.
+// Successful refreshes and requests without a refresh cookie never count.
 func (l *AuthRateLimiter) LimitRefresh(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		key := l.ipKey(r, authRateLimitPurposeRefresh)
-		if err := l.checkFailure(r, l.refresh, key); err != nil {
-			l.WriteExceeded(w, r, err)
-
-			return nil
+		if l.authCookies == nil {
+			return errMissingRefreshCookieReader
 		}
 
 		err := next(w, r)
-		if api.IsProblem(err, http.StatusUnauthorized, "invalid_refresh_token") {
-			l.recordFailure(r, l.refresh, key)
+		if !api.IsProblem(err, http.StatusUnauthorized, "invalid_refresh_token") {
+			return err
+		}
+
+		if _, presented := l.authCookies.RefreshToken(r); !presented {
+			return err
+		}
+
+		if limitErr := l.checkRequest(r, l.refresh, l.ipKey(r, authRateLimitPurposeRefresh)); limitErr != nil {
+			l.WriteExceeded(w, r, limitErr)
+
+			return nil
 		}
 
 		return err

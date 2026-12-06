@@ -29,7 +29,6 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/oidcverify"
-	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/service"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 	"github.com/YashedP/go-boilerplate/internal/validation"
@@ -89,7 +88,7 @@ type authAuthService interface {
 	CreateSession(ctx context.Context, userID string, info service.SessionRequestInfo) (*service.SessionStart, error)
 	RecentAuthStateOf(session *model.Session) *model.RecentAuthState
 	Refresh(ctx context.Context, refreshToken string) (*service.RefreshResult, error)
-	DeleteUserSession(ctx context.Context, userID, sessionID string) error
+	Logout(ctx context.Context, userID, sessionID, refreshToken string) error
 	Login(ctx context.Context, email, password string) (*model.User, error)
 }
 
@@ -1321,28 +1320,32 @@ func mapAuthMethodMutationError(err error) error {
 	}
 }
 
-// APILogout deletes the current session.
+// APILogout ends the current browser session.
 //
 //	@Summary		Logout
-//	@Description	Deletes the current session row and clears the access-token and refresh-token cookies. Other services may accept the remaining access token until it expires.
+//	@Description	Ends the browser session identified by either credential the browser holds: a valid access-token cookie, or a refresh-token cookie matching the session's current or immediately preceding refresh token, so logout works after the access token has expired. Always clears both auth cookies and returns 204, also when no session matched. Other services may accept a remaining access token until it expires.
 //	@Tags			auth
 //	@Produce		json
-//	@Security		SessionCookie && CSRFToken
+//	@Security		CSRFToken
 //	@Success		204
-//	@Failure		401	{object}	api.Problem
+//	@Failure		403	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
 //	@Router			/v1/auth/logout [post]
 func (h *authHandler) APILogout(w http.ResponseWriter, r *http.Request) error {
-	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
-	sessionID := ctxkeys.Get(r.Context(), ctxkeys.Principal).SessionID
+	principal := ctxkeys.Get(r.Context(), ctxkeys.Principal)
+	refreshToken, _ := h.authCookies.RefreshToken(r)
 
-	if err := h.authService.DeleteUserSession(r.Context(), userID, sessionID); err != nil {
-		if !errors.Is(err, repository.ErrSessionNotFound) {
-			return fmt.Errorf("delete logout session: %w", err)
-		}
+	userID, sessionID := "", ""
+	if principal.HasSession() {
+		userID, sessionID = principal.Subject, principal.SessionID
+	}
+
+	if err := h.authService.Logout(r.Context(), userID, sessionID, refreshToken); err != nil {
+		return fmt.Errorf("logout: %w", err)
 	}
 
 	h.authCookies.ClearAuthTokens(w)
+	setNoStore(w)
 	api.WriteNoContent(w)
 
 	return nil
@@ -1351,7 +1354,7 @@ func (h *authHandler) APILogout(w http.ResponseWriter, r *http.Request) error {
 // APIRefresh exchanges the refresh-token cookie for new session cookies.
 //
 //	@Summary		Refresh session tokens
-//	@Description	Reads only the HttpOnly refresh-token cookie and issues a new access-token cookie. The refresh token rotates and a new refresh-token cookie is set, except when a refresh token rotated within the last 30 seconds is presented (concurrent requests from one browser): then only the access-token cookie is set. Every failure returns 401 invalid_refresh_token and clears both auth cookies; replaying a rotated refresh token after the grace window also ends its session.
+//	@Description	Reads only the HttpOnly refresh-token cookie. Returns 204 and sets a new access-token cookie in every success case. A current refresh token rotates and a new refresh-token cookie is also set. A refresh token superseded within the last 30 seconds (concurrent requests from one browser) sets only the access-token cookie and leaves the refresh-token cookie untouched. The immediately preceding refresh token presented later, while its replacement has never been used, means the rotating response was lost: the session rotates again and both cookies are set. Any other superseded refresh token is reuse: the session ends. A session that has superseded its maximum number of refresh tokens also ends. Reuse, an unknown token, an expired or ended session, or the per-session limit returns 401 invalid_refresh_token and clears both auth cookies; a request without a refresh-token cookie returns 401 invalid_refresh_token and sets no cookies. Only requests that present an invalid refresh token count toward the per-IP failure limit; past it they receive 429 rate_limited with Retry-After instead of 401, still clearing both auth cookies, and a valid refresh token is never limited.
 //	@Tags			auth
 //	@Produce		json
 //	@Security		CSRFToken
@@ -1362,15 +1365,19 @@ func (h *authHandler) APILogout(w http.ResponseWriter, r *http.Request) error {
 //	@Failure		500	{object}	api.Problem
 //	@Router			/v1/auth/refresh [post]
 func (h *authHandler) APIRefresh(w http.ResponseWriter, r *http.Request) error {
+	setNoStore(w)
+
 	refreshToken, ok := h.authCookies.RefreshToken(r)
 	if !ok {
-		return h.refreshFailure(w)
+		return invalidRefreshTokenError()
 	}
 
 	result, err := h.authService.Refresh(r.Context(), refreshToken)
 	if err != nil {
 		if errors.Is(err, service.ErrRefreshTokenInvalid) {
-			return h.refreshFailure(w)
+			h.authCookies.ClearAuthTokens(w)
+
+			return invalidRefreshTokenError()
 		}
 
 		return fmt.Errorf("refresh session tokens: %w", err)
@@ -1382,7 +1389,6 @@ func (h *authHandler) APIRefresh(w http.ResponseWriter, r *http.Request) error {
 		h.authCookies.SetRefreshToken(w, result.RefreshToken, result.Session.ExpiresAt.Time)
 	}
 
-	setNoStore(w)
 	api.WriteNoContent(w)
 
 	return nil
@@ -1573,10 +1579,7 @@ func (h *authHandler) recentAuthError(w http.ResponseWriter, err error) error {
 	return mapRecentAuthError(err)
 }
 
-func (h *authHandler) refreshFailure(w http.ResponseWriter) error {
-	h.authCookies.ClearAuthTokens(w)
-	setNoStore(w)
-
+func invalidRefreshTokenError() error {
 	return api.Error( //nolint:wrapcheck
 		http.StatusUnauthorized,
 		"invalid_refresh_token",

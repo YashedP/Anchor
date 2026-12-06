@@ -321,20 +321,20 @@ func (r *fakeSessionRepo) ListActiveByUser(_ context.Context, userID string, now
 	return sessions, nil
 }
 
-func (r *fakeSessionRepo) UpdateRecentAuthVerifiedAt(_ context.Context, id, userID string, verifiedAt timestamp.Time) error {
+func (r *fakeSessionRepo) UpdateRecentAuthVerifiedAt(_ context.Context, id, userID string, verifiedAt timestamp.Time) (*model.Session, error) {
 	r.recentAuthSessionID = id
 	r.recentAuthUserID = userID
 	r.recentAuthVerifiedAt = verifiedAt
 
 	session, ok := r.sessionsByID[id]
 	if !ok || session.UserID != userID {
-		return repository.ErrSessionNotFound
+		return nil, repository.ErrSessionNotFound
 	}
 
 	session.RecentAuthVerifiedAt = verifiedAt
 	r.sessionsByHash[session.TokenHash] = cloneSession(session)
 
-	return nil
+	return cloneSession(session), nil
 }
 
 func (r *fakeSessionRepo) ActiveByIDAndUser(_ context.Context, id, userID string, now timestamp.Time) (*model.Session, error) {
@@ -351,44 +351,29 @@ func (r *fakeSessionRepo) ActiveByIDAndUser(_ context.Context, id, userID string
 	return cloneSession(session), nil
 }
 
-func (r *fakeSessionRepo) ActiveByPreviousTokenHash(_ context.Context, tokenHash string, now timestamp.Time) (*model.Session, error) {
-	for _, session := range r.sessionsByID {
-		if session.PreviousTokenHash != nil && *session.PreviousTokenHash == tokenHash && session.ExpiresAt.After(now.Time) {
-			return cloneSession(session), nil
-		}
-	}
+// The refresh-token state machine is tested against real SQLite and
+// PostgreSQL repositories (auth_refresh_test.go), never against this fake,
+// because its correctness lives in conditional SQL.
+var errFakeRefreshUnsupported = errors.New("fake session repository does not model refresh tokens; use the real repository")
 
-	return nil, repository.ErrSessionNotFound
+func (r *fakeSessionRepo) RotateRefreshToken(context.Context, string, string, timestamp.Time, int) (*model.Session, error) {
+	return nil, errFakeRefreshUnsupported
 }
 
-func (r *fakeSessionRepo) RotateRefreshToken(_ context.Context, currentHash, newHash string, now timestamp.Time) (*model.Session, error) {
-	session, ok := r.sessionsByHash[currentHash]
-	if !ok || !session.ExpiresAt.After(now.Time) {
-		return nil, repository.ErrSessionNotFound
-	}
-
-	stored := r.sessionsByID[session.ID]
-	previous := stored.TokenHash
-	stored.PreviousTokenHash = &previous
-	stored.TokenHash = newHash
-	stored.RotatedAt = &now
-	stored.LastSeenAt = now
-	delete(r.sessionsByHash, currentHash)
-	r.sessionsByHash[newHash] = stored
-
-	return cloneSession(stored), nil
+func (r *fakeSessionRepo) SupersededRefreshToken(context.Context, string, timestamp.Time) (*repository.SupersededRefreshToken, error) {
+	return nil, errFakeRefreshUnsupported
 }
 
-func (r *fakeSessionRepo) DeleteByIDAndPreviousTokenHash(_ context.Context, id, tokenHash string) error {
-	session, ok := r.sessionsByID[id]
-	if !ok || session.PreviousTokenHash == nil || *session.PreviousTokenHash != tokenHash {
-		return repository.ErrSessionNotFound
-	}
+func (r *fakeSessionRepo) ReplaceUndeliveredRefreshToken(context.Context, repository.UndeliveredRefreshTokenReplacement) (*model.Session, error) {
+	return nil, errFakeRefreshUnsupported
+}
 
-	delete(r.sessionsByID, id)
-	delete(r.sessionsByHash, session.TokenHash)
+func (r *fakeSessionRepo) DeleteBySupersededTokenHash(context.Context, string, string) error {
+	return errFakeRefreshUnsupported
+}
 
-	return nil
+func (r *fakeSessionRepo) DeleteByRefreshTokenHash(context.Context, string) error {
+	return errFakeRefreshUnsupported
 }
 
 func (r *fakeSessionRepo) DeleteByIDAndUser(_ context.Context, id, userID string) error {
@@ -511,10 +496,10 @@ func (r *fakeAuthRepo) CompleteEmailSignIn(
 	return authenticated, nil
 }
 
-func (r *fakeAuthRepo) CompleteRecentEmailAuth(ctx context.Context, challengeID, browserSecretHash, codeHash, userID, sessionID string, _ int, now timestamp.Time) error {
+func (r *fakeAuthRepo) CompleteRecentEmailAuth(ctx context.Context, challengeID, browserSecretHash, codeHash, userID, sessionID string, _ int, now timestamp.Time) (*model.Session, error) {
 	challenge, ok := r.emailChallengeRepo.challenges[challengeID]
 	if !ok || challenge.BrowserSecretHash != browserSecretHash || challenge.CodeHash != codeHash || challenge.Purpose != model.EmailAuthChallengePurposeRecentAuth || challenge.UserID == nil || *challenge.UserID != userID || challenge.SessionID == nil || *challenge.SessionID != sessionID || !challenge.ExpiresAt.After(now.Time) {
-		return repository.ErrEmailAuthChallengeNotFound
+		return nil, repository.ErrEmailAuthChallengeNotFound
 	}
 	delete(r.emailChallengeRepo.challenges, challengeID)
 

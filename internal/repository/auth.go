@@ -27,7 +27,7 @@ var (
 //nolint:interfacebloat // Cross-table auth transactions intentionally share this cohesive persistence boundary.
 type AuthRepository interface {
 	CompleteEmailSignIn(ctx context.Context, challengeID, browserSecretHash, codeHash string, maxAttempts int, user *model.User, profile *model.Profile, subscription *model.Subscription, session *model.Session, now timestamp.Time) (*model.User, error)
-	CompleteRecentEmailAuth(ctx context.Context, challengeID, browserSecretHash, codeHash, userID, sessionID string, maxAttempts int, now timestamp.Time) error
+	CompleteRecentEmailAuth(ctx context.Context, challengeID, browserSecretHash, codeHash, userID, sessionID string, maxAttempts int, now timestamp.Time) (*model.Session, error)
 	CreatePasswordResetChallenge(ctx context.Context, email string, challenge *model.EmailAuthChallenge) error
 	CompletePasswordResetChallenge(ctx context.Context, challengeID, browserSecretHash, codeHash string, maxAttempts int, grant *model.AuthGrant, now timestamp.Time) error
 	ProvisionOAuthAccount(ctx context.Context, user *model.User, profile *model.Profile, subscription *model.Subscription, identity *model.AuthIdentity) error
@@ -483,21 +483,23 @@ func (r *authRepository) CompleteEmailSignIn(
 	return &authenticated, nil
 }
 
+// CompleteRecentEmailAuth consumes a recent-auth email code and records the
+// confirmation on the session, returning the updated session.
 func (r *authRepository) CompleteRecentEmailAuth(
 	ctx context.Context,
 	challengeID, browserSecretHash, codeHash, userID, sessionID string,
 	maxAttempts int,
 	now timestamp.Time,
-) error {
+) (*model.Session, error) {
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("begin recent email auth transaction: %w", err)
+		return nil, fmt.Errorf("begin recent email auth transaction: %w", err)
 	}
 
 	defer func() { _ = tx.Rollback() }()
 
 	if err := lockUser(ctx, tx, userID, ErrEmailAuthChallengeNotFound); err != nil {
-		return fmt.Errorf("lock recent email auth owner: %w", err)
+		return nil, fmt.Errorf("lock recent email auth owner: %w", err)
 	}
 
 	_, verification, err := consumeEmailAuthChallenge(
@@ -505,38 +507,42 @@ func (r *authRepository) CompleteRecentEmailAuth(
 		model.EmailAuthChallengePurposeRecentAuth, userID, sessionID, maxAttempts, now,
 	)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	if verification != emailAuthChallengeVerified {
 		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("commit failed recent email-code attempt: %w", err)
+			return nil, fmt.Errorf("commit failed recent email-code attempt: %w", err)
 		}
 
 		if verification == emailAuthChallengeRetryableFailure {
-			return ErrEmailAuthCodeInvalid
+			return nil, ErrEmailAuthCodeInvalid
 		}
 
-		return ErrEmailAuthChallengeNotFound
+		return nil, ErrEmailAuthChallengeNotFound
 	}
 
-	result, err := tx.ExecContext(ctx, `
+	session := &model.Session{}
+
+	err = tx.GetContext(ctx, session, `
 		UPDATE sessions SET recent_auth_verified_at = $1
 		WHERE id = $2 AND user_id = $3 AND expires_at > $1
-	`, now, sessionID, userID)
-	if err != nil {
-		return fmt.Errorf("refresh recent email auth session: %w", err)
-	}
+		RETURNING `+sessionColumns,
+		now, sessionID, userID,
+	)
 
-	if err := requireAffectedRows(result, ErrEmailAuthChallengeNotFound); err != nil {
-		return err
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, ErrEmailAuthChallengeNotFound
+	case err != nil:
+		return nil, fmt.Errorf("refresh recent email auth session: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit recent email auth transaction: %w", err)
+		return nil, fmt.Errorf("commit recent email auth transaction: %w", err)
 	}
 
-	return nil
+	return session, nil
 }
 
 func consumeEmailAuthChallenge(

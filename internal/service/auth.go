@@ -45,6 +45,7 @@ var (
 	ErrRecentAuthRequired            = errors.New("recent auth required")
 	ErrSessionNotActive              = errors.New("session is not active")
 	ErrRefreshTokenInvalid           = errors.New("refresh token invalid")
+	errRefreshStateChanged           = errors.New("refresh-token state changed concurrently")
 	ErrUnsupportedOAuthProvider      = errors.New("unsupported oauth provider")
 	ErrForgotPasswordDelivery        = errors.New("forgot password email delivery failed")
 	ErrInvalidCurrentPassword        = errors.New("current password is incorrect")
@@ -57,10 +58,24 @@ const (
 	recentAuthWindow         = 15 * time.Minute
 	emailAuthCodeLength      = 8
 	emailAuthMaxAttempts     = 5
-	// RefreshGraceWindow is how long a just-rotated refresh token still yields
-	// an access token, so concurrent requests from one browser do not sign it
-	// out. Presenting it later is treated as theft and ends the session.
+	// RefreshGraceWindow is how long any superseded refresh token still yields
+	// an access token without rotating, so concurrent requests from one browser
+	// do not sign it out. After it, only the previous token may rotate again
+	// (its response was lost); any other superseded token is reuse.
 	RefreshGraceWindow = 30 * time.Second
+	// refreshAttempts bounds re-classification when a concurrent request
+	// changes the session between reading and the conditional write. Each
+	// retry follows another request's committed transition, and a token's
+	// state can change at most twice (current to superseded, then previous to
+	// re-rotated or ended), so three attempts always reach a stable answer.
+	refreshAttempts = 3
+	// refreshRotationsPerAccessTokenLifetime and refreshRotationAllowance
+	// bound how many refresh tokens one session may supersede over its whole
+	// life: four rotations per access-token lifetime on average, plus a fixed
+	// allowance. A browser refreshes about once per lifetime, so only a client
+	// looping on refresh reaches the limit; its session then ends.
+	refreshRotationsPerAccessTokenLifetime = 4
+	refreshRotationAllowance               = 64
 )
 
 const emailAuthCodeAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -100,8 +115,9 @@ type SessionStart struct {
 }
 
 // RefreshResult is the outcome of exchanging a refresh token. RefreshToken is
-// empty when a just-rotated token was presented inside the grace window: the
-// browser already holds the replacement, so no new refresh cookie is set.
+// empty when a superseded token was presented inside its grace window: the
+// browser already holds, or is about to receive, the replacement, so the
+// refresh cookie must be left untouched.
 type RefreshResult struct {
 	AccessToken  authtoken.Token
 	RefreshToken string
@@ -131,10 +147,12 @@ type AuthService struct {
 	accessTokens                 accessTokenIssuer
 	sessionExpiry                time.Duration
 	emailTokenExpiry             time.Duration
+	maxSupersededRefreshTokens   int
 }
 
 type accessTokenIssuer interface {
-	Issue(subject, sessionID string, authTime time.Time) (authtoken.Token, error)
+	Issue(subject, sessionID string, authTime, sessionExpiresAt time.Time) (authtoken.Token, error)
+	Lifetime() time.Duration
 }
 
 var _ accessTokenIssuer = (*authtoken.Service)(nil)
@@ -174,7 +192,20 @@ func NewAuthService(
 		accessTokens:                 accessTokens,
 		sessionExpiry:                sessionExpiry,
 		emailTokenExpiry:             emailTokenExpiry,
+		maxSupersededRefreshTokens:   maxSupersededRefreshTokens(sessionExpiry, accessTokens.Lifetime()),
 	}
+}
+
+// maxSupersededRefreshTokens is the most refresh tokens one session may
+// supersede before it ends, which bounds the hashes stored per session.
+func maxSupersededRefreshTokens(sessionExpiry, accessTokenLifetime time.Duration) int {
+	if accessTokenLifetime <= 0 {
+		accessTokenLifetime = time.Minute
+	}
+
+	lifetimes := (sessionExpiry + accessTokenLifetime - 1) / accessTokenLifetime
+
+	return int(lifetimes)*refreshRotationsPerAccessTokenLifetime + refreshRotationAllowance
 }
 
 func (s *AuthService) Login(ctx context.Context, email, password string) (*model.User, error) {
@@ -296,9 +327,16 @@ func (s *AuthService) withAccessToken(start *SessionStart) (*SessionStart, error
 	return start, nil
 }
 
+// issueAccessToken signs an access token that expires no later than the
+// session. It returns ErrSessionNotActive when the session is about to end.
+//
 //nolint:funcorder // Kept beside the session constructors it completes.
 func (s *AuthService) issueAccessToken(session *model.Session) (authtoken.Token, error) {
-	token, err := s.accessTokens.Issue(session.UserID, session.ID, session.RecentAuthVerifiedAt.Time)
+	token, err := s.accessTokens.Issue(session.UserID, session.ID, session.RecentAuthVerifiedAt.Time, session.ExpiresAt.Time)
+	if errors.Is(err, authtoken.ErrSessionEnded) {
+		return authtoken.Token{}, ErrSessionNotActive
+	}
+
 	if err != nil {
 		return authtoken.Token{}, fmt.Errorf("issue access token: %w", err)
 	}
@@ -306,11 +344,24 @@ func (s *AuthService) issueAccessToken(session *model.Session) (authtoken.Token,
 	return token, nil
 }
 
-// Refresh exchanges a refresh token for a new access token. The current token
-// rotates. The token replaced by the last rotation still yields an access token
-// inside RefreshGraceWindow, without rotating again; after the window it is
-// treated as stolen and the session is deleted. Every failure is
-// ErrRefreshTokenInvalid so callers cannot distinguish unknown from reused.
+// Refresh exchanges a refresh token for a new access token. Every token a
+// session has issued stays recognisable until the session ends, and the
+// presented token is classified as exactly one of:
+//
+//   - current: rotate; the result carries a new refresh token. Exactly one of
+//     several concurrent callers wins.
+//   - superseded at most RefreshGraceWindow ago: concurrent requests from one
+//     browser. Issue an access token only; do not rotate.
+//   - the previous token (the one presented to obtain the current token),
+//     superseded longer ago: the response carrying the current token was
+//     lost, because presenting the current token would have rotated it and
+//     made this token no longer previous. Rotate again from it; the result
+//     carries a new refresh token and the undelivered one is retired.
+//   - any other superseded token: reuse. Delete the session.
+//   - anything else, or a token of an expired session: invalid.
+//
+// Every failure is ErrRefreshTokenInvalid so callers cannot distinguish
+// unknown, expired, and reused tokens.
 func (s *AuthService) Refresh(ctx context.Context, refreshToken string) (*RefreshResult, error) {
 	if !validOpaqueToken(refreshToken) {
 		return nil, ErrRefreshTokenInvalid
@@ -318,6 +369,18 @@ func (s *AuthService) Refresh(ctx context.Context, refreshToken string) (*Refres
 
 	presentedHash := hashOpaqueToken(refreshToken)
 
+	for range refreshAttempts {
+		result, err := s.refreshOnce(ctx, presentedHash)
+		if !errors.Is(err, errRefreshStateChanged) {
+			return result, err
+		}
+	}
+
+	return nil, fmt.Errorf("refresh token: %w", errRefreshStateChanged)
+}
+
+//nolint:funcorder // Kept beside Refresh, whose state machine it implements.
+func (s *AuthService) refreshOnce(ctx context.Context, presentedHash string) (*RefreshResult, error) {
 	nextToken, err := generateSessionToken()
 	if err != nil {
 		return nil, err
@@ -325,50 +388,131 @@ func (s *AuthService) Refresh(ctx context.Context, refreshToken string) (*Refres
 
 	now := timestamp.Now()
 
-	session, err := s.sessionRepository.RotateRefreshToken(ctx, presentedHash, hashOpaqueToken(nextToken), now)
+	session, err := s.sessionRepository.RotateRefreshToken(ctx, presentedHash, hashOpaqueToken(nextToken), now, s.maxSupersededRefreshTokens)
 	switch {
 	case err == nil:
-		token, err := s.issueAccessToken(session)
-		if err != nil {
-			return nil, err
-		}
+		return s.rotatedRefreshResult(session, nextToken)
+	case errors.Is(err, repository.ErrRefreshTokenLimitReached):
+		slog.WarnContext(ctx, "session reached its refresh-token limit; session ended")
 
-		return &RefreshResult{AccessToken: token, RefreshToken: nextToken, Session: session}, nil
+		return nil, ErrRefreshTokenInvalid
 	case !errors.Is(err, repository.ErrSessionNotFound):
 		return nil, fmt.Errorf("rotate refresh token: %w", err)
 	}
 
-	return s.refreshWithPreviousToken(ctx, presentedHash, now)
-}
-
-//nolint:funcorder // Kept beside Refresh, whose grace and reuse paths it owns.
-func (s *AuthService) refreshWithPreviousToken(ctx context.Context, presentedHash string, now timestamp.Time) (*RefreshResult, error) {
-	session, err := s.sessionRepository.ActiveByPreviousTokenHash(ctx, presentedHash, now)
+	superseded, err := s.sessionRepository.SupersededRefreshToken(ctx, presentedHash, now)
 	if errors.Is(err, repository.ErrSessionNotFound) {
 		return nil, ErrRefreshTokenInvalid
 	}
 
 	if err != nil {
-		return nil, fmt.Errorf("load session by previous refresh token: %w", err)
+		return nil, fmt.Errorf("load superseded refresh token: %w", err)
 	}
 
-	if session.RotatedAt != nil && now.Before(session.RotatedAt.Add(RefreshGraceWindow).Time) {
+	session = superseded.Session
+	graceCutoff := now.Add(-RefreshGraceWindow)
+
+	switch {
+	case superseded.SupersededAt.After(graceCutoff.Time):
 		token, err := s.issueAccessToken(session)
 		if err != nil {
-			return nil, err
+			return nil, refreshIssueError(err)
 		}
 
 		return &RefreshResult{AccessToken: token, Session: session}, nil
+	case session.PreviousTokenHash != nil && *session.PreviousTokenHash == presentedHash:
+		return s.replaceUndeliveredRefreshToken(ctx, session, presentedHash, nextToken, now, graceCutoff)
+	default:
+		return nil, s.endSessionAfterReuse(ctx, session, presentedHash)
 	}
+}
 
-	err = s.sessionRepository.DeleteByIDAndPreviousTokenHash(ctx, session.ID, presentedHash)
+// replaceUndeliveredRefreshToken handles the previous token presented after
+// its grace window: the browser never received the current token.
+//
+//nolint:funcorder // Kept beside Refresh, whose state machine it implements.
+func (s *AuthService) replaceUndeliveredRefreshToken(
+	ctx context.Context,
+	session *model.Session,
+	presentedHash, nextToken string,
+	now, graceCutoff timestamp.Time,
+) (*RefreshResult, error) {
+	replaced, err := s.sessionRepository.ReplaceUndeliveredRefreshToken(ctx, repository.UndeliveredRefreshTokenReplacement{
+		SessionID:       session.ID,
+		PreviousHash:    presentedHash,
+		UndeliveredHash: session.TokenHash,
+		NewHash:         hashOpaqueToken(nextToken),
+		Now:             now,
+		GraceCutoff:     graceCutoff,
+		MaxSuperseded:   s.maxSupersededRefreshTokens,
+	})
+
+	switch {
+	case err == nil:
+		slog.InfoContext(ctx, "refresh token re-rotated after an undelivered rotation", "user_id", replaced.UserID, "session_id", replaced.ID)
+
+		return s.rotatedRefreshResult(replaced, nextToken)
+	case errors.Is(err, repository.ErrSessionNotFound):
+		return nil, errRefreshStateChanged
+	case errors.Is(err, repository.ErrRefreshTokenLimitReached):
+		slog.WarnContext(ctx, "session reached its refresh-token limit; session ended", "user_id", session.UserID, "session_id", session.ID)
+
+		return nil, ErrRefreshTokenInvalid
+	default:
+		return nil, fmt.Errorf("replace undelivered refresh token: %w", err)
+	}
+}
+
+//nolint:funcorder // Kept beside Refresh, whose state machine it implements.
+func (s *AuthService) endSessionAfterReuse(ctx context.Context, session *model.Session, presentedHash string) error {
+	err := s.sessionRepository.DeleteBySupersededTokenHash(ctx, session.ID, presentedHash)
 	if err != nil && !errors.Is(err, repository.ErrSessionNotFound) {
-		return nil, fmt.Errorf("end session after refresh token reuse: %w", err)
+		return fmt.Errorf("end session after refresh token reuse: %w", err)
 	}
 
 	slog.WarnContext(ctx, "refresh token reuse detected; session ended", "user_id", session.UserID, "session_id", session.ID)
 
-	return nil, ErrRefreshTokenInvalid
+	return ErrRefreshTokenInvalid
+}
+
+//nolint:funcorder // Kept beside Refresh, whose state machine it implements.
+func (s *AuthService) rotatedRefreshResult(session *model.Session, refreshToken string) (*RefreshResult, error) {
+	token, err := s.issueAccessToken(session)
+	if err != nil {
+		return nil, refreshIssueError(err)
+	}
+
+	return &RefreshResult{AccessToken: token, RefreshToken: refreshToken, Session: session}, nil
+}
+
+func refreshIssueError(err error) error {
+	if errors.Is(err, ErrSessionNotActive) {
+		return ErrRefreshTokenInvalid
+	}
+
+	return err
+}
+
+// Logout ends the caller's session from whichever credential it holds: the
+// session named by a verified access token, and the session whose current or
+// previous refresh token matches refreshToken. A session ID alone never ends a
+// session. It is not an error when no session matches.
+func (s *AuthService) Logout(ctx context.Context, userID, sessionID, refreshToken string) error {
+	if userID != "" && sessionID != "" {
+		err := s.sessionRepository.DeleteByIDAndUser(ctx, sessionID, userID)
+		if err != nil && !errors.Is(err, repository.ErrSessionNotFound) {
+			return fmt.Errorf("delete logout session: %w", err)
+		}
+	}
+
+	if validOpaqueToken(refreshToken) {
+		err := s.sessionRepository.DeleteByRefreshTokenHash(ctx, hashOpaqueToken(refreshToken))
+		if err != nil && !errors.Is(err, repository.ErrSessionNotFound) {
+			return fmt.Errorf("delete logout session by refresh token: %w", err)
+		}
+	}
+
+	return nil
 }
 
 // CurrentSession reads the active session row behind an access token. It
@@ -837,7 +981,7 @@ func (s *AuthService) CompleteEmailSignIn(
 func (s *AuthService) CompleteRecentEmailAuth(ctx context.Context, challengeID, browserSecret, code, userID, sessionID string) (authtoken.Token, error) {
 	verifiedAt := timestamp.Now()
 
-	err := s.authRepository.CompleteRecentEmailAuth(
+	session, err := s.authRepository.CompleteRecentEmailAuth(
 		ctx,
 		challengeID,
 		hashOpaqueToken(browserSecret),
@@ -860,7 +1004,7 @@ func (s *AuthService) CompleteRecentEmailAuth(ctx context.Context, challengeID, 
 
 	slog.InfoContext(ctx, "recent auth confirmed via email code", "user_id", userID)
 
-	return s.accessTokenAfterRecentAuth(userID, sessionID, verifiedAt)
+	return s.issueAccessToken(session)
 }
 
 func generateEmailAuthCode() (string, error) {
@@ -1147,8 +1291,8 @@ func (s *AuthService) RecentAuthStateOf(session *model.Session) *model.RecentAut
 
 //nolint:funcorder // Shared recent-auth mutation helper stays next to recent-auth readers.
 func (s *AuthService) refreshRecentAuth(ctx context.Context, userID, sessionID string) (authtoken.Token, error) {
-	now := timestamp.Now()
-	if err := s.sessionRepository.UpdateRecentAuthVerifiedAt(ctx, sessionID, userID, now); err != nil {
+	session, err := s.sessionRepository.UpdateRecentAuthVerifiedAt(ctx, sessionID, userID, timestamp.Now())
+	if err != nil {
 		if errors.Is(err, repository.ErrSessionNotFound) {
 			return authtoken.Token{}, ErrSessionNotActive
 		}
@@ -1156,17 +1300,7 @@ func (s *AuthService) refreshRecentAuth(ctx context.Context, userID, sessionID s
 		return authtoken.Token{}, fmt.Errorf("update recent auth verified at: %w", err)
 	}
 
-	return s.accessTokenAfterRecentAuth(userID, sessionID, now)
-}
-
-//nolint:funcorder // Shared recent-auth helper stays next to recent-auth readers.
-func (s *AuthService) accessTokenAfterRecentAuth(userID, sessionID string, verifiedAt timestamp.Time) (authtoken.Token, error) {
-	token, err := s.accessTokens.Issue(userID, sessionID, verifiedAt.Time)
-	if err != nil {
-		return authtoken.Token{}, fmt.Errorf("reissue access token after recent auth: %w", err)
-	}
-
-	return token, nil
+	return s.issueAccessToken(session)
 }
 
 //nolint:funcorder // OAuth helpers stay beside the OAuth workflows they support.

@@ -134,148 +134,6 @@ func TestAuthServiceSessionLifecycle(t *testing.T) {
 	}
 }
 
-// Hypothesis: a refresh leaves the old token valid, or never rotates, so a
-// stolen refresh token stays usable indefinitely.
-func TestAuthServiceRefreshRotatesAndUpdatesLastSeen(t *testing.T) {
-	t.Parallel()
-
-	fixture := newAuthServiceFixture(t)
-	start, err := fixture.service.CreateSession(context.Background(), serviceTestUserID, service.SessionRequestInfo{})
-	if err != nil {
-		t.Fatalf("CreateSession() error = %v", err)
-	}
-
-	stale := timestamp.From(time.Now().Add(-time.Hour))
-	fixture.sessionRepo.sessionsByID[start.Session.ID].LastSeenAt = stale
-
-	result, err := fixture.service.Refresh(context.Background(), start.RefreshToken)
-	if err != nil {
-		t.Fatalf("Refresh() error = %v", err)
-	}
-
-	if result.RefreshToken == "" || result.RefreshToken == start.RefreshToken {
-		t.Fatalf("Refresh() refresh token = %q, want a new rotated token", result.RefreshToken)
-	}
-
-	stored := fixture.sessionRepo.sessionsByID[start.Session.ID]
-	if stored.TokenHash == start.Session.TokenHash || stored.PreviousTokenHash == nil || *stored.PreviousTokenHash != start.Session.TokenHash {
-		t.Fatalf("stored hashes = current %q previous %v, want rotation", stored.TokenHash, stored.PreviousTokenHash)
-	}
-
-	if !stored.LastSeenAt.After(stale.Time) {
-		t.Fatalf("LastSeenAt = %v, want updated on refresh", stored.LastSeenAt)
-	}
-
-	claims, err := fixture.accessTokens.Verify(result.AccessToken.Value)
-	if err != nil || claims.SessionID != start.Session.ID || claims.Subject != serviceTestUserID {
-		t.Fatalf("refreshed access token claims = %#v, %v", claims, err)
-	}
-
-	if _, err := fixture.service.Refresh(context.Background(), result.RefreshToken); err != nil {
-		t.Fatalf("Refresh(rotated token) error = %v", err)
-	}
-}
-
-// Hypothesis: concurrent refreshes from one browser sign it out, because the
-// second request presents the token the first just rotated.
-func TestAuthServiceRefreshGraceWindowIssuesAccessTokenWithoutRotating(t *testing.T) {
-	t.Parallel()
-
-	fixture := newAuthServiceFixture(t)
-	start, err := fixture.service.CreateSession(context.Background(), serviceTestUserID, service.SessionRequestInfo{})
-	if err != nil {
-		t.Fatalf("CreateSession() error = %v", err)
-	}
-
-	first, err := fixture.service.Refresh(context.Background(), start.RefreshToken)
-	if err != nil {
-		t.Fatalf("Refresh() first error = %v", err)
-	}
-
-	currentHash := fixture.sessionRepo.sessionsByID[start.Session.ID].TokenHash
-
-	second, err := fixture.service.Refresh(context.Background(), start.RefreshToken)
-	if err != nil {
-		t.Fatalf("Refresh() inside grace window error = %v", err)
-	}
-
-	if second.RefreshToken != "" {
-		t.Fatal("grace-window refresh rotated again; the browser already holds the first rotation's token")
-	}
-
-	if _, err := fixture.accessTokens.Verify(second.AccessToken.Value); err != nil {
-		t.Fatalf("grace-window access token invalid: %v", err)
-	}
-
-	if fixture.sessionRepo.sessionsByID[start.Session.ID].TokenHash != currentHash {
-		t.Fatal("grace-window refresh changed the current refresh-token hash")
-	}
-
-	if _, err := fixture.service.Refresh(context.Background(), first.RefreshToken); err != nil {
-		t.Fatalf("Refresh(first rotation token) after grace use error = %v", err)
-	}
-}
-
-// Hypothesis: replaying a rotated refresh token after the grace window keeps
-// working, so a thief and the user share the session.
-func TestAuthServiceRefreshReuseAfterGraceWindowEndsSession(t *testing.T) {
-	t.Parallel()
-
-	fixture := newAuthServiceFixture(t)
-	start, err := fixture.service.CreateSession(context.Background(), serviceTestUserID, service.SessionRequestInfo{})
-	if err != nil {
-		t.Fatalf("CreateSession() error = %v", err)
-	}
-
-	rotated, err := fixture.service.Refresh(context.Background(), start.RefreshToken)
-	if err != nil {
-		t.Fatalf("Refresh() error = %v", err)
-	}
-
-	expiredGrace := timestamp.From(time.Now().Add(-service.RefreshGraceWindow - time.Second))
-	fixture.sessionRepo.sessionsByID[start.Session.ID].RotatedAt = &expiredGrace
-
-	if _, err := fixture.service.Refresh(context.Background(), start.RefreshToken); !errors.Is(err, service.ErrRefreshTokenInvalid) {
-		t.Fatalf("Refresh(replayed token) error = %v, want ErrRefreshTokenInvalid", err)
-	}
-
-	if _, ok := fixture.sessionRepo.sessionsByID[start.Session.ID]; ok {
-		t.Fatal("refresh-token reuse did not delete the session")
-	}
-
-	if _, err := fixture.service.Refresh(context.Background(), rotated.RefreshToken); !errors.Is(err, service.ErrRefreshTokenInvalid) {
-		t.Fatalf("Refresh(legitimate holder after theft) error = %v, want ErrRefreshTokenInvalid", err)
-	}
-}
-
-func TestAuthServiceRefreshRejectsUnknownMalformedAndExpiredTokens(t *testing.T) {
-	t.Parallel()
-
-	fixture := newAuthServiceFixture(t)
-	start, err := fixture.service.CreateSession(context.Background(), serviceTestUserID, service.SessionRequestInfo{})
-	if err != nil {
-		t.Fatalf("CreateSession() error = %v", err)
-	}
-
-	unknown := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
-	for name, token := range map[string]string{
-		"empty":      "",
-		"not base64": "not base64!",
-		"too short":  base64.RawURLEncoding.EncodeToString(make([]byte, 8)),
-		"unknown":    unknown,
-	} {
-		if _, err := fixture.service.Refresh(context.Background(), token); !errors.Is(err, service.ErrRefreshTokenInvalid) {
-			t.Fatalf("Refresh(%s) error = %v, want ErrRefreshTokenInvalid", name, err)
-		}
-	}
-
-	fixture.sessionRepo.sessionsByID[start.Session.ID].ExpiresAt = timestamp.From(time.Now().Add(-time.Minute))
-	fixture.sessionRepo.sessionsByHash[start.Session.TokenHash].ExpiresAt = timestamp.From(time.Now().Add(-time.Minute))
-	if _, err := fixture.service.Refresh(context.Background(), start.RefreshToken); !errors.Is(err, service.ErrRefreshTokenInvalid) {
-		t.Fatalf("Refresh(expired session) error = %v, want ErrRefreshTokenInvalid", err)
-	}
-}
-
 // Hypothesis: GET /v1/session or a recent-auth route accepts a session row
 // that is gone, expired, or owned by another user.
 func TestAuthServiceCurrentSessionRequiresActiveOwnedRow(t *testing.T) {
@@ -373,7 +231,7 @@ func TestAuthServiceConfirmRecentAuthPasswordRefreshesOnlyCurrentSession(t *test
 	fixture := newAuthServiceFixture(t)
 	user := testUser(t, serviceTestUserID, "user@example.com", "correct-password", true)
 	fixture.userRepo.users[user.ID] = user
-	fixture.sessionRepo.sessionsByID[serviceTestSessionID] = &model.Session{ID: serviceTestSessionID, UserID: user.ID, TokenHash: "hash-1", RecentAuthVerifiedAt: timestamp.From(time.Now().Add(-time.Hour))}
+	fixture.sessionRepo.sessionsByID[serviceTestSessionID] = &model.Session{ID: serviceTestSessionID, UserID: user.ID, TokenHash: "hash-1", RecentAuthVerifiedAt: timestamp.From(time.Now().Add(-time.Hour)), ExpiresAt: timestamp.From(time.Now().Add(time.Hour))}
 
 	if _, err := fixture.service.ConfirmRecentAuthPassword(context.Background(), user.ID, serviceTestSessionID, "wrong-password"); !errors.Is(err, service.ErrInvalidCredentials) {
 		t.Fatalf("ConfirmRecentAuthPassword() wrong password error = %v, want ErrInvalidCredentials", err)
@@ -408,7 +266,7 @@ func TestAuthServiceRecentAuthOAuthRequiresExistingCurrentUserIdentity(t *testin
 	t.Parallel()
 
 	fixture := newAuthServiceFixture(t)
-	fixture.sessionRepo.sessionsByID[serviceTestSessionID] = &model.Session{ID: serviceTestSessionID, UserID: serviceTestUserID, TokenHash: "hash-1", RecentAuthVerifiedAt: timestamp.From(time.Now().Add(-time.Hour))}
+	fixture.sessionRepo.sessionsByID[serviceTestSessionID] = &model.Session{ID: serviceTestSessionID, UserID: serviceTestUserID, TokenHash: "hash-1", RecentAuthVerifiedAt: timestamp.From(time.Now().Add(-time.Hour)), ExpiresAt: timestamp.From(time.Now().Add(time.Hour))}
 	input := service.OAuthIdentityInput{
 		Provider:              model.OAuthProviderGoogle,
 		ProviderSubject:       "subject-1",
@@ -599,7 +457,7 @@ func TestAuthServiceRecentEmailCodeBindsInitiatingSession(t *testing.T) {
 	fixture := newAuthServiceFixture(t)
 	user := testUser(t, serviceTestUserID, "user@example.com", "", true)
 	fixture.userRepo.users[user.ID] = user
-	fixture.sessionRepo.sessionsByID[serviceTestSessionID] = &model.Session{ID: serviceTestSessionID, UserID: user.ID, TokenHash: "session-hash"}
+	fixture.sessionRepo.sessionsByID[serviceTestSessionID] = &model.Session{ID: serviceTestSessionID, UserID: user.ID, TokenHash: "session-hash", ExpiresAt: timestamp.From(time.Now().Add(time.Hour))}
 
 	start, err := fixture.service.StartRecentEmailAuth(context.Background(), user.ID, serviceTestSessionID)
 	if err != nil {
