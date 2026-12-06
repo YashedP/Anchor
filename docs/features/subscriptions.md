@@ -26,6 +26,10 @@ New paid customers start in Stripe Checkout. Customers with an existing paid
 subscription manage plan changes, cancellation, and payment details through the
 Stripe customer portal.
 
+Both require a browser session whose server-side row still exists, because the
+Stripe session they create outlives the access token; a revoked session gets
+`401` with its auth cookies cleared.
+
 ## Upgrade And Downgrade Policy
 
 Upgrades should take effect immediately and collect any needed payment through

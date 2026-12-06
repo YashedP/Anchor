@@ -12,7 +12,8 @@ Security uses signed access tokens anchored to server-side session rows, explici
 
 - Keep access and refresh tokens in HttpOnly cookies with the `__Host-` prefix in production (`__Host-access_token`, `__Host-refresh_token`), require CSRF for browser mutations, allow only trusted frontend origins, and minimize cookie scope.
 - Accept access tokens only from their cookie, never from `Authorization`; bearer headers carry API keys only.
-- Sensitive account changes require recent auth; password recovery revokes old sessions, and matching emails never authorize silent OAuth linking.
+- Sensitive account changes require recent auth; password recovery revokes old sessions, password change replaces every session including the current one, and matching emails never authorize silent OAuth linking.
+- Routes whose effect outlives the access token, such as the Stripe Checkout and Portal sessions that billing mints, read the session row, so a revoked session cannot use them.
 - Hash refresh tokens and browser-handoff secrets, expose raw values only to the cookie or handoff that needs them, and use constant-time comparisons where applicable.
 - Treat onboarding as frontend UX state stored in `users.onboarded_at`, not backend authorization, generic route gates, or state inferred from profiles or request context; `requires_onboarding` only informs frontend routing.
 
@@ -28,8 +29,9 @@ Every authenticated request carries one principal. Product code reads only its s
 | Sign-in email-code verify, password-reset verify, `POST /v1/auth/reset-password`, OAuth callbacks | Capability token cookie; connect and recent-auth callbacks also bind the state's user and session | No; connect and recent-auth callbacks read or update the row |
 | `POST /v1/auth/refresh` | Refresh token cookie | Reads; writes only to rotate, recover, or end the session on reuse |
 | `POST /v1/auth/logout` | Access token, or refresh token cookie (current or any superseded token of the session) | Reads, then deletes the matching row; writes nothing when nothing matches |
-| Onboarding, profile, avatar, password change, sign-in methods, checkout | Access token | No |
-| Recent-auth confirmation, session list, email-change verify, billing portal | Access token from a session principal; email-code steps also need their capability cookie | No; confirmation updates the row |
+| Onboarding, profile, avatar, sign-in methods | Access token | No |
+| Recent-auth confirmation, session list, email-change verify | Access token from a session principal; email-code steps also need their capability cookie | No; confirmation updates the row |
+| Password change, billing checkout, billing portal | Access token from a session principal; password change also needs the current password | Yes; a missing row is `401` with cookies cleared. Password change replaces the row in the same transaction |
 | Session deletion, email-change start, password set/remove, OAuth connect/disconnect, account deletion, API-key management | Access token plus recent auth | Yes |
 | `GET /v1/me`, `GET /v1/billing/subscription`, `/v1/goals*` | Access token, or API key with the route's action | No |
 | `/webhooks/*` | Provider signature | No |

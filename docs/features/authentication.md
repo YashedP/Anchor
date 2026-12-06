@@ -59,6 +59,10 @@ Password recovery sends a short-lived email code. Verifying it from the
 initiating browser creates a reset grant. The password changes only after the
 user submits a new password, and old sessions are revoked after the reset.
 
+Changing a password from account settings requires the current password and a
+live session row; it ends every session, including the current one, and
+continues the current browser in a replacement session with new cookies.
+
 Email changes use the same code pattern and invalidate recovery credentials
 sent to the former address.
 
