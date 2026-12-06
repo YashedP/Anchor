@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 
 	dbpkg "github.com/YashedP/go-boilerplate/internal/db"
@@ -66,7 +67,8 @@ func newPostgresRepositoryTestDB(t *testing.T) *sqlx.DB {
 	database.SetMaxOpenConns(1)
 	database.SetMaxIdleConns(1)
 
-	schema := fmt.Sprintf("goboilerplate_repository_test_%d", time.Now().UnixNano())
+	// A random suffix: parallel tests can start within one clock tick.
+	schema := "goboilerplate_repository_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	quotedSchema := `"` + strings.ReplaceAll(schema, `"`, `""`) + `"`
 	if _, err := database.ExecContext(context.Background(), "CREATE SCHEMA "+quotedSchema); err != nil {
 		_ = database.Close()

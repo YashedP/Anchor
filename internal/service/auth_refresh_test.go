@@ -6,14 +6,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 
 	"github.com/YashedP/go-boilerplate/internal/authtoken"
@@ -96,7 +97,8 @@ func openRefreshPostgres(t *testing.T) (*sqlx.DB, func(t *testing.T) *sqlx.DB) {
 	}
 	defer func() { _ = admin.Close() }()
 
-	schema := fmt.Sprintf("goboilerplate_refresh_test_%d", time.Now().UnixNano())
+	// A random suffix: parallel tests can start within one clock tick.
+	schema := "goboilerplate_refresh_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	if _, err := admin.ExecContext(context.Background(), `CREATE SCHEMA "`+schema+`"`); err != nil {
 		t.Fatalf("create schema: %v", err)
 	}
