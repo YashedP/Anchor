@@ -1,273 +1,87 @@
 ---
 title: "Plan Features"
-description: "Detailed breakdown of features in each plan"
+description: "What each plan includes, in detail."
 order: 1
 ---
 
-## Free vs Pro vs Enterprise
+## Included in every plan
 
-Detailed feature comparison to help you choose the right plan.
+- **Goal tracking:** create goals and track them from 0 to 100, log progress in one click, see progress bars and percentages, and view each goal's full history.
+- **Dashboard:** sort by recent, progress or title, and filter active or completed goals.
+- **Any device:** phone, tablet or desktop, installable as a web app, synced everywhere.
+- **Privacy:** goals are private by default, sign-in is secure, data is encrypted, and there are never any ads.
 
-## Core Features
+## Free
 
-Features available in **all plans**:
+**$0 a month. 3 active goals.**
 
-### Goal Tracking
-✓ Create and track goals from 0 to 100
-✓ Log progress with one click
-✓ Visual progress bars and percentages
-✓ View complete goal history
+For beginners, people who prefer one to three goals, and anyone trying it out.
 
-### Dashboard
-✓ Clean, organized goal view
-✓ Sort by recent, progress, or title
-✓ Filter active vs completed goals
-✓ Mobile-responsive design
+- **Support:** community (Discord, GitHub), the documentation, and email on a best-effort basis within 48 hours.
+- **Not included:** data export, priority support and advanced features.
 
-### Mobile Access
-✓ Works on phone, tablet, desktop
-✓ Fast loading and performance
-✓ Progressive web app support
-✓ Syncs across all devices
+## Pro
 
-### Privacy
-✓ Private goals by default
-✓ Secure authentication
-✓ Data encryption
-✓ No ads, ever
-
-## Plan Differences
-
-What changes between plans:
-
-### Free Plan
-
-**Goal Limit: 3 active goals**
-
-Perfect for:
-- Beginners starting their first goal
-- Focused users who prefer 1-3 goals
-- Testing before committing
-- Budget-conscious users
-
-**Support:**
-- Community support (Discord, GitHub)
-- Documentation access
-- 48-hour email response (best effort)
-
-**What's Not Included:**
-- ❌ Data export
-- ❌ Priority support
-- ❌ Advanced features
-
-**Cost: $0/month**
-
-### Pro Plan
-
-**Goal Limit: 25 active goals**
+**$9 a month or $90 a year. 25 active goals.**
 
 Everything in Free, plus:
 
-**More Goals:**
-- Track up to 25 active goals
-- Perfect for multiple life areas
-- Balance work, health, hobbies, learning
+- **More goals:** up to 25 active, enough to balance work, health, hobbies and learning.
+- **Data export:** all your goals as JSON, whenever you like.
+- **Priority support:** email replies within 24 hours, priority bug fixes and a say in what we build next.
+- **Early access:** try new features and betas first.
 
-**Data Export:**
-- Export all goals as JSON
-- Download anytime
-- Own your data completely
-- Import into other tools
+[Upgrade to Pro](/app/billing)
 
-**Priority Support:**
-- 24-hour email response
-- Priority bug fixes
-- Direct line to our team
-- Feature request consideration
+## Enterprise
 
-**Early Access:**
-- Try new features first
-- Beta test upcoming updates
-- Influence product direction
-
-**Cost: $9/month or $90/year**
-
-→ [Upgrade to Pro](/app/billing)
-
-### Enterprise Plan
-
-**Goal Limit: Unlimited**
+**$29 a month or $290 a year. Unlimited goals.**
 
 Everything in Pro, plus:
 
-**Unlimited Goals:**
-- No restrictions
-- Track everything that matters
-- Perfect for teams or power users
+- **Unlimited goals.**
+- **API access:** a REST API with real-time sync, programmatic goal management and webhooks.
+- **Team features (coming soon):** shared goals, team dashboards, collaboration tools and admin controls.
+- **Dedicated support:** replies within 12 hours, video calls, help with integrations and a success manager.
+- **Reporting:** custom exports, bulk operations, historical analysis, and advanced analytics (coming soon).
+- **SLA:** 99.9% uptime, priority incident response, scheduled maintenance windows and a status page.
 
-**API Access:**
-- RESTful API access
-- Real-time data sync
-- Build custom integrations
-- Programmatic goal management
-- Webhooks for automation
+[Contact sales](/app/billing)
 
-**Team Features:**
-- Shared goals (coming soon)
-- Team dashboards (coming soon)
-- Collaboration tools (coming soon)
-- Admin controls (coming soon)
+## About goal limits
 
-**Dedicated Support:**
-- 12-hour response time
-- Video call support available
-- Custom integration help
-- Dedicated success manager
+Limits are there to keep you focused: too many goals scatters your effort.
 
-**Advanced Reporting:**
-- Custom data exports
-- Advanced analytics (coming soon)
-- Bulk operations
-- Historical data analysis
+An **active** goal is one that is not complete and not deleted. Completed goals do not count.
 
-**SLA Guarantee:**
-- 99.9% uptime guarantee
-- Priority incident response
-- Scheduled maintenance windows
-- Status page access
+When you reach your limit, complete a goal, delete one you are not pursuing, or upgrade (Free to Pro for 25 goals; Pro to Enterprise for unlimited).
 
-**Cost: $29/month or $290/year**
+## Roadmap
 
-→ [Contact Sales](/app/billing)
+| When            | Planned                                                                  |
+| --------------- | ------------------------------------------------------------------------ |
+| Next 3 months   | Email reminders, streak tracking, goal templates, progress notes         |
+| 3 to 6 months   | iOS and Android apps, team collaboration, advanced analytics, categories |
+| 6 to 12 months  | Social features, challenges, coaching integrations, opt-in profiles      |
 
-## Goal Limits Explained
+Pro and Enterprise users get early access to new features.
 
-### Why Limits Matter
+## Questions
 
-Goal limits exist to encourage focus:
-- **Too many goals** = scattered effort
-- **Right amount** = sustainable progress
-- **Limits force prioritization**
+**Can I downgrade?** Yes, at any time. Goals over the new limit become read-only. Nothing is deleted, and you can upgrade again whenever you like.
 
-### What Counts as "Active"?
+**What happens to my data if I cancel?** It stays. On Free you can view it but not edit it. We never delete it unless you ask, and you can resubscribe at any time.
 
-An active goal is one that:
-- Is not yet complete (< 100 reps)
-- Is not deleted
+**Are there discounts?** Annual plans are already 20% off. We also offer student discounts (email us from your .edu address), non-profit discounts and volume pricing for Enterprise.
 
-Completed goals (100/100) don't count toward your limit.
+**Is there a free trial?** No, but every paid plan has a 14-day money-back guarantee, and Free lets you try the core experience first.
 
-### What If I Hit My Limit?
+**Is there a lifetime deal?** Not at the moment. Recurring plans pay for servers, development, support and security over the long term.
 
-**Free (3 goals):**
-Options:
-1. Complete one goal to free up a slot
-2. Delete/archive a goal you're not pursuing
-3. Upgrade to Pro for 25 goals
+## Which plan?
 
-**Pro (25 goals):**
-Options:
-1. Complete some goals (you've got this!)
-2. Archive inactive goals
-3. Upgrade to Enterprise for unlimited
+- **Free** if you are new, want one to three goals or want to try the idea first.
+- **Pro** if you have hit the 3-goal limit, want to export, need faster support or work across many areas.
+- **Enterprise** if you are a team, need the API, want unlimited goals or need an SLA.
 
-**Enterprise (Unlimited):**
-No limits! Track as many as you want.
-
-## Feature Roadmap
-
-Coming soon to all plans:
-
-### Short Term (Next 3 months)
-- Email reminders
-- Streak tracking
-- Goal templates
-- Progress notes
-
-### Medium Term (3-6 months)
-- Mobile apps (iOS/Android)
-- Team collaboration
-- Advanced analytics
-- Goal categories
-
-### Long Term (6-12 months)
-- Social features
-- Challenges and competitions
-- Coaching integrations
-- Public profiles (opt-in)
-
-Pro and Enterprise users get early access to all new features.
-
-## Frequently Asked Questions
-
-### Can I downgrade?
-
-Yes, anytime. When you downgrade:
-- Excess goals become read-only (if over new limit)
-- You retain all data
-- No data is deleted
-- Can upgrade again anytime
-
-### What happens to my data if I cancel?
-
-- All data remains accessible
-- Can still view (but not edit) on Free plan
-- Data never deleted unless you request it
-- Can reactivate subscription anytime
-
-### Do you offer discounts?
-
-Yes! We offer:
-- **20% off** annual plans (already reflected in pricing)
-- **Student discounts** - email us with your .edu address
-- **Non-profit discounts** - contact us for details
-- **Bulk Enterprise** - volume discounts available
-
-### Can I try Pro before paying?
-
-We don't offer free trials, but we do offer:
-- **14-day money-back guarantee**
-- Start with Free to test the core experience
-- Upgrade when you hit the 3-goal limit
-
-Most users know within a week if they need Pro.
-
-### Is there a lifetime deal?
-
-Not at this time. We need sustainable recurring revenue to:
-- Keep servers running
-- Actively develop features
-- Provide support
-- Maintain data security
-
-Monthly/annual subscriptions ensure we can serve you long-term.
-
-## Need Help Choosing?
-
-Still not sure which plan is right?
-
-**Start with Free** if you:
-- Haven't tried Law of 100 before
-- Want to focus on 1-3 goals only
-- Are budget-conscious
-- Want to test the concept first
-
-**Upgrade to Pro** if you:
-- Hit the 3-goal limit
-- Want to export your data
-- Need faster support
-- Work on many life areas simultaneously
-
-**Choose Enterprise** if you:
-- Are a team or organization
-- Need API access
-- Want unlimited goals
-- Require SLA guarantees
-
-→ [See all plans](/docs/plans)
-
-## Ready to Upgrade?
-
-Compare pricing and upgrade your account:
-
-→ [View Billing & Plans](/app/billing)
+[View billing and plans](/app/billing)

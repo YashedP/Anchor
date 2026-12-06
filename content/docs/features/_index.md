@@ -1,34 +1,23 @@
 ---
 title: "Features"
-description: "Explore all the features that help you track and achieve your goals"
+description: "The features that help you track and reach your goals."
 order: 3
 ---
 
-## Core Features
+Law of 100 gives you what you need to track a goal from 0 to 100.
 
-Law of 100 provides everything you need to track your journey from 0 to 100.
+- **Goal tracking.** Create and manage several goals at once. Each one tracks progress from 0 to 100 with a progress bar and percentage.
+- **Progress at a glance.** Progress bars, percentages and milestones show how far you have come.
+- **Multiple goals.** Work on several skills at once, within your plan's limit.
+- **Any device.** Track from a desktop, tablet or phone; your goals stay in sync.
 
-### Goal Tracking
-Create and manage multiple goals simultaneously. Each goal tracks progress from 0 to 100 with visual progress bars and completion percentages.
+## Learn more
 
-### Progress Visualization
-See your journey at a glance with progress bars, percentages, and milestone indicators. Watch your numbers grow and feel motivated to continue.
+- [Tracking Progress](/docs/features/tracking-progress): log reps and view your history.
+- [Goal Management](/docs/features/goal-management): edit, archive and organise goals.
+- [Export Data](/docs/features/export-data): take your data with you (Pro and Enterprise).
 
-### Multiple Goals
-Work on several skills simultaneously (plan limits apply). Focus on what matters most to you.
-
-### Mobile Friendly
-Track your progress from any device. Desktop, tablet, or phone - your goals sync everywhere.
-
-## Learn More
-
-- [Tracking Progress](/docs/features/tracking-progress) - Log reps and view your history
-- [Goal Management](/docs/features/goal-management) - Edit, archive, and organize goals
-- [Export Data](/docs/features/export-data) - Own your data (Pro/Enterprise)
-
-## Coming Soon
-
-We're constantly improving. Features in development:
+## Coming soon
 
 - Reminders and notifications
 - Goal templates

@@ -1,123 +1,60 @@
 ---
 title: "Plans & Pricing"
-description: "Choose the right plan for your goals"
+description: "Choose the plan that fits your goals."
 order: 4
 ---
 
-## Choose Your Plan
+Law of 100 has three plans. Start free and upgrade when you need more.
 
-Law of 100 offers three plans designed to fit different needs. Start free, upgrade as you grow.
+| Feature           | Free | Pro    | Enterprise |
+| ----------------- | ---- | ------ | ---------- |
+| Active goals      | 3    | 25     | Unlimited  |
+| Progress tracking | Yes  | Yes    | Yes        |
+| Mobile access     | Yes  | Yes    | Yes        |
+| Data export       | No   | Yes    | Yes        |
+| Priority support  | No   | Yes    | Yes        |
+| API access        | No   | No     | Yes        |
+| Team features     | No   | No     | Yes        |
+| Price             | Free | $9/mo  | $29/mo     |
 
-## Plan Overview
+## Free
 
-| Feature | Free | Pro | Enterprise |
-|---------|------|-----|------------|
-| **Active Goals** | 3 | 25 | Unlimited |
-| **Progress Tracking** | ✓ | ✓ | ✓ |
-| **Mobile Access** | ✓ | ✓ | ✓ |
-| **Export Data** | — | ✓ | ✓ |
-| **Priority Support** | — | ✓ | ✓ |
-| **API Access** | — | — | ✓ |
-| **Team Features** | — | — | ✓ |
-| **Price** | Free | $9/mo | $29/mo |
+**Free forever.** For getting started.
 
-## Free Plan
+You get 3 active goals, full progress tracking, a mobile-friendly app and community support. There is no data export and support is community only.
 
-Perfect for getting started.
+Best for first-time users, people who want to try it out, and anyone focused on one to three goals.
 
-### What You Get
-- **3 active goals** at any time
-- Full progress tracking
-- Mobile-friendly interface
-- Community support
+## Pro
 
-### Best For
-- First-time users
-- Testing the waters
-- Focused goal-setters
-- Budget-conscious users
+**$9 a month, or $90 a year (save $18).** For serious habit builders.
 
-### Limitations
-- Cannot create more than 3 active goals
-- No data export
-- Community support only
+Everything in Free, plus 25 active goals, data export at any time, priority email support and early access to new features.
 
-**Cost: Free forever**
+Best for people working across several areas at once. For example: "three fitness goals, two for learning Spanish and five creative projects".
 
-## Pro Plan
+[Upgrade to Pro](/app/billing)
 
-For serious habit builders.
+## Enterprise
 
-### What You Get
-Everything in Free, plus:
-- **25 active goals** simultaneously
-- Export your data anytime
-- Priority email support
-- Early access to new features
+**$29 a month, or $290 a year (save $58).** For power users and teams.
 
-### Best For
-- Multiple life areas (fitness, learning, career, hobbies)
-- Data-driven users who want exports
-- Serious about self-improvement
-- Need faster support
+Everything in Pro, plus unlimited goals, API access, team collaboration, dedicated support, custom reporting and an SLA.
 
-### Use Cases
-"I'm working on fitness (3 goals), learning Spanish (2 goals), and creative projects (5 goals) all at once"
+Best for teams tracking shared goals, developers building integrations, and coaches working with clients. For example: "our fitness studio tracks 50 clients' goals together".
 
-**Cost: $9/month or $90/year (save $18)**
+[Contact sales](/app/billing)
 
-→ [Upgrade to Pro](/app/billing)
+## Compare in detail
 
-## Enterprise Plan
+[Plan Features](/docs/plans/features) has the full breakdown of each plan.
 
-For power users and teams.
+## 14-day money-back guarantee
 
-### What You Get
-Everything in Pro, plus:
-- **Unlimited goals**
-- API access for custom integrations
-- Team collaboration features
-- Dedicated support
-- Custom reporting
-- SLA guarantee
+If Pro or Enterprise is not right for you, email us within 14 days for a full refund. No questions asked.
 
-### Best For
-- Teams tracking collective goals
-- Developers building integrations
-- Coaches working with clients
-- Organizations promoting habits
+## Not sure?
 
-### Use Cases
-"Our fitness studio tracks 50 clients' goals together" or "I'm a productivity coach managing 30+ goals across multiple frameworks"
+Start on Free. You can upgrade at any time, and your billing is prorated. Most people find out what they need after using the app for a while.
 
-**Cost: $29/month or $290/year (save $58)**
-
-→ [Contact Sales](/app/billing)
-
-## Feature Comparison
-
-Detailed breakdown of what's included in each plan:
-
-### [Plan Features](/docs/plans/features)
-Complete feature matrix and details
-
-### [Upgrading](/docs/plans/upgrading)
-How to upgrade, billing details, and FAQs
-
-## Money-Back Guarantee
-
-Not satisfied with Pro or Enterprise? **We offer a 14-day money-back guarantee** on all paid plans.
-
-No questions asked. Just email us within 14 days for a full refund.
-
-## Start Free, Upgrade Anytime
-
-Not sure which plan is right? Start with Free.
-
-You can always upgrade later (and we'll prorate your billing).
-
-Most users discover their needs as they use the app. Start simple, scale when you need to.
-
-**Ready to start your first goal?**
-
-→ [Create Free Account](/auth)
+[Create a free account](/auth)

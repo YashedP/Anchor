@@ -1,160 +1,52 @@
 ---
 title: "Choosing Your Goals"
-description: "How to pick a challenge that sets you up for success"
+description: "How to pick a challenge that sets you up for success."
 order: 1
 ---
 
-## The Art of Goal Selection
+The right goal energises you; the wrong one drains you. Here is how to choose.
 
-Not all goals are created equal. The right goal energizes you. The wrong goal drains you.
+## Four tests
 
-Here's how to choose wisely.
+A good goal passes all four.
 
-## The 4 Criteria
+| Test                            | Why it matters                                                           | Good                       | Not so good                              |
+| ------------------------------- | ------------------------------------------------------------------------ | -------------------------- | ---------------------------------------- |
+| **Daily, or nearly**            | Your brain consolidates practice in sleep: more sessions, faster mastery | Write 500 words daily      | Write a novel                            |
+| **Measurable**                  | Ambiguity kills momentum                                                 | Do 20 push-ups             | Work on fitness                          |
+| **10 to 30 minutes**            | Too short does not move you; too long burns you out                      | Practise Spanish 15 minutes | Study Spanish all day                    |
+| **Challenging but achievable**  | Too easy, no growth; too hard, you quit                                  | Learn basic Python         | Become a senior developer in 100 days    |
 
-Your goal should check all four boxes:
+## Popular first goals
 
-### 1. Daily (or Regular)
-Can you practice this daily or very frequently?
+- **Physical:** 100 push-ups (one a day, scaled as needed), 10,000 steps daily, 20 minutes of yoga, a one-minute daily plank.
+- **Creative:** 500 words a day, 15 minutes of drawing, a daily themed photo, 20 minutes of music practice.
+- **Learning:** a language-app streak, coding daily (#100DaysOfCode), 20 pages of reading (6 to 8 books in 100 days), one online lesson a day.
+- **Mindfulness:** 10 minutes of meditation (the one users say changed them most), a gratitude journal, 100 days off social media, a consistent morning routine.
 
-**Why it matters:** Your brain consolidates learning during sleep. Daily practice = more consolidation cycles = faster mastery.
+## Goals to avoid
 
-✅ "Write 500 words daily"
-❌ "Write a novel" (too vague on frequency)
+- **Outcomes instead of actions.** "Walk 10,000 steps daily", not "Lose 20 pounds". You control actions, not outcomes.
+- **Vague goals.** "Practise scales 20 minutes daily", not "Get better at guitar". A vague goal never tells you whether you did it today.
+- **Too many at once.** Master one, then add another.
+- **Only "don't".** "Eat fruit when I crave sweets", not "No sugar for 100 days". Give yourself something to do rather than something to avoid.
 
-### 2. Measurable
-Can you clearly answer "Did I do it today?"
+## If you are stuck
 
-**Why it matters:** Ambiguity kills momentum. Clear metrics maintain it.
+1. **List everything** you have wished you could do, without filtering (5 minutes).
+2. **Apply the four tests** and cross out anything that fails (5 minutes).
+3. **Picture day 50** of each remaining goal. The one that makes you proudest is your answer (1 minute).
+4. **Make it specific:** "Get fit" becomes "Do 20 push-ups daily"; "Learn Spanish" becomes "15 minutes of Spanish practice daily"; "Be creative" becomes "Write 500 words daily".
 
-✅ "Do 20 push-ups"
-❌ "Work on fitness" (too vague)
+No ideas at all? Start with one that helps everyone: a daily walk (10,000 steps or 30 minutes), daily reading (20 pages) or daily meditation (10 minutes).
 
-### 3. Time-Bound (10-30 minutes)
-Does it take a sustainable amount of time?
+## What matters most
 
-**Why it matters:** Too short won't drive progress. Too long leads to burnout.
+The specific goal matters less than you think. What you are really building is discipline, consistency, self-trust and the habit of following through. Once you have done it once, you can do it with any goal.
 
-✅ "Practice Spanish 15 minutes"
-❌ "Study Spanish all day" (unsustainable)
+Start tomorrow, not next Monday. Pick a goal, make it specific and measurable, and begin.
 
-### 4. Exciting But Achievable
-Does it challenge you without overwhelming you?
+## Next steps
 
-**Why it matters:** Too easy = no growth. Too hard = quit.
-
-✅ "Learn basic Python" (stretch but doable)
-❌ "Become a senior developer in 100 days" (unrealistic)
-
-## Popular First Goals
-
-### Physical
-- **100 push-ups** (1 per day, scale as needed)
-- **10,000 steps daily** (easy to track, low injury risk)
-- **20-minute yoga** (flexibility + mindfulness)
-- **Plank challenge** (1 minute daily, progressive)
-
-### Creative
-- **Write 500 words** (blog, journal, fiction - anything)
-- **Draw daily** (15 minutes, any subject)
-- **Photo project** (one photo daily with theme)
-- **Music practice** (20 minutes scales or songs)
-
-### Learning
-- **Duolingo streak** (language learning, gamified)
-- **Code daily** (#100DaysOfCode - huge community)
-- **Read 20 pages** (finish 6-8 books in 100 days)
-- **Online course** (one lesson per day)
-
-### Mindfulness
-- **10-minute meditation** (most life-changing according to users)
-- **Gratitude journal** (3 things daily, 5 minutes)
-- **No social media** (100 days breaking habit)
-- **Morning routine** (consistent wake-up ritual)
-
-## Red Flags: Goals to Avoid
-
-### Outcome-Focused Goals
-❌ "Lose 20 pounds"
-✅ "Walk 10,000 steps daily"
-
-**Why:** You control actions, not outcomes. Focus on what you can do, not what might happen.
-
-### Vague Goals
-❌ "Get better at guitar"
-✅ "Practice scales 20 minutes daily"
-
-**Why:** Vague goals have no clear completion criteria. You never know if you "did it today."
-
-### Too Many at Once
-❌ Starting 5 different goals simultaneously
-✅ Master one, then add another
-
-**Why:** Diffusion is weakness. Focus is power.
-
-### Purely Negative Goals
-❌ "Don't eat sugar for 100 days"
-✅ "Eat fruit when I crave sweets"
-
-**Why:** Your brain struggles with "don't." Give it something TO do, not something to avoid.
-
-## Decision Framework
-
-Still stuck? Use this:
-
-### Step 1: Brain Dump (5 minutes)
-Write down every skill you've wished you had. Don't filter. Just list.
-
-### Step 2: Apply 4 Criteria (5 minutes)
-Cross out anything that fails daily, measurable, time-bound, or exciting-but-achievable.
-
-### Step 3: Gut Check (1 minute)
-Close your eyes. Imagine yourself on day 50 of each remaining goal. Which one makes you feel most proud?
-
-That's your answer.
-
-### Step 4: Make It Specific
-Transform it into a precise daily action:
-
-❌ "Get fit" → ✅ "Do 20 push-ups daily"
-❌ "Learn Spanish" → ✅ "Practice Duolingo 15 minutes daily"
-❌ "Be creative" → ✅ "Write 500 words daily"
-
-## Special Case: No Ideas
-
-If you're completely blank, start with a "universal" goal that benefits everyone:
-
-1. **Daily walking** (10,000 steps or 30 minutes)
-2. **Daily reading** (20 pages, any book)
-3. **Daily meditation** (10 minutes, any style)
-
-These three build health, knowledge, and mental clarity - foundations for everything else.
-
-## The Secret Truth
-
-Here's what nobody tells you: **the specific goal matters less than you think.**
-
-Yes, choosing well helps. But the real skill you're building isn't the goal itself. It's:
-
-- Discipline
-- Consistency
-- Self-trust
-- Following through
-
-Once you've done it once, you can do it for any goal.
-
-Your first 100 isn't about the skill. It's about proving to yourself that you finish what you start.
-
-## Start Tomorrow
-
-Not Monday. Not next month. Tomorrow.
-
-Pick your goal. Make it specific. Make it measurable.
-
-Then just start.
-
-## Next Steps
-
-- [Getting Started](/docs/getting-started) - Create your first goal
-- [Best Practices](/docs/guides/best-practices) - Set yourself up for success
-- [Staying Motivated](/docs/guides/staying-motivated) - Push through the hard days
+- [Getting Started](/docs/getting-started)
+- [Best Practices](/docs/guides/best-practices)

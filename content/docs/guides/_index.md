@@ -1,38 +1,22 @@
 ---
 title: "Guides"
-description: "Pro tips and strategies for mastering the Law of 100"
+description: "Tips and strategies for completing the Law of 100."
 order: 5
 ---
 
-## Success Guides
+Learn from people who have completed their 100 reps. These guides cover the common challenges and what works.
 
-Learn from others who've completed their 100 reps. These guides cover common challenges and proven strategies.
+## Getting started
 
-## Getting Started
+- [Choosing Your Goals](/docs/guides/choosing-goals): pick a challenge that sets you up to succeed.
+- [Best Practices](/docs/guides/best-practices): proven strategies for your first 100 reps.
 
-### [Choosing Your Goals](/docs/guides/choosing-goals)
-Not sure what to work on? This guide helps you pick a challenge that sets you up for success.
+## Staying motivated
 
-### [Best Practices](/docs/guides/best-practices)
-Proven strategies for completing your first 100 reps. Learn from thousands who've done it before.
+Days 30 to 60 are the hardest, when motivation fades and discipline has to take over. [Best Practices](/docs/guides/best-practices) covers how to get through them.
 
-## Staying Motivated
+## Need more help?
 
-### [The Messy Middle](/docs/guides/staying-motivated)
-Days 30-60 are hard. Here's how to push through when motivation fades and discipline must take over.
-
-## Advanced Strategies
-
-### [Multiple Goals](/docs/guides/multiple-goals)
-Working on several goals simultaneously? Learn how to balance them effectively.
-
-### [After 100](/docs/guides/after-100)
-You did it! Now what? Next steps after completing your first challenge.
-
-## Need More Help?
-
-Can't find what you're looking for?
-
-- Check our [FAQ](/docs/faq)
-- Join our [Community](https://discord.gg/lawof100) (coming soon)
-- Email [support](/app/settings) for help
+- Read the [FAQ](/docs/faq).
+- Join the community on Discord (coming soon).
+- Contact [support](/app/settings).

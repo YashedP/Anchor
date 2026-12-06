@@ -1,75 +1,49 @@
 ---
 title: "Introduction"
-description: "Welcome to Law of 100 - Master anything through the power of repetition"
+description: "Law of 100: master anything through repetition."
 order: 1
 ---
 
-## Welcome to Law of 100
+**Law of 100** is a goal tracker built on one principle: do something 100 times and you will master it.
 
-**Law of 100** is a goal tracking app built on a simple principle: **do something 100 times to achieve mastery.**
+Whether you are learning a skill, building a habit or working toward a personal goal, consistent repetition is what changes you. Law of 100 tracks your progress and keeps you moving.
 
-Whether you're learning a new skill, building a habit, or working toward a personal goal, consistent repetition is the key to transformation. We help you track your progress and stay motivated on your journey.
+## The principle
 
-## The Law of 100 Principle
+> When you do something 100 times, you move from beginner to competent, and from conscious effort to unconscious mastery.
 
-The concept is simple but powerful:
+| 100 of these        | Builds                    |
+| ------------------- | ------------------------- |
+| Push-ups            | Strength and discipline   |
+| Days of meditation  | Mental clarity            |
+| Writing sessions    | Your creative voice       |
+| Coding challenges   | Programming fundamentals  |
 
-> **When you do something 100 times, you move from beginner to competent. From conscious effort to unconscious mastery.**
+The goal you pick matters less than the commitment to repeat it.
 
-- **100 push-ups** → Build strength and discipline
-- **100 days of meditation** → Transform your mental clarity
-- **100 writing sessions** → Develop your creative voice
-- **100 coding challenges** → Master programming fundamentals
+## What makes it different
 
-The specific goal matters less than the commitment to repetition. After 100 times, you're not just skilled - you're transformed.
+- **Simple by design.** No complicated features or crowded dashboards: your goals, your progress, and a reason to keep going.
+- **Focused on the journey.** Every rep counts. Your 47th is as important as your 100th.
+- **Private first.** Your goals are private by default. You share only what you choose.
 
-## What Makes Us Different
+## How it works
 
-### Simple by Design
-No complicated features, no overwhelming dashboards. Just your goals, your progress, and the motivation to keep going.
+1. **Create a goal.** Choose something specific, measurable and repeatable.
+2. **Track your progress.** Log each repetition and watch the bar move from 0 to 100.
+3. **Stay motivated.** Watch your streak, celebrate milestones and become someone who finishes.
+4. **Reach mastery.** By rep 100 you will have a new skill, and a new sense of what you can do.
 
-### Focus on the Journey
-We celebrate every rep, not just the destination. Your 47th repetition is just as important as your 100th.
+## Who it is for
 
-### Privacy First
-Your goals are private by default. Share only what you want, when you want. This is your journey.
+- **Learners:** languages, coding practice or any study goal. Consistency beats intensity.
+- **Athletes:** daily runs, push-ups or yoga. Repetition builds bodies.
+- **Creators:** writers, artists and musicians whose craft improves with practice.
+- **Personal growth:** meditation, journaling and gratitude habits.
 
-## How It Works
+## Get started
 
-### 1. Create a Goal
-Choose what you want to master. Make it specific, measurable, and repeatable.
+- [Getting Started](/docs/getting-started) walks you through your first goal.
+- [Choosing Your Goals](/docs/guides/choosing-goals) helps if you are not sure what to track.
 
-### 2. Track Your Progress
-Log each repetition as you complete it. Watch your progress bar grow from 0 to 100.
-
-### 3. Stay Motivated
-See your streak, celebrate milestones, and build the identity of someone who finishes what they start.
-
-### 4. Achieve Mastery
-By rep 100, you won't just have a new skill - you'll be a different person.
-
-## Who This Is For
-
-### For Learners
-Track your language learning, coding practice, or any educational goal. Consistency beats intensity every time.
-
-### For Athletes
-Build physical habits that last. From daily runs to push-ups to yoga, repetition builds bodies.
-
-### For Creators
-Writers, artists, musicians - your craft improves through repetition. Track your daily practice and watch your skills compound.
-
-### For Personal Growth
-Meditation, journaling, gratitude practice - build the habits that transform your mental health and well-being.
-
-## Getting Started
-
-Ready to start your journey? Check out our [Getting Started Guide](/docs/getting-started) to create your first goal.
-
-Or read about [Choosing Your First Challenge](/docs/guides/choosing-goals) if you need help deciding what to track.
-
-## Join Thousands on Their Journey
-
-Over 8,400 people have used Law of 100 to transform their lives. Your turn starts now.
-
-**What will you master?**
+More than 8,400 people have used Law of 100 to change their habits. What will you master?

@@ -1,135 +1,67 @@
 ---
 title: "Tracking Progress"
-description: "Learn how to log reps, view history, and track your journey"
+description: "Log reps, view your history and follow your progress."
 order: 1
 ---
 
-## Logging Progress
+## Logging a rep
 
-The core action in Law of 100 is simple: log a rep when you complete one.
+The core action is simple: log a rep when you complete one.
 
-### How to Add Progress
+1. Open your goal.
+2. Select **Add Progress**.
+3. The counter moves on (23/100 becomes 24/100) and the progress bar updates.
 
-1. Navigate to your goal
-2. Click the **"+ Add Progress"** button
-3. Your counter increments: 23/100 → 24/100
-4. Your progress bar updates automatically
+**When to log:** ideally right after the rep, which keeps the momentum and means you will not forget. Logging everything at the end of the day also works.
 
-That's it! Keep it simple.
+You can log more than one rep in a day and view your full history. Notes on individual reps are coming soon.
 
-### When to Log
+## Seeing your progress
 
-**Best Practice**: Log immediately after completing a rep
-- Captures the momentum and satisfaction
-- Prevents forgetting
-- Reinforces the habit loop
+- **Progress bar:** your journey from 0 to 100.
+- **Percentage:** for example, 47% complete.
+- **Current step:** for example, 47/100.
+- **Status:** **Active** while you work on it, **Completed** when you reach 100.
 
-**Acceptable**: Log at end of day
-- Review your day
-- Log all completed reps
-- Better late than never
+## Your history
 
-### Editing Progress
+Open a goal to see every logged rep with its date, your progress over time, the milestones you have reached and the total time invested.
 
-Need to adjust? You can:
-- Add notes to individual reps (coming soon)
-- View your complete history
-- Track multiple reps in one day if needed
+On the dashboard, sort goals by **Recent**, **Progress** or **Title**, and filter by **Active** or **Completed**.
 
-## Progress Visualization
+## Milestones
 
-### Progress Bar
-Visual representation of your journey from 0 to 100. Watching it fill up is incredibly motivating.
+| Rep | Milestone                          |
+| --- | ---------------------------------- |
+| 10  | First milestone: proven commitment |
+| 25  | Quarter mark: building momentum    |
+| 50  | Halfway                            |
+| 75  | Home stretch                       |
+| 100 | Goal completed                     |
 
-### Percentage Complete
-See exactly how far you've come: "47% complete"
+## Reading your progress
 
-### Current Step
-Always know where you are: "47/100"
+- **Consistent:** regular reps and steady progress. Keep going.
+- **Sporadic:** long gaps and bursts of activity. Try a daily reminder.
+- **Plateauing:** stuck at the same number for days. Recommit, or adjust the goal.
 
-### Status Badge
-- **Active**: Currently working on this goal
-- **Completed**: You did it! 🎉
+## Good habits
 
-## Viewing History
+- Track daily, or at the frequency you chose.
+- Log only reps you actually completed.
+- Mark every 10 reps; following through is something most people never do.
+- Keep the chain going: an unbroken run is a strong motivator.
 
-Click on any goal to see:
-- All logged reps with dates
-- Progress over time
-- Milestones reached
-- Total time invested
+## On your phone
 
-### Sorting and Filtering
+Law of 100 works well on mobile: add it to your home screen for quick access, log a rep in one tap, and your progress syncs across devices.
 
-On your dashboard, sort goals by:
-- **Recent**: Last updated first
-- **Progress**: Closest to completion first
-- **Title**: Alphabetical
+## Exporting
 
-Filter by:
-- **Active**: Currently working on
-- **Completed**: Finished goals
+Pro and Enterprise users can export their full history as JSON, for analysis in a spreadsheet or another tool. See [Export Data](/docs/features/export-data).
 
-## Understanding Your Progress
+## Next steps
 
-### Key Milestones
-
-We automatically highlight important milestones:
-
-- **Day 10**: First milestone - proven commitment
-- **Day 25**: Quarter mark - building momentum
-- **Day 50**: Halfway point - over the hump!
-- **Day 75**: Home stretch - finish line in sight
-- **Day 100**: Victory! Goal completed
-
-### Progress Insights
-
-Your progress tells a story:
-
-**Consistent**: Regular reps, steady progress
-→ Keep doing what you're doing!
-
-**Sporadic**: Long gaps, burst activity
-→ Consider setting daily reminders
-
-**Plateauing**: Stuck at same number for days
-→ Time to re-commit or adjust your goal
-
-## Best Practices
-
-### Daily Tracking
-Track daily (or at your chosen frequency). Consistency is the secret ingredient.
-
-### Honest Logging
-Only log reps you actually complete. You're only cheating yourself otherwise.
-
-### Celebrate Small Wins
-Every 10 reps, acknowledge your progress. You're doing something most people never do - following through.
-
-### Don't Break the Chain
-Visual streaks are powerful motivators. Try to keep your chain of X's unbroken.
-
-## Mobile Tracking
-
-Law of 100 works perfectly on mobile devices:
-- Quick access from home screen
-- Fast loading
-- Easy one-tap logging
-- Progress synced across all devices
-
-Perfect for logging on-the-go!
-
-## Export Your Progress
-
-Pro and Enterprise users can export their complete progress data:
-- JSON format for data analysis
-- Complete history of all reps
-- Import into spreadsheets or other tools
-
-Your data, your way.
-
-## Next Steps
-
-- [Goal Management](/docs/features/goal-management) - Organize your goals
-- [Plans & Limits](/docs/plans/features) - Understand plan features
-- [Best Practices](/docs/guides/best-practices) - Tips for success
+- [Goal Management](/docs/features/goal-management)
+- [Plan Features](/docs/plans/features)
+- [Best Practices](/docs/guides/best-practices)

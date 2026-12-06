@@ -1,165 +1,72 @@
 ---
 title: "Getting Started"
-description: "Learn how to create your first goal and start your journey to mastery"
+description: "Create your first goal and log your first rep."
 order: 2
 ---
 
-## Quick Start Guide
+Getting started takes less than two minutes.
 
-Getting started with Law of 100 takes less than 2 minutes. Let's walk through creating your first goal.
+## 1. Create an account
 
-## Step 1: Create an Account
+1. Select **Start Your First Goal** on the home page.
+2. Sign up with your email, or continue with Google or GitHub.
+3. Verify your email address.
 
-1. Click **"Start Your First Goal"** on the homepage
-2. Sign up with your email or use Google/GitHub
-3. Verify your email address
-4. You're in!
+## 2. Create your first goal
 
-## Step 2: Create Your First Goal
+From your dashboard, select **Start New Goal**.
 
-Once you're logged in, you'll see your dashboard. Time to create your first goal.
+1. Enter a title, for example "Practice Spanish conversation", "Do 20 push-ups" or "Write 500 words".
+2. Add a description (optional, but recommended): what you want to achieve, why it matters and what success looks like.
+3. Select **Start Goal**.
 
-### What Makes a Good Goal?
+A good first goal is:
 
-A good first goal should be:
+- **Specific:** "Write 500 words daily", not "Get better at writing".
+- **Measurable:** you can answer "Did I do it?" with a clear yes or no.
+- **Regular:** something you can practise every day or most days.
+- **10 to 30 minutes:** long enough to matter, short enough to keep up.
+- **Exciting:** something you want to do, not something you feel you should.
 
-- ✅ **Specific**: "Write 500 words daily" not "Get better at writing"
-- ✅ **Measurable**: You can clearly say "yes, I did it" or "no, I didn't"
-- ✅ **Daily or Regular**: Something you can practice frequently
-- ✅ **10-30 minutes**: Long enough to matter, short enough to sustain
-- ✅ **Exciting**: You're motivated to work on it, not just "should" do it
+## 3. Log your first rep
 
-### Creating Your Goal
+1. Do your first repetition.
+2. Open your goal.
+3. Select **Add Progress** (or **+**). The counter moves to **1/100**.
 
-1. Click **"Start New Goal"**
-2. Enter your goal title
-   - Example: "Practice Spanish Conversation"
-   - Example: "Do 20 Push-ups"
-   - Example: "Write 500 Words"
-3. Add a description (optional but recommended)
-   - What do you want to achieve?
-   - Why does this matter to you?
-   - What will success look like?
-4. Click **"Start Goal"**
+You have taken the hardest step: starting.
 
-That's it! Your goal is now live.
+## 4. Build a streak
 
-## Step 3: Log Your First Rep
+- **Set a schedule.** Pick a time each day: after your morning coffee, at lunch or before bed.
+- **Start small.** On a tired or busy day, do a shorter version. Showing up is what counts.
+- **Log straight away.** Record the rep as soon as you finish it, while the momentum is there.
 
-Now comes the important part: actually doing the thing.
+## Your dashboard
 
-1. Complete your first repetition (go do it right now!)
-2. Come back to the app
-3. Click on your goal
-4. Click **"Add Progress"** or the **"+"** button
-5. Your counter updates: **1/100** ✨
+Each goal shows its title and description, its progress (for example 23/100) with a bar, and its status: **Active** or **Completed**.
 
-Congratulations! You've taken the hardest step - starting.
+Sort goals by **Recent** (last updated first), **Progress** (closest to done first) or **Title** (A to Z). Select a goal to see its details and full history, or **+** to log progress.
 
-## Step 4: Build Your Streak
+## Your first week
 
-Now the journey really begins. Your goal is to log reps consistently.
+- **Days 1 to 3:** motivation is high. Enjoy it, but do not rely on it.
+- **Days 4 to 7:** motivation fades. That is normal, and it is where discipline starts. You do not need motivation; you need to show up.
 
-### Tips for Building a Streak
+## Common questions
 
-**Set a Schedule**: Pick a specific time each day
-- "After my morning coffee"
-- "During my lunch break"
-- "Before bed"
+**What if I miss a day?** Log it late if you catch it within 24 hours, or simply continue tomorrow. The goal is 100 total reps, not a perfect 100-day streak.
 
-**Start Small**: Don't try to be perfect
-- Tired? Do a shorter version
-- Busy? Do the minimum
-- Just show up
+**Can I work on several goals?** Yes, though we suggest one goal until you reach 30 days. Plans allow 3 (Free), 25 (Pro) or unlimited (Enterprise) active goals.
 
-**Track Immediately**: Log your rep right after completing it
-- Don't wait until end of day
-- Strike while the motivation is hot
+**How long should a rep take?** Most people do well with 15 to 30 minutes for physical and learning goals, 30 to 45 for creative work and 10 to 20 for mindfulness. Fifteen minutes a day beats two hours a week.
 
-## Understanding Your Dashboard
+**What happens at 100?** The goal is marked **Completed** and archived. You can still view its history, export it (Pro and Enterprise), start a related goal, or take a break. You have proved you finish what you start.
 
-### Goal Cards
-Each goal shows:
-- Title and description
-- Current progress (e.g., "23/100")
-- Progress bar visualization
-- Status (Active or Completed)
+## Next steps
 
-### Sorting Options
-Sort your goals by:
-- **Recent**: Last updated goals first
-- **Progress**: Closest to completion first
-- **Title**: Alphabetical order
+- [Tracking Progress](/docs/features/tracking-progress) explains everything the app can do.
+- [Choosing Your Goals](/docs/guides/choosing-goals) helps you pick a challenge.
+- [Success stories](/blog/success-stories-100-days-of-transformation) show how others did it.
 
-### Quick Actions
-- Click a goal to see details
-- Click "+" to add progress
-- View your complete history
-
-## Your First Week
-
-Here's what to expect in your first week:
-
-### Days 1-3: The Honeymoon
-You're excited. Motivation is high. Enjoy it, but don't rely on it.
-
-### Days 4-7: The Reality Check
-Motivation fades. This is normal. This is where discipline begins.
-
-**The Secret**: You don't need motivation. You just need to show up.
-
-## Common Beginner Questions
-
-### What if I miss a day?
-
-**Option 1**: If you catch it quickly (within 24 hours), log it late. We track total reps, not perfect streaks.
-
-**Option 2**: Just continue tomorrow. One missed day doesn't erase your progress.
-
-**Remember**: The goal is 100 total reps, not a perfect 100-day streak.
-
-### Can I work on multiple goals?
-
-Yes! But we recommend starting with just one goal until you hit 30 days. Building one solid habit is better than juggling multiple weak ones.
-
-**Free Plan**: Up to 3 active goals
-**Pro Plan**: Up to 25 active goals
-**Enterprise**: Unlimited goals
-
-### How long should each rep take?
-
-This depends on your goal. Most people find success with:
-- Physical goals: 15-30 minutes
-- Learning goals: 20-30 minutes
-- Creative goals: 30-45 minutes
-- Mindfulness: 10-20 minutes
-
-**The key**: Consistency beats duration. 15 minutes daily beats 2 hours weekly.
-
-### What happens when I reach 100?
-
-Celebration! 🎉
-
-Your goal is marked as **Completed** and archived. You can:
-- View your complete history
-- Export your data (Pro/Enterprise)
-- Start a new related goal
-- Take a well-deserved break
-
-Most importantly: **you've proven to yourself that you finish what you start.** That's a superpower.
-
-## Next Steps
-
-Now that you know the basics:
-
-1. **[Learn about Features](/docs/features/tracking-progress)** - Understand everything the app can do
-2. **[Choose Your Challenge](/docs/guides/choosing-goals)** - Need help picking a goal?
-3. **[Read Success Stories](/blog/success-stories-100-days-of-transformation)** - Get inspired by others' journeys
-
-## Most Important
-
-The app is just a tool. **The real work happens when you close the app and actually do the thing.**
-
-Track your progress, stay consistent, and trust the process.
-
-See you at rep 100! 🚀
+The app is a tool. The real work happens when you close it and do the thing. See you at rep 100.

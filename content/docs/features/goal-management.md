@@ -1,213 +1,84 @@
 ---
 title: "Goal Management"
-description: "Create, edit, archive, and organize your goals effectively"
+description: "Create, edit, archive and organise your goals."
 order: 2
 ---
 
-## Creating Goals
+## Creating a goal
 
-### The Basics
+1. Select **Start New Goal** on your dashboard.
+2. Enter a specific **title**.
+3. Add a **description** (optional, but recommended).
+4. Select **Start Goal**.
 
-1. Click **"Start New Goal"** from your dashboard
-2. Enter a **Title** - be specific
-3. Add a **Description** (optional but recommended)
-4. Click **"Start Goal"**
+### Titles
 
-Your goal is now active and ready to track!
+Be specific; future you will thank you.
 
-### Goal Title Guidelines
-
-**Good Titles:**
-- "Practice Spanish for 15 minutes daily"
-- "Do 20 push-ups"
-- "Write 500 words"
-- "Meditate for 10 minutes"
-
-**Poor Titles:**
-- "Get better" (too vague)
-- "Exercise" (not specific enough)
-- "Learn stuff" (what stuff?)
-
-The more specific, the better. Future you will thank you.
+| Clear                                    | Too vague      |
+| ---------------------------------------- | -------------- |
+| Practice Spanish for 15 minutes daily    | Get better     |
+| Do 20 push-ups                           | Exercise       |
+| Write 500 words                          | Learn stuff    |
+| Meditate for 10 minutes                  |                |
 
 ### Descriptions
 
-Use the description to:
-- Explain what success looks like
-- Note why this matters to you
-- Define specific parameters
-- Add motivational reminders
+Use the description to say what success looks like, why the goal matters to you, any rules for a rep, and anything that will keep you going. For example:
 
-**Example:**
-```
-Title: Practice Guitar Scales
-Description: 20 minutes of focused practice on major and
-minor scales. Goal is to play them smoothly at 120 BPM
-by day 100. This matters because I want to join a band
-next year.
-```
+> **Practice Guitar Scales.** 20 minutes of focused practice on major and minor scales. By day 100 I want to play them smoothly at 120 BPM, because I want to join a band next year.
 
-## Editing Goals
+## Editing a goal
 
-Need to adjust your goal? You can edit:
-- Title
-- Description
+You can edit a goal's title and description. You cannot edit its progress count: progress represents work you actually did.
 
-**Note**: You cannot edit the current progress count. Progress is sacred - it represents actual work completed.
+Edit to clarify wording, add context or fix a typo. Do not edit to make a hard goal easier or to change it completely halfway through. If a goal needs a big change, finish it and start a new one.
 
-### When to Edit
+## Completing, keeping or deleting
 
-**Good reasons to edit:**
-- Clarify vague language
-- Add more context to description
-- Fix typos
+- **Completed goals.** At 100/100 a goal is marked **Completed** and moved to your archive. You can still view its history, export it (Pro and Enterprise) and refer back to it.
+- **Stopping early.** It is fine to stop before 100. Keep the goal if you might come back to it, or delete it if you are sure, so your other goals get your attention.
 
-**Bad reasons to edit:**
-- Making goal easier because it's hard
-- Changing goal completely mid-journey
-- Adjusting to avoid accountability
+## Organising several goals
 
-If your goal needs significant changes, consider completing the current one and starting a new one.
+Sort your dashboard by:
 
-## Archiving vs. Deleting
+- **Recent:** what you worked on lately; good for a daily review and for spotting neglected goals.
+- **Progress:** goals closest to done; good for quick wins.
+- **Title:** alphabetical; good for finding a goal quickly.
 
-### Completed Goals
+There is no priority setting yet. A simple workaround is a prefix in the title, such as "1 · Learn Python" or "2 · Morning journaling".
 
-When you reach 100/100, your goal is automatically marked as **Completed** and moved to your completed goals archive.
+We also recommend focusing on one goal until you pass 30 days. It builds discipline, proves you can follow through and beats spreading yourself thin.
 
-You can still:
-- View complete history
-- Export data (Pro/Enterprise)
-- Reference for future goals
+## Goal limits by plan
 
-### Abandoning Goals
+| Plan       | Active goals | Suits                               |
+| ---------- | ------------ | ----------------------------------- |
+| Free       | 3            | Beginners; quality over quantity    |
+| Pro        | 25           | Serious habit builders              |
+| Enterprise | Unlimited    | Teams and power users               |
 
-Sometimes you need to stop a goal before 100. That's okay! Here's how to handle it:
+See [Plan Features](/docs/plans/features) for everything each plan includes.
 
-**Option 1: Keep It**
-Leave it as-is in your active goals. Maybe you'll come back to it.
+## Good practice
 
-**Option 2: Delete It**
-If you're sure you won't continue, delete it. Your other goals deserve your focus.
-
-**No Shame**: Adjusting goals is part of the process. Better to focus on goals you'll actually complete than keep dead goals around.
-
-## Organizing Multiple Goals
-
-Working on multiple goals? Here's how to stay organized:
-
-### Use Sorting
-
-Sort your goals dashboard by:
-
-**Recent**: See what you've worked on lately
-- Great for daily review
-- Catch goals you've neglected
-
-**Progress**: Focus on completion
-- Prioritize goals close to finishing
-- Get quick wins
-
-**Title**: Alphabetical organization
-- Find specific goals quickly
-- Clean, organized view
-
-### Priority System
-
-Since we don't have a built-in priority feature (yet!), use title prefixes:
-
-```
-🔥 Learn Python - High priority
-⭐ Morning Journaling - Medium priority
-📚 Read 30 Pages - Low priority
-```
-
-Simple but effective!
-
-### Focus on One at a Time
-
-**Controversial advice**: Despite allowing multiple goals, we recommend focusing on ONE goal at a time until you hit 30+ days.
-
-Why?
-- Builds discipline muscle
-- Proves you can follow through
-- Better results than spreading yourself thin
-
-Once you've proven you can do one goal for 30+ days, add another.
-
-## Goal Limits by Plan
-
-### Free Plan
-- **3 active goals maximum**
-- Perfect for beginners
-- Focus on quality over quantity
-
-### Pro Plan
-- **25 active goals maximum**
-- For serious habit builders
-- Balance multiple life areas
-
-### Enterprise Plan
-- **Unlimited goals**
-- For teams and power users
-- Track everything that matters
-
-→ [See all plan features](/docs/plans/features)
-
-## Best Practices
-
-### Start Small
-One focused goal beats three half-hearted ones.
-
-### Be Specific
-"Practice coding" is vague. "Complete one LeetCode problem" is specific.
-
-### Make It Measurable
-You should be able to answer "Did I do it today?" with a clear yes or no.
-
-### Choose Actions, Not Outcomes
-- ❌ "Lose 20 pounds" (outcome)
-- ✅ "Walk 10,000 steps daily" (action)
-
-Actions are under your control. Outcomes aren't always.
-
-### Review Weekly
-Every Sunday, review your goals:
-- Which need more attention?
-- Which are on track?
-- Any need to be adjusted or archived?
+- **Start small.** One focused goal beats three half-hearted ones.
+- **Be specific.** "Complete one LeetCode problem", not "Practise coding".
+- **Make it measurable.** "Did I do it today?" should have a clear answer.
+- **Choose actions, not outcomes.** "Walk 10,000 steps daily", not "Lose 20 pounds". Actions are in your control.
+- **Review weekly.** Which goals need attention, which are on track, and which should change or go?
 
 ## Troubleshooting
 
-### "I have too many goals"
+**Too many goals.** Delete the ones you are not working on, focus on your top one to three, and add others back later.
 
-If you're overwhelmed:
-1. Archive/delete goals you're not actively working on
-2. Focus on your top 1-3 goals
-3. Add others back later
+**Starting but not finishing.** Pick one goal, make it smaller, set a daily reminder or find an accountability partner. The usual problem is doing too much at once.
 
-Quality > Quantity, always.
+**The limit feels tight.** Limits make you prioritise. If you regularly fill your limit and finish those goals, you are ready to [upgrade to Pro](/app/billing).
 
-### "I keep starting but not finishing"
+## Next steps
 
-This is common. Try:
-- Pick ONE goal only
-- Make it smaller/easier
-- Set a daily reminder
-- Find an accountability partner
-
-The problem isn't usually the goal. It's trying to do too much at once.
-
-### "My goal limit feels restrictive"
-
-Good! Limits force prioritization. What REALLY matters?
-
-If you consistently max out your goal limit and finish them, you're ready for an upgrade.
-
-→ [Upgrade to Pro](/app/billing)
-
-## Next Steps
-
-- [Tracking Progress](/docs/features/tracking-progress) - Log your reps
-- [Export Data](/docs/features/export-data) - Own your data
-- [Best Practices](/docs/guides/best-practices) - Pro tips
+- [Tracking Progress](/docs/features/tracking-progress)
+- [Export Data](/docs/features/export-data)
+- [Best Practices](/docs/guides/best-practices)
