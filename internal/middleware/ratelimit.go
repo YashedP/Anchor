@@ -280,10 +280,12 @@ type AuthRateLimiter struct {
 	unmatchedLogout  *RateLimiter
 }
 
-// authCookieReader reads the credential cookies whose failures are limited.
+// authCookieReader reads the credential cookies whose failures are limited and
+// clears the OAuth state cookie when a callback is limited before its handler.
 type authCookieReader interface {
 	PasswordResetSecret(r *http.Request) (string, bool)
 	RefreshToken(r *http.Request) (string, bool)
+	ClearOAuthState(w http.ResponseWriter)
 }
 
 func NewAuthRateLimiter(resolver clientIPResolver, authCookies ...authCookieReader) *AuthRateLimiter {
@@ -854,8 +856,15 @@ func (l *AuthRateLimiter) OAuthStartMiddleware(next http.HandlerFunc) http.Handl
 	return l.RequestMiddleware(authRateLimitPurposeOAuthStart, l.oauthStart)(next)
 }
 
+// OAuthCallbackMiddleware limits failed callbacks per client IP. A limited
+// callback never reaches its handler, so the single-use OAuth state cookie is
+// cleared here: every callback outcome ends the flow.
 func (l *AuthRateLimiter) OAuthCallbackMiddleware(next http.HandlerFunc) http.HandlerFunc {
-	return l.FailureMiddleware(authRateLimitPurposeOAuthCallback, l.oauthCallback)(next)
+	return l.failureMiddleware(authRateLimitPurposeOAuthCallback, l.oauthCallback, func(w http.ResponseWriter) {
+		if l.authCookies != nil {
+			l.authCookies.ClearOAuthState(w)
+		}
+	})(next)
 }
 
 func (l *AuthRateLimiter) RequestMiddleware(purpose string, limiter *RateLimiter) func(http.HandlerFunc) http.HandlerFunc {
@@ -880,12 +889,37 @@ func (l *AuthRateLimiter) RequestMiddleware(purpose string, limiter *RateLimiter
 // the handler succeeds, so a concurrent burst of slow requests cannot all pass
 // the check before any of their failures is recorded.
 func (l *AuthRateLimiter) FailureMiddleware(purpose string, limiter *RateLimiter) func(http.HandlerFunc) http.HandlerFunc {
+	return l.failureMiddleware(purpose, limiter, nil)
+}
+
+func (l *AuthRateLimiter) WriteExceeded(w http.ResponseWriter, r *http.Request, err error) bool {
+	var limitErr rateLimitExceededError
+	if !errors.As(err, &limitErr) {
+		return false
+	}
+
+	writeRateLimitExceeded(w, r, l.resolver.Resolve(r), limitErr.retryAfter)
+
+	return true
+}
+
+// failureMiddleware is FailureMiddleware with a hook that runs before the 429
+// is written for a request over the limit.
+func (l *AuthRateLimiter) failureMiddleware(
+	purpose string,
+	limiter *RateLimiter,
+	beforeLimited func(http.ResponseWriter),
+) func(http.HandlerFunc) http.HandlerFunc {
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			key := l.ipKey(r, purpose)
 
 			allowed, retryAfter := limiter.Allow(key)
 			if !allowed {
+				if beforeLimited != nil {
+					beforeLimited(w)
+				}
+
 				writeRateLimitExceeded(w, r, l.resolver.Resolve(r), retryAfter)
 
 				return
@@ -899,17 +933,6 @@ func (l *AuthRateLimiter) FailureMiddleware(purpose string, limiter *RateLimiter
 			}
 		}
 	}
-}
-
-func (l *AuthRateLimiter) WriteExceeded(w http.ResponseWriter, r *http.Request, err error) bool {
-	var limitErr rateLimitExceededError
-	if !errors.As(err, &limitErr) {
-		return false
-	}
-
-	writeRateLimitExceeded(w, r, l.resolver.Resolve(r), limitErr.retryAfter)
-
-	return true
 }
 
 func (l *AuthRateLimiter) checkRequest(_ *http.Request, limiter *RateLimiter, keys ...string) error {

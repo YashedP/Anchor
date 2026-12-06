@@ -360,3 +360,34 @@ func paddedBase64(segment string) string {
 
 	return segment + "===="
 }
+
+// JSON escaping (<, >, & become six bytes each) can make an identifier within
+// MaxIdentifierBytes produce a payload longer than the measured worst case.
+// Issue must refuse it instead of signing a token Verify would reject.
+func TestIssueNeverSignsATokenItsVerifierRejects(t *testing.T) {
+	t.Parallel()
+
+	service := newTestService(t, jose.ES256)
+	now := time.Now()
+
+	for _, identifier := range []string{
+		strings.Repeat("<", MaxIdentifierBytes),
+		strings.Repeat("&", MaxIdentifierBytes),
+		strings.Repeat("<", 30),
+		strings.Repeat("x", MaxIdentifierBytes),
+		testSubject,
+	} {
+		token, err := service.Issue(identifier, testSessionID, now, now.Add(time.Hour))
+		if err != nil {
+			continue
+		}
+
+		if _, err := service.Verify(token.Value); err != nil {
+			t.Fatalf("Issue signed a token for a %d-byte subject that Verify rejects: %v", len(identifier), err)
+		}
+	}
+
+	if _, err := service.Issue(testSubject, testSessionID, now, now.Add(time.Hour)); err != nil {
+		t.Fatalf("Issue() for ordinary identifiers error = %v", err)
+	}
+}

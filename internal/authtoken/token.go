@@ -179,6 +179,12 @@ func (s *Service) Issue(subject, sessionID string, authTime, sessionExpiresAt ti
 		return Token{}, fmt.Errorf("sign access token: %w", err)
 	}
 
+	// JSON escaping can lengthen an identifier past the measured worst case;
+	// never issue a token this service's own verifier would reject.
+	if len(value) > s.maxTokenBytes {
+		return Token{}, fmt.Errorf("sign access token: %w", ErrInvalidToken)
+	}
+
 	return Token{Value: value, ExpiresAt: expiresAt}, nil
 }
 
