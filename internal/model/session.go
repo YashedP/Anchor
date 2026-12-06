@@ -6,10 +6,20 @@ import (
 	"github.com/YashedP/Anchor/internal/timestamp"
 )
 
+// Session is the server-side row anchoring one browser session: the session
+// list, revocation, absolute expiry, last_seen_at, and recent auth.
 type Session struct {
-	ID                   string         `db:"id"`
-	UserID               string         `db:"user_id"`
-	TokenHash            string         `db:"token_hash"`
+	ID     string `db:"id"`
+	UserID string `db:"user_id"`
+	// TokenHash is the SHA-256 hash of the current refresh token.
+	TokenHash string `db:"token_hash"`
+	// PreviousTokenHash is the hash of the refresh token that was presented to
+	// obtain the current one. Only it may recover once from a lost response,
+	// within the recovery window; that recovery consumes it and clears this
+	// field, so a session whose current token came from a recovery has no
+	// previous token. Every superseded token, this one included, is also kept
+	// in superseded_refresh_tokens.
+	PreviousTokenHash    *string        `db:"previous_token_hash"`
 	UserAgent            string         `db:"user_agent"`
 	IPAddress            string         `db:"ip_address"`
 	ExpiresAt            timestamp.Time `db:"expires_at"`
@@ -42,7 +52,10 @@ type EmailCodeSignInMethod struct {
 }
 
 type SessionResponse struct {
-	Authenticated      bool                `json:"authenticated"`
+	Authenticated bool `json:"authenticated"`
+	// True when no valid access token was presented but a refresh-token cookie
+	// was: call POST /v1/auth/refresh, then request the session again.
+	RefreshRequired    bool                `json:"refresh_required"`
 	RequiresOnboarding bool                `json:"requires_onboarding"`
 	CSRFToken          string              `json:"csrf_token"`
 	User               *UserResponse       `json:"user,omitempty"`

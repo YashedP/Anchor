@@ -1,20 +1,18 @@
-//nolint:wsl_v5 // Service tests group setup, action, and assertions tightly for readability.
-package service_test
+//nolint:wsl_v5 // Identity tests group setup, action, and assertions tightly for readability.
+package identity_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
-	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/YashedP/Anchor/internal/ctxkeys"
+	"github.com/YashedP/Anchor/internal/identity"
+	"github.com/YashedP/Anchor/internal/identity/store"
 	"github.com/YashedP/Anchor/internal/model"
-	"github.com/YashedP/Anchor/internal/repository"
-	"github.com/YashedP/Anchor/internal/service"
 	"github.com/YashedP/Anchor/internal/timestamp"
 )
 
@@ -30,7 +28,7 @@ func TestAuthServiceLogin(t *testing.T) {
 		t.Parallel()
 
 		fixture := newAuthServiceFixture(t)
-		user := testUser(t, serviceTestUserID, "user@example.com", "correct-password", true)
+		user := testUser(t, identityTestUserID, "user@example.com", "correct-password", true)
 		fixture.userRepo.users[user.ID] = user
 
 		got, err := fixture.service.Login(context.Background(), "  USER@EXAMPLE.COM  ", "correct-password")
@@ -51,12 +49,12 @@ func TestAuthServiceLogin(t *testing.T) {
 		t.Parallel()
 
 		fixture := newAuthServiceFixture(t)
-		user := testUser(t, serviceTestUserID, "account@example.com", "correct-password", true)
+		user := testUser(t, identityTestUserID, "account@example.com", "correct-password", true)
 		pendingEmail := "pending@example.com"
 		user.PendingEmail = &pendingEmail
 		fixture.userRepo.users[user.ID] = user
 
-		if _, err := fixture.service.Login(context.Background(), pendingEmail, "correct-password"); !errors.Is(err, service.ErrInvalidCredentials) {
+		if _, err := fixture.service.Login(context.Background(), pendingEmail, "correct-password"); !errors.Is(err, identity.ErrInvalidCredentials) {
 			t.Fatalf("Login() pending email error = %v, want ErrInvalidCredentials", err)
 		}
 	})
@@ -65,13 +63,13 @@ func TestAuthServiceLogin(t *testing.T) {
 		t.Parallel()
 
 		fixture := newAuthServiceFixture(t)
-		if _, err := fixture.service.Login(context.Background(), "missing@example.com", "password"); !errors.Is(err, service.ErrInvalidCredentials) {
+		if _, err := fixture.service.Login(context.Background(), "missing@example.com", "password"); !errors.Is(err, identity.ErrInvalidCredentials) {
 			t.Fatalf("Login() missing user error = %v, want ErrInvalidCredentials", err)
 		}
 
-		user := testUser(t, serviceTestUserID, "user@example.com", "correct-password", true)
+		user := testUser(t, identityTestUserID, "user@example.com", "correct-password", true)
 		fixture.userRepo.users[user.ID] = user
-		if _, err := fixture.service.Login(context.Background(), "user@example.com", "wrong-password"); !errors.Is(err, service.ErrInvalidCredentials) {
+		if _, err := fixture.service.Login(context.Background(), "user@example.com", "wrong-password"); !errors.Is(err, identity.ErrInvalidCredentials) {
 			t.Fatalf("Login() wrong password error = %v, want ErrInvalidCredentials", err)
 		}
 	})
@@ -80,9 +78,9 @@ func TestAuthServiceLogin(t *testing.T) {
 		t.Parallel()
 
 		passwordlessFixture := newAuthServiceFixture(t)
-		passwordless := testUser(t, serviceTestUserID, "passwordless@example.com", "", true)
+		passwordless := testUser(t, identityTestUserID, "passwordless@example.com", "", true)
 		passwordlessFixture.userRepo.users[passwordless.ID] = passwordless
-		if _, err := passwordlessFixture.service.Login(context.Background(), passwordless.Email, "password"); !errors.Is(err, service.ErrPasswordlessAccount) {
+		if _, err := passwordlessFixture.service.Login(context.Background(), passwordless.Email, "password"); !errors.Is(err, identity.ErrPasswordlessAccount) {
 			t.Fatalf("Login() passwordless error = %v, want ErrPasswordlessAccount", err)
 		}
 	})
@@ -92,7 +90,7 @@ func TestAuthServiceSessionLifecycle(t *testing.T) {
 	t.Parallel()
 
 	fixture := newAuthServiceFixture(t)
-	start, err := fixture.service.CreateSession(context.Background(), serviceTestUserID, service.SessionRequestInfo{
+	start, err := fixture.service.CreateSession(context.Background(), identityTestUserID, identity.SessionRequestInfo{
 		UserAgent: "test-agent",
 		IPAddress: "203.0.113.10",
 	})
@@ -100,20 +98,20 @@ func TestAuthServiceSessionLifecycle(t *testing.T) {
 		t.Fatalf("CreateSession() error = %v", err)
 	}
 
-	decoded, err := base64.RawURLEncoding.DecodeString(start.Token)
+	decoded, err := base64.RawURLEncoding.DecodeString(start.RefreshToken)
 	if err != nil {
-		t.Fatalf("CreateSession() token is not raw URL base64: %v", err)
+		t.Fatalf("CreateSession() refresh token is not raw URL base64: %v", err)
 	}
 
 	if len(decoded) != 32 {
-		t.Fatalf("CreateSession() decoded token length = %d, want 32", len(decoded))
+		t.Fatalf("CreateSession() decoded refresh token length = %d, want 32", len(decoded))
 	}
 
-	if fixture.sessionRepo.created.TokenHash == "" || fixture.sessionRepo.created.TokenHash == start.Token {
+	if fixture.sessionRepo.created.TokenHash == "" || fixture.sessionRepo.created.TokenHash == start.RefreshToken {
 		t.Fatalf("CreateSession() stored token hash = %q, want non-raw hash", fixture.sessionRepo.created.TokenHash)
 	}
 
-	if fixture.sessionRepo.created.UserID != serviceTestUserID ||
+	if fixture.sessionRepo.created.UserID != identityTestUserID ||
 		fixture.sessionRepo.created.UserAgent != "test-agent" ||
 		fixture.sessionRepo.created.IPAddress != "203.0.113.10" {
 		t.Fatalf("CreateSession() stored session = %#v, want request user and metadata", fixture.sessionRepo.created)
@@ -122,35 +120,49 @@ func TestAuthServiceSessionLifecycle(t *testing.T) {
 		t.Fatalf("CreateSession() RecentAuthVerifiedAt = %v, want created_at %v", fixture.sessionRepo.created.RecentAuthVerifiedAt, fixture.sessionRepo.created.CreatedAt)
 	}
 
-	verified, err := fixture.service.VerifySession(context.Background(), start.Token)
+	claims, err := fixture.accessTokens.Verify(start.AccessToken.Value)
 	if err != nil {
-		t.Fatalf("VerifySession() error = %v", err)
+		t.Fatalf("Verify(access token) error = %v", err)
 	}
 
-	if verified.ID != start.Session.ID || fixture.sessionRepo.lastTokenHash != fixture.sessionRepo.created.TokenHash {
-		t.Fatalf("VerifySession() verified session %#v with token hash %q", verified, fixture.sessionRepo.lastTokenHash)
+	if claims.Subject != identityTestUserID || claims.SessionID != start.Session.ID || !claims.AuthTime.Equal(start.Session.RecentAuthVerifiedAt.Time) {
+		t.Fatalf("access token claims = %#v, want user, session, and recent-auth time", claims)
 	}
 
-	oldLastSeen := time.Now().Add(-2 * time.Hour)
-	fixture.sessionRepo.sessionsByID[start.Session.ID].LastSeenAt = timestamp.From(oldLastSeen)
-	fixture.sessionRepo.sessionsByHash[start.Session.TokenHash].LastSeenAt = timestamp.From(oldLastSeen)
-	fixture.sessionRepo.updateStaleOK = true
-	verified, err = fixture.service.VerifySession(context.Background(), start.Token)
+	if !start.AccessToken.ExpiresAt.Equal(claims.ExpiresAt) {
+		t.Fatalf("AccessToken.ExpiresAt = %v, want token exp %v", start.AccessToken.ExpiresAt, claims.ExpiresAt)
+	}
+}
+
+// Hypothesis: GET /v1/session or a recent-auth route accepts a session row
+// that is gone, expired, or owned by another user.
+func TestAuthServiceCurrentSessionRequiresActiveOwnedRow(t *testing.T) {
+	t.Parallel()
+
+	fixture := newAuthServiceFixture(t)
+	start, err := fixture.service.CreateSession(context.Background(), identityTestUserID, identity.SessionRequestInfo{})
 	if err != nil {
-		t.Fatalf("VerifySession() stale update error = %v", err)
+		t.Fatalf("CreateSession() error = %v", err)
 	}
 
-	if fixture.sessionRepo.lastSeenSessionID != start.Session.ID {
-		t.Fatalf("UpdateLastSeenIfStale() session ID = %q, want %q", fixture.sessionRepo.lastSeenSessionID, start.Session.ID)
+	if session, err := fixture.service.CurrentSession(context.Background(), identityTestUserID, start.Session.ID); err != nil || session.ID != start.Session.ID {
+		t.Fatalf("CurrentSession() = %#v, %v", session, err)
 	}
 
-	if !verified.LastSeenAt.After(oldLastSeen) {
-		t.Fatalf("VerifySession() LastSeenAt = %v, want updated after %v", verified.LastSeenAt, oldLastSeen)
+	for name, ids := range map[string][2]string{
+		"other user":    {"user-2", start.Session.ID},
+		"missing row":   {identityTestUserID, "missing-session"},
+		"empty subject": {"", start.Session.ID},
+		"empty session": {identityTestUserID, ""},
+	} {
+		if _, err := fixture.service.CurrentSession(context.Background(), ids[0], ids[1]); !errors.Is(err, identity.ErrSessionNotActive) {
+			t.Fatalf("CurrentSession(%s) error = %v, want ErrSessionNotActive", name, err)
+		}
 	}
 
-	fixture.sessionRepo.updateStaleErr = errTemporaryWriteFailure
-	if _, err := fixture.service.VerifySession(context.Background(), start.Token); err != nil {
-		t.Fatalf("VerifySession() returned stale update error = %v, want nonfatal", err)
+	fixture.sessionRepo.byIDErr = errTemporaryWriteFailure
+	if _, err := fixture.service.CurrentSession(context.Background(), identityTestUserID, start.Session.ID); !errors.Is(err, errTemporaryWriteFailure) || errors.Is(err, identity.ErrSessionNotActive) {
+		t.Fatalf("CurrentSession() repository error = %v, want wrapped operational error", err)
 	}
 }
 
@@ -161,7 +173,7 @@ func TestAuthServiceUserSessionManagement(t *testing.T) {
 	now := timestamp.Now()
 	fixture.sessionRepo.sessionsByID["session-owned"] = &model.Session{
 		ID:                   "session-owned",
-		UserID:               serviceTestUserID,
+		UserID:               identityTestUserID,
 		TokenHash:            "hash-owned",
 		CreatedAt:            now,
 		LastSeenAt:           now,
@@ -179,58 +191,37 @@ func TestAuthServiceUserSessionManagement(t *testing.T) {
 	}
 	fixture.sessionRepo.sessionsByID["session-expired"] = &model.Session{
 		ID:                   "session-expired",
-		UserID:               serviceTestUserID,
+		UserID:               identityTestUserID,
 		TokenHash:            "hash-expired",
 		CreatedAt:            now,
 		LastSeenAt:           now,
 		ExpiresAt:            timestamp.From(time.Now().Add(-time.Hour)),
 		RecentAuthVerifiedAt: now,
 	}
-	sessions, err := fixture.service.ListUserSessions(context.Background(), serviceTestUserID)
+	sessions, err := fixture.service.ListUserSessions(context.Background(), identityTestUserID)
 	if err != nil {
 		t.Fatalf("ListUserSessions() error = %v", err)
 	}
-	if fixture.sessionRepo.listUserID != serviceTestUserID {
-		t.Fatalf("ListActiveByUser userID = %q, want %q", fixture.sessionRepo.listUserID, serviceTestUserID)
+	if fixture.sessionRepo.listUserID != identityTestUserID {
+		t.Fatalf("ListActiveByUser userID = %q, want %q", fixture.sessionRepo.listUserID, identityTestUserID)
 	}
 	if len(sessions) != 1 || sessions[0].ID != "session-owned" {
 		t.Fatalf("ListUserSessions() = %#v, want active owned session only", sessions)
 	}
 
-	if err := fixture.service.DeleteUserSession(context.Background(), serviceTestUserID, "session-other"); !errors.Is(err, repository.ErrSessionNotFound) {
+	if err := fixture.service.DeleteUserSession(context.Background(), identityTestUserID, "session-other"); !errors.Is(err, store.ErrSessionNotFound) {
 		t.Fatalf("DeleteUserSession() wrong user error = %v, want ErrSessionNotFound", err)
 	}
-	if err := fixture.service.DeleteUserSession(context.Background(), serviceTestUserID, "session-owned"); err != nil {
+	if err := fixture.service.DeleteUserSession(context.Background(), identityTestUserID, "session-owned"); err != nil {
 		t.Fatalf("DeleteUserSession() error = %v", err)
 	}
-	if fixture.sessionRepo.lastDeletedID != "session-owned" || fixture.sessionRepo.lastDeletedUserID != serviceTestUserID {
+	if fixture.sessionRepo.lastDeletedID != "session-owned" || fixture.sessionRepo.lastDeletedUserID != identityTestUserID {
 		t.Fatalf("DeleteByIDAndUser call = id:%q user:%q, want owned session", fixture.sessionRepo.lastDeletedID, fixture.sessionRepo.lastDeletedUserID)
 	}
 
 	fixture.sessionRepo.revokeErr = errTemporaryWriteFailure
-	if err := fixture.service.DeleteUserSession(context.Background(), serviceTestUserID, "session-owned"); !errors.Is(err, errTemporaryWriteFailure) {
+	if err := fixture.service.DeleteUserSession(context.Background(), identityTestUserID, "session-owned"); !errors.Is(err, errTemporaryWriteFailure) {
 		t.Fatalf("DeleteUserSession() repository error = %v, want wrapped errTemporaryWriteFailure", err)
-	}
-}
-
-func TestAuthServiceVerifySessionRejectsInvalidAndExpired(t *testing.T) {
-	t.Parallel()
-
-	fixture := newAuthServiceFixture(t)
-	if _, err := fixture.service.VerifySession(context.Background(), "not-base64"); !errors.Is(err, repository.ErrSessionNotFound) {
-		t.Fatalf("VerifySession() malformed error = %v, want repository.ErrSessionNotFound", err)
-	}
-
-	start, err := fixture.service.CreateSession(context.Background(), serviceTestUserID, service.SessionRequestInfo{})
-	if err != nil {
-		t.Fatalf("CreateSession() setup error = %v", err)
-	}
-
-	expired := cloneSession(fixture.sessionRepo.sessionsByHash[start.Session.TokenHash])
-	expired.ExpiresAt = timestamp.From(time.Now().Add(-time.Minute))
-	fixture.sessionRepo.sessionsByHash[start.Session.TokenHash] = expired
-	if _, err := fixture.service.VerifySession(context.Background(), start.Token); !errors.Is(err, repository.ErrSessionNotFound) {
-		t.Fatalf("VerifySession() expired error = %v, want repository.ErrSessionNotFound", err)
 	}
 }
 
@@ -238,22 +229,36 @@ func TestAuthServiceConfirmRecentAuthPasswordRefreshesOnlyCurrentSession(t *test
 	t.Parallel()
 
 	fixture := newAuthServiceFixture(t)
-	user := testUser(t, serviceTestUserID, "user@example.com", "correct-password", true)
+	user := testUser(t, identityTestUserID, "user@example.com", "correct-password", true)
 	fixture.userRepo.users[user.ID] = user
-	fixture.sessionRepo.sessionsByID[serviceTestSessionID] = &model.Session{ID: serviceTestSessionID, UserID: user.ID, TokenHash: "hash-1", RecentAuthVerifiedAt: timestamp.From(time.Now().Add(-time.Hour))}
+	fixture.sessionRepo.sessionsByID[identityTestSessionID] = &model.Session{ID: identityTestSessionID, UserID: user.ID, TokenHash: "hash-1", RecentAuthVerifiedAt: timestamp.From(time.Now().Add(-time.Hour)), ExpiresAt: timestamp.From(time.Now().Add(time.Hour))}
 
-	if err := fixture.service.ConfirmRecentAuthPassword(context.Background(), user.ID, serviceTestSessionID, "wrong-password"); !errors.Is(err, service.ErrInvalidCredentials) {
+	if _, err := fixture.service.ConfirmRecentAuthPassword(context.Background(), user.ID, identityTestSessionID, "wrong-password"); !errors.Is(err, identity.ErrInvalidCredentials) {
 		t.Fatalf("ConfirmRecentAuthPassword() wrong password error = %v, want ErrInvalidCredentials", err)
 	}
 	if fixture.sessionRepo.recentAuthSessionID != "" {
 		t.Fatalf("recent auth updated after wrong password for session %q", fixture.sessionRepo.recentAuthSessionID)
 	}
 
-	if err := fixture.service.ConfirmRecentAuthPassword(context.Background(), user.ID, serviceTestSessionID, "correct-password"); err != nil {
+	accessToken, err := fixture.service.ConfirmRecentAuthPassword(context.Background(), user.ID, identityTestSessionID, "correct-password")
+	if err != nil {
 		t.Fatalf("ConfirmRecentAuthPassword() error = %v", err)
 	}
-	if fixture.sessionRepo.recentAuthSessionID != serviceTestSessionID || fixture.sessionRepo.recentAuthUserID != user.ID {
+	if fixture.sessionRepo.recentAuthSessionID != identityTestSessionID || fixture.sessionRepo.recentAuthUserID != user.ID {
 		t.Fatalf("recent auth update scoped to session/user = %q/%q", fixture.sessionRepo.recentAuthSessionID, fixture.sessionRepo.recentAuthUserID)
+	}
+
+	// Hypothesis: confirming recent auth leaves a stale auth_time in the token.
+	claims, err := fixture.accessTokens.Verify(accessToken.Value)
+	if err != nil {
+		t.Fatalf("Verify(reissued token) error = %v", err)
+	}
+	if !claims.AuthTime.Equal(fixture.sessionRepo.recentAuthVerifiedAt.Time) || claims.SessionID != identityTestSessionID {
+		t.Fatalf("reissued claims = %#v, want auth_time %v", claims, fixture.sessionRepo.recentAuthVerifiedAt)
+	}
+
+	if _, err := fixture.service.ConfirmRecentAuthPassword(context.Background(), user.ID, "deleted-session", "correct-password"); !errors.Is(err, identity.ErrSessionNotActive) {
+		t.Fatalf("ConfirmRecentAuthPassword(deleted session) error = %v, want ErrSessionNotActive", err)
 	}
 }
 
@@ -261,23 +266,23 @@ func TestAuthServiceRecentAuthOAuthRequiresExistingCurrentUserIdentity(t *testin
 	t.Parallel()
 
 	fixture := newAuthServiceFixture(t)
-	fixture.sessionRepo.sessionsByID[serviceTestSessionID] = &model.Session{ID: serviceTestSessionID, UserID: serviceTestUserID, TokenHash: "hash-1", RecentAuthVerifiedAt: timestamp.From(time.Now().Add(-time.Hour))}
-	input := service.OAuthIdentityInput{
+	fixture.sessionRepo.sessionsByID[identityTestSessionID] = &model.Session{ID: identityTestSessionID, UserID: identityTestUserID, TokenHash: "hash-1", RecentAuthVerifiedAt: timestamp.From(time.Now().Add(-time.Hour)), ExpiresAt: timestamp.From(time.Now().Add(time.Hour))}
+	input := identity.OAuthIdentityInput{
 		Provider:              model.OAuthProviderGoogle,
 		ProviderSubject:       "subject-1",
 		ProviderEmail:         "user@gmail.com",
 		ProviderEmailVerified: true,
 	}
 
-	if err := fixture.service.StartRecentAuthOAuth(context.Background(), serviceTestUserID, model.OAuthProviderGoogle); !errors.Is(err, service.ErrOAuthIdentityNotLinked) {
+	if err := fixture.service.StartRecentAuthOAuth(context.Background(), identityTestUserID, model.OAuthProviderGoogle); !errors.Is(err, identity.ErrOAuthIdentityNotLinked) {
 		t.Fatalf("StartRecentAuthOAuth() missing provider error = %v, want ErrOAuthIdentityNotLinked", err)
 	}
-	if err := fixture.service.CompleteRecentAuthOAuth(context.Background(), serviceTestUserID, serviceTestSessionID, input); !errors.Is(err, service.ErrOAuthIdentityNotLinked) {
+	if _, err := fixture.service.CompleteRecentAuthOAuth(context.Background(), identityTestUserID, identityTestSessionID, input); !errors.Is(err, identity.ErrOAuthIdentityNotLinked) {
 		t.Fatalf("CompleteRecentAuthOAuth() missing subject error = %v, want ErrOAuthIdentityNotLinked", err)
 	}
 
 	fixture.identityRepo.identities["identity-other"] = &model.AuthIdentity{ID: "identity-other", UserID: "other-user", Provider: model.OAuthProviderGoogle, ProviderSubject: "subject-1", ProviderEmail: "other@gmail.com"}
-	if err := fixture.service.CompleteRecentAuthOAuth(context.Background(), serviceTestUserID, serviceTestSessionID, input); !errors.Is(err, service.ErrOAuthIdentityNotLinked) {
+	if _, err := fixture.service.CompleteRecentAuthOAuth(context.Background(), identityTestUserID, identityTestSessionID, input); !errors.Is(err, identity.ErrOAuthIdentityNotLinked) {
 		t.Fatalf("CompleteRecentAuthOAuth() wrong account error = %v, want ErrOAuthIdentityNotLinked", err)
 	}
 	if fixture.sessionRepo.recentAuthSessionID != "" {
@@ -285,15 +290,15 @@ func TestAuthServiceRecentAuthOAuthRequiresExistingCurrentUserIdentity(t *testin
 	}
 
 	fixture.identityRepo.identities = map[string]*model.AuthIdentity{
-		testOAuthIdentityID: {ID: testOAuthIdentityID, UserID: serviceTestUserID, Provider: model.OAuthProviderGoogle, ProviderSubject: "subject-1", ProviderEmail: testOldGoogleEmail},
+		testOAuthIdentityID: {ID: testOAuthIdentityID, UserID: identityTestUserID, Provider: model.OAuthProviderGoogle, ProviderSubject: "subject-1", ProviderEmail: testOldGoogleEmail},
 	}
-	if err := fixture.service.StartRecentAuthOAuth(context.Background(), serviceTestUserID, model.OAuthProviderGoogle); err != nil {
+	if err := fixture.service.StartRecentAuthOAuth(context.Background(), identityTestUserID, model.OAuthProviderGoogle); err != nil {
 		t.Fatalf("StartRecentAuthOAuth() connected provider error = %v", err)
 	}
-	if err := fixture.service.CompleteRecentAuthOAuth(context.Background(), serviceTestUserID, serviceTestSessionID, input); err != nil {
+	if _, err := fixture.service.CompleteRecentAuthOAuth(context.Background(), identityTestUserID, identityTestSessionID, input); err != nil {
 		t.Fatalf("CompleteRecentAuthOAuth() error = %v", err)
 	}
-	if fixture.identityRepo.markedID != testOAuthIdentityID || fixture.sessionRepo.recentAuthSessionID != serviceTestSessionID {
+	if fixture.identityRepo.markedID != testOAuthIdentityID || fixture.sessionRepo.recentAuthSessionID != identityTestSessionID {
 		t.Fatalf("oauth recent auth marked/updated = %q/%q, want identity and current session", fixture.identityRepo.markedID, fixture.sessionRepo.recentAuthSessionID)
 	}
 	if len(fixture.identityRepo.identities) != 1 {
@@ -305,7 +310,7 @@ func TestAuthServiceRecentAuthOAuthRequiresExistingCurrentUserIdentity(t *testin
 	fixture.sessionRepo.recentAuthSessionID = ""
 	input.ProviderEmail = "changed@gmail.com"
 	input.ProviderEmailVerified = false
-	if err := fixture.service.CompleteRecentAuthOAuth(context.Background(), serviceTestUserID, serviceTestSessionID, input); err != nil {
+	if _, err := fixture.service.CompleteRecentAuthOAuth(context.Background(), identityTestUserID, identityTestSessionID, input); err != nil {
 		t.Fatalf("CompleteRecentAuthOAuth() unverified existing identity error = %v", err)
 	}
 	if fixture.identityRepo.markedID != testOAuthIdentityID || fixture.identityRepo.identities[testOAuthIdentityID].ProviderEmail != testOldGoogleEmail {
@@ -318,7 +323,7 @@ func TestAuthServiceRecentAuthOAuthRequiresExistingCurrentUserIdentity(t *testin
 
 	fixture.identityRepo.markedID = ""
 	input.ProviderEmailVerified = true
-	if err := fixture.service.CompleteRecentAuthOAuth(context.Background(), serviceTestUserID, serviceTestSessionID, input); err != nil {
+	if _, err := fixture.service.CompleteRecentAuthOAuth(context.Background(), identityTestUserID, identityTestSessionID, input); err != nil {
 		t.Fatalf("CompleteRecentAuthOAuth() verified changed email error = %v", err)
 	}
 	if fixture.identityRepo.identities[testOAuthIdentityID].ProviderEmail != "changed@gmail.com" {
@@ -330,38 +335,38 @@ func TestAuthServiceEmailChangeFlow(t *testing.T) {
 	t.Parallel()
 
 	fixture := newAuthServiceFixture(t)
-	user := testUser(t, serviceTestUserID, "old@example.com", "password", true)
+	user := testUser(t, identityTestUserID, "old@example.com", "password", true)
 	fixture.userRepo.users[user.ID] = user
-	fixture.profileRepo.profiles[user.ID] = &model.Profile{UserID: user.ID, Name: serviceTestDisplayName}
+	fixture.products.profiles[user.ID] = &model.Profile{UserID: user.ID, Name: identityTestDisplayName}
 
-	if _, err := fixture.service.RequestEmailChange(context.Background(), user.ID, serviceTestSessionID, user.Email); !errors.Is(err, service.ErrEmailAlreadySet) {
+	if _, err := fixture.service.RequestEmailChange(context.Background(), user.ID, identityTestSessionID, user.Email); !errors.Is(err, identity.ErrEmailAlreadySet) {
 		t.Fatalf("RequestEmailChange() same email error = %v, want ErrEmailAlreadySet", err)
 	}
 
-	duplicate := testUser(t, "user-2", serviceTestNewEmail, "password", true)
+	duplicate := testUser(t, "user-2", identityTestNewEmail, "password", true)
 	fixture.userRepo.users[duplicate.ID] = duplicate
-	if _, err := fixture.service.RequestEmailChange(context.Background(), user.ID, serviceTestSessionID, duplicate.Email); !errors.Is(err, service.ErrEmailAlreadyExists) {
+	if _, err := fixture.service.RequestEmailChange(context.Background(), user.ID, identityTestSessionID, duplicate.Email); !errors.Is(err, identity.ErrEmailAlreadyExists) {
 		t.Fatalf("RequestEmailChange() duplicate error = %v, want ErrEmailAlreadyExists", err)
 	}
 	delete(fixture.userRepo.users, duplicate.ID)
 
-	start, err := fixture.service.RequestEmailChange(context.Background(), user.ID, serviceTestSessionID, serviceTestNewEmail)
+	start, err := fixture.service.RequestEmailChange(context.Background(), user.ID, identityTestSessionID, identityTestNewEmail)
 	if err != nil {
 		t.Fatalf("RequestEmailChange() error = %v", err)
 	}
 
 	updated := fixture.userRepo.users[user.ID]
-	if updated.PendingEmail == nil || *updated.PendingEmail != serviceTestNewEmail {
-		t.Fatalf("RequestEmailChange() pending email = %v, want %s", updated.PendingEmail, serviceTestNewEmail)
+	if updated.PendingEmail == nil || *updated.PendingEmail != identityTestNewEmail {
+		t.Fatalf("RequestEmailChange() pending email = %v, want %s", updated.PendingEmail, identityTestNewEmail)
 	}
 
 	challenge := fixture.emailChallengeRepo.challenges[start.ChallengeID]
-	if challenge == nil || challenge.Purpose != model.EmailAuthChallengePurposeEmailChange || challenge.SessionID == nil || *challenge.SessionID != serviceTestSessionID || challenge.BrowserSecretHash == start.BrowserSecret {
+	if challenge == nil || challenge.Purpose != model.EmailAuthChallengePurposeEmailChange || challenge.SessionID == nil || *challenge.SessionID != identityTestSessionID || challenge.BrowserSecretHash == start.BrowserSecret {
 		t.Fatalf("RequestEmailChange() challenge = %#v, want session-bound hashed browser proof", challenge)
 	}
 	if fixture.authRepo.requestedEmailChangeUserID != user.ID ||
-		fixture.authRepo.requestedEmailChangeSessionID != serviceTestSessionID ||
-		fixture.authRepo.requestedEmailChangeEmail != serviceTestNewEmail ||
+		fixture.authRepo.requestedEmailChangeSessionID != identityTestSessionID ||
+		fixture.authRepo.requestedEmailChangeEmail != identityTestNewEmail ||
 		fixture.authRepo.requestedEmailChangeHash == "" {
 		t.Fatalf("RequestEmailChange() transaction input = user:%q session:%q email:%q hash:%q",
 			fixture.authRepo.requestedEmailChangeUserID,
@@ -371,21 +376,21 @@ func TestAuthServiceEmailChangeFlow(t *testing.T) {
 		)
 	}
 
-	if len(fixture.email.emailChangeCodes) != 1 || fixture.email.emailChangeCodes[0].userName != serviceTestDisplayName {
+	if len(fixture.email.emailChangeCodes) != 1 || fixture.email.emailChangeCodes[0].userName != identityTestDisplayName {
 		t.Fatalf("RequestEmailChange() code emails = %#v, want named verification", fixture.email.emailChangeCodes)
 	}
 
 	code := strings.ReplaceAll(fixture.email.emailChangeCodes[0].code, "-", "")
-	if _, err := fixture.service.CompleteEmailChange(context.Background(), start.ChallengeID, start.BrowserSecret, code, user.ID, "wrong-session"); !errors.Is(err, service.ErrEmailAuthChallengeInvalid) {
+	if _, err := fixture.service.CompleteEmailChange(context.Background(), start.ChallengeID, start.BrowserSecret, code, user.ID, "wrong-session"); !errors.Is(err, identity.ErrEmailAuthChallengeInvalid) {
 		t.Fatalf("CompleteEmailChange() wrong session error = %v, want ErrEmailAuthChallengeInvalid", err)
 	}
 
-	verified, err := fixture.service.CompleteEmailChange(context.Background(), start.ChallengeID, start.BrowserSecret, code, user.ID, serviceTestSessionID)
+	verified, err := fixture.service.CompleteEmailChange(context.Background(), start.ChallengeID, start.BrowserSecret, code, user.ID, identityTestSessionID)
 	if err != nil {
 		t.Fatalf("VerifyEmailChange() error = %v", err)
 	}
 
-	if verified.Email != serviceTestNewEmail || verified.PendingEmail != nil {
+	if verified.Email != identityTestNewEmail || verified.PendingEmail != nil {
 		t.Fatalf("VerifyEmailChange() user = %#v, want email moved and pending cleared", verified)
 	}
 }
@@ -394,7 +399,7 @@ func TestAuthServiceBrowserBoundEmailCodeFlow(t *testing.T) {
 	t.Parallel()
 
 	fixture := newAuthServiceFixture(t)
-	user := testUser(t, serviceTestUserID, "user@example.com", "", true)
+	user := testUser(t, identityTestUserID, "user@example.com", "", true)
 	fixture.userRepo.users[user.ID] = user
 
 	start, err := fixture.service.StartEmailSignIn(context.Background(), user.Email)
@@ -417,13 +422,13 @@ func TestAuthServiceBrowserBoundEmailCodeFlow(t *testing.T) {
 	if challenge == nil || challenge.UserID == nil || *challenge.UserID != user.ID || challenge.BrowserSecretHash == start.BrowserSecret {
 		t.Fatalf("stored challenge = %#v, want bound user and hashed browser secret", challenge)
 	}
-	if _, err := fixture.service.CompleteEmailSignIn(context.Background(), start.ChallengeID, "wrong-browser-secret", strings.ReplaceAll(formattedCode, "-", ""), service.SessionRequestInfo{}); !errors.Is(err, service.ErrEmailAuthChallengeInvalid) {
+	if _, err := fixture.service.CompleteEmailSignIn(context.Background(), start.ChallengeID, "wrong-browser-secret", strings.ReplaceAll(formattedCode, "-", ""), identity.SessionRequestInfo{}); !errors.Is(err, identity.ErrEmailAuthChallengeInvalid) {
 		t.Fatalf("wrong-browser error = %v, want ErrEmailAuthChallengeInvalid", err)
 	}
 
 	if completion, err := fixture.service.CompleteEmailSignIn(
-		context.Background(), start.ChallengeID, start.BrowserSecret, "00000000", service.SessionRequestInfo{},
-	); !errors.Is(err, service.ErrEmailAuthCodeInvalid) || completion != nil {
+		context.Background(), start.ChallengeID, start.BrowserSecret, "00000000", identity.SessionRequestInfo{},
+	); !errors.Is(err, identity.ErrEmailAuthCodeInvalid) || completion != nil {
 		t.Fatalf("wrong code completion = %#v, %v; want ErrEmailAuthCodeInvalid", completion, err)
 	}
 	if challenge.FailedAttempts != 1 {
@@ -433,7 +438,7 @@ func TestAuthServiceBrowserBoundEmailCodeFlow(t *testing.T) {
 	code := strings.ReplaceAll(fixture.email.signInCodeEmails[0].code, "-", "")
 	completion, err := fixture.service.CompleteEmailSignIn(
 		context.Background(), start.ChallengeID, start.BrowserSecret, code,
-		service.SessionRequestInfo{UserAgent: "test-agent", IPAddress: "203.0.113.10"},
+		identity.SessionRequestInfo{UserAgent: "test-agent", IPAddress: "203.0.113.10"},
 	)
 	if err != nil {
 		t.Fatalf("CompleteEmailSignIn() error = %v", err)
@@ -441,7 +446,7 @@ func TestAuthServiceBrowserBoundEmailCodeFlow(t *testing.T) {
 	if completion.User.ID != user.ID || completion.SessionStart.Session.UserID != user.ID {
 		t.Fatalf("completion = %#v, want existing user session", completion)
 	}
-	if _, err := fixture.service.CompleteEmailSignIn(context.Background(), start.ChallengeID, start.BrowserSecret, code, service.SessionRequestInfo{}); !errors.Is(err, service.ErrEmailAuthChallengeInvalid) {
+	if _, err := fixture.service.CompleteEmailSignIn(context.Background(), start.ChallengeID, start.BrowserSecret, code, identity.SessionRequestInfo{}); !errors.Is(err, identity.ErrEmailAuthChallengeInvalid) {
 		t.Fatalf("replay error = %v, want ErrEmailAuthChallengeInvalid", err)
 	}
 }
@@ -450,27 +455,31 @@ func TestAuthServiceRecentEmailCodeBindsInitiatingSession(t *testing.T) {
 	t.Parallel()
 
 	fixture := newAuthServiceFixture(t)
-	user := testUser(t, serviceTestUserID, "user@example.com", "", true)
+	user := testUser(t, identityTestUserID, "user@example.com", "", true)
 	fixture.userRepo.users[user.ID] = user
-	fixture.sessionRepo.sessionsByID[serviceTestSessionID] = &model.Session{ID: serviceTestSessionID, UserID: user.ID, TokenHash: "session-hash"}
+	fixture.sessionRepo.sessionsByID[identityTestSessionID] = &model.Session{ID: identityTestSessionID, UserID: user.ID, TokenHash: "session-hash", ExpiresAt: timestamp.From(time.Now().Add(time.Hour))}
 
-	start, err := fixture.service.StartRecentEmailAuth(context.Background(), user.ID, serviceTestSessionID)
+	start, err := fixture.service.StartRecentEmailAuth(context.Background(), user.ID, identityTestSessionID)
 	if err != nil {
 		t.Fatalf("StartRecentEmailAuth() error = %v", err)
 	}
 	challenge := fixture.emailChallengeRepo.challenges[start.ChallengeID]
-	if challenge == nil || challenge.SessionID == nil || *challenge.SessionID != serviceTestSessionID || len(fixture.email.recentAuthCodeEmails) != 1 {
+	if challenge == nil || challenge.SessionID == nil || *challenge.SessionID != identityTestSessionID || len(fixture.email.recentAuthCodeEmails) != 1 {
 		t.Fatalf("recent challenge/email = %#v/%#v, want initiating session and one email", challenge, fixture.email.recentAuthCodeEmails)
 	}
 	code := strings.ReplaceAll(fixture.email.recentAuthCodeEmails[0].code, "-", "")
-	if err := fixture.service.CompleteRecentEmailAuth(context.Background(), start.ChallengeID, start.BrowserSecret, code, user.ID, "other-session"); !errors.Is(err, service.ErrEmailAuthChallengeInvalid) {
+	if _, err := fixture.service.CompleteRecentEmailAuth(context.Background(), start.ChallengeID, start.BrowserSecret, code, user.ID, "other-session"); !errors.Is(err, identity.ErrEmailAuthChallengeInvalid) {
 		t.Fatalf("wrong-session error = %v, want ErrEmailAuthChallengeInvalid", err)
 	}
-	if err := fixture.service.CompleteRecentEmailAuth(context.Background(), start.ChallengeID, start.BrowserSecret, code, user.ID, serviceTestSessionID); err != nil {
+	accessToken, err := fixture.service.CompleteRecentEmailAuth(context.Background(), start.ChallengeID, start.BrowserSecret, code, user.ID, identityTestSessionID)
+	if err != nil {
 		t.Fatalf("CompleteRecentEmailAuth() error = %v", err)
 	}
-	if fixture.sessionRepo.recentAuthSessionID != serviceTestSessionID {
-		t.Fatalf("refreshed session = %q, want %q", fixture.sessionRepo.recentAuthSessionID, serviceTestSessionID)
+	if claims, err := fixture.accessTokens.Verify(accessToken.Value); err != nil || claims.SessionID != identityTestSessionID || claims.Subject != user.ID {
+		t.Fatalf("reissued access token claims = %#v, %v", claims, err)
+	}
+	if fixture.sessionRepo.recentAuthSessionID != identityTestSessionID {
+		t.Fatalf("refreshed session = %q, want %q", fixture.sessionRepo.recentAuthSessionID, identityTestSessionID)
 	}
 }
 
@@ -478,9 +487,9 @@ func TestAuthServiceVerifyEmailChangeRequiresPendingEmail(t *testing.T) {
 	t.Parallel()
 
 	fixture := newAuthServiceFixture(t)
-	user := testUser(t, serviceTestUserID, "old@example.com", "password", true)
+	user := testUser(t, identityTestUserID, "old@example.com", "password", true)
 	fixture.userRepo.users[user.ID] = user
-	start, err := fixture.service.RequestEmailChange(context.Background(), user.ID, serviceTestSessionID, serviceTestNewEmail)
+	start, err := fixture.service.RequestEmailChange(context.Background(), user.ID, identityTestSessionID, identityTestNewEmail)
 	if err != nil {
 		t.Fatalf("RequestEmailChange() setup error = %v", err)
 	}
@@ -488,8 +497,8 @@ func TestAuthServiceVerifyEmailChangeRequiresPendingEmail(t *testing.T) {
 	stored := fixture.userRepo.users[user.ID]
 	stored.PendingEmail = nil
 	code := strings.ReplaceAll(fixture.email.emailChangeCodes[0].code, "-", "")
-	_, err = fixture.service.CompleteEmailChange(context.Background(), start.ChallengeID, start.BrowserSecret, code, user.ID, serviceTestSessionID)
-	if !errors.Is(err, service.ErrPendingEmailMissing) {
+	_, err = fixture.service.CompleteEmailChange(context.Background(), start.ChallengeID, start.BrowserSecret, code, user.ID, identityTestSessionID)
+	if !errors.Is(err, identity.ErrPendingEmailMissing) {
 		t.Fatalf("VerifyEmailChange() missing pending error = %v, want ErrPendingEmailMissing", err)
 	}
 }
@@ -498,9 +507,9 @@ func TestAuthServiceVerifyEmailChangeRejectsPendingEmailMismatch(t *testing.T) {
 	t.Parallel()
 
 	fixture := newAuthServiceFixture(t)
-	user := testUser(t, serviceTestUserID, "old@example.com", "password", true)
+	user := testUser(t, identityTestUserID, "old@example.com", "password", true)
 	fixture.userRepo.users[user.ID] = user
-	start, err := fixture.service.RequestEmailChange(context.Background(), user.ID, serviceTestSessionID, serviceTestNewEmail)
+	start, err := fixture.service.RequestEmailChange(context.Background(), user.ID, identityTestSessionID, identityTestNewEmail)
 	if err != nil {
 		t.Fatalf("RequestEmailChange() setup error = %v", err)
 	}
@@ -508,8 +517,8 @@ func TestAuthServiceVerifyEmailChangeRejectsPendingEmailMismatch(t *testing.T) {
 	differentPendingEmail := "different@example.com"
 	fixture.userRepo.users[user.ID].PendingEmail = &differentPendingEmail
 	code := strings.ReplaceAll(fixture.email.emailChangeCodes[0].code, "-", "")
-	_, err = fixture.service.CompleteEmailChange(context.Background(), start.ChallengeID, start.BrowserSecret, code, user.ID, serviceTestSessionID)
-	if !errors.Is(err, service.ErrPendingEmailMismatch) {
+	_, err = fixture.service.CompleteEmailChange(context.Background(), start.ChallengeID, start.BrowserSecret, code, user.ID, identityTestSessionID)
+	if !errors.Is(err, identity.ErrPendingEmailMismatch) {
 		t.Fatalf("CompleteEmailChange() mismatch error = %v, want ErrPendingEmailMismatch", err)
 	}
 }
@@ -524,7 +533,7 @@ func TestAuthServicePasswordResetFlow(t *testing.T) {
 		t.Fatalf("StartPasswordReset() missing account = %#v, %v, emails %#v; want indistinguishable accepted start", missingStart, err, fixture.email.passwordResetCodes)
 	}
 
-	passwordless := testUser(t, serviceTestUserID, "passwordless@example.com", "", true)
+	passwordless := testUser(t, identityTestUserID, "passwordless@example.com", "", true)
 	fixture.userRepo.users[passwordless.ID] = passwordless
 	passwordlessStart, err := fixture.service.StartPasswordReset(context.Background(), passwordless.Email)
 	if err != nil || passwordlessStart == nil || len(fixture.email.passwordResetCodes) != 0 {
@@ -560,7 +569,7 @@ func TestAuthServicePasswordResetFlow(t *testing.T) {
 	}
 
 	code := strings.ReplaceAll(fixture.email.passwordResetCodes[0].code, "-", "")
-	if _, err := fixture.service.CompletePasswordResetChallenge(context.Background(), challengeStart.ChallengeID, "wrong-browser", code); !errors.Is(err, service.ErrEmailAuthChallengeInvalid) {
+	if _, err := fixture.service.CompletePasswordResetChallenge(context.Background(), challengeStart.ChallengeID, "wrong-browser", code); !errors.Is(err, identity.ErrEmailAuthChallengeInvalid) {
 		t.Fatalf("CompletePasswordResetChallenge() wrong browser error = %v", err)
 	}
 	start, err := fixture.service.CompletePasswordResetChallenge(context.Background(), challengeStart.ChallengeID, challengeStart.BrowserSecret, code)
@@ -572,7 +581,7 @@ func TestAuthServicePasswordResetFlow(t *testing.T) {
 		t.Fatalf("CompletePasswordResetChallenge() start = %#v grant = %#v, want password reset grant", start, fixture.authRepo.grant)
 	}
 
-	completion, err := fixture.service.ResetPassword(context.Background(), start.GrantSecret, "new-password", service.SessionRequestInfo{
+	completion, err := fixture.service.ResetPassword(context.Background(), start.GrantSecret, "new-password", identity.SessionRequestInfo{
 		UserAgent: "reset-agent",
 		IPAddress: "203.0.113.20",
 	})
@@ -580,7 +589,7 @@ func TestAuthServicePasswordResetFlow(t *testing.T) {
 		t.Fatalf("ResetPassword() error = %v", err)
 	}
 
-	if completion.UserID != serviceTestUserID || completion.SessionStart.Token == "" {
+	if completion.UserID != identityTestUserID || completion.SessionStart.RefreshToken == "" || completion.SessionStart.AccessToken.Value == "" {
 		t.Fatalf("ResetPassword() completion = %#v, want user ID and session token", completion)
 	}
 
@@ -597,14 +606,14 @@ func TestAuthServicePasswordResetMapsMissingChallengeAndGrant(t *testing.T) {
 	t.Parallel()
 
 	fixture := newAuthServiceFixture(t)
-	fixture.authRepo.completeResetChallengeErr = repository.ErrEmailAuthChallengeNotFound
-	if _, err := fixture.service.CompletePasswordResetChallenge(context.Background(), "missing-challenge", "browser-secret", "ABCDEFGH"); !errors.Is(err, service.ErrEmailAuthChallengeInvalid) {
+	fixture.authRepo.completeResetChallengeErr = store.ErrEmailAuthChallengeNotFound
+	if _, err := fixture.service.CompletePasswordResetChallenge(context.Background(), "missing-challenge", "browser-secret", "ABCDEFGH"); !errors.Is(err, identity.ErrEmailAuthChallengeInvalid) {
 		t.Fatalf("CompletePasswordResetChallenge() error = %v, want ErrEmailAuthChallengeInvalid", err)
 	}
 
 	fixture.authRepo.completeResetChallengeErr = nil
-	fixture.authRepo.completePasswordResetErr = repository.ErrAuthGrantNotFound
-	if _, err := fixture.service.ResetPassword(context.Background(), "missing-grant", "new-password", service.SessionRequestInfo{}); !errors.Is(err, service.ErrInvalidVerifyToken) {
+	fixture.authRepo.completePasswordResetErr = store.ErrAuthGrantNotFound
+	if _, err := fixture.service.ResetPassword(context.Background(), "missing-grant", "new-password", identity.SessionRequestInfo{}); !errors.Is(err, identity.ErrInvalidVerifyToken) {
 		t.Fatalf("ResetPassword() error = %v, want ErrInvalidVerifyToken", err)
 	}
 }
@@ -616,9 +625,9 @@ func TestAuthServiceEmailChallengesUsePostLockOwnership(t *testing.T) {
 		t.Parallel()
 
 		fixture := newAuthServiceFixture(t)
-		user := testUser(t, serviceTestUserID, "old@example.com", "old-password", true)
+		user := testUser(t, identityTestUserID, "old@example.com", "old-password", true)
 		fixture.userRepo.users[user.ID] = user
-		fixture.emailChallengeRepo.createErrors = []error{repository.ErrEmailAuthChallengeOwnerChanged, nil}
+		fixture.emailChallengeRepo.createErrors = []error{store.ErrEmailAuthChallengeOwnerChanged, nil}
 
 		start, err := fixture.service.StartEmailSignIn(context.Background(), user.Email)
 		if err != nil {
@@ -637,11 +646,11 @@ func TestAuthServiceEmailChallengesUsePostLockOwnership(t *testing.T) {
 		t.Parallel()
 
 		fixture := newAuthServiceFixture(t)
-		user := testUser(t, serviceTestUserID, "old@example.com", "old-password", true)
+		user := testUser(t, identityTestUserID, "old@example.com", "old-password", true)
 		fixture.userRepo.users[user.ID] = user
 		fixture.emailChallengeRepo.currentUserEmail = "new@example.com"
 
-		if _, err := fixture.service.StartRecentEmailAuth(context.Background(), user.ID, serviceTestSessionID); err != nil {
+		if _, err := fixture.service.StartRecentEmailAuth(context.Background(), user.ID, identityTestSessionID); err != nil {
 			t.Fatalf("StartRecentEmailAuth() error = %v", err)
 		}
 		if len(fixture.email.recentAuthCodeEmails) != 1 || fixture.email.recentAuthCodeEmails[0].email != "new@example.com" {
@@ -658,9 +667,9 @@ func TestAuthServicePasswordAndOAuthManagement(t *testing.T) {
 		t.Parallel()
 
 		fixture := newAuthServiceFixture(t)
-		withPassword := testUser(t, serviceTestUserID, "user@example.com", "password", true)
+		withPassword := testUser(t, identityTestUserID, "user@example.com", "password", true)
 		fixture.userRepo.users[withPassword.ID] = withPassword
-		if err := fixture.service.SetPassword(context.Background(), withPassword.ID, "new-password"); !errors.Is(err, service.ErrPasswordAlreadySet) {
+		if err := fixture.service.SetPassword(context.Background(), withPassword.ID, "new-password"); !errors.Is(err, identity.ErrPasswordAlreadySet) {
 			t.Fatalf("SetPassword() existing password error = %v, want ErrPasswordAlreadySet", err)
 		}
 
@@ -680,7 +689,7 @@ func TestAuthServicePasswordAndOAuthManagement(t *testing.T) {
 		t.Parallel()
 
 		fixture := newAuthServiceFixture(t)
-		user := testUser(t, serviceTestUserID, "user@example.com", "password", false)
+		user := testUser(t, identityTestUserID, "user@example.com", "password", false)
 		fixture.userRepo.users[user.ID] = user
 
 		updated, err := fixture.service.RemovePassword(context.Background(), user.ID)
@@ -697,37 +706,37 @@ func TestAuthServicePasswordAndOAuthManagement(t *testing.T) {
 		t.Parallel()
 
 		fixture := newAuthServiceFixture(t)
-		fixture.userRepo.users[serviceTestUserID] = testUser(t, serviceTestUserID, "user@example.com", "password", true)
-		fixture.profileRepo.profiles[serviceTestUserID] = &model.Profile{UserID: serviceTestUserID, Name: serviceTestDisplayName}
+		fixture.userRepo.users[identityTestUserID] = testUser(t, identityTestUserID, "user@example.com", "password", true)
+		fixture.products.profiles[identityTestUserID] = &model.Profile{UserID: identityTestUserID, Name: identityTestDisplayName}
 
-		input := service.OAuthIdentityInput{
+		input := identity.OAuthIdentityInput{
 			Provider:              model.OAuthProviderGoogle,
 			ProviderSubject:       "google-subject",
 			ProviderEmail:         "user@gmail.com",
 			ProviderEmailVerified: true,
 		}
 
-		if err := fixture.service.ConnectOAuthIdentity(context.Background(), serviceTestUserID, "", input); !errors.Is(err, service.ErrRecentAuthRequired) {
-			t.Fatalf("ConnectOAuthIdentity() no recent auth error = %v, want ErrRecentAuthRequired", err)
+		if err := fixture.service.ConnectOAuthIdentity(context.Background(), identityTestUserID, "", input); !errors.Is(err, identity.ErrSessionNotActive) {
+			t.Fatalf("ConnectOAuthIdentity() no session error = %v, want ErrSessionNotActive", err)
 		}
 
-		fixture.sessionRepo.sessionsByID[serviceTestSessionID] = &model.Session{ID: serviceTestSessionID, UserID: serviceTestUserID, CreatedAt: timestamp.Now(), ExpiresAt: timestamp.From(time.Now().Add(time.Hour)), RecentAuthVerifiedAt: timestamp.Now()}
-		if err := fixture.service.ConnectOAuthIdentity(context.Background(), serviceTestUserID, serviceTestSessionID, service.OAuthIdentityInput{Provider: model.OAuthProviderGoogle, ProviderSubject: "subject", ProviderEmail: "user@gmail.com"}); !errors.Is(err, service.ErrEmailNotVerified) {
+		fixture.sessionRepo.sessionsByID[identityTestSessionID] = &model.Session{ID: identityTestSessionID, UserID: identityTestUserID, CreatedAt: timestamp.Now(), ExpiresAt: timestamp.From(time.Now().Add(time.Hour)), RecentAuthVerifiedAt: timestamp.Now()}
+		if err := fixture.service.ConnectOAuthIdentity(context.Background(), identityTestUserID, identityTestSessionID, identity.OAuthIdentityInput{Provider: model.OAuthProviderGoogle, ProviderSubject: "subject", ProviderEmail: "user@gmail.com"}); !errors.Is(err, identity.ErrEmailNotVerified) {
 			t.Fatalf("ConnectOAuthIdentity() unverified email error = %v, want ErrEmailNotVerified", err)
 		}
 
-		if err := fixture.service.ConnectOAuthIdentity(context.Background(), serviceTestUserID, serviceTestSessionID, service.OAuthIdentityInput{Provider: model.OAuthProviderGoogle, ProviderSubject: "subject"}); !errors.Is(err, service.ErrEmailNotVerified) {
+		if err := fixture.service.ConnectOAuthIdentity(context.Background(), identityTestUserID, identityTestSessionID, identity.OAuthIdentityInput{Provider: model.OAuthProviderGoogle, ProviderSubject: "subject"}); !errors.Is(err, identity.ErrEmailNotVerified) {
 			t.Fatalf("ConnectOAuthIdentity() missing verified email error = %v, want ErrEmailNotVerified", err)
 		}
 
-		if err := fixture.service.ConnectOAuthIdentity(context.Background(), serviceTestUserID, serviceTestSessionID, input); err != nil {
+		if err := fixture.service.ConnectOAuthIdentity(context.Background(), identityTestUserID, identityTestSessionID, input); err != nil {
 			t.Fatalf("ConnectOAuthIdentity() error = %v", err)
 		}
 
 		if len(fixture.identityRepo.identities) != 1 || len(fixture.email.oauthConnected) != 1 {
 			t.Fatalf("ConnectOAuthIdentity() identities/emails = %d/%#v, want one identity and notification", len(fixture.identityRepo.identities), fixture.email.oauthConnected)
 		}
-		if err := fixture.service.ConnectOAuthIdentity(context.Background(), serviceTestUserID, serviceTestSessionID, input); !errors.Is(err, service.ErrOAuthProviderAlreadyConnected) {
+		if err := fixture.service.ConnectOAuthIdentity(context.Background(), identityTestUserID, identityTestSessionID, input); !errors.Is(err, identity.ErrOAuthProviderAlreadyConnected) {
 			t.Fatalf("ConnectOAuthIdentity() duplicate provider error = %v, want ErrOAuthProviderAlreadyConnected", err)
 		}
 	})
@@ -737,11 +746,11 @@ func TestAuthServicePasswordAndOAuthManagement(t *testing.T) {
 
 		fixture := newAuthServiceFixture(t)
 		now := timestamp.Now()
-		fixture.sessionRepo.sessionsByID[serviceTestSessionID] = &model.Session{ID: serviceTestSessionID, UserID: serviceTestUserID, CreatedAt: now, ExpiresAt: now.Add(time.Hour), RecentAuthVerifiedAt: now}
-		fixture.userRepo.users[serviceTestUserID] = testUser(t, serviceTestUserID, "account@example.com", "password", true)
+		fixture.sessionRepo.sessionsByID[identityTestSessionID] = &model.Session{ID: identityTestSessionID, UserID: identityTestUserID, CreatedAt: now, ExpiresAt: now.Add(time.Hour), RecentAuthVerifiedAt: now}
+		fixture.userRepo.users[identityTestUserID] = testUser(t, identityTestUserID, "account@example.com", "password", true)
 		fixture.userRepo.users["other-user"] = testUser(t, "other-user", "linked@gmail.com", "password", true)
 
-		err := fixture.service.ConnectOAuthIdentity(context.Background(), serviceTestUserID, serviceTestSessionID, service.OAuthIdentityInput{
+		err := fixture.service.ConnectOAuthIdentity(context.Background(), identityTestUserID, identityTestSessionID, identity.OAuthIdentityInput{
 			Provider:              model.OAuthProviderGoogle,
 			ProviderSubject:       "subject-1",
 			ProviderEmail:         "linked@gmail.com",
@@ -757,25 +766,25 @@ func TestAuthServicePasswordAndOAuthManagement(t *testing.T) {
 			t.Fatalf("other account email = %q, want unchanged", fixture.userRepo.users["other-user"].Email)
 		}
 
-		authenticated, err := fixture.service.AuthenticateOAuth(context.Background(), service.OAuthIdentityInput{
+		authenticated, err := fixture.service.AuthenticateOAuth(context.Background(), identity.OAuthIdentityInput{
 			Provider:              model.OAuthProviderGoogle,
 			ProviderSubject:       "subject-1",
 			ProviderEmail:         "linked@gmail.com",
 			ProviderEmailVerified: true,
 		})
-		if err != nil || authenticated.ID != serviceTestUserID {
+		if err != nil || authenticated.ID != identityTestUserID {
 			t.Fatalf("AuthenticateOAuth() user/error = %#v/%v, want original subject owner", authenticated, err)
 		}
 
 		otherSessionID := "other-session"
 		fixture.sessionRepo.sessionsByID[otherSessionID] = &model.Session{ID: otherSessionID, UserID: "other-user", CreatedAt: now, ExpiresAt: now.Add(time.Hour), RecentAuthVerifiedAt: now}
-		err = fixture.service.ConnectOAuthIdentity(context.Background(), "other-user", otherSessionID, service.OAuthIdentityInput{
+		err = fixture.service.ConnectOAuthIdentity(context.Background(), "other-user", otherSessionID, identity.OAuthIdentityInput{
 			Provider:              model.OAuthProviderGoogle,
 			ProviderSubject:       "subject-1",
 			ProviderEmail:         "linked@gmail.com",
 			ProviderEmailVerified: true,
 		})
-		if !errors.Is(err, service.ErrOAuthIdentityAlreadyLinked) {
+		if !errors.Is(err, identity.ErrOAuthIdentityAlreadyLinked) {
 			t.Fatalf("ConnectOAuthIdentity() duplicate subject error = %v, want ErrOAuthIdentityAlreadyLinked", err)
 		}
 	})
@@ -784,11 +793,11 @@ func TestAuthServicePasswordAndOAuthManagement(t *testing.T) {
 		t.Parallel()
 
 		fixture := newAuthServiceFixture(t)
-		if err := fixture.service.DisconnectOAuthIdentity(context.Background(), serviceTestUserID, model.OAuthProviderGitHub); err != nil {
+		if err := fixture.service.DisconnectOAuthIdentity(context.Background(), identityTestUserID, model.OAuthProviderGitHub); err != nil {
 			t.Fatalf("DisconnectOAuthIdentity() missing identity error = %v, want idempotent nil", err)
 		}
 
-		user := testUser(t, serviceTestUserID, "user@example.com", "", false)
+		user := testUser(t, identityTestUserID, "user@example.com", "", false)
 		fixture.userRepo.users[user.ID] = user
 		fixture.identityRepo.identities[testOAuthIdentityID] = &model.AuthIdentity{
 			ID:              testOAuthIdentityID,
@@ -826,7 +835,7 @@ func testAuthenticateOAuthExistingIdentityRefreshesEmail(t *testing.T) {
 		t.Parallel()
 
 		fixture := newAuthServiceFixture(t)
-		user := testUser(t, serviceTestUserID, "user@example.com", "", true)
+		user := testUser(t, identityTestUserID, "user@example.com", "", true)
 		fixture.userRepo.users[user.ID] = user
 		fixture.identityRepo.identities[testOAuthIdentityID] = &model.AuthIdentity{
 			ID:              testOAuthIdentityID,
@@ -836,7 +845,7 @@ func testAuthenticateOAuthExistingIdentityRefreshesEmail(t *testing.T) {
 			ProviderEmail:   testOldGoogleEmail,
 		}
 
-		got, err := fixture.service.AuthenticateOAuth(context.Background(), service.OAuthIdentityInput{
+		got, err := fixture.service.AuthenticateOAuth(context.Background(), identity.OAuthIdentityInput{
 			Provider:              model.OAuthProviderGoogle,
 			ProviderSubject:       "subject",
 			ProviderEmail:         "new@gmail.com",
@@ -864,7 +873,7 @@ func testAuthenticateOAuthExistingIdentityKeepsUnverifiedEmail(t *testing.T) {
 		t.Parallel()
 
 		fixture := newAuthServiceFixture(t)
-		user := testUser(t, serviceTestUserID, "user@example.com", "", true)
+		user := testUser(t, identityTestUserID, "user@example.com", "", true)
 		fixture.userRepo.users[user.ID] = user
 		fixture.identityRepo.identities[testOAuthIdentityID] = &model.AuthIdentity{
 			ID:              testOAuthIdentityID,
@@ -874,7 +883,7 @@ func testAuthenticateOAuthExistingIdentityKeepsUnverifiedEmail(t *testing.T) {
 			ProviderEmail:   testOldGoogleEmail,
 		}
 
-		got, err := fixture.service.AuthenticateOAuth(context.Background(), service.OAuthIdentityInput{
+		got, err := fixture.service.AuthenticateOAuth(context.Background(), identity.OAuthIdentityInput{
 			Provider:              model.OAuthProviderGoogle,
 			ProviderSubject:       "subject",
 			ProviderEmail:         "new@gmail.com",
@@ -902,15 +911,15 @@ func testAuthenticateOAuthExistingEmailWithoutIdentity(t *testing.T) {
 		t.Parallel()
 
 		fixture := newAuthServiceFixture(t)
-		user := testUser(t, serviceTestUserID, "user@example.com", "", true)
+		user := testUser(t, identityTestUserID, "user@example.com", "", true)
 		fixture.userRepo.users[user.ID] = user
-		_, err := fixture.service.AuthenticateOAuth(context.Background(), service.OAuthIdentityInput{
+		_, err := fixture.service.AuthenticateOAuth(context.Background(), identity.OAuthIdentityInput{
 			Provider:              model.OAuthProviderGoogle,
 			ProviderSubject:       "subject",
 			ProviderEmail:         user.Email,
 			ProviderEmailVerified: true,
 		})
-		if !errors.Is(err, service.ErrOAuthIdentityNotLinked) {
+		if !errors.Is(err, identity.ErrOAuthIdentityNotLinked) {
 			t.Fatalf("AuthenticateOAuth() error = %v, want ErrOAuthIdentityNotLinked", err)
 		}
 	})
@@ -919,22 +928,26 @@ func testAuthenticateOAuthExistingEmailWithoutIdentity(t *testing.T) {
 func testAuthenticateOAuthNewAccountProvisioning(t *testing.T) {
 	t.Helper()
 
-	t.Run("new oauth account provisions user profile and identity", func(t *testing.T) {
+	t.Run("new oauth account provisions user profile subscription and identity", func(t *testing.T) {
 		t.Parallel()
 
 		fixture := newAuthServiceFixture(t)
-		user, err := fixture.service.AuthenticateOAuth(context.Background(), service.OAuthIdentityInput{
+		user, err := fixture.service.AuthenticateOAuth(context.Background(), identity.OAuthIdentityInput{
 			Provider:              model.OAuthProviderGitHub,
 			ProviderSubject:       "github-subject",
-			ProviderEmail:         serviceTestNewEmail,
+			ProviderEmail:         identityTestNewEmail,
 			ProviderEmailVerified: true,
 		})
 		if err != nil {
 			t.Fatalf("AuthenticateOAuth() new user error = %v", err)
 		}
 
-		if user.Email != serviceTestNewEmail || fixture.authRepo.provisionedIdentity == nil {
-			t.Fatalf("AuthenticateOAuth() user/identity = %#v/%#v, want provisioned OAuth account", user, fixture.authRepo.provisionedIdentity)
+		// The product rows themselves (an empty profile and a free
+		// subscription) are asserted by the service AccountHooks tests.
+		products := fixture.products
+		if user.Email != identityTestNewEmail || fixture.authRepo.provisionedIdentity == nil ||
+			len(products.provisionedUserIDs) != 1 || products.provisionedUserIDs[0] != user.ID || products.provisionedAt != user.CreatedAt {
+			t.Fatalf("AuthenticateOAuth() user/identity/provisioned = %#v/%#v/%#v, want provisioned OAuth account", user, fixture.authRepo.provisionedIdentity, products.provisionedUserIDs)
 		}
 	})
 }
@@ -946,13 +959,13 @@ func testAuthenticateOAuthRejectsUnverifiedProviderEmail(t *testing.T) {
 		t.Parallel()
 
 		fixture := newAuthServiceFixture(t)
-		_, err := fixture.service.AuthenticateOAuth(context.Background(), service.OAuthIdentityInput{
+		_, err := fixture.service.AuthenticateOAuth(context.Background(), identity.OAuthIdentityInput{
 			Provider:              model.OAuthProviderGitHub,
 			ProviderSubject:       "github-subject",
-			ProviderEmail:         serviceTestNewEmail,
+			ProviderEmail:         identityTestNewEmail,
 			ProviderEmailVerified: false,
 		})
-		if !errors.Is(err, service.ErrEmailNotVerified) {
+		if !errors.Is(err, identity.ErrEmailNotVerified) {
 			t.Fatalf("AuthenticateOAuth() unverified new account error = %v, want ErrEmailNotVerified", err)
 		}
 		if fixture.authRepo.provisionedIdentity != nil {
@@ -968,11 +981,11 @@ func testAuthenticateOAuthRejectsSubjectOnlyIdentity(t *testing.T) {
 		t.Parallel()
 
 		fixture := newAuthServiceFixture(t)
-		_, err := fixture.service.AuthenticateOAuth(context.Background(), service.OAuthIdentityInput{
+		_, err := fixture.service.AuthenticateOAuth(context.Background(), identity.OAuthIdentityInput{
 			Provider:        model.OAuthProviderGitHub,
 			ProviderSubject: "github-subject",
 		})
-		if !errors.Is(err, service.ErrEmailNotVerified) {
+		if !errors.Is(err, identity.ErrEmailNotVerified) {
 			t.Fatalf("AuthenticateOAuth() subject-only new account error = %v, want ErrEmailNotVerified", err)
 		}
 		if fixture.authRepo.provisionedIdentity != nil {
@@ -988,7 +1001,7 @@ func testSignInMethodsReportAvailableMethods(t *testing.T) {
 		t.Parallel()
 
 		fixture := newAuthServiceFixture(t)
-		user := testUser(t, serviceTestUserID, "user@example.com", "password", true)
+		user := testUser(t, identityTestUserID, "user@example.com", "password", true)
 		fixture.userRepo.users[user.ID] = user
 		fixture.identityRepo.identities[testOAuthIdentityID] = &model.AuthIdentity{ID: testOAuthIdentityID, UserID: user.ID, Provider: model.OAuthProviderGoogle}
 
@@ -1003,139 +1016,56 @@ func testSignInMethodsReportAvailableMethods(t *testing.T) {
 	})
 }
 
-func TestAuthServiceOnboardingAndRecentAuth(t *testing.T) {
+func TestAuthServiceRequireRecentAuth(t *testing.T) {
 	t.Parallel()
 
 	fixture := newAuthServiceFixture(t)
-	user := testUser(t, serviceTestUserID, "user@example.com", "", true)
+	user := testUser(t, identityTestUserID, "user@example.com", "", true)
 	fixture.userRepo.users[user.ID] = user
-	fixture.profileRepo.profiles[user.ID] = &model.Profile{UserID: user.ID, Name: ""}
 
-	fixture.email.notificationErr = errWelcomeEmailDown
-	err := fixture.service.CompleteOnboarding(context.Background(), user.ID, serviceTestDisplayName)
-	if err != nil {
-		t.Fatalf("CompleteOnboarding() returned best-effort email error = %v", err)
-	}
-
-	if fixture.authRepo.completedOnboardingUserID != user.ID ||
-		fixture.authRepo.completedOnboardingName != serviceTestDisplayName ||
-		len(fixture.email.welcomeEmails) != 1 ||
-		fixture.email.welcomeEmails[0].email != user.Email ||
-		fixture.email.welcomeEmails[0].name != serviceTestDisplayName {
-		t.Fatalf("CompleteOnboarding() emails=%#v, want updated profile and welcome email attempt", fixture.email.welcomeEmails)
-	}
-
-	if err := fixture.service.RequireRecentAuth(ctxkeys.Set(context.Background(), ctxkeys.RecentAuthVerified, true), ""); err != nil {
+	if err := fixture.service.RequireRecentAuth(ctxkeys.Set(context.Background(), ctxkeys.RecentAuthVerified, true), user.ID, ""); err != nil {
 		t.Fatalf("RequireRecentAuth() verified context error = %v", err)
 	}
 
-	if err := fixture.service.RequireRecentAuth(context.Background(), ""); !errors.Is(err, service.ErrRecentAuthRequired) {
-		t.Fatalf("RequireRecentAuth() missing session error = %v, want ErrRecentAuthRequired", err)
+	// Hypothesis: a deleted session passes a sensitive route on its still-valid
+	// access token.
+	if err := fixture.service.RequireRecentAuth(context.Background(), user.ID, ""); !errors.Is(err, identity.ErrSessionNotActive) {
+		t.Fatalf("RequireRecentAuth() missing session error = %v, want ErrSessionNotActive", err)
 	}
 
-	fixture.sessionRepo.sessionsByID["old-session"] = &model.Session{ID: "old-session", RecentAuthVerifiedAt: timestamp.From(time.Now().Add(-time.Hour))}
-	if err := fixture.service.RequireRecentAuth(context.Background(), "old-session"); !errors.Is(err, service.ErrRecentAuthRequired) {
+	if err := fixture.service.RequireRecentAuth(context.Background(), user.ID, "deleted-session"); !errors.Is(err, identity.ErrSessionNotActive) {
+		t.Fatalf("RequireRecentAuth() deleted session error = %v, want ErrSessionNotActive", err)
+	}
+
+	fixture.sessionRepo.sessionsByID["old-session"] = &model.Session{ID: "old-session", UserID: user.ID, RecentAuthVerifiedAt: timestamp.From(time.Now().Add(-time.Hour)), ExpiresAt: timestamp.From(time.Now().Add(time.Hour))}
+	if err := fixture.service.RequireRecentAuth(context.Background(), user.ID, "old-session"); !errors.Is(err, identity.ErrRecentAuthRequired) {
 		t.Fatalf("RequireRecentAuth() old session error = %v, want ErrRecentAuthRequired", err)
 	}
 
-	fixture.sessionRepo.sessionsByID["fresh-session"] = &model.Session{ID: "fresh-session", RecentAuthVerifiedAt: timestamp.Now(), ExpiresAt: timestamp.From(time.Now().Add(time.Hour))}
-	if err := fixture.service.RequireRecentAuth(context.Background(), "fresh-session"); err != nil {
+	fixture.sessionRepo.sessionsByID["fresh-session"] = &model.Session{ID: "fresh-session", UserID: user.ID, RecentAuthVerifiedAt: timestamp.Now(), ExpiresAt: timestamp.From(time.Now().Add(time.Hour))}
+	if err := fixture.service.RequireRecentAuth(context.Background(), user.ID, "fresh-session"); err != nil {
 		t.Fatalf("RequireRecentAuth() fresh session error = %v", err)
 	}
-}
 
-func TestAuthServiceOnboardingLogOmitsDisplayName(t *testing.T) { //nolint:paralleltest // Temporarily replaces the process-global slog default.
-	const privateDisplayName = "Private Display Name"
-
-	var logs bytes.Buffer
-	originalLogger := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(originalLogger) })
-
-	fixture := newAuthServiceFixture(t)
-	if err := fixture.service.CompleteOnboarding(context.Background(), serviceTestUserID, privateDisplayName); err != nil {
-		t.Fatalf("CompleteOnboarding() error = %v", err)
-	}
-
-	output := logs.String()
-	if !strings.Contains(output, `"msg":"onboarding completed"`) || !strings.Contains(output, `"user_id":"`+serviceTestUserID+`"`) {
-		t.Fatalf("CompleteOnboarding() log = %q, want event and user_id", output)
-	}
-	if strings.Contains(output, privateDisplayName) || strings.Contains(output, `"name":`) {
-		t.Fatalf("CompleteOnboarding() log = %q, want no display name", output)
-	}
-	if fixture.authRepo.completedOnboardingName != privateDisplayName || len(fixture.email.welcomeEmails) != 1 || fixture.email.welcomeEmails[0].name != privateDisplayName {
-		t.Fatalf("CompleteOnboarding() did not preserve display name persistence and welcome email behavior")
+	if err := fixture.service.RequireRecentAuth(context.Background(), "user-2", "fresh-session"); !errors.Is(err, identity.ErrSessionNotActive) {
+		t.Fatalf("RequireRecentAuth() another user's session error = %v, want ErrSessionNotActive", err)
 	}
 }
 
-func TestAuthServiceRecentAuthState(t *testing.T) {
+func TestAuthServiceRecentAuthStateOf(t *testing.T) {
 	t.Parallel()
 
-	t.Run("fresh session returns verified with expiry", func(t *testing.T) {
-		t.Parallel()
+	fixture := newAuthServiceFixture(t)
 
-		fixture := newAuthServiceFixture(t)
-		verifiedAt := time.Now().Add(-time.Minute)
-		fixture.sessionRepo.sessionsByID["fresh-session"] = &model.Session{ID: "fresh-session", CreatedAt: timestamp.From(time.Now().Add(-time.Hour)), RecentAuthVerifiedAt: timestamp.From(verifiedAt)}
+	freshAt := time.Now().Add(-time.Minute)
+	fresh := fixture.service.RecentAuthStateOf(&model.Session{RecentAuthVerifiedAt: timestamp.From(freshAt)})
+	if want := timestamp.From(freshAt).Add(15 * time.Minute); !fresh.Verified || fresh.ExpiresAt == nil || !fresh.ExpiresAt.Equal(want.Time) {
+		t.Fatalf("RecentAuthStateOf(fresh) = %#v, want verified until %v", fresh, want)
+	}
 
-		state, err := fixture.service.RecentAuthState(context.Background(), "fresh-session")
-		if err != nil {
-			t.Fatalf("RecentAuthState() error = %v", err)
-		}
-
-		wantExpiresAt := verifiedAt.Add(15 * time.Minute)
-		if !state.Verified || state.ExpiresAt == nil || !state.ExpiresAt.Equal(timestamp.From(wantExpiresAt).Time) {
-			t.Fatalf("RecentAuthState() = %#v, want verified with expiry %v", state, wantExpiresAt)
-		}
-	})
-
-	t.Run("stale session returns unverified with expiry", func(t *testing.T) {
-		t.Parallel()
-
-		fixture := newAuthServiceFixture(t)
-		verifiedAt := time.Now().Add(-16 * time.Minute)
-		fixture.sessionRepo.sessionsByID["stale-session"] = &model.Session{ID: "stale-session", CreatedAt: timestamp.Now(), RecentAuthVerifiedAt: timestamp.From(verifiedAt)}
-
-		state, err := fixture.service.RecentAuthState(context.Background(), "stale-session")
-		if err != nil {
-			t.Fatalf("RecentAuthState() error = %v", err)
-		}
-
-		wantExpiresAt := verifiedAt.Add(15 * time.Minute)
-		if state.Verified || state.ExpiresAt == nil || !state.ExpiresAt.Equal(timestamp.From(wantExpiresAt).Time) {
-			t.Fatalf("RecentAuthState() = %#v, want unverified with expiry %v", state, wantExpiresAt)
-		}
-	})
-
-	t.Run("missing session id and missing row return default state", func(t *testing.T) {
-		t.Parallel()
-
-		fixture := newAuthServiceFixture(t)
-		state, err := fixture.service.RecentAuthState(context.Background(), "")
-		if err != nil {
-			t.Fatalf("RecentAuthState(empty) error = %v", err)
-		}
-		if state.Verified || state.ExpiresAt != nil {
-			t.Fatalf("RecentAuthState(empty) = %#v, want default unverified state", state)
-		}
-
-		state, err = fixture.service.RecentAuthState(context.Background(), "missing-session")
-		if err != nil {
-			t.Fatalf("RecentAuthState(missing) error = %v", err)
-		}
-		if state.Verified || state.ExpiresAt != nil {
-			t.Fatalf("RecentAuthState(missing) = %#v, want default unverified state", state)
-		}
-	})
-
-	t.Run("unexpected repository errors are surfaced", func(t *testing.T) {
-		t.Parallel()
-
-		fixture := newAuthServiceFixture(t)
-		fixture.sessionRepo.byIDErr = errTemporaryWriteFailure
-		if _, err := fixture.service.RecentAuthState(context.Background(), "session-1"); !errors.Is(err, errTemporaryWriteFailure) {
-			t.Fatalf("RecentAuthState() error = %v, want wrapped errTemporaryWriteFailure", err)
-		}
-	})
+	staleAt := time.Now().Add(-16 * time.Minute)
+	stale := fixture.service.RecentAuthStateOf(&model.Session{RecentAuthVerifiedAt: timestamp.From(staleAt)})
+	if want := timestamp.From(staleAt).Add(15 * time.Minute); stale.Verified || stale.ExpiresAt == nil || !stale.ExpiresAt.Equal(want.Time) {
+		t.Fatalf("RecentAuthStateOf(stale) = %#v, want unverified with expiry %v", stale, want)
+	}
 }

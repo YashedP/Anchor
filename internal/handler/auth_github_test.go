@@ -10,8 +10,8 @@ import (
 	"testing"
 
 	"github.com/YashedP/Anchor/internal/authredirect"
+	"github.com/YashedP/Anchor/internal/identity"
 	"github.com/YashedP/Anchor/internal/model"
-	"github.com/YashedP/Anchor/internal/service"
 )
 
 type githubRoundTripFunc func(*http.Request) (*http.Response, error)
@@ -45,7 +45,7 @@ func TestFetchGitHubIdentitySubjectOnlyWhenVerifiedPrimaryEmailMissing(t *testin
 		t.Fatalf("fetchGitHubIdentity() error = %v", err)
 	}
 
-	want := service.OAuthIdentityInput{
+	want := identity.OAuthIdentityInput{
 		Provider:        model.OAuthProviderGitHub,
 		ProviderSubject: "12345",
 	}

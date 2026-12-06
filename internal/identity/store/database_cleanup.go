@@ -1,5 +1,4 @@
-//nolint:wsl_v5 // Transactional cleanup keeps lock, delete, and pending-email steps together.
-package repository
+package store
 
 import (
 	"context"
@@ -13,12 +12,22 @@ import (
 	"github.com/YashedP/Anchor/internal/timestamp"
 )
 
+// DatabaseCleanupRepository defines bounded maintenance operations for expired auth state.
+// consumeriface:ignore
+type DatabaseCleanupRepository interface {
+	DeleteExpiredAuthGrants(ctx context.Context, expiredAt timestamp.Time, limit int) (int64, error)
+	DeleteExpiredEmailAuthChallenges(ctx context.Context, expiredAt timestamp.Time, limit int) (int64, error)
+	DeleteExpiredSessions(ctx context.Context, expiredAt timestamp.Time, limit int) (int64, error)
+}
+
 type databaseCleanupRepository struct {
 	db *sqlx.DB
 }
 
-func NewDatabaseCleanupRepository(database *sqlx.DB) *databaseCleanupRepository {
-	return &databaseCleanupRepository{db: database}
+var _ DatabaseCleanupRepository = (*databaseCleanupRepository)(nil)
+
+func NewDatabaseCleanupRepository(db *sqlx.DB) *databaseCleanupRepository {
+	return &databaseCleanupRepository{db: db}
 }
 
 func (r *databaseCleanupRepository) DeleteExpiredAuthGrants(ctx context.Context, expiredAt timestamp.Time, limit int) (int64, error) {
@@ -38,14 +47,16 @@ func (r *databaseCleanupRepository) DeleteExpiredEmailAuthChallenges(ctx context
 	if err != nil {
 		return 0, fmt.Errorf("begin expired email challenge cleanup: %w", err)
 	}
+
 	defer func() { _ = tx.Rollback() }()
 
-	type challengeRow struct {
+	type expiredChallenge struct {
 		ID      string                          `db:"id"`
 		UserID  *string                         `db:"user_id"`
 		Purpose model.EmailAuthChallengePurpose `db:"purpose"`
 	}
-	var challenges []challengeRow
+
+	var challenges []expiredChallenge
 	if err := tx.SelectContext(ctx, &challenges, `
 		SELECT id, user_id, purpose
 		FROM email_auth_challenges
@@ -55,6 +66,7 @@ func (r *databaseCleanupRepository) DeleteExpiredEmailAuthChallenges(ctx context
 	`, expiredAt, limit); err != nil {
 		return 0, fmt.Errorf("select expired email challenge batch: %w", err)
 	}
+
 	if len(challenges) == 0 {
 		if err := tx.Commit(); err != nil {
 			return 0, fmt.Errorf("commit empty email challenge cleanup: %w", err)
@@ -65,17 +77,21 @@ func (r *databaseCleanupRepository) DeleteExpiredEmailAuthChallenges(ctx context
 
 	challengeIDs := make([]string, 0, len(challenges))
 	emailChangeOwners := make(map[string]struct{})
+
 	for _, challenge := range challenges {
 		challengeIDs = append(challengeIDs, challenge.ID)
 		if challenge.Purpose == model.EmailAuthChallengePurposeEmailChange && challenge.UserID != nil {
 			emailChangeOwners[*challenge.UserID] = struct{}{}
 		}
 	}
+
 	ownerIDs := make([]string, 0, len(emailChangeOwners))
 	for ownerID := range emailChangeOwners {
 		ownerIDs = append(ownerIDs, ownerID)
 	}
+
 	sort.Strings(ownerIDs)
+
 	for _, ownerID := range ownerIDs {
 		if err := lockUser(ctx, tx, ownerID, ErrUserNotFound); err != nil && !errors.Is(err, ErrUserNotFound) {
 			return 0, fmt.Errorf("lock expired email challenge owner: %w", err)
@@ -86,10 +102,12 @@ func (r *databaseCleanupRepository) DeleteExpiredEmailAuthChallenges(ctx context
 	if err != nil {
 		return 0, fmt.Errorf("build expired email challenge deletion: %w", err)
 	}
+
 	result, err := tx.ExecContext(ctx, tx.Rebind(query), args...)
 	if err != nil {
 		return 0, fmt.Errorf("delete expired email challenges: %w", err)
 	}
+
 	if len(ownerIDs) > 0 {
 		query, args, err = sqlx.In(`
 			UPDATE users SET pending_email = NULL
@@ -104,16 +122,19 @@ func (r *databaseCleanupRepository) DeleteExpiredEmailAuthChallenges(ctx context
 		if err != nil {
 			return 0, fmt.Errorf("build expired pending email cleanup: %w", err)
 		}
+
 		if _, err := tx.ExecContext(ctx, tx.Rebind(query), args...); err != nil {
 			return 0, fmt.Errorf("clear expired pending emails: %w", err)
 		}
 	}
+
 	deleted, err := result.RowsAffected()
 	if err != nil {
-		return 0, fmt.Errorf("check deleted email challenges: %w", err)
+		return 0, fmt.Errorf("check deleted email challenge rows: %w", err)
 	}
+
 	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("commit expired email challenge cleanup: %w", err)
+		return 0, fmt.Errorf("commit email challenge cleanup: %w", err)
 	}
 
 	return deleted, nil
@@ -131,14 +152,22 @@ func (r *databaseCleanupRepository) DeleteExpiredSessions(ctx context.Context, e
 	`, expiredAt, limit, "sessions")
 }
 
-func deleteExpiredBatch(ctx context.Context, database *sqlx.DB, query string, expiredAt timestamp.Time, limit int, resource string) (int64, error) {
+func deleteExpiredBatch(
+	ctx context.Context,
+	database *sqlx.DB,
+	query string,
+	expiredAt timestamp.Time,
+	limit int,
+	resource string,
+) (int64, error) {
 	result, err := database.ExecContext(ctx, query, expiredAt, limit)
 	if err != nil {
 		return 0, fmt.Errorf("delete expired %s batch: %w", resource, err)
 	}
+
 	deleted, err := result.RowsAffected()
 	if err != nil {
-		return 0, fmt.Errorf("check deleted expired %s: %w", resource, err)
+		return 0, fmt.Errorf("check deleted expired %s rows: %w", resource, err)
 	}
 
 	return deleted, nil

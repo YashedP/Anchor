@@ -1,4 +1,4 @@
-package repository
+package store
 
 import (
 	"context"
@@ -13,21 +13,14 @@ import (
 )
 
 var (
-	ErrUserNotFound           = errors.New("user not found")
-	ErrDuplicateEmail         = errors.New("email already exists")
-	ErrEmailAlreadySet        = errors.New("email already set")
-	ErrProfileNotFound        = errors.New("profile not found")
-	ErrPasswordAlreadySet     = errors.New("password already set")
-	ErrPasswordNotSet         = errors.New("password not set")
-	ErrAccountDeletionBlocked = errors.New("account deletion blocked")
+	ErrUserNotFound       = errors.New("user not found")
+	ErrDuplicateEmail     = errors.New("email already exists")
+	ErrEmailAlreadySet    = errors.New("email already set")
+	ErrPasswordAlreadySet = errors.New("password already set")
+	ErrPasswordNotSet     = errors.New("password not set")
 )
 
-const userSelectColumns = "id, email, password_hash, pending_email, onboarded_at, created_at"
-
-type AccountDeletionData struct {
-	Email       string
-	DisplayName string
-}
+const userSelectColumns = "id, email, password_hash, pending_email, created_at"
 
 // UserRepository defines persistence operations for users.
 // consumeriface:ignore
@@ -37,8 +30,7 @@ type UserRepository interface {
 	SetPasswordIfUnset(ctx context.Context, userID, passwordHash string) (*model.User, error)
 	RemovePasswordIfSet(ctx context.Context, userID string) (*model.User, error)
 	Update(ctx context.Context, user *model.User) error
-	Delete(ctx context.Context, id string) error
-	DeleteAccount(ctx context.Context, userID string) (*AccountDeletionData, error)
+	DeleteAccountIfAllowed(ctx context.Context, userID string, checkAndPrepare TxHook) (string, error)
 }
 
 type userRepository struct {
@@ -82,9 +74,9 @@ func (r *userRepository) ByEmail(ctx context.Context, email string) (*model.User
 }
 
 func (r *userRepository) Update(ctx context.Context, user *model.User) error {
-	query := `UPDATE users SET email = $1, password_hash = $2, pending_email = $3, onboarded_at = $4 WHERE id = $5`
+	query := `UPDATE users SET email = $1, password_hash = $2, pending_email = $3 WHERE id = $4`
 
-	result, err := r.db.ExecContext(ctx, query, user.Email, user.PasswordHash, user.PendingEmail, user.OnboardedAt, user.ID)
+	result, err := r.db.ExecContext(ctx, query, user.Email, user.PasswordHash, user.PendingEmail, user.ID)
 	if err != nil {
 		if classified := classifyUserWriteError(err); errors.Is(classified, ErrDuplicateEmail) {
 			return classified
@@ -148,53 +140,74 @@ func (r *userRepository) RemovePasswordIfSet(ctx context.Context, userID string)
 	}
 }
 
-func (r *userRepository) Delete(ctx context.Context, id string) error {
-	query := `DELETE FROM users WHERE id = $1`
-
-	result, err := r.db.ExecContext(ctx, query, id)
-	if err != nil {
-		return fmt.Errorf("delete user: %w", err)
-	}
-
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("check deleted user rows: %w", err)
-	}
-
-	if rows == 0 {
-		return ErrUserNotFound
-	}
-
-	return nil
-}
-
-func (r *userRepository) DeleteAccount(ctx context.Context, userID string) (*AccountDeletionData, error) {
+// DeleteAccountIfAllowed locks the user, runs checkAndPrepare, and deletes the
+// user row, cascading its identity rows, sessions, and product rows, all in one
+// transaction. checkAndPrepare is the product side of deletion: it may veto
+// the deletion with an error, or record state the caller needs after commit. It returns the deleted account's email.
+func (r *userRepository) DeleteAccountIfAllowed(ctx context.Context, userID string, checkAndPrepare TxHook) (string, error) {
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
-		return nil, fmt.Errorf("begin account deletion transaction: %w", err)
+		return "", fmt.Errorf("begin account deletion transaction: %w", err)
 	}
+
 	defer func() { _ = tx.Rollback() }()
 
 	user, err := lockUserReturning(ctx, tx, userID, ErrUserNotFound)
 	if err != nil {
-		return nil, fmt.Errorf("lock account deletion user: %w", err)
+		return "", fmt.Errorf("lock account deletion user: %w", err)
 	}
-	displayName := "User"
-	var profileName string
-	if nameErr := tx.GetContext(ctx, &profileName, `SELECT name FROM profiles WHERE user_id = $1`, userID); nameErr == nil && strings.TrimSpace(profileName) != "" {
-		displayName = profileName
+
+	if err := checkAndPrepare.RunInTx(ctx, tx); err != nil {
+		return "", fmt.Errorf("check account deletion: %w", err)
 	}
+
 	result, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = $1`, userID)
 	if err != nil {
-		return nil, fmt.Errorf("delete account user: %w", err)
+		return "", fmt.Errorf("delete account user: %w", err)
 	}
+
 	if err := requireAffectedRows(result, ErrUserNotFound); err != nil {
-		return nil, err
+		return "", err
 	}
+
 	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit account deletion transaction: %w", err)
+		return "", fmt.Errorf("commit account deletion transaction: %w", err)
 	}
-	return &AccountDeletionData{Email: user.Email, DisplayName: displayName}, nil
+
+	return user.Email, nil
+}
+
+// LockUser takes userID's row lock inside a transaction another package owns.
+// Account deletion takes the same lock first, so a product write that locks
+// its owner this way serializes with deletion. It reports false when no user
+// matched.
+func (r *userRepository) LockUser(ctx context.Context, tx *sqlx.Tx, userID string) (bool, error) {
+	return lockAffectedUser(ctx, tx, `UPDATE users SET id = id WHERE id = $1`, userID)
+}
+
+// LockUserOwning is LockUser for the user whose ID ownerQuery selects.
+// ownerQuery is the caller's scalar subquery, such as one resolving a product
+// row to its owner, so the lock stays the transaction's first write.
+func (r *userRepository) LockUserOwning(ctx context.Context, tx *sqlx.Tx, ownerQuery string, args ...any) (bool, error) {
+	return lockAffectedUser(ctx, tx, `
+		UPDATE users
+		SET id = id
+		WHERE id = (`+ownerQuery+`)
+	`, args...)
+}
+
+func lockAffectedUser(ctx context.Context, tx *sqlx.Tx, query string, args ...any) (bool, error) {
+	result, err := tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		return false, fmt.Errorf("lock user: %w", err)
+	}
+
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("check affected rows: %w", err)
+	}
+
+	return rows > 0, nil
 }
 
 func isDuplicateEmailError(err error) bool {

@@ -205,7 +205,7 @@ func (h *AnchorHandler) APICreateReminder(w http.ResponseWriter, r *http.Request
 
 	input := reminderServiceInput(body)
 
-	reminder, replayed, err := h.service.CreateReminder(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), input)
+	reminder, replayed, err := h.service.CreateReminder(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject, input)
 	if err != nil {
 		return mapAnchorAPIError(err)
 	}
@@ -245,7 +245,7 @@ func (h *AnchorHandler) APIReminders(w http.ResponseWriter, r *http.Request) err
 		return fmt.Errorf("validate reminder list query: %w", err)
 	}
 
-	page, err := h.service.Reminders(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), service.ReminderListInput{
+	page, err := h.service.Reminders(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject, service.ReminderListInput{
 		Kind: model.ReminderKind(request.Kind), Status: model.AutomationStatus(request.Status), Search: request.Search, Limit: request.Limit, Cursor: request.Cursor,
 	})
 	if err != nil {
@@ -272,7 +272,7 @@ func (h *AnchorHandler) APIReminders(w http.ResponseWriter, r *http.Request) err
 //	@Failure	404			{object}	api.Problem
 //	@Router		/v1/reminders/{reminder_id} [get]
 func (h *AnchorHandler) APIReminder(w http.ResponseWriter, r *http.Request) error {
-	reminder, err := h.service.Reminder(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), r.PathValue("reminder_id"))
+	reminder, err := h.service.Reminder(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject, r.PathValue("reminder_id"))
 	if err != nil {
 		return mapAnchorAPIError(err)
 	}
@@ -299,7 +299,7 @@ func (h *AnchorHandler) APIReminder(w http.ResponseWriter, r *http.Request) erro
 //	@Failure		422			{object}	api.Problem
 //	@Router			/v1/reminders/{reminder_id} [patch]
 func (h *AnchorHandler) APIUpdateReminder(w http.ResponseWriter, r *http.Request) error {
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 
 	current, err := h.service.Reminder(r.Context(), userID, r.PathValue("reminder_id"))
 	if err != nil {
@@ -356,7 +356,7 @@ func (h *AnchorHandler) APIUpdateReminder(w http.ResponseWriter, r *http.Request
 //	@Failure	404	{object}	api.Problem
 //	@Router		/v1/reminders/{reminder_id} [delete]
 func (h *AnchorHandler) APIDeleteReminder(w http.ResponseWriter, r *http.Request) error {
-	if err := h.service.DeleteReminder(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), r.PathValue("reminder_id")); err != nil {
+	if err := h.service.DeleteReminder(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject, r.PathValue("reminder_id")); err != nil {
 		return mapAnchorAPIError(err)
 	}
 
@@ -375,7 +375,7 @@ func (h *AnchorHandler) APIDeleteReminder(w http.ResponseWriter, r *http.Request
 //	@Success	200	{object}	model.BirthdayPolicyResource
 //	@Router		/v1/birthday-policy [get]
 func (h *AnchorHandler) APIBirthdayPolicy(w http.ResponseWriter, r *http.Request) error {
-	policy, err := h.service.BirthdayPolicy(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID))
+	policy, err := h.service.BirthdayPolicy(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject)
 	if err != nil {
 		return mapAnchorAPIError(err)
 	}
@@ -398,7 +398,7 @@ func (h *AnchorHandler) APIBirthdayPolicy(w http.ResponseWriter, r *http.Request
 //	@Failure	422		{object}	api.Problem
 //	@Router		/v1/birthday-policy [patch]
 func (h *AnchorHandler) APIUpdateBirthdayPolicy(w http.ResponseWriter, r *http.Request) error {
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 
 	current, err := h.service.BirthdayPolicy(r.Context(), userID)
 	if err != nil {

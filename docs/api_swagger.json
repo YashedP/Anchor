@@ -1564,6 +1564,9 @@
                     "name": {
                         "type": "string"
                     },
+                    "onboarded_at": {
+                        "type": "string"
+                    },
                     "updated_at": {
                         "type": "string"
                     },
@@ -1730,9 +1733,6 @@
                     "id": {
                         "type": "string"
                     },
-                    "onboarded_at": {
-                        "type": "string"
-                    },
                     "pending_email": {
                         "type": "string"
                     }
@@ -1754,9 +1754,9 @@
                 "type": "apiKey"
             },
             "SessionCookie": {
-                "description": "Opaque browser session cookie.",
+                "description": "HttpOnly signed access-token cookie (__Host-access_token in production). Refresh it with POST /v1/auth/refresh, which reads the refresh_token cookie.",
                 "in": "cookie",
-                "name": "session_id",
+                "name": "access_token",
                 "type": "apiKey"
             }
         }

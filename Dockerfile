@@ -1,5 +1,5 @@
 # Build stage
-FROM golang:1.26.10 AS build
+FROM golang:1.27.4 AS build
 WORKDIR /app
 
 # Copy Go dependency files first so Docker can cache module downloads.

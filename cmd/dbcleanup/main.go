@@ -14,7 +14,8 @@ import (
 
 	"github.com/YashedP/Anchor/internal/config"
 	"github.com/YashedP/Anchor/internal/db"
-	"github.com/YashedP/Anchor/internal/repository"
+	"github.com/YashedP/Anchor/internal/identity"
+	"github.com/YashedP/Anchor/internal/identity/store"
 	"github.com/YashedP/Anchor/internal/service"
 	"github.com/YashedP/Anchor/internal/timestamp"
 )
@@ -51,7 +52,7 @@ func runMain() error {
 		return fmt.Errorf("initialize database: %w", err)
 	}
 
-	cleanupService := service.NewDatabaseCleanupService(repository.NewDatabaseCleanupRepository(database))
+	cleanupService := service.NewDatabaseCleanupService(identity.NewCleanup(store.NewDatabaseCleanupRepository(database)))
 	startedAt := time.Now()
 	result, cleanupErr := cleanupService.Run(ctx, timestamp.Now(), *batchSize, *maxBatches)
 	closeErr := database.Close()

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/YashedP/Anchor/internal/identity"
 	"github.com/YashedP/Anchor/internal/service"
 	"github.com/YashedP/Anchor/internal/timestamp"
 )
@@ -49,7 +50,7 @@ func cleanupStubResult(results []int64, call int, err error) (int64, error) {
 
 func TestDatabaseCleanupRejectsInvalidLimits(t *testing.T) {
 	t.Parallel()
-	cleanup := service.NewDatabaseCleanupService(&cleanupRepositoryStub{})
+	cleanup := service.NewDatabaseCleanupService(identity.NewCleanup(&cleanupRepositoryStub{}))
 	for _, input := range []struct {
 		batchSize  int
 		maxBatches int
@@ -67,7 +68,7 @@ func TestDatabaseCleanupRunsBoundedBatchesPerResource(t *testing.T) {
 		emailChallenges: []int64{2, 2},
 		sessions:        []int64{0},
 	}
-	result, err := service.NewDatabaseCleanupService(repository).Run(context.Background(), timestamp.Now(), 2, 2)
+	result, err := service.NewDatabaseCleanupService(identity.NewCleanup(repository)).Run(context.Background(), timestamp.Now(), 2, 2)
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
@@ -84,7 +85,7 @@ func TestDatabaseCleanupRunsBoundedBatchesPerResource(t *testing.T) {
 
 func TestDatabaseCleanupStopsOnRepositoryError(t *testing.T) {
 	t.Parallel()
-	_, err := service.NewDatabaseCleanupService(&cleanupRepositoryStub{err: errCleanupDatabaseUnavailable}).Run(context.Background(), timestamp.Now(), 2, 2)
+	_, err := service.NewDatabaseCleanupService(identity.NewCleanup(&cleanupRepositoryStub{err: errCleanupDatabaseUnavailable})).Run(context.Background(), timestamp.Now(), 2, 2)
 	if !errors.Is(err, errCleanupDatabaseUnavailable) {
 		t.Fatalf("Run() error = %v, want sentinel", err)
 	}

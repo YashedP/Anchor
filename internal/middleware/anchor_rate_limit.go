@@ -32,7 +32,7 @@ func NewAnchorRateLimiter(resolver clientIPResolver) *AnchorRateLimiter {
 
 func (l *AnchorRateLimiter) LimitReminderManagement(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		allowed, _ := l.reminder.Reserve("user:" + ctxkeys.Get(r.Context(), ctxkeys.UserID))
+		allowed, _ := l.reminder.Reserve("user:" + ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject)
 		if !allowed {
 			return api.RateLimited("Too many Reminder changes. Try again later.")
 		}
@@ -75,7 +75,7 @@ func (l *AnchorRateLimiter) LimitOwnerAction(next api.HandlerFunc) api.HandlerFu
 	return func(w http.ResponseWriter, r *http.Request) error {
 		allowed, _ := l.owner.Reserve(
 			"ip:"+l.resolver.Resolve(r),
-			"user:"+ctxkeys.Get(r.Context(), ctxkeys.UserID),
+			"user:"+ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject,
 			"path:"+r.URL.Path,
 		)
 		if !allowed {

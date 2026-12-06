@@ -30,8 +30,7 @@ func ParseQuery(r *http.Request, dst any) error {
 }
 
 func queryErrorFields(err error) map[string]string {
-	var multiErr schema.MultiError
-	if errors.As(err, &multiErr) {
+	if multiErr, ok := errors.AsType[schema.MultiError](err); ok {
 		fields := make(map[string]string, len(multiErr))
 		for field, fieldErr := range multiErr {
 			fields[field] = queryErrorMessage(fieldErr)
@@ -49,8 +48,7 @@ func queryErrorFields(err error) map[string]string {
 }
 
 func queryErrorMessage(err error) string {
-	var conversionErr schema.ConversionError
-	if errors.As(err, &conversionErr) {
+	if _, ok := errors.AsType[schema.ConversionError](err); ok {
 		return "must be a valid value"
 	}
 

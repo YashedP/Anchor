@@ -46,6 +46,12 @@ func TestCORSAllowedOriginSetsHeadersAndCallsDownstream(t *testing.T) {
 		t.Fatalf("Access-Control-Allow-Credentials = %q, want true", got)
 	}
 
+	// Hypothesis: the cross-origin frontend cannot read Retry-After on a 429,
+	// so it cannot back off from rate-limited auth endpoints.
+	if got := response.Header().Get("Access-Control-Expose-Headers"); got != "Retry-After" {
+		t.Fatalf("Access-Control-Expose-Headers = %q, want Retry-After", got)
+	}
+
 	if got := response.Header().Values("Vary"); len(got) != 2 || got[0] != "Origin" || got[1] != "Accept-Encoding" {
 		t.Fatalf("Vary values = %#v, want Origin and existing downstream Vary", got)
 	}

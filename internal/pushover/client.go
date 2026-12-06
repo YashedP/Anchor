@@ -209,7 +209,7 @@ func (c *Client) do(request *http.Request, destination any) (int, error) {
 		return 0, fmt.Errorf("%w: %w", ErrTemporary, request.Context().Err())
 	}
 
-	response, err := c.httpClient.Do(request) //nolint:gosec // Startup validates the configured provider URL; tests use local TLS servers.
+	response, err := c.httpClient.Do(request)
 	if err != nil {
 		return 0, fmt.Errorf("%w: request failed", ErrTemporary)
 	}

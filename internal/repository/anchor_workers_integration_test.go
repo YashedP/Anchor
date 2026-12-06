@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/YashedP/Anchor/internal/authtoken"
+	"github.com/YashedP/Anchor/internal/identity"
+	"github.com/YashedP/Anchor/internal/identity/store"
 	"github.com/YashedP/Anchor/internal/model"
 	"github.com/YashedP/Anchor/internal/pushover"
 	"github.com/YashedP/Anchor/internal/repository"
@@ -53,14 +56,21 @@ func TestAccountDeletionCancelsProviderReceiptsBeforeCascade(t *testing.T) {
 		t.Fatalf("RunDispatcher() error = %v", err)
 	}
 
-	users := repository.NewUserRepository(database)
-	userService := service.NewUserService(
-		repository.NewAuthRepository(database),
-		users,
-		repository.NewProfileRepository(database),
-		email.NewDevEmailService("noreply@example.com", "Anchor"),
-		anchor,
+	emailService := email.NewDevEmailService("noreply@example.com", "Anchor")
+	profiles := repository.NewProfileRepository(database)
+	accounts := identity.NewService(
+		store.NewAuthRepository(database),
+		store.NewUserRepository(database),
+		store.NewAuthIdentityRepository(database),
+		store.NewSessionRepository(database),
+		store.NewEmailAuthChallengeRepository(database),
+		service.NewAccountHooks(profiles),
+		emailService,
+		newIntegrationAccessTokens(t),
+		time.Hour,
+		time.Hour,
 	)
+	userService := service.NewUserService(accounts, profiles, emailService, anchor)
 	if err := userService.DeleteAccount(context.Background(), "owner-delete"); err != nil {
 		t.Fatalf("DeleteAccount() error = %v", err)
 	}
@@ -1840,4 +1850,25 @@ func responseTokenFromURL(t *testing.T, raw string) string {
 	}
 
 	return token
+}
+
+func newIntegrationAccessTokens(t *testing.T) *authtoken.Service {
+	t.Helper()
+
+	key, err := authtoken.GenerateKey(authtoken.AlgorithmMLDSA44)
+	if err != nil {
+		t.Fatalf("GenerateKey() error = %v", err)
+	}
+
+	keys, err := authtoken.NewKeySet(key)
+	if err != nil {
+		t.Fatalf("NewKeySet() error = %v", err)
+	}
+
+	tokens, err := authtoken.NewService(keys, "https://anchor-api.example", 5*time.Minute)
+	if err != nil {
+		t.Fatalf("NewService() error = %v", err)
+	}
+
+	return tokens
 }

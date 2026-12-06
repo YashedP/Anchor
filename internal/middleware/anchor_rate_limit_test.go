@@ -9,6 +9,7 @@ import (
 
 	"github.com/YashedP/Anchor/internal/ctxkeys"
 	"github.com/YashedP/Anchor/internal/middleware"
+	"github.com/YashedP/Anchor/internal/model"
 )
 
 func TestAnchorResponseRateLimitCoversIPNotificationAndFailedTokenHash(t *testing.T) {
@@ -53,7 +54,7 @@ func TestReminderManagementRateLimitIsSharedPerOwner(t *testing.T) {
 		calls++
 		return nil
 	})
-	ctx := ctxkeys.Set(context.Background(), ctxkeys.UserID, "owner-1")
+	ctx := ctxkeys.Set(context.Background(), ctxkeys.Principal, model.Principal{Subject: "owner-1", Kind: model.CredentialKindSession})
 	for index := range 120 {
 		path := "/v1/reminders"
 		if index%2 == 1 {

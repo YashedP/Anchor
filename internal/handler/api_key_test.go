@@ -15,6 +15,7 @@ import (
 	"github.com/YashedP/Anchor/internal/ctxkeys"
 	"github.com/YashedP/Anchor/internal/handler"
 	"github.com/YashedP/Anchor/internal/httpcookie"
+	"github.com/YashedP/Anchor/internal/identity"
 	"github.com/YashedP/Anchor/internal/middleware"
 	"github.com/YashedP/Anchor/internal/model"
 	"github.com/YashedP/Anchor/internal/service"
@@ -58,7 +59,7 @@ func TestAPIKeyManagementRequiresSessionAndRecentAuth(t *testing.T) {
 			ctx: func() context.Context {
 				return withSessionAuth(context.Background(), handlerTestSessionID, handlerTestUserID)
 			},
-			recentErr:       service.ErrRecentAuthRequired,
+			recentErr:       identity.ErrRecentAuthRequired,
 			wantStatus:      http.StatusForbidden,
 			wantRecentCalls: 1,
 		},
@@ -86,7 +87,7 @@ func TestAPIKeyManagementRequiresSessionAndRecentAuth(t *testing.T) {
 			request := httptest.NewRequestWithContext(test.ctx(), http.MethodGet, "/v1/account/api-keys", nil)
 			response := httptest.NewRecorder()
 
-			api.Handle(middleware.RequireAPIRecentAuth(recentAuth, apiKeyHandler.APIKeys)).ServeHTTP(response, request)
+			api.Handle(middleware.RequireAPIRecentAuth(recentAuth, httpcookie.NewAuthCookies(&config.Config{}), apiKeyHandler.APIKeys)).ServeHTTP(response, request)
 
 			if response.Code != test.wantStatus {
 				t.Fatalf("status = %d, want %d", response.Code, test.wantStatus)
@@ -154,7 +155,7 @@ func TestAPIKeyManagementMutationsRequireCSRF(t *testing.T) {
 			apiKeyService := &fakeAPIKeyHandlerService{apiKey: apiKeyFixture()}
 			recentAuth := &fakeRecentAuthService{}
 			apiKeyHandler := handler.NewAPIKeyHandler(apiKeyService)
-			next := api.Handle(middleware.RequireAPIRecentAuth(recentAuth, test.handler(apiKeyHandler)))
+			next := api.Handle(middleware.RequireAPIRecentAuth(recentAuth, httpcookie.NewAuthCookies(&config.Config{}), test.handler(apiKeyHandler)))
 			handlerWithCSRF := middleware.CSRFProtection(fakeHandlerClientIPResolver{}, httpcookie.NewAuthCookies(&config.Config{}))(next)
 			request := httptest.NewRequestWithContext(
 				withSessionAuth(context.Background(), handlerTestSessionID, handlerTestUserID),
@@ -217,7 +218,7 @@ func TestAPIKeyManagementRejectsAPIKeyAuthForAllHandlers(t *testing.T) {
 
 			response := httptest.NewRecorder()
 
-			api.Handle(middleware.RequireAPIRecentAuth(&fakeRecentAuthService{}, test.handler(apiKeyHandler))).ServeHTTP(response, request)
+			api.Handle(middleware.RequireAPIRecentAuth(&fakeRecentAuthService{}, httpcookie.NewAuthCookies(&config.Config{}), test.handler(apiKeyHandler))).ServeHTTP(response, request)
 
 			if response.Code != http.StatusUnauthorized {
 				t.Fatalf("status = %d, want %d", response.Code, http.StatusUnauthorized)
@@ -817,7 +818,7 @@ type fakeRecentAuthService struct {
 	calls int
 }
 
-func (s *fakeRecentAuthService) RequireRecentAuth(context.Context, string) error {
+func (s *fakeRecentAuthService) RequireRecentAuth(context.Context, string, string) error {
 	s.calls++
 
 	return s.err
@@ -851,24 +852,26 @@ func apiKeyFixture() *model.APIKey {
 }
 
 func withUserID(ctx context.Context, userID string) context.Context {
-	return ctxkeys.Set(ctx, ctxkeys.UserID, userID)
+	return ctxkeys.Set(ctx, ctxkeys.Principal, model.Principal{Subject: userID})
 }
 
 func withSessionAuth(ctx context.Context, sessionID, userID string) context.Context {
 	ctx = withUserID(ctx, userID)
-	ctx = ctxkeys.Set(ctx, ctxkeys.SessionID, sessionID)
-	ctx = ctxkeys.Set(ctx, ctxkeys.AuthKind, model.AuthKindSession)
+	principal := ctxkeys.Get(ctx, ctxkeys.Principal)
+	principal.Kind = model.CredentialKindSession
+	principal.SessionID = sessionID
 
-	return ctx
+	return ctxkeys.Set(ctx, ctxkeys.Principal, principal)
 }
 
 func withAPIKeyAuth(ctx context.Context, userID string) context.Context {
 	ctx = withUserID(ctx, userID)
-	ctx = ctxkeys.Set(ctx, ctxkeys.AuthKind, model.AuthKindAPIKey)
-	ctx = ctxkeys.Set(ctx, ctxkeys.APIKeyID, apiKeyIDForHandlerTest)
-	ctx = ctxkeys.Set(ctx, ctxkeys.APIKeyActions, model.APIKeyActions{model.APIActionAccountRead})
+	principal := ctxkeys.Get(ctx, ctxkeys.Principal)
+	principal.Kind = model.CredentialKindAPIKey
+	principal.CredentialID = apiKeyIDForHandlerTest
+	principal.Scopes = model.APIKeyActions{model.APIActionAccountRead}
 
-	return ctx
+	return ctxkeys.Set(ctx, ctxkeys.Principal, principal)
 }
 
 func apiKeyPatchRequest(ctx context.Context, body string) *http.Request {

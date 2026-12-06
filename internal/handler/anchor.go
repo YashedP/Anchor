@@ -420,7 +420,7 @@ type notificationsListResponse struct {
 //	@Failure		404	{object}	api.Problem
 //	@Router			/v1/anchor-settings [get]
 func (h *AnchorHandler) APISettings(w http.ResponseWriter, r *http.Request) error {
-	settings, err := h.service.Settings(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID))
+	settings, err := h.service.Settings(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject)
 	if err != nil {
 		return mapAnchorAPIError(err)
 	}
@@ -455,7 +455,7 @@ func (h *AnchorHandler) APIUpdateSettings(w http.ResponseWriter, r *http.Request
 		return err
 	}
 
-	updated, err := h.service.UpdateSettings(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), service.SettingsUpdate{
+	updated, err := h.service.UpdateSettings(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject, service.SettingsUpdate{
 		HomeTimezone: body.HomeTimezone, QuietEnabled: body.QuietEnabled,
 		QuietStart: body.QuietStart, QuietEnd: body.QuietEnd, GlobalPauseUntil: body.GlobalPauseUntil,
 		PushoverApplicationToken: body.PushoverApplicationToken, PushoverUserKey: body.PushoverUserKey,
@@ -489,7 +489,7 @@ func (h *AnchorHandler) APIUpdateSettings(w http.ResponseWriter, r *http.Request
 //	@Failure		503	{object}	api.Problem
 //	@Router			/v1/anchor-settings/pushover-test [post]
 func (h *AnchorHandler) APITestPushover(w http.ResponseWriter, r *http.Request) error {
-	if err := h.connection.Test(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID)); err != nil {
+	if err := h.connection.Test(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject); err != nil {
 		return mapAnchorAPIError(err)
 	}
 	api.WriteNoContent(w)
@@ -527,7 +527,7 @@ func (h *AnchorHandler) APIAutomations(w http.ResponseWriter, r *http.Request) e
 		return err
 	}
 
-	page, err := h.service.Automations(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), service.AutomationListInput{
+	page, err := h.service.Automations(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject, service.AutomationListInput{
 		Search:              request.Search,
 		State:               model.AutomationState(request.State),
 		Status:              model.AutomationStatus(request.Status),
@@ -597,7 +597,7 @@ func (h *AnchorHandler) APIBulkAutomationAction(w http.ResponseWriter, r *http.R
 		return err
 	}
 
-	response := h.service.BulkAutomationAction(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), service.BulkAutomationInput{
+	response := h.service.BulkAutomationAction(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject, service.BulkAutomationInput{
 		Action:        service.BulkAutomationAction(body.Action),
 		AutomationIDs: body.AutomationIDs,
 	})
@@ -648,7 +648,7 @@ func (h *AnchorHandler) APICreateAutomation(w http.ResponseWriter, r *http.Reque
 		return err
 	}
 
-	automation, err := h.service.CreateAutomation(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), body.automation())
+	automation, err := h.service.CreateAutomation(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject, body.automation())
 	if err != nil {
 		return mapAnchorAPIError(err)
 	}
@@ -681,7 +681,7 @@ func (h *AnchorHandler) APIAutomationPreview(w http.ResponseWriter, r *http.Requ
 
 	preview, err := h.service.PreviewAutomation(
 		r.Context(),
-		ctxkeys.Get(r.Context(), ctxkeys.UserID),
+		ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject,
 		body.automation(),
 	)
 	if err != nil {
@@ -712,7 +712,7 @@ func (h *AnchorHandler) APIAutomationPreview(w http.ResponseWriter, r *http.Requ
 //	@Failure		404				{object}	api.Problem
 //	@Router			/v1/automations/{automation_id} [get]
 func (h *AnchorHandler) APIAutomation(w http.ResponseWriter, r *http.Request) error {
-	automation, err := h.service.Automation(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), r.PathValue("automation_id"))
+	automation, err := h.service.Automation(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject, r.PathValue("automation_id"))
 	if err != nil {
 		return mapAnchorAPIError(err)
 	}
@@ -738,7 +738,7 @@ func (h *AnchorHandler) APIAutomation(w http.ResponseWriter, r *http.Request) er
 //	@Failure		422				{object}	api.Problem
 //	@Router			/v1/automations/{automation_id} [patch]
 func (h *AnchorHandler) APIUpdateAutomation(w http.ResponseWriter, r *http.Request) error {
-	userID := ctxkeys.Get(r.Context(), ctxkeys.UserID)
+	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 	current, err := h.service.Automation(r.Context(), userID, r.PathValue("automation_id"))
 	if err != nil {
 		return mapAnchorAPIError(err)
@@ -774,7 +774,7 @@ func (h *AnchorHandler) APIUpdateAutomation(w http.ResponseWriter, r *http.Reque
 //	@Failure		404	{object}	api.Problem
 //	@Router			/v1/automations/{automation_id} [delete]
 func (h *AnchorHandler) APIDeleteAutomation(w http.ResponseWriter, r *http.Request) error {
-	if err := h.service.DeleteAutomation(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), r.PathValue("automation_id")); err != nil {
+	if err := h.service.DeleteAutomation(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject, r.PathValue("automation_id")); err != nil {
 		return mapAnchorAPIError(err)
 	}
 	api.WriteNoContent(w)
@@ -793,7 +793,7 @@ func (h *AnchorHandler) APIDeleteAutomation(w http.ResponseWriter, r *http.Reque
 //	@Success		201				{object}	model.Automation
 //	@Router			/v1/automations/{automation_id}/duplicate [post]
 func (h *AnchorHandler) APIDuplicateAutomation(w http.ResponseWriter, r *http.Request) error {
-	automation, err := h.service.DuplicateAutomation(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), r.PathValue("automation_id"))
+	automation, err := h.service.DuplicateAutomation(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject, r.PathValue("automation_id"))
 	if err != nil {
 		return mapAnchorAPIError(err)
 	}
@@ -817,7 +817,7 @@ func (h *AnchorHandler) APIDuplicateAutomation(w http.ResponseWriter, r *http.Re
 func (h *AnchorHandler) APIManualTriggerAutomation(w http.ResponseWriter, r *http.Request) error {
 	notification, _, err := h.service.Trigger(
 		r.Context(),
-		ctxkeys.Get(r.Context(), ctxkeys.UserID),
+		ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject,
 		r.PathValue("automation_id"),
 		service.TriggerInput{IsTest: true},
 	)
@@ -857,7 +857,7 @@ func (h *AnchorHandler) APICompleteNextAutomation(w http.ResponseWriter, r *http
 
 	response, replayed, err := h.service.CompleteNextAutomation(
 		r.Context(),
-		ctxkeys.Get(r.Context(), ctxkeys.UserID),
+		ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject,
 		r.PathValue("automation_id"),
 		service.CompleteNextAutomationInput{ExpectedDueAt: body.ExpectedDueAt},
 	)
@@ -928,7 +928,7 @@ func (h *AnchorHandler) APINotifications(w http.ResponseWriter, r *http.Request)
 		return err
 	}
 
-	page, err := h.service.Notifications(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), service.NotificationListInput{
+	page, err := h.service.Notifications(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject, service.NotificationListInput{
 		Search:              request.Search,
 		StatusGroup:         request.StatusGroup,
 		State:               model.NotificationState(request.State),
@@ -985,7 +985,7 @@ func (h *AnchorHandler) APIDashboard(w http.ResponseWriter, r *http.Request) err
 
 	summary, err := h.service.Dashboard(
 		r.Context(),
-		ctxkeys.Get(r.Context(), ctxkeys.UserID),
+		ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject,
 		request.Period,
 	)
 	if err != nil {
@@ -1028,7 +1028,7 @@ func (h *AnchorHandler) APICreateNotification(w http.ResponseWriter, r *http.Req
 
 	notification, replay, err := h.service.CreateDirectNotification(
 		r.Context(),
-		ctxkeys.Get(r.Context(), ctxkeys.UserID),
+		ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject,
 		service.DirectNotificationInput{
 			IdempotencyKey: body.IdempotencyKey, Title: body.Title, Message: body.Message,
 			SourceURL: body.SourceURL, SourceLabel: body.SourceLabel,
@@ -1088,7 +1088,7 @@ func optionalUrgency(value *string) *model.Urgency {
 //	@Failure		404				{object}	api.Problem
 //	@Router			/v1/notifications/{notification_id} [get]
 func (h *AnchorHandler) APINotification(w http.ResponseWriter, r *http.Request) error {
-	notification, err := h.service.Notification(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), r.PathValue("notification_id"))
+	notification, err := h.service.Notification(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject, r.PathValue("notification_id"))
 	if err != nil {
 		return mapAnchorAPIError(err)
 	}
@@ -1122,7 +1122,7 @@ func (h *AnchorHandler) APIRespondNotification(w http.ResponseWriter, r *http.Re
 		}
 	}
 
-	notification, err := h.service.Respond(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.UserID), r.PathValue("notification_id"), r.PathValue("action"), body.SnoozedUntil, body.Note)
+	notification, err := h.service.Respond(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject, r.PathValue("notification_id"), r.PathValue("action"), body.SnoozedUntil, body.Note)
 	if err != nil {
 		return mapAnchorAPIError(err)
 	}
