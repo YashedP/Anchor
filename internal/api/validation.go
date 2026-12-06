@@ -13,8 +13,7 @@ func Validate(request any) error {
 		return nil
 	}
 
-	var validationErr *validation.ValidationError
-	if errors.As(err, &validationErr) {
+	if validationErr, ok := errors.AsType[*validation.ValidationError](err); ok {
 		return Validation(validationErr.Fields())
 	}
 

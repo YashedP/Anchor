@@ -21,5 +21,13 @@ assert {
 docs {
   # Logout
 
-  Revokes the active server-side session and clears the session cookie.
+  Ends the browser session identified by a valid `access_token` cookie or by a
+  `refresh_token` cookie that is the session's current token or any token it
+  has superseded, so it works after the access token has expired and after
+  another party rotated the session. Always clears both auth cookies (and any
+  `oauth_state` cookie an abandoned provider flow left) and returns `204`,
+  also when no session matched. Past 20 requests per client IP
+  in 15 minutes whose refresh cookie matched no session (and that ended no
+  session), such a request gets `429 rate_limited` with `Retry-After` instead,
+  still clearing both cookies; a logout that ends a session is never limited.
 }

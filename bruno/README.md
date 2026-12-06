@@ -20,3 +20,10 @@ while verified API keys do not.
 The raw `api_key` and `response_token` values are secrets. Never commit either
 value. The API-key Scalar reference is at `/docs/api/`; the full session Scalar
 reference is available at `/docs/session/` outside production.
+
+Access tokens last five minutes. When `session/get-current-session` returns
+`refresh_required: true`, run `auth/refresh-session` in the same cookie jar and
+repeat the request. Development servers without `ACCESS_TOKEN_SIGNING_KEY` use
+an ephemeral key, so a restart also requires a refresh.
+
+Token discovery documents are under `discovery/`.

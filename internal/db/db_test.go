@@ -511,6 +511,35 @@ func TestMigrateDownSQLiteBaselineAndBackUp(t *testing.T) {
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
 	assertSQLiteObjectExists(t, database, "table", "anchor_settings")
 	assertSQLiteTableMissing(t, database, "automation_exceptions")
+	assertSQLiteTextColumn(t, database, "profiles", "onboarded_at")
+	assertSQLiteObjectExists(t, database, "table", "superseded_refresh_tokens")
+
+	if err := MigrateDown(database, "sqlite"); err != nil {
+		t.Fatalf("MigrateDown() migration 012 error = %v", err)
+	}
+	assertSQLiteTextColumn(t, database, "users", "onboarded_at")
+	if _, exists := sqliteColumnInfoIfExists(t, database, "profiles", "onboarded_at"); exists {
+		t.Fatal("profiles.onboarded_at survived rolling back migration 012")
+	}
+
+	// 011 changes data only, so stepping it down leaves the 010 schema.
+	if err := MigrateDown(database, "sqlite"); err != nil {
+		t.Fatalf("MigrateDown() migration 011 error = %v", err)
+	}
+	assertSQLiteObjectExists(t, database, "table", "superseded_refresh_tokens")
+
+	if err := MigrateDown(database, "sqlite"); err != nil {
+		t.Fatalf("MigrateDown() migration 010 error = %v", err)
+	}
+	assertSQLiteTableMissing(t, database, "superseded_refresh_tokens")
+	assertSQLiteTextColumn(t, database, "sessions", "rotated_at")
+
+	if err := MigrateDown(database, "sqlite"); err != nil {
+		t.Fatalf("MigrateDown() migration 009 error = %v", err)
+	}
+	if _, exists := sqliteColumnInfoIfExists(t, database, "sessions", "previous_token_hash"); exists {
+		t.Fatal("sessions.previous_token_hash survived rolling back migration 009")
+	}
 
 	if err := MigrateDown(database, "sqlite"); err != nil {
 		t.Fatalf("MigrateDown() migration 008 error = %v", err)

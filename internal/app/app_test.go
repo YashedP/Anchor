@@ -123,6 +123,7 @@ func testConfig(driver, databasePath string) *config.Config {
 		PushoverAPIURL:                    "https://api.pushover.net",
 		EmailFrom:                         "noreply@example.test",
 		SessionExpiry:                     time.Hour,
+		AccessTokenExpiry:                 5 * time.Minute,
 		EmailTokenExpiry:                  time.Minute,
 		APIKeyUsageMetadataUpdateInterval: time.Hour,
 	}

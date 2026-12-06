@@ -34,7 +34,7 @@
 - Store opaque session and browser-handoff secrets as hashes, keep raw secrets limited to the client cookie or link that needs them, and use constant-time comparisons for security tokens where applicable.
 - API and DB timestamps controlled by this app must use `internal/timestamp`: emit RFC 3339 UTC second-precision strings such as `2026-07-05T15:19:23Z`, never expose timezone offsets or fractional seconds in API responses, and never rely on DB `CURRENT_TIMESTAMP` for app-owned timestamps. Use `timestamp.Time`/`*timestamp.Time` for serialized or persisted model, DTO, and service-boundary timestamp values; keep plain `time.Time` for internal clocks, durations, request timing, rate-limit windows, HTTP cache metadata, and other values that are not part of the API/DB timestamp contract. SQLite timestamp columns use `TEXT`; Postgres timestamp columns use `TIMESTAMPTZ(0)`. Date-only domains such as blog publish dates, sitemap `lastmod`, and legal display dates stay date-only.
 - Sanitize data at exposure boundaries: put only `Config.Sanitized()` into request context, mark sensitive model fields with `json:"-"`, and prepare account models before returning them so credentials cannot serialize.
-- Treat onboarding as frontend/account UX state, not backend route authorization. The canonical onboarding flag is `users.onboarded_at`; never infer onboarding from profile fields, store onboarding truth in request context, or add generic backend onboarding gates to Anchor routes. Keep `requires_onboarding` from `/v1/session` as frontend routing state only.
+- Treat onboarding as frontend/account UX state, not backend route authorization. The canonical onboarding flag is `profiles.onboarded_at`; never infer onboarding from other profile fields, store onboarding truth in request context, or add generic backend onboarding gates to Anchor routes. Keep `requires_onboarding` from `/v1/session` as frontend routing state only.
 - Treat middleware order as application behavior. Preserve dependencies such as request correlation before logging, sanitized config before consumers, CSRF before protected handlers, and authentication context before authorization checks.
 - Whenever browser code introduces a custom request header, update the CORS allowlist and add a preflight regression test that sends it through `Access-Control-Request-Headers`.
 - Client IP resolution must be deployment-explicit: default to generic forwarded headers, never globally trust provider-specific headers for every deployment, and keep all forwarded/provider header strategies gated by trusted proxy CIDRs.
@@ -88,10 +88,10 @@ You are working inside **Anchor**, a backend-only Go API. This repo owns Anchor 
 
 ## Stack
 
-- **Go 1.26**, standard library `net/http` router.
+- **Go 1.27**, standard library `net/http` router.
 - **sqlx** with raw SQL. SQLite by default, PostgreSQL through `DB_DRIVER=pgx`.
 - **goose** migrations embedded and run on startup.
-- **Server-side opaque sessions** stored in the database and sent as `session_id` HttpOnly cookies.
+- **Signed JWT access tokens** (five minutes, ML-DSA-44 by default) and rotating opaque refresh tokens in HttpOnly cookies, anchored to server-side session rows; the API is the token issuer.
 - **Problem Details JSON** for API errors.
 - **Pushover** for notification delivery, **Resend** for authentication email, and optional Sentry error tracking.
 - **OpenAPI 3.1** generated with `swaggo/swag` and presented with Scalar; public API-key docs are served at `/docs/api/*`, and non-production browser/session development docs are served at `/docs/session/*`.
@@ -100,12 +100,14 @@ You are working inside **Anchor**, a backend-only Go API. This repo owns Anchor 
 
 - Use the stdlib router. Do not add Chi, Gin, Echo, or another web framework.
 - Keep Handler -> Service -> Repository boundaries clear.
+- Keep the identity boundary: only `internal/identity/store` names identity tables (`users`, `sessions`, `superseded_refresh_tokens`, `email_auth_challenges`, `auth_grants`, `auth_identities`); product code reaches identity through interfaces it declares; `internal/identity` never imports service, repository, handler, middleware, or routes packages. `users` holds identity columns only; `LockUserOwning` is the one place product SQL text crosses into identity storage. `depguard` and `internal/identity/boundary_test.go` enforce it.
 - API routes live under `/v1/*` and return JSON resources or Problem Details errors.
 - New internal JSON keys use lower snake_case unless an external contract requires otherwise.
 - API mutations require `X-CSRF-Token`; `/v1/session` returns the current CSRF token.
-- Browser auth uses `session_id` cookies only. Do not reintroduce stateless browser token sessions.
+- Browser auth uses access- and refresh-token cookies backed by a session row. Accept access tokens only from their cookie, never from `Authorization`; recent-auth routes and `GET /v1/session` read the session row. Do not add browser credentials that are not backed by a session row.
+- Handlers read the caller only from the request principal; product code depends on its subject alone.
 - Do not add backend-rendered product UI, frontend assets, server-rendered product files, or frontend routes.
-- The stdlib-served Scalar shell under `/docs/*` is the narrow exception for presenting backend-owned API contracts.
+- The stdlib-served Scalar shell under `/docs/*` is the narrow exception for presenting backend-owned API contracts; `/.well-known/jwks.json` and `/.well-known/oauth-authorization-server` live outside `/v1` because their specifications fix the paths.
 - Keep dependencies boring and justified.
 - Preserve the independent response-capability, session-cookie, and scoped API-key trust boundaries.
 - Never use a live Pushover provider in automated tests.
@@ -114,19 +116,21 @@ You are working inside **Anchor**, a backend-only Go API. This repo owns Anchor 
 
 ```text
 HTTP request
-  -> Handler     (internal/handler)     parse, validate, serialize API responses
-  -> Service     (internal/service)     business logic and transactions
-  -> Repository  (internal/repository)  raw SQL data access
+  -> Handler     (internal/handler)        parse, validate, serialize API responses
+  -> Service     (internal/service)        product business logic and transactions
+                 (internal/identity)       sign-in, sessions, tokens, credentials
+  -> Repository  (internal/repository)     product raw SQL
+                 (internal/identity/store) identity raw SQL
   -> Database
 ```
 
-Everything is wired in `internal/app/app.go`; routes are registered in `internal/routes/routes.go`.
+One process plays three roles: identity (`internal/identity`, a future auth server), the web session (cookies, CSRF, and auth handlers turning identity results into browser responses), and the product API (resource server; sees only the principal). Everything is wired in `internal/app/app.go`; routes are registered in `internal/routes/routes.go`, with identity-owned routes in `registerIdentityRoutes`.
 
 ## Adding a Backend Feature
 
 1. Add model types in `internal/model`.
-2. Add raw SQL repository methods in `internal/repository`.
-3. Add service behavior in `internal/service`.
+2. Add raw SQL repository methods in `internal/repository` (identity tables: `internal/identity/store`, called only from `internal/identity`).
+3. Add service behavior in `internal/service`; reach identity through a narrow interface over `*identity.Service`.
 4. Add JSON handler methods in `internal/handler`.
 5. Wire dependencies in `internal/app/app.go`.
 6. Register `/v1/*` routes in `internal/routes/routes.go`.
@@ -148,7 +152,9 @@ Use targeted Make targets for fast iteration when useful, but before every commi
 | Dependency wiring | `internal/app/app.go` |
 | Config | `internal/config/config.go`, `.env.example` |
 | API helpers | `internal/api/` |
-| Auth/session/CSRF | `internal/service/auth.go`, `internal/repository/session.go`, `internal/middleware/` |
+| Identity (sign-in, sessions, refresh, recent auth) | `internal/identity/`, `internal/identity/store/`, `internal/authtoken/`, `internal/oidcverify/` |
+| Web session (cookies, CSRF, auth handlers) | `internal/httpcookie/`, `internal/middleware/`, `internal/handler/{auth,account,session}.go`, `internal/model/principal.go` |
+| Identity/product boundary | `internal/identity/identity.go` (`accountProducts`), `internal/service/account_hooks.go`, `internal/repository/account.go`, `.golangci.yml` (`depguard`), `internal/identity/boundary_test.go` |
 | Anchor automations and notifications | `internal/service/anchor.go`, `internal/repository/anchor.go` |
 | Reminders and birthday policies | `internal/service/reminder.go`, `internal/repository/reminder.go` |
 | Durable workers | `internal/service/workers.go`, `internal/repository/anchor_delivery.go` |
@@ -158,7 +164,7 @@ Use targeted Make targets for fast iteration when useful, but before every commi
 
 ## Existing Backend Surface
 
-The repo includes auth and account/profile APIs, scoped API keys, Anchor settings,
+The repo includes auth with JWT access tokens and JWKS discovery, account/profile APIs, scoped API keys, Anchor settings,
 automations, schedules, notifications, durable delivery workers, Pushover receipts and
 callbacks, secure mobile response capabilities, Scalar API reference pages backed by generated OpenAPI, structured
 logging, health checks, and optional Sentry error tracking.

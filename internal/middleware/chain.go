@@ -1,6 +1,9 @@
 package middleware
 
-import "net/http"
+import (
+	"net/http"
+	"slices"
+)
 
 // Chain applies multiple middleware in order (first to last)
 // The middleware are executed in the order they are provided
@@ -14,8 +17,8 @@ import "net/http"
 //	)
 func Chain(h http.Handler, middlewares ...func(http.Handler) http.Handler) http.Handler {
 	// Apply middleware in reverse order so they execute in the order provided
-	for i := len(middlewares) - 1; i >= 0; i-- {
-		h = middlewares[i](h)
+	for _, middleware := range slices.Backward(middlewares) {
+		h = middleware(h)
 	}
 
 	return h

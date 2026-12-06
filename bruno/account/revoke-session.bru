@@ -21,6 +21,7 @@ assert {
 docs {
   # Revoke Session
 
-  Soft-revokes one browser session owned by the authenticated account. Requires
-  recent auth.
+  Deletes one browser session owned by the authenticated account. Requires
+  recent auth. Deleting the current session also clears its auth cookies; any
+  other session's access token stays valid until it expires (five minutes).
 }

@@ -34,9 +34,10 @@ type APIKeyRateLimiters struct {
 	FailedKey ratelimit.Limiter
 }
 
-type APIKeyRoutePolicy interface {
+// BearerRoutePolicy reports which routes exist and which accept bearer credentials.
+type BearerRoutePolicy interface {
 	Exists(method, path string) bool
-	AllowsAPIKey(method, path string) bool
+	AllowsBearer(method, path string) bool
 }
 
 var _ apiKeyAuthenticator = (*service.APIKeyService)(nil)
@@ -46,9 +47,9 @@ func APIKeyAuthMiddleware(
 	apiKeyPrefix string,
 	resolver clientIPResolver,
 	limiters APIKeyRateLimiters,
-	apiKeyPolicy APIKeyRoutePolicy,
+	routePolicy BearerRoutePolicy,
 ) func(http.Handler) http.Handler {
-	requireAPIKeyAuthDependencies(apiKeyService, apiKeyPrefix, resolver, limiters, apiKeyPolicy)
+	requireAPIKeyAuthDependencies(apiKeyService, apiKeyPrefix, resolver, limiters, routePolicy)
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -59,7 +60,7 @@ func APIKeyAuthMiddleware(
 				apiKeyPrefix,
 				resolver,
 				limiters,
-				apiKeyPolicy,
+				routePolicy,
 			)
 			if responseWritten {
 				return
@@ -75,7 +76,7 @@ func requireAPIKeyAuthDependencies(
 	apiKeyPrefix string,
 	resolver clientIPResolver,
 	limiters APIKeyRateLimiters,
-	apiKeyPolicy APIKeyRoutePolicy,
+	routePolicy BearerRoutePolicy,
 ) {
 	if apiKeyService == nil {
 		panic("api key auth middleware requires api key service")
@@ -89,7 +90,7 @@ func requireAPIKeyAuthDependencies(
 		panic("api key auth middleware requires client IP resolver")
 	}
 
-	if apiKeyPolicy == nil {
+	if routePolicy == nil {
 		panic("api key auth middleware requires route policy")
 	}
 
@@ -105,19 +106,25 @@ func authenticateAPIKeyRequest(
 	apiKeyPrefix string,
 	resolver clientIPResolver,
 	limiters APIKeyRateLimiters,
-	apiKeyPolicy APIKeyRoutePolicy,
+	routePolicy BearerRoutePolicy,
 ) (*http.Request, bool) {
+	// Public discovery documents ignore credentials: a client that sends an
+	// Authorization header everywhere still receives them.
+	if isWellKnownPath(r) {
+		return r, false
+	}
+
 	rawBearer, hasBearer, bearerErr := bearerCredential(r)
 	if !hasBearer {
 		return r, false
 	}
 
-	if !routeExists(apiKeyPolicy, r.Method, r.URL.Path) {
+	if !routeExists(routePolicy, r.Method, r.URL.Path) {
 		return r, false
 	}
 
-	if !routeAllowsAPIKey(apiKeyPolicy, r.Method, r.URL.Path) {
-		writeAPIKeyNotAllowed(w, r)
+	if !routeAllowsBearer(routePolicy, r.Method, r.URL.Path) {
+		writeBearerNotAllowed(w, r)
 
 		return r, true
 	}
@@ -136,12 +143,12 @@ func authenticateAPIKeyRequest(
 	return authenticateAPIKeyCredential(w, r, rawBearer, ip, apiKeyService, apiKeyPrefix, limiters)
 }
 
-func routeExists(policy APIKeyRoutePolicy, method, path string) bool {
+func routeExists(policy BearerRoutePolicy, method, path string) bool {
 	return policy.Exists(method, path)
 }
 
-func routeAllowsAPIKey(policy APIKeyRoutePolicy, method, path string) bool {
-	return policy.AllowsAPIKey(method, path)
+func routeAllowsBearer(policy BearerRoutePolicy, method, path string) bool {
+	return policy.AllowsBearer(method, path)
 }
 
 func authenticateAPIKeyCredential(
@@ -180,10 +187,12 @@ func authenticateAPIKeyCredential(
 		return r, true
 	}
 
-	ctx := ctxkeys.Set(r.Context(), ctxkeys.AuthKind, model.AuthKindAPIKey)
-	ctx = ctxkeys.Set(ctx, ctxkeys.UserID, key.UserID)
-	ctx = ctxkeys.Set(ctx, ctxkeys.APIKeyID, key.ID)
-	ctx = ctxkeys.Set(ctx, ctxkeys.APIKeyActions, key.Actions)
+	ctx := ctxkeys.Set(r.Context(), ctxkeys.Principal, model.Principal{
+		Subject:      key.UserID,
+		Kind:         model.CredentialKindAPIKey,
+		CredentialID: key.ID,
+		Scopes:       key.Actions,
+	})
 
 	return r.WithContext(ctx), false
 }
@@ -300,7 +309,7 @@ func writeBearerUnauthorized(w http.ResponseWriter, r *http.Request, detail stri
 	api.WriteError(w, r, api.Error(http.StatusUnauthorized, "invalid_token", "Invalid token", detail))
 }
 
-func writeAPIKeyNotAllowed(w http.ResponseWriter, r *http.Request) {
+func writeBearerNotAllowed(w http.ResponseWriter, r *http.Request) {
 	api.WriteError(w, r, api.Error(
 		http.StatusForbidden,
 		"api_key_not_allowed",

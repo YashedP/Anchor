@@ -14,6 +14,7 @@ assert {
   res.status: eq 200
   res.body.authenticated: isBoolean
   res.body.csrf_token: isString
+  res.body.refresh_required: isBoolean
 }
 
 docs {
@@ -23,5 +24,6 @@ docs {
   CSRF token required for POST, PUT, PATCH, and DELETE requests.
 
   Copy `csrf_token` from this response into the active Bruno environment before
-  running mutating API requests.
+  running mutating API requests. When `refresh_required` is `true`, run
+  `auth/refresh-session`, then this request again.
 }

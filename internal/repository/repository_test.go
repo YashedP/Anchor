@@ -3,8 +3,6 @@ package repository_test
 
 import (
 	"context"
-	"fmt"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -13,7 +11,6 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	dbpkg "github.com/YashedP/Anchor/internal/db"
-	"github.com/YashedP/Anchor/internal/model"
 	"github.com/YashedP/Anchor/internal/timestamp"
 )
 
@@ -49,77 +46,6 @@ func newRepositoryTestDB(t *testing.T) *sqlx.DB {
 	assertRepositoryForeignKeysEnabled(t, database)
 
 	return database
-}
-
-func newPostgresRepositoryTestDB(t *testing.T) *sqlx.DB {
-	t.Helper()
-
-	dsn := os.Getenv("GOBOILERPLATE_POSTGRES_TEST_DSN")
-	if dsn == "" {
-		t.Skip("GOBOILERPLATE_POSTGRES_TEST_DSN is not set")
-	}
-
-	database, err := sqlx.Open("pgx", dsn)
-	if err != nil {
-		t.Fatalf("open postgres: %v", err)
-	}
-	database.SetMaxOpenConns(1)
-	database.SetMaxIdleConns(1)
-
-	schema := fmt.Sprintf("anchor_repository_test_%d", time.Now().UnixNano())
-	quotedSchema := `"` + strings.ReplaceAll(schema, `"`, `""`) + `"`
-	if _, err := database.ExecContext(context.Background(), "CREATE SCHEMA "+quotedSchema); err != nil {
-		_ = database.Close()
-		t.Fatalf("create postgres schema: %v", err)
-	}
-	if _, err := database.ExecContext(context.Background(), "SET search_path TO "+quotedSchema); err != nil {
-		_ = database.Close()
-		t.Fatalf("set postgres search path: %v", err)
-	}
-
-	t.Cleanup(func() {
-		_, _ = database.ExecContext(context.Background(), "SET search_path TO public")
-		_, _ = database.ExecContext(context.Background(), "DROP SCHEMA IF EXISTS "+quotedSchema+" CASCADE")
-		_ = database.Close()
-	})
-
-	repositoryMigrationMu.Lock()
-	defer repositoryMigrationMu.Unlock()
-
-	if err := dbpkg.RunMigrations(database.DB, "pgx"); err != nil {
-		t.Fatalf("run postgres migrations: %v", err)
-	}
-
-	return database
-}
-
-func primePostgresConnectionPool(t *testing.T, database *sqlx.DB, count int) {
-	t.Helper()
-
-	var schema string
-	if err := database.GetContext(context.Background(), &schema, `SELECT current_schema()`); err != nil {
-		t.Fatalf("load postgres test schema: %v", err)
-	}
-	database.SetMaxOpenConns(count)
-	database.SetMaxIdleConns(count)
-	connections := make([]*sqlx.Conn, 0, count)
-	for range count {
-		connection, err := database.Connx(context.Background())
-		if err != nil {
-			t.Fatalf("open priming connection: %v", err)
-		}
-		connections = append(connections, connection)
-	}
-	for index, connection := range connections {
-		if _, err := connection.ExecContext(context.Background(), `SET search_path TO "`+schema+`"`); err != nil {
-			t.Fatalf("set connection %d search path: %v", index, err)
-		}
-	}
-	for _, connection := range connections {
-		if err := connection.Close(); err != nil {
-			t.Fatalf("close priming connection: %v", err)
-		}
-	}
 }
 
 func repositoryTestNow() time.Time {
@@ -177,63 +103,4 @@ func seedUserWithEmail(t *testing.T, database *sqlx.DB, id, email string) {
 		&passwordHash,
 		timestamp.From(now),
 	)
-}
-
-func seedSession(t *testing.T, database *sqlx.DB, id, userID, tokenHash string) {
-	t.Helper()
-
-	now := repositoryTestNow()
-	session := &model.Session{
-		ID:                   id,
-		UserID:               userID,
-		TokenHash:            tokenHash,
-		UserAgent:            "repository-test-agent",
-		IPAddress:            "203.0.113.10",
-		ExpiresAt:            timestamp.From(now.Add(24 * time.Hour)),
-		CreatedAt:            timestamp.From(now),
-		LastSeenAt:           timestamp.From(now),
-		RecentAuthVerifiedAt: timestamp.From(now),
-	}
-	mustExec(
-		t,
-		database,
-		`INSERT INTO sessions (
-			id, user_id, token_hash, user_agent, ip_address, expires_at, created_at, last_seen_at, recent_auth_verified_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-		session.ID,
-		session.UserID,
-		session.TokenHash,
-		session.UserAgent,
-		session.IPAddress,
-		session.ExpiresAt,
-		session.CreatedAt,
-		session.LastSeenAt,
-		session.RecentAuthVerifiedAt,
-	)
-}
-
-func seedAuthGrant(t *testing.T, database *sqlx.DB, id, userID, tokenHash string) *model.AuthGrant {
-	t.Helper()
-
-	grant := &model.AuthGrant{
-		ID:        id,
-		UserID:    userID,
-		Type:      model.AuthGrantTypePasswordReset,
-		TokenHash: tokenHash,
-		ExpiresAt: timestamp.From(repositoryTestNow().Add(time.Hour)),
-		CreatedAt: timestamp.From(repositoryTestNow()),
-	}
-	mustExec(
-		t,
-		database,
-		`INSERT INTO auth_grants (id, user_id, type, token_hash, expires_at, created_at) VALUES ($1, $2, $3, $4, $5, $6)`,
-		grant.ID,
-		grant.UserID,
-		grant.Type,
-		grant.TokenHash,
-		grant.ExpiresAt,
-		grant.CreatedAt,
-	)
-
-	return grant
 }

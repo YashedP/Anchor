@@ -19,8 +19,7 @@ func Handle(next HandlerFunc) http.HandlerFunc {
 }
 
 func WriteError(w http.ResponseWriter, r *http.Request, err error) {
-	var apiErr *ProblemError
-	if errors.As(err, &apiErr) {
+	if apiErr, ok := errors.AsType[*ProblemError](err); ok {
 		writeProblem(r.Context(), w, apiErr.Problem())
 
 		return

@@ -23,7 +23,7 @@ func TestRouterTracksKnownAndAPIKeyCapableRoutes(t *testing.T) {
 	router.HandleAPI("GET /v1/account", func(http.ResponseWriter, *http.Request) error {
 		return nil
 	})
-	router.HandleAPIKey("GET /v1/automations/{id}", model.APIActionAccountRead, func(http.ResponseWriter, *http.Request) error {
+	router.HandleBearer("GET /v1/automations/{id}", model.APIActionAccountRead, func(http.ResponseWriter, *http.Request) error {
 		return nil
 	})
 
@@ -51,8 +51,8 @@ func TestRouterTracksKnownAndAPIKeyCapableRoutes(t *testing.T) {
 				t.Fatalf("Exists(%q, %q) = %v, want %v", tt.method, tt.path, got, tt.wantExists)
 			}
 
-			if got := router.AllowsAPIKey(tt.method, tt.path); got != tt.wantAllowsAPI {
-				t.Fatalf("AllowsAPIKey(%q, %q) = %v, want %v", tt.method, tt.path, got, tt.wantAllowsAPI)
+			if got := router.AllowsBearer(tt.method, tt.path); got != tt.wantAllowsAPI {
+				t.Fatalf("AllowsBearer(%q, %q) = %v, want %v", tt.method, tt.path, got, tt.wantAllowsAPI)
 			}
 		})
 	}
@@ -92,7 +92,7 @@ func TestRouterHandleAPIAppliesWrappers(t *testing.T) {
 		t.Fatalf("wrapper called = %t handler called = %t, want both true", wrapperCalled, handlerCalled)
 	}
 
-	if router.AllowsAPIKey(http.MethodGet, "/v1/session") {
+	if router.AllowsBearer(http.MethodGet, "/v1/session") {
 		t.Fatal("HandleAPI route is API-key-capable")
 	}
 }
@@ -116,7 +116,7 @@ func TestRouterFallbackDoesNotMakeUnknownPathsKnown(t *testing.T) {
 		t.Fatal("fallback route made unknown path known")
 	}
 
-	if router.AllowsAPIKey(http.MethodGet, "/v1/missing") {
+	if router.AllowsBearer(http.MethodGet, "/v1/missing") {
 		t.Fatal("fallback route made unknown path API-key-capable")
 	}
 }
@@ -145,7 +145,7 @@ func TestRouterFallbackReturnsMethodNotAllowedForKnownPath(t *testing.T) {
 	}
 }
 
-func TestRouterHandleAPIKeyRequiresAccessBeforeRouteWrappers(t *testing.T) {
+func TestRouterHandleBearerRequiresAccessBeforeRouteWrappers(t *testing.T) {
 	t.Parallel()
 
 	router := routes.NewRouter()
@@ -155,7 +155,7 @@ func TestRouterHandleAPIKeyRequiresAccessBeforeRouteWrappers(t *testing.T) {
 			return api.Forbidden("wrapped", "wrapper should not run before API access")
 		}
 	}
-	router.HandleAPIKey(
+	router.HandleBearer(
 		"GET /v1/automations",
 		model.APIActionNotificationsCreate,
 		func(w http.ResponseWriter, _ *http.Request) error {
@@ -168,9 +168,11 @@ func TestRouterHandleAPIKeyRequiresAccessBeforeRouteWrappers(t *testing.T) {
 		rejectingWrapper,
 	)
 
-	ctx := ctxkeys.Set(context.Background(), ctxkeys.AuthKind, model.AuthKindAPIKey)
-	ctx = ctxkeys.Set(ctx, ctxkeys.UserID, "user-1")
-	ctx = ctxkeys.Set(ctx, ctxkeys.APIKeyActions, model.APIKeyActions{model.APIActionAccountRead})
+	ctx := ctxkeys.Set(context.Background(), ctxkeys.Principal, model.Principal{
+		Subject: "user-1",
+		Kind:    model.CredentialKindAPIKey,
+		Scopes:  model.APIKeyActions{model.APIActionAccountRead},
+	})
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/automations", nil)
 	response := httptest.NewRecorder()
 
@@ -189,13 +191,13 @@ func TestRouterHandleAPIKeyRequiresAccessBeforeRouteWrappers(t *testing.T) {
 	}
 }
 
-func TestRouterHandleAPIKeyAllowsAuthorizedAPIKeyThroughAuthWrapper(t *testing.T) {
+func TestRouterHandleBearerAllowsAuthorizedAPIKeyThroughAuthWrapper(t *testing.T) {
 	t.Parallel()
 
 	router := routes.NewRouter()
 	handlerCalled := false
 
-	router.HandleAPIKey(
+	router.HandleBearer(
 		"GET /v1/automations",
 		model.APIActionNotificationsCreate,
 		func(w http.ResponseWriter, _ *http.Request) error {
@@ -208,9 +210,11 @@ func TestRouterHandleAPIKeyAllowsAuthorizedAPIKeyThroughAuthWrapper(t *testing.T
 		middleware.RequireAPIAuth,
 	)
 
-	ctx := ctxkeys.Set(context.Background(), ctxkeys.AuthKind, model.AuthKindAPIKey)
-	ctx = ctxkeys.Set(ctx, ctxkeys.UserID, "user-1")
-	ctx = ctxkeys.Set(ctx, ctxkeys.APIKeyActions, model.APIKeyActions{model.APIActionNotificationsCreate})
+	ctx := ctxkeys.Set(context.Background(), ctxkeys.Principal, model.Principal{
+		Subject: "user-1",
+		Kind:    model.CredentialKindAPIKey,
+		Scopes:  model.APIKeyActions{model.APIActionNotificationsCreate},
+	})
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/automations", nil)
 	response := httptest.NewRecorder()
 
@@ -225,13 +229,13 @@ func TestRouterHandleAPIKeyAllowsAuthorizedAPIKeyThroughAuthWrapper(t *testing.T
 	}
 }
 
-func TestRouterHandleAPIKeyRequiresBrowserAuthWithoutOnboardingGate(t *testing.T) {
+func TestRouterHandleBearerRequiresBrowserAuthWithoutOnboardingGate(t *testing.T) {
 	t.Parallel()
 
 	router := routes.NewRouter()
 	handlerCalled := false
 
-	router.HandleAPIKey(
+	router.HandleBearer(
 		"GET /v1/automations",
 		model.APIActionNotificationsCreate,
 		func(w http.ResponseWriter, _ *http.Request) error {

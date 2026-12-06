@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/YashedP/Anchor/internal/app"
+	"github.com/YashedP/Anchor/internal/identity"
 	"github.com/YashedP/Anchor/internal/model"
 	"github.com/YashedP/Anchor/internal/pushover"
 	"github.com/YashedP/Anchor/internal/repository"
@@ -372,7 +373,7 @@ func TestRoutedReminderSessionRequiresCSRFAndRejectsUnknownFields(t *testing.T) 
 		t.Fatalf("UpdateSettings() error = %v", err)
 	}
 
-	session, err := application.AuthService.CreateSession(context.Background(), "session-reminder-owner", service.SessionRequestInfo{
+	session, err := application.IdentityService.CreateSession(context.Background(), "session-reminder-owner", identity.SessionRequestInfo{
 		UserAgent: "reminder-e2e", IPAddress: "127.0.0.1",
 	})
 	if err != nil {
@@ -384,7 +385,7 @@ func TestRoutedReminderSessionRequiresCSRFAndRejectsUnknownFields(t *testing.T) 
 	localDueAt := dueAt.Format("2006-01-02T15:04")
 	body := `{"idempotency_key":"session-csrf","kind":"one_time","name":"Session reminder","local_due_at":"` + localDueAt + `"}`
 
-	withoutCSRF := routedSessionRequest(t, application, httpHandler, body, session.Token, "", false)
+	withoutCSRF := routedSessionRequest(t, application, httpHandler, body, session.AccessToken.Value, "", false)
 	if withoutCSRF.Code != http.StatusForbidden {
 		t.Fatalf("session create without CSRF status = %d, want %d; body = %s", withoutCSRF.Code, http.StatusForbidden, withoutCSRF.Body.String())
 	}
@@ -393,12 +394,12 @@ func TestRoutedReminderSessionRequiresCSRFAndRejectsUnknownFields(t *testing.T) 
 
 	unknownField := routedSessionRequest(t, application, httpHandler,
 		`{"idempotency_key":"unknown-field","kind":"one_time","name":"Unknown","local_due_at":"`+localDueAt+`","unexpected":true}`,
-		session.Token, csrfToken, true)
+		session.AccessToken.Value, csrfToken, true)
 	if unknownField.Code != http.StatusBadRequest {
 		t.Fatalf("unknown-field status = %d, want %d; body = %s", unknownField.Code, http.StatusBadRequest, unknownField.Body.String())
 	}
 
-	created := routedSessionRequest(t, application, httpHandler, body, session.Token, csrfToken, true)
+	created := routedSessionRequest(t, application, httpHandler, body, session.AccessToken.Value, csrfToken, true)
 	if created.Code != http.StatusCreated {
 		t.Fatalf("session create with CSRF status = %d, want %d; body = %s", created.Code, http.StatusCreated, created.Body.String())
 	}
@@ -416,7 +417,7 @@ func TestRoutedReminderSessionRequiresCSRFAndRejectsUnknownFields(t *testing.T) 
 	expirationDate := now.AddDate(0, 0, 2).Format(time.DateOnly)
 	expirationBody := `{"idempotency_key":"session-expiration","kind":"expiration","name":"Passport","expiration":{"date":"` +
 		expirationDate + `","steps":[{"day_offset":-1,"local_time":"10:00","urgency":"routine"}]}}`
-	expirationResponse := routedSessionRequest(t, application, httpHandler, expirationBody, session.Token, csrfToken, true)
+	expirationResponse := routedSessionRequest(t, application, httpHandler, expirationBody, session.AccessToken.Value, csrfToken, true)
 	if expirationResponse.Code != http.StatusCreated {
 		t.Fatalf("session expiration create status = %d, want %d; body = %s",
 			expirationResponse.Code, http.StatusCreated, expirationResponse.Body.String())
@@ -685,7 +686,7 @@ func routedSessionRequest(
 	t *testing.T,
 	application *app.App,
 	handler http.Handler,
-	body, sessionToken, csrfToken string,
+	body, accessToken, csrfToken string,
 	includeCSRF bool,
 ) *httptest.ResponseRecorder {
 	t.Helper()
@@ -693,7 +694,7 @@ func routedSessionRequest(
 	request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/v1/reminders", bytes.NewBufferString(body))
 	request.RemoteAddr = routedReminderRemoteAddress
 	request.Header.Set("Content-Type", "application/json")
-	request.AddCookie(&http.Cookie{Name: application.AuthCookies.SessionCookieName(), Value: sessionToken})
+	request.AddCookie(&http.Cookie{Name: application.AuthCookies.AccessTokenCookieName(), Value: accessToken})
 
 	if includeCSRF {
 		request.AddCookie(&http.Cookie{Name: application.AuthCookies.CSRFCookieName(), Value: csrfToken})
