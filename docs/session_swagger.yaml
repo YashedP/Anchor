@@ -887,8 +887,14 @@ paths:
       - auth
   /auth/github/callback:
     get:
-      description: Validates OAuth state, exchanges the provider code, and redirects
-        to the appropriate frontend handoff route.
+      description: 'Clears the OAuth state cookie on every outcome, including a cancel
+        or error at the provider, then validates the state, exchanges the provider
+        code, and redirects to the appropriate frontend handoff route. A connect or
+        recent-auth flow completes only when the browser presents a credential for
+        the session the flow started in: a valid access-token cookie for it, or a
+        refresh-token cookie that is its current or previous token; a credential for
+        any other session, or none, hands off oauth_state_invalid. Provider calls
+        are bounded by a timeout. Failed callbacks are limited per client IP.'
       parameters:
       - description: OAuth state
         in: query
@@ -933,8 +939,14 @@ paths:
       - auth
   /auth/google/callback:
     get:
-      description: Validates OAuth state, exchanges the provider code, and redirects
-        to the appropriate frontend handoff route.
+      description: 'Clears the OAuth state cookie on every outcome, including a cancel
+        or error at the provider, then validates the state, exchanges the provider
+        code, and redirects to the appropriate frontend handoff route. A connect or
+        recent-auth flow completes only when the browser presents a credential for
+        the session the flow started in: a valid access-token cookie for it, or a
+        refresh-token cookie that is its current or previous token; a credential for
+        any other session, or none, hands off oauth_state_invalid. Provider calls
+        are bounded by a timeout. Failed callbacks are limited per client IP.'
       parameters:
       - description: OAuth state
         in: query
@@ -2008,12 +2020,13 @@ paths:
         holds: a valid access-token cookie, or a refresh-token cookie that is the
         session''s current token or any token it has superseded, so logout works after
         the access token has expired and after another party rotated the session.
-        Always clears both auth cookies. Returns 204, also when no session matched.
-        A request whose refresh-token cookie matched no session and that ended no
-        session counts toward a per-IP limit; past it, such a request receives 429
-        rate_limited with Retry-After instead of 204, still clearing both auth cookies.
-        A logout that ends a session is never limited. Other services may accept a
-        remaining access token until it expires.'
+        Always clears both auth cookies and any OAuth state cookie left by an abandoned
+        provider flow. Returns 204, also when no session matched. A request whose
+        refresh-token cookie matched no session and that ended no session counts toward
+        a per-IP limit; past it, such a request receives 429 rate_limited with Retry-After
+        instead of 204, still clearing both auth cookies. A logout that ends a session
+        is never limited. Other services may accept a remaining access token until
+        it expires.'
       responses:
         "204":
           description: No Content

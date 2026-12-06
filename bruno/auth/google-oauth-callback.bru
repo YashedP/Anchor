@@ -14,5 +14,8 @@ docs {
   # Google OAuth Callback
 
   Documentation request for the backend-owned Google OAuth callback. It
-  requires real `state` and `code` values from an OAuth flow.
+  requires real `state` and `code` values from an OAuth flow. Every outcome
+  clears the `oauth_state` cookie. A connect or recent-auth flow completes
+  only when the browser still holds the session it started in (its access
+  token, or its current or previous refresh token).
 }

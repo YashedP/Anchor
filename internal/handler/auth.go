@@ -46,6 +46,10 @@ const (
 	oauthModeConnect        = "connect"
 	oauthModeRecentAuth     = "recent_auth"
 	emailAuthCodeLength     = 8
+	// oauthProviderTimeout bounds each outbound provider step of a callback:
+	// the code exchange, and the identity lookup (ID-token verification or the
+	// GitHub API calls), so a slow provider cannot hold a request open.
+	oauthProviderTimeout = 10 * time.Second
 )
 
 var (
@@ -68,6 +72,7 @@ type authHandler struct {
 	clientIPResolver        authClientIPResolver
 	authCookies             *httpcookie.AuthCookies
 	logoutLimiter           unmatchedLogoutLimiter
+	providerTimeout         time.Duration
 }
 
 //nolint:interfacebloat
@@ -89,6 +94,7 @@ type authAuthService interface {
 	CreateSession(ctx context.Context, userID string, info service.SessionRequestInfo) (*service.SessionStart, error)
 	RecentAuthStateOf(session *model.Session) *model.RecentAuthState
 	Refresh(ctx context.Context, refreshToken string) (*service.RefreshResult, error)
+	RefreshTokenOwner(ctx context.Context, refreshToken string) (service.RefreshTokenOwner, error)
 	Logout(ctx context.Context, userID, sessionID, refreshToken string) (service.LogoutResult, error)
 	Login(ctx context.Context, email, password string) (*model.User, error)
 }
@@ -150,6 +156,7 @@ func NewAuthHandler(
 		clientIPResolver:        clientIPResolver,
 		authCookies:             authCookies,
 		logoutLimiter:           logoutLimiter,
+		providerTimeout:         oauthProviderTimeout,
 		googleOAuthConfig: &oauth2.Config{
 			ClientID:     cfg.GoogleClientID,
 			ClientSecret: cfg.GoogleClientSecret,
@@ -256,7 +263,10 @@ type oauthCallbackStateValidation struct {
 	UserID    string
 	SessionID string
 	CSRFToken string
-	Now       time.Time
+	// RefreshOwner is the session that issued the browser's refresh cookie,
+	// or nil when the browser sent none or it matches no unexpired session.
+	RefreshOwner *service.RefreshTokenOwner
+	Now          time.Time
 }
 
 func (v oauthCallbackStateValidation) Validate() error {
@@ -277,24 +287,39 @@ func (v oauthCallbackStateValidation) Validate() error {
 	case oauthModeSignIn:
 		return nil
 	case oauthModeConnect, oauthModeRecentAuth:
-		// The five-minute access token can expire during the provider round
-		// trip, so an anonymous callback relies on the encrypted, CSRF-bound
-		// state envelope; the service then re-reads the session row. A
-		// different signed-in user or session is always rejected.
-		signedIn := v.UserID != "" || v.SessionID != ""
-
-		switch {
-		case v.Envelope.UserID == "" || (signedIn && v.UserID != v.Envelope.UserID):
-			return validation.Field("user_id", "OAuth state user binding is invalid") //nolint:wrapcheck
-		case v.Envelope.SessionID == "" || (signedIn && v.SessionID != v.Envelope.SessionID):
-			return validation.Field("session_id", "OAuth state session binding is invalid") //nolint:wrapcheck
-		case v.CSRFToken == "" || v.CSRFToken != v.Envelope.CSRFToken:
-			return validation.Field("csrf_token", "OAuth state csrf binding is invalid") //nolint:wrapcheck
-		default:
-			return nil
-		}
+		return v.validateSessionBinding()
 	default:
 		return validation.Field("mode", "OAuth state mode is invalid") //nolint:wrapcheck
+	}
+}
+
+// validateSessionBinding requires the browser finishing a connect or
+// recent-auth flow to hold the session bound in the state. The access token
+// can expire during the provider round trip, so either credential proves it:
+// a valid access token for that session, or a refresh cookie that is that
+// session's current or previous token. A credential for any other session is
+// rejected even when the other credential matches, and a browser with no
+// credential for the session (such as one where another person has since
+// signed in) cannot finish the flow.
+func (v oauthCallbackStateValidation) validateSessionBinding() error {
+	accessToken := v.UserID != "" || v.SessionID != ""
+	accessTokenBound := accessToken && v.UserID == v.Envelope.UserID && v.SessionID == v.Envelope.SessionID
+	refreshBound := v.RefreshOwner != nil &&
+		v.RefreshOwner.UserID == v.Envelope.UserID && v.RefreshOwner.SessionID == v.Envelope.SessionID
+
+	switch {
+	case v.Envelope.UserID == "" || (accessToken && v.UserID != v.Envelope.UserID):
+		return validation.Field("user_id", "OAuth state user binding is invalid") //nolint:wrapcheck
+	case v.Envelope.SessionID == "" || (accessToken && v.SessionID != v.Envelope.SessionID):
+		return validation.Field("session_id", "OAuth state session binding is invalid") //nolint:wrapcheck
+	case v.RefreshOwner != nil && !refreshBound:
+		return validation.Field("refresh_token", "OAuth state session binding is invalid") //nolint:wrapcheck
+	case !accessTokenBound && !(refreshBound && v.RefreshOwner.Live):
+		return validation.Field("session_id", "OAuth state requires a credential for its session") //nolint:wrapcheck
+	case v.CSRFToken == "" || v.CSRFToken != v.Envelope.CSRFToken:
+		return validation.Field("csrf_token", "OAuth state csrf binding is invalid") //nolint:wrapcheck
+	default:
+		return nil
 	}
 }
 
@@ -324,7 +349,7 @@ func (h *authHandler) GoogleAuth(w http.ResponseWriter, r *http.Request) {
 // GoogleCallback handles the OAuth callback from Google.
 //
 //	@Summary		Handle Google OAuth callback
-//	@Description	Validates OAuth state, exchanges the provider code, and redirects to the appropriate frontend handoff route.
+//	@Description	Clears the OAuth state cookie on every outcome, including a cancel or error at the provider, then validates the state, exchanges the provider code, and redirects to the appropriate frontend handoff route. A connect or recent-auth flow completes only when the browser presents a credential for the session the flow started in: a valid access-token cookie for it, or a refresh-token cookie that is its current or previous token; a credential for any other session, or none, hands off oauth_state_invalid. Provider calls are bounded by a timeout. Failed callbacks are limited per client IP.
 //	@Tags			auth
 //	@Produce		plain
 //	@Param			state	query	string	true	"OAuth state"
@@ -363,7 +388,7 @@ func (h *authHandler) GitHubAuth(w http.ResponseWriter, r *http.Request) {
 // GitHubCallback handles the OAuth callback from GitHub.
 //
 //	@Summary		Handle GitHub OAuth callback
-//	@Description	Validates OAuth state, exchanges the provider code, and redirects to the appropriate frontend handoff route.
+//	@Description	Clears the OAuth state cookie on every outcome, including a cancel or error at the provider, then validates the state, exchanges the provider code, and redirects to the appropriate frontend handoff route. A connect or recent-auth flow completes only when the browser presents a credential for the session the flow started in: a valid access-token cookie for it, or a refresh-token cookie that is its current or previous token; a credential for any other session, or none, hands off oauth_state_invalid. Provider calls are bounded by a timeout. Failed callbacks are limited per client IP.
 //	@Tags			auth
 //	@Produce		plain
 //	@Param			state	query	string	true	"OAuth state"
@@ -519,16 +544,20 @@ func (h *authHandler) oauthCallback(
 	oauthConfig *oauth2.Config,
 	fetchIdentity func(context.Context, *oauth2.Token, *http.Client, string) (service.OAuthIdentityInput, error),
 ) {
+	// The state is single use whatever the outcome, including a cancel or
+	// error at the provider that arrives without a code.
+	h.authCookies.ClearOAuthState(w)
+
 	cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
 
-	callback, envelope, ok := h.validateOAuthCallback(w, r, provider)
+	callback, envelope, ok := h.validateOAuthCallback(r, provider)
 	if !ok {
 		http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorOAuthStateInvalid), http.StatusSeeOther)
 
 		return
 	}
 
-	token, err := oauthConfig.Exchange(r.Context(), callback.Code, oauth2.VerifierOption(envelope.PKCEVerifier))
+	token, err := h.exchangeOAuthCode(r.Context(), oauthConfig, callback.Code, envelope.PKCEVerifier)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "oauth token exchange failed", "error", err, "provider", provider)
 		http.Redirect(w, r, oauthCallbackErrorRedirectURL(cfg, envelope, authredirect.ErrorOAuthExchangeFailed), http.StatusSeeOther)
@@ -536,7 +565,11 @@ func (h *authHandler) oauthCallback(
 		return
 	}
 
-	input, err := fetchIdentity(r.Context(), token, oauthConfig.Client(r.Context(), token), envelope.OIDCNonce)
+	identityCtx, cancel := context.WithTimeout(r.Context(), h.oauthTimeout())
+	input, err := fetchIdentity(identityCtx, token, oauthConfig.Client(identityCtx, token), envelope.OIDCNonce)
+
+	cancel()
+
 	if err != nil {
 		level := slog.LevelWarn
 		if errors.Is(err, oidcverify.ErrIssuerUnavailable) {
@@ -562,9 +595,34 @@ func (h *authHandler) oauthCallback(
 	}
 }
 
+// oauthTimeout is the bound on each outbound provider step of a callback.
+//
+//nolint:funcorder // OAuth helpers stay beside provider callbacks so the state flow is readable.
+func (h *authHandler) oauthTimeout() time.Duration {
+	if h.providerTimeout > 0 {
+		return h.providerTimeout
+	}
+
+	return oauthProviderTimeout
+}
+
+// exchangeOAuthCode redeems the authorization code within the provider timeout.
+//
+//nolint:funcorder // OAuth helpers stay beside provider callbacks so the state flow is readable.
+func (h *authHandler) exchangeOAuthCode(ctx context.Context, oauthConfig *oauth2.Config, code, verifier string) (*oauth2.Token, error) {
+	ctx, cancel := context.WithTimeout(ctx, h.oauthTimeout())
+	defer cancel()
+
+	token, err := oauthConfig.Exchange(ctx, code, oauth2.VerifierOption(verifier))
+	if err != nil {
+		return nil, fmt.Errorf("exchange oauth code: %w", err)
+	}
+
+	return token, nil
+}
+
 //nolint:funcorder // OAuth helpers stay beside provider callbacks so the state flow is readable.
 func (h *authHandler) validateOAuthCallback(
-	w http.ResponseWriter,
 	r *http.Request,
 	provider string,
 ) (oauthCallbackQueryRequest, oauthStateEnvelope, bool) {
@@ -588,8 +646,6 @@ func (h *authHandler) validateOAuthCallback(
 		return callback, oauthStateEnvelope{}, false
 	}
 
-	h.authCookies.ClearOAuthState(w)
-
 	envelope, err := h.decodeOAuthState(cookieValue)
 	if err != nil {
 		slog.WarnContext(r.Context(), "oauth state validation failed", "error", err, "provider", provider)
@@ -597,14 +653,22 @@ func (h *authHandler) validateOAuthCallback(
 		return callback, oauthStateEnvelope{}, false
 	}
 
+	refreshOwner, ok := h.oauthRefreshOwner(r, envelope, provider)
+	if !ok {
+		return callback, oauthStateEnvelope{}, false
+	}
+
+	principal := ctxkeys.Get(r.Context(), ctxkeys.Principal)
+
 	err = api.Validate(oauthCallbackStateValidation{
-		Callback:  callback,
-		Envelope:  envelope,
-		Provider:  provider,
-		UserID:    ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject,
-		SessionID: ctxkeys.Get(r.Context(), ctxkeys.Principal).SessionID,
-		CSRFToken: ctxkeys.Get(r.Context(), ctxkeys.CSRFToken),
-		Now:       time.Now(),
+		Callback:     callback,
+		Envelope:     envelope,
+		Provider:     provider,
+		UserID:       principal.Subject,
+		SessionID:    principal.SessionID,
+		CSRFToken:    ctxkeys.Get(r.Context(), ctxkeys.CSRFToken),
+		RefreshOwner: refreshOwner,
+		Now:          time.Now(),
 	})
 	if err != nil {
 		slog.WarnContext(r.Context(), "oauth state validation failed", "error", err, "provider", provider)
@@ -613,6 +677,36 @@ func (h *authHandler) validateOAuthCallback(
 	}
 
 	return callback, envelope, true
+}
+
+// oauthRefreshOwner resolves the session behind the browser's refresh cookie
+// for flows bound to a session (connect and recent auth); sign-in needs none.
+// It returns nil when there is no cookie or it matches no session, and false
+// when the lookup failed, so the callback fails closed. It only reads.
+//
+//nolint:funcorder // OAuth helpers stay beside provider callbacks so the state flow is readable.
+func (h *authHandler) oauthRefreshOwner(r *http.Request, envelope oauthStateEnvelope, provider string) (*service.RefreshTokenOwner, bool) {
+	if envelope.Mode != oauthModeConnect && envelope.Mode != oauthModeRecentAuth {
+		return nil, true
+	}
+
+	refreshToken, ok := h.authCookies.RefreshToken(r)
+	if !ok {
+		return nil, true
+	}
+
+	owner, err := h.authService.RefreshTokenOwner(r.Context(), refreshToken)
+
+	switch {
+	case err == nil:
+		return &owner, true
+	case errors.Is(err, service.ErrRefreshTokenInvalid):
+		return nil, true
+	default:
+		slog.ErrorContext(r.Context(), "oauth callback refresh-token lookup failed", "error", err, "provider", provider)
+
+		return nil, false
+	}
 }
 
 //nolint:funcorder // OAuth helpers stay beside provider callbacks so the state flow is readable.
@@ -1333,7 +1427,7 @@ func mapAuthMethodMutationError(err error) error {
 // APILogout ends the current browser session.
 //
 //	@Summary		Logout
-//	@Description	Ends the browser session identified by either credential the browser holds: a valid access-token cookie, or a refresh-token cookie that is the session's current token or any token it has superseded, so logout works after the access token has expired and after another party rotated the session. Always clears both auth cookies. Returns 204, also when no session matched. A request whose refresh-token cookie matched no session and that ended no session counts toward a per-IP limit; past it, such a request receives 429 rate_limited with Retry-After instead of 204, still clearing both auth cookies. A logout that ends a session is never limited. Other services may accept a remaining access token until it expires.
+//	@Description	Ends the browser session identified by either credential the browser holds: a valid access-token cookie, or a refresh-token cookie that is the session's current token or any token it has superseded, so logout works after the access token has expired and after another party rotated the session. Always clears both auth cookies and any OAuth state cookie left by an abandoned provider flow. Returns 204, also when no session matched. A request whose refresh-token cookie matched no session and that ended no session counts toward a per-IP limit; past it, such a request receives 429 rate_limited with Retry-After instead of 204, still clearing both auth cookies. A logout that ends a session is never limited. Other services may accept a remaining access token until it expires.
 //	@Tags			auth
 //	@Produce		json
 //	@Security		CSRFToken
@@ -1357,6 +1451,7 @@ func (h *authHandler) APILogout(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	h.authCookies.ClearAuthTokens(w)
+	h.authCookies.ClearOAuthState(w)
 	setNoStore(w)
 
 	if result.RefreshTokenUnmatched && h.logoutLimiter.LimitUnmatchedLogout(w, r) {
@@ -1625,9 +1720,12 @@ func (h *authHandler) startSession(w http.ResponseWriter, r *http.Request, userI
 
 // setSessionCookies stores a new session's access and refresh tokens. The
 // access cookie expires with its token; the refresh cookie with the session.
+// Every sign-in also clears any OAuth state an earlier, abandoned flow left in
+// this browser, so it cannot be finished under the new session.
 func (h *authHandler) setSessionCookies(w http.ResponseWriter, start *service.SessionStart) {
 	h.authCookies.SetAccessToken(w, start.AccessToken.Value, start.AccessToken.ExpiresAt)
 	h.authCookies.SetRefreshToken(w, start.RefreshToken, start.Session.ExpiresAt.Time)
+	h.authCookies.ClearOAuthState(w)
 }
 
 func (h *authHandler) sessionRequestInfo(r *http.Request) service.SessionRequestInfo {

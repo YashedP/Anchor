@@ -176,6 +176,9 @@ func TestGoogleCallbackHandsOffWhenDiscoveryUnreachable(t *testing.T) {
 
 			ctx := ctxkeys.Set(context.Background(), ctxkeys.Config, &config.Config{FrontendURL: "https://app.example.test"})
 			ctx = ctxkeys.Set(ctx, ctxkeys.CSRFToken, "csrf-token")
+			if mode == oauthModeRecentAuth {
+				ctx = ctxkeys.Set(ctx, ctxkeys.Principal, model.Principal{Subject: "user-1", Kind: model.CredentialKindSession, SessionID: "session-1"})
+			}
 			request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/auth/google/callback?state=state-value&code=code-value", nil)
 			request.AddCookie(&http.Cookie{Name: handler.authCookies.OAuthStateCookieName(), Value: cookieValue})
 			response := httptest.NewRecorder()

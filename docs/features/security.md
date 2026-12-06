@@ -26,7 +26,7 @@ Every authenticated request carries one principal. Product code reads only its s
 | Content, newsletter, SEO, health, `/docs/*`, `/.well-known/*` | Anonymous | No |
 | `GET /v1/session` | Optional access token; the refresh cookie's presence sets `refresh_required` | Yes, when a valid token is present |
 | `POST /v1/auth/email-challenges`, `POST /v1/auth/password`, `POST /v1/auth/password-reset/email-challenges`, OAuth start | Anonymous; OAuth start is guest-only | No |
-| Sign-in email-code verify, password-reset verify, `POST /v1/auth/reset-password`, OAuth callbacks | Capability token cookie; connect and recent-auth callbacks also bind the state's user and session | No; connect and recent-auth callbacks read or update the row |
+| Sign-in email-code verify, password-reset verify, `POST /v1/auth/reset-password`, OAuth callbacks | Capability token cookie; connect and recent-auth callbacks also require a credential for the state's session (its access token, or its current or previous refresh token) and reject a credential for any other session | No; connect and recent-auth callbacks read the refresh token's session, then read or update the row |
 | `POST /v1/auth/refresh` | Refresh token cookie | Reads; writes only to rotate, recover, or end the session on reuse |
 | `POST /v1/auth/logout` | Access token, or refresh token cookie (current or any superseded token of the session) | Reads, then deletes the matching row; writes nothing when nothing matches |
 | Onboarding, profile, avatar, sign-in methods | Access token | No |
@@ -72,7 +72,8 @@ Every authenticated request carries one principal. Product code reads only its s
 
 ## Provider Safety
 
-- Protect OAuth state so browsers cannot read or alter backend-owned flow context.
+- Protect OAuth state so browsers cannot read or alter backend-owned flow context. The state cookie is single use: each callback clears it before anything else, and logout and every sign-in clear it as well.
+- Bound the provider code exchange and the identity lookup (ID-token verification or the GitHub API calls) with a 10-second timeout each.
 - Verify inbound OIDC ID tokens through `internal/oidcverify`: discovery and JWKS from the configured issuer, asymmetric algorithms only, exact issuer, audience plus `azp`, expiry, and the nonce bound in OAuth state. `email_verified` counts only as a JSON `true`.
 - Discovery loads on the first callback, never at startup, within a five-second bound; failures are not cached. go-oidc fetches, caches, and verifies the issuer's keys; the verifier observes each call's key fetch, and a fetch that fails at the transport level, times out, or returns a non-2xx status, or a verification that exceeds its deadline, is an issuer outage rather than an invalid token. An unreachable issuer hands off `oauth_identity_unavailable` and logs at error level.
 - Reserve `/webhooks/*` for authenticated server-to-server traffic that bypasses CSRF; never place browser, session, or API routes there.
@@ -82,7 +83,7 @@ Every authenticated request carries one principal. Product code reads only its s
 
 - Preserve middleware order: correlation before logging, sanitized config before consumers, CSRF before protected handlers, and authentication before authorization.
 - When browser code adds a custom header, update CORS and test it through `Access-Control-Request-Headers`.
-- Rate-limit auth, token refresh, API-key use, and failed credential checks. The refresh limiter counts only presented-but-rejected refresh tokens and acts after the handler, so it never blocks a valid token. Logout limits, per client IP, requests whose refresh cookie matched no session and that ended no session (20 per 15 minutes, then `429` with cookies still cleared); a logout that ends a session is never limited.
+- Rate-limit auth, token refresh, API-key use, and failed credential checks. The OAuth callback limiter (5 failures per client IP per 15 minutes) counts each callback before it runs and refunds it on success, so a concurrent burst cannot exceed the limit; as a consequence, more than five callbacks in flight at once from one IP get `429`. The refresh limiter counts only presented-but-rejected refresh tokens and acts after the handler, so it never blocks a valid token. Logout limits, per client IP, requests whose refresh cookie matched no session and that ended no session (20 per 15 minutes, then `429` with cookies still cleared); a logout that ends a session is never limited.
 - Expose `Retry-After` through CORS so the frontend can honour rate-limit back-off.
 - Default to generic forwarded headers and trust forwarded or provider-specific headers only from configured proxy CIDRs.
 - In-memory rate limits support one instance; multiple instances require a shared limiter or enforcement by a proxy, load balancer, CDN, or WAF.

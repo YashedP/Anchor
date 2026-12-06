@@ -154,7 +154,32 @@ func TestOAuthCallbackStateBindingForAuthenticatedModes(t *testing.T) {
 		wantValid bool
 	}{
 		{name: "matching signed-in session", wantValid: true},
-		{name: "access token expired in flight", wantValid: true, mutate: func(v *oauthCallbackStateValidation) { v.UserID, v.SessionID = "", "" }},
+		{name: "matching access token and refresh cookie", wantValid: true, mutate: func(v *oauthCallbackStateValidation) {
+			v.RefreshOwner = &service.RefreshTokenOwner{UserID: "user-1", SessionID: "session-1", Live: true}
+		}},
+		{name: "matching access token and an older refresh token of the session", wantValid: true, mutate: func(v *oauthCallbackStateValidation) {
+			v.RefreshOwner = &service.RefreshTokenOwner{UserID: "user-1", SessionID: "session-1"}
+		}},
+		{name: "access token expired in flight, current or previous refresh token", wantValid: true, mutate: func(v *oauthCallbackStateValidation) {
+			v.UserID, v.SessionID = "", ""
+			v.RefreshOwner = &service.RefreshTokenOwner{UserID: "user-1", SessionID: "session-1", Live: true}
+		}},
+		{name: "no credential at all", mutate: func(v *oauthCallbackStateValidation) { v.UserID, v.SessionID = "", "" }},
+		{name: "only a retired refresh token of the session", mutate: func(v *oauthCallbackStateValidation) {
+			v.UserID, v.SessionID = "", ""
+			v.RefreshOwner = &service.RefreshTokenOwner{UserID: "user-1", SessionID: "session-1"}
+		}},
+		{name: "only another user's refresh cookie", mutate: func(v *oauthCallbackStateValidation) {
+			v.UserID, v.SessionID = "", ""
+			v.RefreshOwner = &service.RefreshTokenOwner{UserID: "user-2", SessionID: "session-2", Live: true}
+		}},
+		{name: "only another session's refresh cookie of the same user", mutate: func(v *oauthCallbackStateValidation) {
+			v.UserID, v.SessionID = "", ""
+			v.RefreshOwner = &service.RefreshTokenOwner{UserID: "user-1", SessionID: "session-2", Live: true}
+		}},
+		{name: "matching access token but another user's refresh cookie", mutate: func(v *oauthCallbackStateValidation) {
+			v.RefreshOwner = &service.RefreshTokenOwner{UserID: "user-2", SessionID: "session-2", Live: true}
+		}},
 		{name: "different signed-in user", mutate: func(v *oauthCallbackStateValidation) { v.UserID = "user-2" }},
 		{name: "different session of the same user", mutate: func(v *oauthCallbackStateValidation) { v.SessionID = "session-2" }},
 		{name: "missing csrf binding", mutate: func(v *oauthCallbackStateValidation) { v.CSRFToken = "" }},

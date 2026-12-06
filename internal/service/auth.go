@@ -136,6 +136,15 @@ type LogoutResult struct {
 	RefreshTokenUnmatched bool
 }
 
+// RefreshTokenOwner names the session that issued a refresh token. Live is true
+// when the token is that session's current or previous token: the refresh
+// cookie a browser holding the session has, even after a lost rotation.
+type RefreshTokenOwner struct {
+	UserID    string
+	SessionID string
+	Live      bool
+}
+
 type PasswordResetCompletion struct {
 	UserID       string
 	SessionStart *SessionStart
@@ -596,6 +605,37 @@ func (s *AuthService) logoutByRefreshToken(ctx context.Context, refreshToken str
 	default:
 		return false, fmt.Errorf("delete logout session by refresh token: %w", err)
 	}
+}
+
+// RefreshTokenOwner reports which unexpired session issued refreshToken, as its
+// current, previous, or any superseded token, without changing anything. It
+// returns ErrRefreshTokenInvalid when the token matches no unexpired session.
+// Callers use it to bind a browser to a session, never to authenticate a
+// request: only a Live token proves the browser holds that session.
+func (s *AuthService) RefreshTokenOwner(ctx context.Context, refreshToken string) (RefreshTokenOwner, error) {
+	if !validOpaqueToken(refreshToken) {
+		return RefreshTokenOwner{}, ErrRefreshTokenInvalid
+	}
+
+	presentedHash := hashOpaqueToken(refreshToken)
+
+	state, err := s.sessionRepository.RefreshTokenState(ctx, presentedHash, timestamp.Now())
+	if errors.Is(err, repository.ErrSessionNotFound) {
+		return RefreshTokenOwner{}, ErrRefreshTokenInvalid
+	}
+
+	if err != nil {
+		return RefreshTokenOwner{}, fmt.Errorf("load refresh token owner: %w", err)
+	}
+
+	session := state.Session
+	previous := session.PreviousTokenHash != nil && *session.PreviousTokenHash == presentedHash
+
+	return RefreshTokenOwner{
+		UserID:    session.UserID,
+		SessionID: session.ID,
+		Live:      state.Current || previous,
+	}, nil
 }
 
 // CurrentSession reads the active session row behind an access token. It

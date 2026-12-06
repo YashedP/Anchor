@@ -1962,6 +1962,10 @@ func (s *contractAuthService) CurrentSession(_ context.Context, userID, sessionI
 	return session, nil
 }
 
+func (s *contractAuthService) RefreshTokenOwner(context.Context, string) (service.RefreshTokenOwner, error) {
+	return service.RefreshTokenOwner{}, service.ErrRefreshTokenInvalid
+}
+
 func (s *contractAuthService) Refresh(_ context.Context, refreshToken string) (*service.RefreshResult, error) {
 	s.refreshToken = refreshToken
 	if s.refreshErr != nil {
