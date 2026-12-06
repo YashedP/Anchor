@@ -29,7 +29,8 @@ const (
 	authRateLimitWindow           = 15 * time.Minute
 	authRateLimitMaxJSONBodyBytes = 1 << 20
 	// refreshRateLimitFailures is higher than the other auth limits because
-	// every browser behind one NAT may present a stale refresh cookie once.
+	// every browser behind one NAT may present a stale refresh cookie once,
+	// to refresh or to log out.
 	refreshRateLimitFailures = 20
 	cleanupInterval          = 5 * time.Minute
 	retentionWindows         = 2
@@ -49,6 +50,7 @@ const (
 	authRateLimitPurposeOAuthCallback    = "oauth_callback"
 	authRateLimitPurposeRecentOAuthStart = "recent_oauth_start"
 	authRateLimitPurposeRefresh          = "refresh"
+	authRateLimitPurposeUnmatchedLogout  = "unmatched_logout"
 )
 
 var (
@@ -261,6 +263,7 @@ type AuthRateLimiter struct {
 	oauthCallback    *RateLimiter
 	recentOAuthStart *RateLimiter
 	refresh          *RateLimiter
+	unmatchedLogout  *RateLimiter
 }
 
 // authCookieReader reads the credential cookies whose failures are limited.
@@ -290,6 +293,7 @@ func NewAuthRateLimiter(resolver clientIPResolver, authCookies ...authCookieRead
 		oauthCallback:    NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
 		recentOAuthStart: NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
 		refresh:          NewRateLimiter(refreshRateLimitFailures, authRateLimitWindow),
+		unmatchedLogout:  NewRateLimiter(refreshRateLimitFailures, authRateLimitWindow),
 	}
 }
 
@@ -817,6 +821,19 @@ func (l *AuthRateLimiter) LimitRefresh(next api.HandlerFunc) api.HandlerFunc {
 
 		return err
 	}
+}
+
+// LimitUnmatchedLogout counts a logout whose refresh-token cookie matched no
+// session against the client IP. Once the IP is over the limit it writes 429
+// with Retry-After and returns true; the caller has already ended nothing and
+// cleared the auth cookies. A logout that ends a session is never counted, so
+// a genuine credential is never limited.
+func (l *AuthRateLimiter) LimitUnmatchedLogout(w http.ResponseWriter, r *http.Request) bool {
+	if err := l.checkRequest(r, l.unmatchedLogout, l.ipKey(r, authRateLimitPurposeUnmatchedLogout)); err != nil {
+		return l.WriteExceeded(w, r, err)
+	}
+
+	return false
 }
 
 func (l *AuthRateLimiter) OAuthStartMiddleware(next http.HandlerFunc) http.HandlerFunc {

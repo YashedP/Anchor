@@ -18,7 +18,7 @@ func SetupRoutes(app *app.App) http.Handler {
 	legal := handler.NewLegalHandler(app.LegalService)
 	newsletter := handler.NewNewsletterHandler(app.EmailService)
 	authRateLimiter := middleware.NewAuthRateLimiter(app.ClientIPResolver, app.AuthCookies)
-	auth := handler.NewAuthHandler(app.AuthService, app.UserService, app.ProfileService, app.SubscriptionService, app.Cfg, app.ClientIPResolver, app.AuthCookies)
+	auth := handler.NewAuthHandler(app.AuthService, app.UserService, app.ProfileService, app.SubscriptionService, app.Cfg, app.ClientIPResolver, app.AuthCookies, authRateLimiter)
 	account := handler.NewAccountHandler(app.AuthService, app.UserService, app.FileService, app.AuthCookies)
 	profile := handler.NewProfileHandler(app.ProfileService)
 	goal := handler.NewGoalHandler(app.GoalService)
@@ -64,7 +64,8 @@ func SetupRoutes(app *app.App) http.Handler {
 	router.HandleAPI("POST /v1/auth/recent/oauth/{provider}", auth.APIStartRecentAuthOAuth, authRateLimiter.LimitRecentAuthOAuthStart, middleware.RequireAPISessionAuth)
 	router.HandleAPI("POST /v1/auth/refresh", auth.APIRefresh, authRateLimiter.LimitRefresh)
 	// Logout accepts an access token or a refresh-token cookie, so it works
-	// after the access token expired; the handler reads whichever is present.
+	// after the access token expired; the handler reads whichever is present
+	// and limits, per client IP, refresh cookies that match no session.
 	router.HandleAPI("POST /v1/auth/logout", auth.APILogout)
 	router.HandleAPI("POST /v1/auth/onboarding", account.APICompleteOnboarding, middleware.RequireAPIAuth)
 	router.HandleAPI("POST /v1/auth/password-reset/email-challenges", auth.APIStartPasswordResetChallenge, authRateLimiter.LimitForgotPasswordSend)

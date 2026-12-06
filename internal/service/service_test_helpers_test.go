@@ -356,23 +356,23 @@ func (r *fakeSessionRepo) ActiveByIDAndUser(_ context.Context, id, userID string
 // because its correctness lives in conditional SQL.
 var errFakeRefreshUnsupported = errors.New("fake session repository does not model refresh tokens; use the real repository")
 
+func (r *fakeSessionRepo) RefreshTokenState(context.Context, string, timestamp.Time) (*repository.RefreshTokenState, error) {
+	return nil, errFakeRefreshUnsupported
+}
+
 func (r *fakeSessionRepo) RotateRefreshToken(context.Context, string, string, timestamp.Time, int) (*model.Session, error) {
 	return nil, errFakeRefreshUnsupported
 }
 
-func (r *fakeSessionRepo) SupersededRefreshToken(context.Context, string, timestamp.Time) (*repository.SupersededRefreshToken, error) {
+func (r *fakeSessionRepo) RecoverRefreshToken(context.Context, repository.RefreshTokenRecovery) (*model.Session, error) {
 	return nil, errFakeRefreshUnsupported
 }
 
-func (r *fakeSessionRepo) ReplaceUndeliveredRefreshToken(context.Context, repository.UndeliveredRefreshTokenReplacement) (*model.Session, error) {
-	return nil, errFakeRefreshUnsupported
-}
-
-func (r *fakeSessionRepo) DeleteBySupersededTokenHash(context.Context, string, string) error {
+func (r *fakeSessionRepo) EndSessionAfterRefreshTokenReuse(context.Context, string, string, timestamp.Time) error {
 	return errFakeRefreshUnsupported
 }
 
-func (r *fakeSessionRepo) DeleteByRefreshTokenHash(context.Context, string) error {
+func (r *fakeSessionRepo) DeleteByAnyRefreshTokenHash(context.Context, string) error {
 	return errFakeRefreshUnsupported
 }
 

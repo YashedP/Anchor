@@ -977,6 +977,14 @@ type authenticatedSecurityRouteFixture struct {
 func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRouteFixture {
 	t.Helper()
 
+	return newAuthenticatedSecurityRouteFixtureWithSQLiteOptions(t, "")
+}
+
+// newAuthenticatedSecurityRouteFixtureWithSQLiteOptions appends SQLite DSN
+// options, such as a journal mode, to the fixture's database file.
+func newAuthenticatedSecurityRouteFixtureWithSQLiteOptions(tb testing.TB, sqliteOptions string) *authenticatedSecurityRouteFixture {
+	tb.Helper()
+
 	ctx := context.Background()
 	cfg := &config.Config{
 		AppName:          "Test App",
@@ -991,17 +999,17 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 		EmailTokenExpiry: time.Hour,
 	}
 
-	database, err := db.Init(ctx, "sqlite", filepath.Join(t.TempDir(), "app.db"))
+	database, err := db.Init(ctx, "sqlite", filepath.Join(tb.TempDir(), "app.db")+sqliteOptions)
 	if err != nil {
-		t.Fatalf("db.Init() error = %v", err)
+		tb.Fatalf("db.Init() error = %v", err)
 	}
 
-	t.Cleanup(func() {
+	tb.Cleanup(func() {
 		_ = database.Close()
 	})
 
 	if err := db.RunMigrations(database.DB, "sqlite"); err != nil {
-		t.Fatalf("RunMigrations() error = %v", err)
+		tb.Fatalf("RunMigrations() error = %v", err)
 	}
 
 	authRepo := repository.NewAuthRepository(database)
@@ -1020,7 +1028,7 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 		subscriptionRepo,
 		repository.NewCheckoutReservationRepository(database),
 	)
-	accessTokens := newRouteAccessTokens(t, cfg.AppURL)
+	accessTokens := newRouteAccessTokens(tb, cfg.AppURL)
 	authService := service.NewAuthService(
 		authRepo,
 		userRepo,
@@ -1039,7 +1047,7 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 
 	resolver, err := clientip.NewResolver(clientip.Options{})
 	if err != nil {
-		t.Fatalf("NewResolver() error = %v", err)
+		tb.Fatalf("NewResolver() error = %v", err)
 	}
 
 	now := timestamp.Now()
@@ -1076,7 +1084,7 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 		UpdatedAt:       now,
 	}
 	if err := authRepo.ProvisionOAuthAccount(ctx, user, profile, subscription, identity); err != nil {
-		t.Fatalf("provision route user: %v", err)
+		tb.Fatalf("provision route user: %v", err)
 	}
 
 	sessionStart, err := authService.CreateSession(ctx, user.ID, service.SessionRequestInfo{
@@ -1084,7 +1092,7 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 		IPAddress: "127.0.0.1",
 	})
 	if err != nil {
-		t.Fatalf("CreateSession() error = %v", err)
+		tb.Fatalf("CreateSession() error = %v", err)
 	}
 
 	application := &app.App{
@@ -1110,9 +1118,9 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 			FailedIP:  routeAllowLimiter{},
 			FailedKey: routeAllowLimiter{},
 		},
-		BlogService:    service.NewBlogService(t.TempDir()),
-		DocsService:    service.NewDocsService(t.TempDir()),
-		LegalService:   service.NewLegalService(t.TempDir()),
+		BlogService:    service.NewBlogService(tb.TempDir()),
+		DocsService:    service.NewDocsService(tb.TempDir()),
+		LegalService:   service.NewLegalService(tb.TempDir()),
 		SitemapService: service.NewSitemapService(cfg.AppURL),
 	}
 
@@ -1129,22 +1137,22 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 	}
 }
 
-func newRouteAccessTokens(t *testing.T, issuer string) *authtoken.Service {
-	t.Helper()
+func newRouteAccessTokens(tb testing.TB, issuer string) *authtoken.Service {
+	tb.Helper()
 
 	key, err := authtoken.GenerateKey(authtoken.AlgorithmMLDSA44)
 	if err != nil {
-		t.Fatalf("GenerateKey() error = %v", err)
+		tb.Fatalf("GenerateKey() error = %v", err)
 	}
 
 	keys, err := authtoken.NewKeySet(key)
 	if err != nil {
-		t.Fatalf("NewKeySet() error = %v", err)
+		tb.Fatalf("NewKeySet() error = %v", err)
 	}
 
 	accessTokens, err := authtoken.NewService(keys, issuer, 5*time.Minute)
 	if err != nil {
-		t.Fatalf("NewService() error = %v", err)
+		tb.Fatalf("NewService() error = %v", err)
 	}
 
 	return accessTokens

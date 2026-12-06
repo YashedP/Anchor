@@ -34,7 +34,9 @@ var refreshMigrationMu sync.Mutex
 
 type refreshBackend struct {
 	name string
-	open func(t *testing.T) *sqlx.DB
+	// open returns a fresh migrated database and a function that opens the
+	// same database again through a handle that rejects every write.
+	open func(t *testing.T) (*sqlx.DB, func(t *testing.T) *sqlx.DB)
 }
 
 func refreshBackends() []refreshBackend {
@@ -44,12 +46,13 @@ func refreshBackends() []refreshBackend {
 	}
 }
 
-func openRefreshSQLite(t *testing.T) *sqlx.DB {
+func openRefreshSQLite(t *testing.T) (*sqlx.DB, func(t *testing.T) *sqlx.DB) {
 	t.Helper()
 
 	// A file database with a real connection pool, so concurrent refreshes
 	// contend for SQLite's write lock as they do in production.
-	database, err := db.Init(context.Background(), "sqlite", filepath.Join(t.TempDir(), "refresh.db"))
+	path := filepath.Join(t.TempDir(), "refresh.db")
+	database, err := db.Init(context.Background(), "sqlite", path)
 	if err != nil {
 		t.Fatalf("db.Init() error = %v", err)
 	}
@@ -62,10 +65,24 @@ func openRefreshSQLite(t *testing.T) *sqlx.DB {
 		t.Fatalf("RunMigrations() error = %v", err)
 	}
 
-	return database
+	openReadOnly := func(t *testing.T) *sqlx.DB {
+		t.Helper()
+
+		// query_only rejects any statement that would write, even one that
+		// matches no rows.
+		readOnly, err := db.Init(context.Background(), "sqlite", path+"?_pragma=query_only(1)")
+		if err != nil {
+			t.Fatalf("db.Init(read-only) error = %v", err)
+		}
+		t.Cleanup(func() { _ = readOnly.Close() })
+
+		return readOnly
+	}
+
+	return database, openReadOnly
 }
 
-func openRefreshPostgres(t *testing.T) *sqlx.DB {
+func openRefreshPostgres(t *testing.T) (*sqlx.DB, func(t *testing.T) *sqlx.DB) {
 	t.Helper()
 
 	dsn := os.Getenv("GOBOILERPLATE_POSTGRES_TEST_DSN")
@@ -92,15 +109,24 @@ func openRefreshPostgres(t *testing.T) *sqlx.DB {
 	})
 
 	// search_path as a runtime parameter applies to every pooled connection.
-	parsed, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatalf("parse dsn: %v", err)
-	}
-	query := parsed.Query()
-	query.Set("search_path", schema)
-	parsed.RawQuery = query.Encode()
+	schemaDSN := func(t *testing.T, params map[string]string) string {
+		t.Helper()
 
-	database, err := sqlx.Open("pgx", parsed.String())
+		parsed, err := url.Parse(dsn)
+		if err != nil {
+			t.Fatalf("parse dsn: %v", err)
+		}
+		query := parsed.Query()
+		query.Set("search_path", schema)
+		for name, value := range params {
+			query.Set(name, value)
+		}
+		parsed.RawQuery = query.Encode()
+
+		return parsed.String()
+	}
+
+	database, err := sqlx.Open("pgx", schemaDSN(t, nil))
 	if err != nil {
 		t.Fatalf("open postgres schema: %v", err)
 	}
@@ -114,20 +140,36 @@ func openRefreshPostgres(t *testing.T) *sqlx.DB {
 		t.Fatalf("RunMigrations(postgres) error = %v", err)
 	}
 
-	return database
+	openReadOnly := func(t *testing.T) *sqlx.DB {
+		t.Helper()
+
+		// Every transaction, including each autocommit statement, is read
+		// only, so any write fails even if it would match no rows.
+		readOnly, err := sqlx.Open("pgx", schemaDSN(t, map[string]string{"default_transaction_read_only": "on"}))
+		if err != nil {
+			t.Fatalf("open read-only postgres: %v", err)
+		}
+		t.Cleanup(func() { _ = readOnly.Close() })
+
+		return readOnly
+	}
+
+	return database, openReadOnly
 }
 
 type refreshFixture struct {
-	database *sqlx.DB
-	service  *service.AuthService
-	tokens   *authtoken.Service
-	start    *service.SessionStart
+	database      *sqlx.DB
+	openReadOnly  func(t *testing.T) *sqlx.DB
+	service       *service.AuthService
+	tokens        *authtoken.Service
+	start         *service.SessionStart
+	sessionExpiry time.Duration
 }
 
 func newRefreshFixture(t *testing.T, backend refreshBackend, sessionExpiry time.Duration) *refreshFixture {
 	t.Helper()
 
-	database := backend.open(t)
+	database, openReadOnly := backend.open(t)
 	now := timestamp.Now()
 	if _, err := database.ExecContext(context.Background(),
 		`INSERT INTO users (id, email, created_at) VALUES ($1, $2, $3)`,
@@ -137,7 +179,25 @@ func newRefreshFixture(t *testing.T, backend refreshBackend, sessionExpiry time.
 	}
 
 	tokens := newTestAccessTokens(t)
-	authService := service.NewAuthService(
+	authService := newRefreshAuthService(database, tokens, sessionExpiry)
+
+	start, err := authService.CreateSession(context.Background(), refreshTestUserID, service.SessionRequestInfo{})
+	if err != nil {
+		t.Fatalf("CreateSession() error = %v", err)
+	}
+
+	return &refreshFixture{
+		database:      database,
+		openReadOnly:  openReadOnly,
+		service:       authService,
+		tokens:        tokens,
+		start:         start,
+		sessionExpiry: sessionExpiry,
+	}
+}
+
+func newRefreshAuthService(database *sqlx.DB, tokens *authtoken.Service, sessionExpiry time.Duration) *service.AuthService {
+	return service.NewAuthService(
 		repository.NewAuthRepository(database),
 		repository.NewUserRepository(database),
 		repository.NewAuthIdentityRepository(database),
@@ -149,13 +209,14 @@ func newRefreshFixture(t *testing.T, backend refreshBackend, sessionExpiry time.
 		sessionExpiry,
 		time.Hour,
 	)
+}
 
-	start, err := authService.CreateSession(context.Background(), refreshTestUserID, service.SessionRequestInfo{})
-	if err != nil {
-		t.Fatalf("CreateSession() error = %v", err)
-	}
+// readOnlyService is the fixture's service over a database handle that
+// rejects every write, sharing the fixture's data and signing keys.
+func (f *refreshFixture) readOnlyService(t *testing.T) *service.AuthService {
+	t.Helper()
 
-	return &refreshFixture{database: database, service: authService, tokens: tokens, start: start}
+	return newRefreshAuthService(f.openReadOnly(t), f.tokens, f.sessionExpiry)
 }
 
 func forEachRefreshBackend(t *testing.T, run func(t *testing.T, backend refreshBackend)) {
@@ -600,7 +661,7 @@ func TestRefreshSessionIDAloneCannotAffectSession(t *testing.T) {
 			{refresh: refreshTokenHash(fixture.start.RefreshToken)},
 			{sessionID: sessionID, userID: "someone-else"},
 		} {
-			if err := fixture.service.Logout(context.Background(), attempt.userID, attempt.sessionID, attempt.refresh); err != nil {
+			if _, err := fixture.service.Logout(context.Background(), attempt.userID, attempt.sessionID, attempt.refresh); err != nil {
 				t.Fatalf("Logout() error = %v", err)
 			}
 		}
@@ -611,7 +672,7 @@ func TestRefreshSessionIDAloneCannotAffectSession(t *testing.T) {
 
 		// Control: the genuine refresh token ends it, and its rows go with it.
 		fixture.rotate(t, fixture.start.RefreshToken)
-		if err := fixture.service.Logout(context.Background(), "", "", fixture.start.RefreshToken); err != nil {
+		if _, err := fixture.service.Logout(context.Background(), "", "", fixture.start.RefreshToken); err != nil {
 			t.Fatalf("Logout(previous refresh token) error = %v", err)
 		}
 		if fixture.sessionAlive(t) || fixture.count(t, `SELECT COUNT(*) FROM superseded_refresh_tokens`) != 0 {

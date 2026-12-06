@@ -1462,7 +1462,15 @@ func newContractAuthHandler(authService *contractAuthService, userReader *contra
 		},
 		contractClientIPResolver{},
 		contractAuthCookies(),
+		contractLogoutLimiter{},
 	)
+}
+
+// contractLogoutLimiter never limits; the route tests exercise the real one.
+type contractLogoutLimiter struct{}
+
+func (contractLogoutLimiter) LimitUnmatchedLogout(http.ResponseWriter, *http.Request) bool {
+	return false
 }
 
 type contractClientIPResolver struct{}
@@ -1949,12 +1957,12 @@ func (s *contractAuthService) ListUserSessions(_ context.Context, userID string)
 	return s.sessions, nil
 }
 
-func (s *contractAuthService) Logout(_ context.Context, userID, sessionID, refreshToken string) error {
+func (s *contractAuthService) Logout(_ context.Context, userID, sessionID, refreshToken string) (service.LogoutResult, error) {
 	s.logoutUserID = userID
 	s.logoutSessionID = sessionID
 	s.logoutRefreshToken = refreshToken
 
-	return s.logoutErr
+	return service.LogoutResult{}, s.logoutErr
 }
 
 func (s *contractAuthService) DeleteUserSession(_ context.Context, userID, sessionID string) error {

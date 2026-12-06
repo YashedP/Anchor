@@ -14,9 +14,11 @@ type Session struct {
 	// TokenHash is the SHA-256 hash of the current refresh token.
 	TokenHash string `db:"token_hash"`
 	// PreviousTokenHash is the hash of the refresh token that was presented to
-	// obtain the current one. Only it may re-rotate after the grace window, when
-	// the response carrying the current token was lost. Every superseded token,
-	// this one included, is also kept in superseded_refresh_tokens.
+	// obtain the current one. Only it may recover once from a lost response,
+	// within the recovery window; that recovery consumes it and clears this
+	// field, so a session whose current token came from a recovery has no
+	// previous token. Every superseded token, this one included, is also kept
+	// in superseded_refresh_tokens.
 	PreviousTokenHash    *string        `db:"previous_token_hash"`
 	UserAgent            string         `db:"user_agent"`
 	IPAddress            string         `db:"ip_address"`

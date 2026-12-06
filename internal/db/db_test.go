@@ -292,8 +292,15 @@ func TestMigrateDownSQLiteLatestMigrationAndBackUp(t *testing.T) {
 	assertSQLiteColumnExists(t, database, "sessions", "previous_token_hash")
 	assertSQLiteObjectExists(t, database, "table", "superseded_refresh_tokens")
 
+	// 006 changes data only, so stepping it down leaves the 005 schema.
 	if err := MigrateDown(database, "sqlite"); err != nil {
-		t.Fatalf("MigrateDown() error = %v", err)
+		t.Fatalf("MigrateDown(006) error = %v", err)
+	}
+	assertSQLiteObjectExists(t, database, "table", "superseded_refresh_tokens")
+	assertSQLiteColumnExists(t, database, "sessions", "previous_token_hash")
+
+	if err := MigrateDown(database, "sqlite"); err != nil {
+		t.Fatalf("MigrateDown(005) error = %v", err)
 	}
 	assertSQLiteTableMissing(t, database, "superseded_refresh_tokens")
 	assertSQLiteTextColumn(t, database, "sessions", "rotated_at")
@@ -407,7 +414,7 @@ func TestSupersededRefreshTokenMigrationPreservesSessionsSQLite(t *testing.T) {
 	seedSessionRefreshMigrationFixture(t, database)
 	seedSupersededRefreshTokenMigrationFixture(t, database)
 
-	if err := RunMigrations(database, "sqlite"); err != nil {
+	if err := goose.UpTo(database, ".", 5); err != nil {
 		t.Fatalf("apply migration 005: %v", err)
 	}
 
@@ -426,6 +433,82 @@ func TestSupersededRefreshTokenMigrationPreservesSessionsSQLite(t *testing.T) {
 	var remaining int
 	if err := database.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM superseded_refresh_tokens`).Scan(&remaining); err != nil || remaining != 0 {
 		t.Fatalf("superseded rows after session delete = %d, %v; want 0", remaining, err)
+	}
+}
+
+// Hypothesis: the consumed-recovery migration loses sessions, superseded
+// tokens, or unrelated data, or leaves a previous token that the old recovery
+// code may already have used, so its holder could recover a second time.
+func TestConsumeRecoveredRefreshTokensMigrationSQLite(t *testing.T) {
+	database := openSQLiteMigrationDB(t)
+	if err := setupGoose("sqlite"); err != nil {
+		t.Fatalf("setupGoose() error = %v", err)
+	}
+	if err := goose.UpTo(database, ".", 4); err != nil {
+		t.Fatalf("apply migrations through 004: %v", err)
+	}
+	seedSessionRefreshMigrationFixture(t, database)
+	seedSupersededRefreshTokenMigrationFixture(t, database)
+	if err := goose.UpTo(database, ".", 5); err != nil {
+		t.Fatalf("apply migration 005: %v", err)
+	}
+	seedConsumedRecoveryMigrationFixture(t, database)
+
+	if err := RunMigrations(database, "sqlite"); err != nil {
+		t.Fatalf("apply migration 006: %v", err)
+	}
+
+	assertConsumedRecoveryMigrationFixture(t, database)
+}
+
+// seedConsumedRecoveryMigrationFixture adds, at version 005, a session in the
+// state the old recovery code left behind: the recovered-from token is still
+// previous, and it and the retired undelivered token share one supersession
+// time.
+func seedConsumedRecoveryMigrationFixture(t *testing.T, database *sql.DB) {
+	t.Helper()
+
+	if _, err := database.ExecContext(context.Background(), `
+		INSERT INTO sessions (
+			id, user_id, token_hash, previous_token_hash,
+			expires_at, created_at, last_seen_at, recent_auth_verified_at
+		) VALUES (
+			'recovered-session', 'refresh-user', 'recovered-current-hash', 'recovered-previous-hash',
+			'2026-08-01T12:00:00Z', '2026-07-25T12:00:00Z', '2026-07-25T12:10:00Z', '2026-07-25T12:00:00Z'
+		);
+		INSERT INTO superseded_refresh_tokens (token_hash, session_id, superseded_at) VALUES
+			('recovered-previous-hash', 'recovered-session', '2026-07-25T12:10:00Z'),
+			('recovered-undelivered-hash', 'recovered-session', '2026-07-25T12:10:00Z');
+	`); err != nil {
+		t.Fatalf("seed consumed-recovery migration fixture: %v", err)
+	}
+}
+
+func assertConsumedRecoveryMigrationFixture(t *testing.T, database *sql.DB) {
+	t.Helper()
+
+	counts := map[string]string{ //nolint:gosec // Test SQL that counts token-hash fixtures, not credentials.
+		"sessions":        `SELECT COUNT(*) FROM sessions WHERE id IN ('rotated-session', 'fresh-session', 'recovered-session')`,
+		"current tokens":  `SELECT COUNT(*) FROM sessions WHERE token_hash IN ('rotated-current-hash', 'fresh-current-hash', 'recovered-current-hash')`,
+		"previous tokens": `SELECT COUNT(*) FROM sessions WHERE previous_token_hash IS NOT NULL`,
+		"superseded rows": `SELECT COUNT(*) FROM superseded_refresh_tokens`,
+		"superseded kept": `SELECT COUNT(*) FROM superseded_refresh_tokens WHERE token_hash IN ('rotated-previous-hash', 'recovered-previous-hash', 'recovered-undelivered-hash')`,
+		"users":           `SELECT COUNT(*) FROM users WHERE id = 'refresh-user'`,
+		"profiles":        `SELECT COUNT(*) FROM profiles WHERE id = 'refresh-profile'`,
+		"challenges":      `SELECT COUNT(*) FROM email_auth_challenges WHERE id = 'unbound-challenge'`,
+	}
+	want := map[string]int{
+		"sessions": 3, "current tokens": 3, "previous tokens": 0, "superseded rows": 3,
+		"superseded kept": 3, "users": 1, "profiles": 1, "challenges": 1,
+	}
+	for name, query := range counts {
+		var count int
+		if err := database.QueryRowContext(context.Background(), query).Scan(&count); err != nil {
+			t.Fatalf("count %s: %v", name, err)
+		}
+		if count != want[name] {
+			t.Fatalf("%s = %d, want %d", name, count, want[name])
+		}
 	}
 }
 
@@ -564,7 +647,7 @@ func TestMigrateDownSQLiteInitialSchemaWithChallengeAndSession(t *testing.T) {
 		t.Fatalf("seed challenge and session: %v", err)
 	}
 
-	for version := 5; version >= 1; version-- {
+	for version := 6; version >= 1; version-- {
 		if err := MigrateDown(database, "sqlite"); err != nil {
 			t.Fatalf("MigrateDown() version %d error = %v", version, err)
 		}
@@ -638,10 +721,15 @@ func TestRunMigrationsPostgresCompatibility(t *testing.T) {
 	assertPostgresTimestampColumn(t, database, schema, "sessions", "rotated_at")
 	assertPostgresIndexExists(t, database, schema, "idx_sessions_previous_token_hash")
 	seedSupersededRefreshTokenMigrationFixture(t, database)
+	if err := goose.UpTo(database, ".", 5); err != nil {
+		t.Fatalf("apply postgres migration 005: %v", err)
+	}
+	assertSupersededRefreshTokenMigrationFixture(t, database)
+	seedConsumedRecoveryMigrationFixture(t, database)
 	if err := RunMigrations(database, "pgx"); err != nil {
 		t.Fatalf("RunMigrations(postgres) error = %v", err)
 	}
-	assertSupersededRefreshTokenMigrationFixture(t, database)
+	assertConsumedRecoveryMigrationFixture(t, database)
 	assertPostgresTableExists(t, database, schema, "superseded_refresh_tokens")
 	assertPostgresTimestampColumn(t, database, schema, "superseded_refresh_tokens", "superseded_at")
 	assertPostgresIndexExists(t, database, schema, "idx_superseded_refresh_tokens_session_id")

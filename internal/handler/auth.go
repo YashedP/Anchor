@@ -67,6 +67,7 @@ type authHandler struct {
 	oauthStateEncryptionKey []byte
 	clientIPResolver        authClientIPResolver
 	authCookies             *httpcookie.AuthCookies
+	logoutLimiter           unmatchedLogoutLimiter
 }
 
 //nolint:interfacebloat
@@ -88,7 +89,7 @@ type authAuthService interface {
 	CreateSession(ctx context.Context, userID string, info service.SessionRequestInfo) (*service.SessionStart, error)
 	RecentAuthStateOf(session *model.Session) *model.RecentAuthState
 	Refresh(ctx context.Context, refreshToken string) (*service.RefreshResult, error)
-	Logout(ctx context.Context, userID, sessionID, refreshToken string) error
+	Logout(ctx context.Context, userID, sessionID, refreshToken string) (service.LogoutResult, error)
 	Login(ctx context.Context, email, password string) (*model.User, error)
 }
 
@@ -100,6 +101,13 @@ type idTokenVerifier interface {
 
 type authClientIPResolver interface {
 	Resolve(request *http.Request) string
+}
+
+// unmatchedLogoutLimiter limits, per client, logouts whose refresh-token
+// cookie matched no session. It writes the 429 response and returns true once
+// the client is over the limit.
+type unmatchedLogoutLimiter interface {
+	LimitUnmatchedLogout(w http.ResponseWriter, r *http.Request) bool
 }
 
 type userReader interface {
@@ -131,6 +139,7 @@ func NewAuthHandler(
 	cfg *config.Config,
 	clientIPResolver authClientIPResolver,
 	authCookies *httpcookie.AuthCookies,
+	logoutLimiter unmatchedLogoutLimiter,
 ) *authHandler {
 	return &authHandler{
 		authService:             authService,
@@ -140,6 +149,7 @@ func NewAuthHandler(
 		oauthStateEncryptionKey: append([]byte(nil), cfg.OAuthStateEncryptionKey...),
 		clientIPResolver:        clientIPResolver,
 		authCookies:             authCookies,
+		logoutLimiter:           logoutLimiter,
 		googleOAuthConfig: &oauth2.Config{
 			ClientID:     cfg.GoogleClientID,
 			ClientSecret: cfg.GoogleClientSecret,
@@ -1323,12 +1333,13 @@ func mapAuthMethodMutationError(err error) error {
 // APILogout ends the current browser session.
 //
 //	@Summary		Logout
-//	@Description	Ends the browser session identified by either credential the browser holds: a valid access-token cookie, or a refresh-token cookie matching the session's current or immediately preceding refresh token, so logout works after the access token has expired. Always clears both auth cookies and returns 204, also when no session matched. Other services may accept a remaining access token until it expires.
+//	@Description	Ends the browser session identified by either credential the browser holds: a valid access-token cookie, or a refresh-token cookie that is the session's current token or any token it has superseded, so logout works after the access token has expired and after another party rotated the session. Always clears both auth cookies. Returns 204, also when no session matched. A request whose refresh-token cookie matched no session and that ended no session counts toward a per-IP limit; past it, such a request receives 429 rate_limited with Retry-After instead of 204, still clearing both auth cookies. A logout that ends a session is never limited. Other services may accept a remaining access token until it expires.
 //	@Tags			auth
 //	@Produce		json
 //	@Security		CSRFToken
 //	@Success		204
 //	@Failure		403	{object}	api.Problem
+//	@Failure		429	{object}	api.Problem
 //	@Failure		500	{object}	api.Problem
 //	@Router			/v1/auth/logout [post]
 func (h *authHandler) APILogout(w http.ResponseWriter, r *http.Request) error {
@@ -1340,12 +1351,18 @@ func (h *authHandler) APILogout(w http.ResponseWriter, r *http.Request) error {
 		userID, sessionID = principal.Subject, principal.SessionID
 	}
 
-	if err := h.authService.Logout(r.Context(), userID, sessionID, refreshToken); err != nil {
+	result, err := h.authService.Logout(r.Context(), userID, sessionID, refreshToken)
+	if err != nil {
 		return fmt.Errorf("logout: %w", err)
 	}
 
 	h.authCookies.ClearAuthTokens(w)
 	setNoStore(w)
+
+	if result.RefreshTokenUnmatched && h.logoutLimiter.LimitUnmatchedLogout(w, r) {
+		return nil
+	}
+
 	api.WriteNoContent(w)
 
 	return nil
@@ -1354,7 +1371,7 @@ func (h *authHandler) APILogout(w http.ResponseWriter, r *http.Request) error {
 // APIRefresh exchanges the refresh-token cookie for new session cookies.
 //
 //	@Summary		Refresh session tokens
-//	@Description	Reads only the HttpOnly refresh-token cookie. Returns 204 and sets a new access-token cookie in every success case. A current refresh token rotates and a new refresh-token cookie is also set. A refresh token superseded within the last 30 seconds (concurrent requests from one browser) sets only the access-token cookie and leaves the refresh-token cookie untouched. The immediately preceding refresh token presented later, while its replacement has never been used, means the rotating response was lost: the session rotates again and both cookies are set. Any other superseded refresh token is reuse: the session ends. A session that has superseded its maximum number of refresh tokens also ends. Reuse, an unknown token, an expired or ended session, or the per-session limit returns 401 invalid_refresh_token and clears both auth cookies; a request without a refresh-token cookie returns 401 invalid_refresh_token and sets no cookies. Only requests that present an invalid refresh token count toward the per-IP failure limit; past it they receive 429 rate_limited with Retry-After instead of 401, still clearing both auth cookies, and a valid refresh token is never limited.
+//	@Description	Reads only the HttpOnly refresh-token cookie. Returns 204 and sets a new access-token cookie in every success case. A current refresh token rotates and a new refresh-token cookie is also set. A superseded refresh token presented within 30 seconds of its grace timestamp (when it was superseded, or when a lost-response recovery consumed it) sets only the access-token cookie and leaves the refresh-token cookie untouched; concurrent requests from one browser take this path. The immediately preceding refresh token, presented more than 30 seconds and at most the recovery window (the access-token lifetime plus 60 seconds) after it was superseded, while its replacement has never been presented, means the rotating response was lost: the session rotates again, both cookies are set, and the presented token is consumed so it can never recover again. Any other superseded refresh token is reuse: the session ends. A session that has superseded its maximum number of refresh tokens also ends. Reuse, an unknown token, an expired or ended session, or the per-session limit returns 401 invalid_refresh_token and clears both auth cookies; a request without a refresh-token cookie returns 401 invalid_refresh_token and sets no cookies. Only requests that present an invalid refresh token count toward the per-IP failure limit; past it they receive 429 rate_limited with Retry-After instead of 401, still clearing both auth cookies, and a valid refresh token is never limited.
 //	@Tags			auth
 //	@Produce		json
 //	@Security		CSRFToken
