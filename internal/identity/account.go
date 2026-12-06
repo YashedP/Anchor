@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
 // ByID reads the user with the given ID.
@@ -46,17 +45,6 @@ func (s *Service) DeleteAccount(ctx context.Context, userID string, product TxHo
 	email, err := s.userRepository.DeleteAccountIfAllowed(ctx, userID, product)
 	if err != nil {
 		return "", fmt.Errorf("failed to delete user: %w", err)
-	}
-
-	return email, nil
-}
-
-// CompleteOnboarding sets users.onboarded_at and runs the caller's product
-// hook in the same transaction. It returns the account's email.
-func (s *Service) CompleteOnboarding(ctx context.Context, userID string, now timestamp.Time, product TxHook) (string, error) {
-	email, err := s.userRepository.CompleteOnboarding(ctx, userID, now, product)
-	if err != nil {
-		return "", fmt.Errorf("complete onboarding: %w", err)
 	}
 
 	return email, nil

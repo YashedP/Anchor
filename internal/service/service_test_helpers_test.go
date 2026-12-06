@@ -42,12 +42,10 @@ var (
 // lifecycle. It runs nothing inside a transaction: it type-asserts the product
 // hook to read and fill its fields as the real hook would.
 type fakeAccountIdentity struct {
-	users                     map[string]*model.User
-	deleteAccountErr          error
-	accountDeletion           *repository.AccountDeletion
-	deletedID                 string
-	completedOnboardingUserID string
-	completedOnboardingName   string
+	users            map[string]*model.User
+	deleteAccountErr error
+	accountDeletion  *repository.AccountDeletion
+	deletedID        string
 }
 
 func newFakeAccountIdentity() *fakeAccountIdentity {
@@ -83,16 +81,15 @@ func (a *fakeAccountIdentity) DeleteAccount(_ context.Context, userID string, pr
 	return user.Email, nil
 }
 
-func (a *fakeAccountIdentity) CompleteOnboarding(_ context.Context, userID string, _ timestamp.Time, product identity.TxHook) (string, error) {
-	profile, ok := product.(*repository.OnboardingProfile)
+func (a *fakeAccountIdentity) ByID(_ context.Context, userID string) (*model.User, error) {
+	user, ok := a.users[userID]
 	if !ok {
-		return "", fmt.Errorf("%w: onboarding hook %T", errUnexpectedTxHook, product)
+		return nil, identity.ErrUserNotFound
 	}
 
-	a.completedOnboardingUserID = userID
-	a.completedOnboardingName = profile.Name
+	clone := *user
 
-	return serviceTestOnboardingEmail, nil
+	return &clone, nil
 }
 
 var errUnexpectedTxHook = errors.New("unexpected identity transaction hook")
@@ -136,6 +133,19 @@ func (r *fakeProfileRepo) Create(_ context.Context, profile *model.Profile) erro
 	}
 
 	r.profiles[profile.UserID] = cloneProfile(profile)
+
+	return nil
+}
+
+func (r *fakeProfileRepo) CompleteOnboarding(_ context.Context, userID, name string, now timestamp.Time) error {
+	profile, ok := r.profiles[userID]
+	if !ok {
+		return repository.ErrProfileNotFound
+	}
+
+	profile.Name = name
+	profile.OnboardedAt = &now
+	profile.UpdatedAt = now
 
 	return nil
 }

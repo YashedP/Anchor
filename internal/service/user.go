@@ -15,18 +15,23 @@ import (
 var ErrActiveSubscription = errors.New("cannot delete account with active subscription")
 
 // UserService owns the account lifecycle around a user: onboarding and
-// deletion. Identity owns the user row; this service runs the product side
-// inside identity's transactions and the side effects after them.
+// deletion. Identity owns the user row; deletion runs the product side inside
+// identity's transaction, and onboarding touches only the profile.
 type UserService struct {
 	accounts      userAccounts
+	profiles      userProfiles
 	objectCleanup userObjectCleanupService
 	emailService  userEmailService
 }
 
 // userAccounts is the identity half of the account lifecycle.
 type userAccounts interface {
+	ByID(ctx context.Context, userID string) (*model.User, error)
 	DeleteAccount(ctx context.Context, userID string, product identity.TxHook) (string, error)
-	CompleteOnboarding(ctx context.Context, userID string, now timestamp.Time, product identity.TxHook) (string, error)
+}
+
+type userProfiles interface {
+	CompleteOnboarding(ctx context.Context, userID, name string, now timestamp.Time) error
 }
 
 type userObjectCleanupService interface {
@@ -40,17 +45,20 @@ type userEmailService interface {
 
 var (
 	_ userAccounts             = (*identity.Service)(nil)
+	_ userProfiles             = repository.ProfileRepository(nil)
 	_ userObjectCleanupService = (*ObjectCleanupService)(nil)
 	_ userEmailService         = email.EmailService(nil)
 )
 
 func NewUserService(
 	accounts userAccounts,
+	profiles userProfiles,
 	objectCleanup userObjectCleanupService,
 	emailService userEmailService,
 ) *UserService {
 	return &UserService{
 		accounts:      accounts,
+		profiles:      profiles,
 		objectCleanup: objectCleanup,
 		emailService:  emailService,
 	}
@@ -91,19 +99,24 @@ func (s *UserService) DeleteAccount(ctx context.Context, userID string) error {
 // CompleteOnboarding records onboarding and the display name, then sends a
 // best-effort welcome email. Onboarding is account UX state, not auth.
 func (s *UserService) CompleteOnboarding(ctx context.Context, userID, name string) error {
-	now := timestamp.Now()
-
-	email, err := s.accounts.CompleteOnboarding(ctx, userID, now, &repository.OnboardingProfile{UserID: userID, Name: name, Now: now})
-	if err != nil {
-		return err //nolint:wrapcheck // Identity wraps it as the onboarding failure.
-	}
-
-	err = s.emailService.SendWelcomeEmail(ctx, email, name)
-	if err != nil {
-		slog.WarnContext(ctx, "failed to send welcome email", "error", err, "email", email)
+	if err := s.profiles.CompleteOnboarding(ctx, userID, name, timestamp.Now()); err != nil {
+		return err //nolint:wrapcheck // The repository wraps it as the onboarding failure.
 	}
 
 	slog.InfoContext(ctx, "onboarding completed", "user_id", userID)
+
+	// The welcome email is best effort: onboarding is already recorded.
+	user, err := s.accounts.ByID(ctx, userID)
+	if err != nil {
+		slog.WarnContext(ctx, "failed to load user for welcome email", "error", err, "user_id", userID)
+
+		return nil
+	}
+
+	err = s.emailService.SendWelcomeEmail(ctx, user.Email, name)
+	if err != nil {
+		slog.WarnContext(ctx, "failed to send welcome email", "error", err, "email", user.Email)
+	}
 
 	return nil
 }

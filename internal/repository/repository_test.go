@@ -54,15 +54,6 @@ func (r *accountRepository) DeleteAccountIfAllowed(ctx context.Context, userID s
 	return &deletedAccount{Email: email, DisplayName: deletion.DisplayName, CleanupJobs: deletion.CleanupJobs}, nil
 }
 
-func (r *accountRepository) CompleteOnboarding(ctx context.Context, userID, name string, now timestamp.Time) (string, error) {
-	email, err := r.users.CompleteOnboarding(ctx, userID, now, &repository.OnboardingProfile{UserID: userID, Name: name, Now: now})
-	if err != nil {
-		return "", fmt.Errorf("complete onboarding: %w", err)
-	}
-
-	return email, nil
-}
-
 func newRepositoryTestDB(t *testing.T) *sqlx.DB {
 	t.Helper()
 

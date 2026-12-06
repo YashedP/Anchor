@@ -42,10 +42,9 @@ One process plays three roles, separated so identity can later move to its own a
 
 Crossing points, each explicit:
 
-- **`TxHook`** (`store.TxHook`, aliased as `identity.TxHook`): product work identity storage runs inside its own transaction, so a change spanning identity and product rows commits or rolls back as one. Onboarding and account deletion pass one.
+- **`TxHook`** (`store.TxHook`, aliased as `identity.TxHook`): product work identity storage runs inside its own transaction, so a change spanning identity and product rows commits or rolls back as one. Account deletion passes one.
 - **`accountProducts`**: the consumer-owned interface identity declares for product work it needs (provisioning a new account's profile and free subscription, and reading the profile name auth emails greet by); `service.AccountHooks` implements it.
 - **`AccountLocker`** (`internal/repository`, implemented by identity storage): product transactions take the owner's `users` row lock so they serialize with account deletion. `LockUserOwning` takes the owner as a product scalar subquery; it is the one place product SQL text crosses into identity storage.
-- **`users.onboarded_at`**: the one product-state column in `users`, written only through `identity.Service.CompleteOnboarding`.
 
 Enforcement: `depguard` in `.golangci.yml` lets only `internal/identity/...`, `internal/app`, and `cmd/...` import `internal/identity/store` (test files exempt), and forbids `internal/identity/...` from importing service, repository, handler, middleware, or routes packages. `internal/identity/boundary_test.go` fails when non-test SQL in repository, service, handler, or middleware names an identity table, or identity SQL names a product table (every other table the migrations create). Foreign keys in migrations are out of scope.
 
@@ -56,7 +55,7 @@ Deliberate couplings, the map for extracting an auth service:
 - **Display names**: auth emails (email change, OAuth connect and disconnect) read `profiles.name` for the greeting, falling back to `User`.
 - **Checkout email**: checkout reads `users.email` through identity for the Stripe customer; access tokens carry no email claim.
 - **Deletion**: account deletion is product-led. `UserService` checks billing state and queues file cleanup in a `TxHook`; identity deletes the user row, cascading identity rows, sessions, and product rows.
-- **Onboarding**: `POST /v1/auth/onboarding` sets `users.onboarded_at` and `profiles.name` together; the path is contract, the code is account-owned.
+- **Onboarding**: `POST /v1/auth/onboarding` sets `profiles.onboarded_at` and `profiles.name` without touching identity, then reads the account email through identity for the welcome message. The path is contract; the code is product-owned. `users` holds identity columns only.
 
 ## Persistence And Composition
 

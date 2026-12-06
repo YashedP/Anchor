@@ -26,7 +26,6 @@ func TestTxHookFailureRollsBackIdentityWrites(t *testing.T) {
 	now := timestamp.From(repositoryTestNow())
 
 	seedUserWithEmail(t, database, "veto-user", "veto@example.com")
-	mustExec(t, database, `UPDATE users SET onboarded_at = NULL WHERE id = $1`, "veto-user")
 	seedSession(t, database, "veto-session", "veto-user", "veto-session-hash")
 
 	veto := &recordingHook{err: errHookVeto}
@@ -38,14 +37,6 @@ func TestTxHookFailureRollsBackIdentityWrites(t *testing.T) {
 	}
 	if got := mustCount(t, database, `SELECT COUNT(*) FROM sessions WHERE user_id = $1`, "veto-user"); got != 1 {
 		t.Fatalf("vetoed deletion session count = %d, want 1", got)
-	}
-
-	veto = &recordingHook{err: errHookVeto}
-	if _, err := users.CompleteOnboarding(ctx, "veto-user", now, veto); !errors.Is(err, errHookVeto) || veto.runs != 1 {
-		t.Fatalf("CompleteOnboarding() error/runs = %v/%d, want hook veto after one run", err, veto.runs)
-	}
-	if got := mustCount(t, database, `SELECT COUNT(*) FROM users WHERE id = $1 AND onboarded_at IS NULL`, "veto-user"); got != 1 {
-		t.Fatalf("vetoed onboarding left onboarded_at set")
 	}
 
 	veto = &recordingHook{err: errHookVeto}
@@ -80,8 +71,8 @@ func TestTxHookFailureRollsBackIdentityWrites(t *testing.T) {
 	}
 }
 
-// Hypothesis: account deletion and onboarding must not run product hooks for
-// an account that does not exist, and must report the identity sentinel.
+// Hypothesis: account deletion must not run the product hook for an account
+// that does not exist, and must report the identity sentinel.
 func TestTxHookSkippedForMissingUser(t *testing.T) {
 	database := newRepositoryTestDB(t)
 	users := store.NewUserRepository(database)
@@ -90,9 +81,6 @@ func TestTxHookSkippedForMissingUser(t *testing.T) {
 	hook := &recordingHook{}
 	if _, err := users.DeleteAccountIfAllowed(ctx, "missing-user", hook); !errors.Is(err, store.ErrUserNotFound) || hook.runs != 0 {
 		t.Fatalf("DeleteAccountIfAllowed(missing) error/runs = %v/%d, want ErrUserNotFound without hook", err, hook.runs)
-	}
-	if _, err := users.CompleteOnboarding(ctx, "missing-user", timestamp.From(repositoryTestNow()), hook); !errors.Is(err, store.ErrUserNotFound) || hook.runs != 0 {
-		t.Fatalf("CompleteOnboarding(missing) error/runs = %v/%d, want ErrUserNotFound without hook", err, hook.runs)
 	}
 }
 

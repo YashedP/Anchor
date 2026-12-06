@@ -8,7 +8,6 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"github.com/YashedP/go-boilerplate/internal/identity"
-	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
 var errProductBlocked = errors.New("product blocked")
@@ -61,22 +60,4 @@ func TestAccountDeletionRunsProductHookInsideDeletion(t *testing.T) {
 			t.Fatalf("DeleteAccount() error = %v, want ErrUserNotFound", err)
 		}
 	})
-}
-
-func TestCompleteOnboardingRunsProductHook(t *testing.T) {
-	t.Parallel()
-
-	fixture := newAuthServiceFixture(t)
-	now := timestamp.Now()
-	hook := &recordingHook{}
-
-	email, err := fixture.service.CompleteOnboarding(context.Background(), identityTestUserID, now, hook)
-	if err != nil || email != identityTestOnboardingEmail || !hook.ran ||
-		fixture.userRepo.completedOnboardingUserID != identityTestUserID || fixture.userRepo.completedOnboardingAt != now {
-		t.Fatalf("CompleteOnboarding() = %q, %v (hook ran %v), want onboarding recorded with the hook", email, err, hook.ran)
-	}
-
-	if _, err := fixture.service.CompleteOnboarding(context.Background(), identityTestUserID, now, &recordingHook{err: errProductBlocked}); !errors.Is(err, errProductBlocked) {
-		t.Fatalf("CompleteOnboarding() error = %v, want the hook error", err)
-	}
 }

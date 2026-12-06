@@ -388,7 +388,7 @@ func TestAuthRepositoryEmailChangeConflictRollsBackChallengeConsumption(t *testi
 	}
 
 	var user model.User
-	if err := database.GetContext(context.Background(), &user, `SELECT id, email, password_hash, pending_email, onboarded_at, created_at FROM users WHERE id = $1`, "email-owner"); err != nil {
+	if err := database.GetContext(context.Background(), &user, `SELECT id, email, password_hash, pending_email, created_at FROM users WHERE id = $1`, "email-owner"); err != nil {
 		t.Fatalf("load rolled-back user: %v", err)
 	}
 	if user.Email != "old@example.com" || user.PendingEmail == nil || *user.PendingEmail != emailChangeTestNewEmail {

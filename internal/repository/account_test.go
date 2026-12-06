@@ -17,28 +17,34 @@ import (
 
 const onboardingTestName = "Ada"
 
-func TestUserRepositoryCompleteOnboarding(t *testing.T) {
+// Hypothesis: completing onboarding leaves the profile unmarked or its name
+// unchanged, or silently succeeds for an account with no profile.
+func TestProfileRepositoryCompleteOnboarding(t *testing.T) {
 	database := newRepositoryTestDB(t)
-	repo := newAccountRepository(database)
+	repo := repository.NewProfileRepository(database)
 	seedUserWithEmail(t, database, "onboarding-user", "onboarding@example.com")
-	mustExec(t, database, `UPDATE users SET onboarded_at = NULL WHERE id = $1`, "onboarding-user")
 	now := timestamp.From(repositoryTestNow())
 	mustExec(t, database, `INSERT INTO profiles (id, user_id, name, created_at, updated_at) VALUES ($1, $2, '', $3, $3)`, "onboarding-profile", "onboarding-user", now)
 
-	email, err := repo.CompleteOnboarding(context.Background(), "onboarding-user", onboardingTestName, now)
-	if err != nil {
-		t.Fatalf("CompleteOnboarding() error = %v", err)
-	}
-	if email != "onboarding@example.com" {
-		t.Fatalf("CompleteOnboarding() email = %q", email)
+	before, err := repo.ByUserID(context.Background(), "onboarding-user")
+	if err != nil || !before.RequiresOnboarding() {
+		t.Fatalf("ByUserID() before onboarding = %#v, %v; want a profile that requires onboarding", before, err)
 	}
 
-	var name string
-	if err := database.GetContext(context.Background(), &name, `SELECT name FROM profiles WHERE user_id = $1`, "onboarding-user"); err != nil {
-		t.Fatalf("load onboarding profile: %v", err)
+	if err := repo.CompleteOnboarding(context.Background(), "onboarding-user", onboardingTestName, now); err != nil {
+		t.Fatalf("CompleteOnboarding() error = %v", err)
 	}
-	if name != onboardingTestName {
-		t.Fatalf("onboarding profile name = %q, want Ada", name)
+
+	profile, err := repo.ByUserID(context.Background(), "onboarding-user")
+	if err != nil {
+		t.Fatalf("ByUserID() error = %v", err)
+	}
+	if profile.Name != onboardingTestName || profile.RequiresOnboarding() || !profile.OnboardedAt.Equal(now.Time) {
+		t.Fatalf("onboarded profile = %#v, want name Ada and onboarded_at set", profile)
+	}
+
+	if err := repo.CompleteOnboarding(context.Background(), "missing-user", onboardingTestName, now); !errors.Is(err, repository.ErrProfileNotFound) {
+		t.Fatalf("CompleteOnboarding(missing) error = %v, want ErrProfileNotFound", err)
 	}
 }
 

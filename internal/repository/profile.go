@@ -21,9 +21,10 @@ type ProfileRepository interface {
 	ByUserID(ctx context.Context, userID string) (*model.Profile, error)
 	Create(ctx context.Context, profile *model.Profile) error
 	UpdateName(ctx context.Context, userID, name string) (*model.Profile, error)
+	CompleteOnboarding(ctx context.Context, userID, name string, now timestamp.Time) error
 }
 
-const profileColumns = "id, user_id, name, created_at, updated_at"
+const profileColumns = "id, user_id, name, onboarded_at, created_at, updated_at"
 
 type profileRepository struct {
 	db *sqlx.DB
@@ -64,9 +65,9 @@ func (r *profileRepository) Create(ctx context.Context, profile *model.Profile) 
 	}
 
 	_, err := r.db.ExecContext(ctx, `
-		INSERT INTO profiles (id, user_id, name, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5)
-	`, profile.ID, profile.UserID, profile.Name, profile.CreatedAt, profile.UpdatedAt)
+		INSERT INTO profiles (id, user_id, name, onboarded_at, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6)
+	`, profile.ID, profile.UserID, profile.Name, profile.OnboardedAt, profile.CreatedAt, profile.UpdatedAt)
 	if err != nil {
 		return fmt.Errorf("create profile: %w", err)
 	}
@@ -91,4 +92,19 @@ func (r *profileRepository) UpdateName(ctx context.Context, userID, name string)
 	}
 
 	return profile, nil
+}
+
+// CompleteOnboarding records the display name chosen at onboarding and marks
+// the profile onboarded.
+func (r *profileRepository) CompleteOnboarding(ctx context.Context, userID, name string, now timestamp.Time) error {
+	result, err := r.db.ExecContext(ctx, `
+		UPDATE profiles
+		SET name = $1, onboarded_at = $2, updated_at = $2
+		WHERE user_id = $3
+	`, name, now, userID)
+	if err != nil {
+		return fmt.Errorf("complete onboarding: %w", err)
+	}
+
+	return requireAffectedRows(result, ErrProfileNotFound)
 }

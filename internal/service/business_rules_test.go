@@ -25,16 +25,16 @@ var errBillingStateUnavailable = errors.New("billing state unavailable")
 func TestUserServiceCompleteOnboarding(t *testing.T) {
 	t.Parallel()
 
-	accounts := newFakeAccountIdentity()
+	accounts, profiles := newOnboardingFakes()
 	emailService := &fakeEmailService{notificationErr: errWelcomeEmailDown}
-	svc := service.NewUserService(accounts, &fakeUserObjectCleanup{}, emailService)
+	svc := service.NewUserService(accounts, profiles, &fakeUserObjectCleanup{}, emailService)
 
 	if err := svc.CompleteOnboarding(context.Background(), serviceTestUserID, serviceTestDisplayName); err != nil {
 		t.Fatalf("CompleteOnboarding() returned best-effort email error = %v", err)
 	}
 
-	if accounts.completedOnboardingUserID != serviceTestUserID ||
-		accounts.completedOnboardingName != serviceTestDisplayName ||
+	profile := profiles.profiles[serviceTestUserID]
+	if profile.Name != serviceTestDisplayName || profile.RequiresOnboarding() ||
 		len(emailService.welcomeEmails) != 1 ||
 		emailService.welcomeEmails[0].email != serviceTestOnboardingEmail ||
 		emailService.welcomeEmails[0].name != serviceTestDisplayName {
@@ -50,9 +50,9 @@ func TestUserServiceOnboardingLogOmitsDisplayName(t *testing.T) { //nolint:paral
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(originalLogger) })
 
-	accounts := newFakeAccountIdentity()
+	accounts, profiles := newOnboardingFakes()
 	emailService := &fakeEmailService{}
-	svc := service.NewUserService(accounts, &fakeUserObjectCleanup{}, emailService)
+	svc := service.NewUserService(accounts, profiles, &fakeUserObjectCleanup{}, emailService)
 	if err := svc.CompleteOnboarding(context.Background(), serviceTestUserID, privateDisplayName); err != nil {
 		t.Fatalf("CompleteOnboarding() error = %v", err)
 	}
@@ -64,9 +64,42 @@ func TestUserServiceOnboardingLogOmitsDisplayName(t *testing.T) { //nolint:paral
 	if strings.Contains(output, privateDisplayName) || strings.Contains(output, `"name":`) {
 		t.Fatalf("CompleteOnboarding() log = %q, want no display name", output)
 	}
-	if accounts.completedOnboardingName != privateDisplayName || len(emailService.welcomeEmails) != 1 || emailService.welcomeEmails[0].name != privateDisplayName {
+	if profiles.profiles[serviceTestUserID].Name != privateDisplayName || len(emailService.welcomeEmails) != 1 || emailService.welcomeEmails[0].name != privateDisplayName {
 		t.Fatalf("CompleteOnboarding() did not preserve display name persistence and welcome email behavior")
 	}
+}
+
+// Hypothesis: onboarding fails, or skips the profile update, when the
+// best-effort welcome email cannot find the account.
+func TestUserServiceCompleteOnboardingWithoutAccountEmail(t *testing.T) {
+	t.Parallel()
+
+	_, profiles := newOnboardingFakes()
+	emailService := &fakeEmailService{}
+	svc := service.NewUserService(newFakeAccountIdentity(), profiles, &fakeUserObjectCleanup{}, emailService)
+
+	if err := svc.CompleteOnboarding(context.Background(), serviceTestUserID, serviceTestDisplayName); err != nil {
+		t.Fatalf("CompleteOnboarding() error = %v, want nil when only the welcome email is lost", err)
+	}
+
+	if profiles.profiles[serviceTestUserID].RequiresOnboarding() || len(emailService.welcomeEmails) != 0 {
+		t.Fatalf("CompleteOnboarding() profile/emails = %#v/%#v, want onboarded and no email", profiles.profiles[serviceTestUserID], emailService.welcomeEmails)
+	}
+
+	missing := service.NewUserService(newFakeAccountIdentity(), newFakeProfileRepo(), &fakeUserObjectCleanup{}, emailService)
+	if err := missing.CompleteOnboarding(context.Background(), serviceTestUserID, serviceTestDisplayName); !errors.Is(err, repository.ErrProfileNotFound) {
+		t.Fatalf("CompleteOnboarding(no profile) error = %v, want ErrProfileNotFound", err)
+	}
+}
+
+func newOnboardingFakes() (*fakeAccountIdentity, *fakeProfileRepo) {
+	accounts := newFakeAccountIdentity()
+	accounts.users[serviceTestUserID] = &model.User{ID: serviceTestUserID, Email: serviceTestOnboardingEmail}
+
+	profiles := newFakeProfileRepo()
+	profiles.profiles[serviceTestUserID] = &model.Profile{ID: "onboarding-profile", UserID: serviceTestUserID}
+
+	return accounts, profiles
 }
 
 func TestUserServiceDeleteAccount(t *testing.T) {
@@ -79,7 +112,7 @@ func TestUserServiceDeleteAccount(t *testing.T) {
 
 		accounts := newFakeAccountIdentity()
 		accounts.deleteAccountErr = repository.ErrAccountDeletionBlocked
-		svc := service.NewUserService(accounts, &fakeUserObjectCleanup{}, &fakeEmailService{})
+		svc := service.NewUserService(accounts, newFakeProfileRepo(), &fakeUserObjectCleanup{}, &fakeEmailService{})
 
 		if err := svc.DeleteAccount(context.Background(), serviceTestUserID); !errors.Is(err, service.ErrActiveSubscription) {
 			t.Fatalf("DeleteAccount() error = %v, want ErrActiveSubscription", err)
@@ -95,7 +128,7 @@ func TestUserServiceDeleteAccount(t *testing.T) {
 
 		accounts := newFakeAccountIdentity()
 		accounts.deleteAccountErr = repository.ErrAccountCheckoutPending
-		svc := service.NewUserService(accounts, &fakeUserObjectCleanup{}, &fakeEmailService{})
+		svc := service.NewUserService(accounts, newFakeProfileRepo(), &fakeUserObjectCleanup{}, &fakeEmailService{})
 
 		if err := svc.DeleteAccount(context.Background(), serviceTestUserID); !errors.Is(err, service.ErrCheckoutPending) {
 			t.Fatalf("DeleteAccount() error = %v, want ErrCheckoutPending", err)
@@ -118,7 +151,7 @@ func TestUserServiceDeleteAccount(t *testing.T) {
 			processErr: errStorageDown,
 		}
 		emailService := &fakeEmailService{err: errEmailDown}
-		svc := service.NewUserService(accounts, objectCleanup, emailService)
+		svc := service.NewUserService(accounts, newFakeProfileRepo(), objectCleanup, emailService)
 
 		if err := svc.DeleteAccount(context.Background(), serviceTestUserID); err != nil {
 			t.Fatalf("DeleteAccount() returned best-effort side-effect error = %v", err)
@@ -143,7 +176,7 @@ func TestUserServiceDeleteAccount(t *testing.T) {
 		accounts := newFakeAccountIdentity()
 		accounts.users[serviceTestUserID] = testUser(t, serviceTestUserID, "user@example.com", "password", true)
 		emailService := &fakeEmailService{}
-		svc := service.NewUserService(accounts, &fakeUserObjectCleanup{}, emailService)
+		svc := service.NewUserService(accounts, newFakeProfileRepo(), &fakeUserObjectCleanup{}, emailService)
 
 		if err := svc.DeleteAccount(context.Background(), serviceTestUserID); err != nil {
 			t.Fatalf("DeleteAccount() error = %v", err)

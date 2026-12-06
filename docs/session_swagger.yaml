@@ -643,6 +643,8 @@ components:
           type: string
         name:
           type: string
+        onboarded_at:
+          type: string
         updated_at:
           type: string
         user_id:
@@ -805,8 +807,6 @@ components:
         has_password:
           type: boolean
         id:
-          type: string
-        onboarded_at:
           type: string
         pending_email:
           type: string

@@ -15,7 +15,7 @@ Security uses signed access tokens anchored to server-side session rows, explici
 - Sensitive account changes require recent auth; password recovery revokes old sessions, password change replaces every session including the current one, and matching emails never authorize silent OAuth linking.
 - Routes whose effect outlives the access token, such as the Stripe Checkout and Portal sessions that billing mints, read the session row, so a revoked session cannot use them.
 - Hash refresh tokens and browser-handoff secrets, expose raw values only to the cookie or handoff that needs them, and use constant-time comparisons where applicable.
-- Treat onboarding as frontend UX state stored in `users.onboarded_at`, not backend authorization, generic route gates, or state inferred from profiles or request context; `requires_onboarding` only informs frontend routing.
+- Treat onboarding as frontend UX state stored in `profiles.onboarded_at`, not backend authorization, generic route gates, or state inferred from other profile fields or request context; `requires_onboarding` only informs frontend routing.
 
 ## Route Access
 

@@ -64,7 +64,7 @@ You are working inside **boilerplate**, a backend-only Go API boilerplate. This 
 
 - Use the stdlib router. Do not add Chi, Gin, Echo, or another web framework.
 - Keep Handler -> Service -> Repository boundaries clear.
-- Keep the identity boundary: only `internal/identity/store` names identity tables (`users`, `sessions`, `superseded_refresh_tokens`, `email_auth_challenges`, `auth_grants`, `auth_identities`); product code reaches identity through interfaces it declares; `internal/identity` never imports service, repository, handler, middleware, or routes packages. `users.onboarded_at` is the one product-state column in `users`, written through an identity method; `LockUserOwning` is the one place product SQL text crosses into identity storage. `depguard` and `internal/identity/boundary_test.go` enforce it.
+- Keep the identity boundary: only `internal/identity/store` names identity tables (`users`, `sessions`, `superseded_refresh_tokens`, `email_auth_challenges`, `auth_grants`, `auth_identities`); product code reaches identity through interfaces it declares; `internal/identity` never imports service, repository, handler, middleware, or routes packages. `users` holds identity columns only; `LockUserOwning` is the one place product SQL text crosses into identity storage. `depguard` and `internal/identity/boundary_test.go` enforce it.
 - API routes live under `/v1/*` and return JSON resources or Problem Details errors.
 - New internal JSON keys use lower snake_case unless an external contract requires otherwise.
 - API mutations require `X-CSRF-Token`; `/v1/session` returns the current CSRF token.

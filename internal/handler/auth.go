@@ -728,10 +728,6 @@ func (h *authHandler) completeOAuthSignIn(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if user.RequiresOnboarding() {
-		slog.InfoContext(r.Context(), "new user needs onboarding after oauth", "user_id", user.ID, "provider", input.Provider)
-	}
-
 	http.Redirect(w, r, authSuccessRedirectURL(cfg, authredirect.ResultOAuth), http.StatusSeeOther)
 }
 

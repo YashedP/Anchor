@@ -10,7 +10,6 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
 var (
@@ -21,7 +20,7 @@ var (
 	ErrPasswordNotSet     = errors.New("password not set")
 )
 
-const userSelectColumns = "id, email, password_hash, pending_email, onboarded_at, created_at"
+const userSelectColumns = "id, email, password_hash, pending_email, created_at"
 
 // UserRepository defines persistence operations for users.
 // consumeriface:ignore
@@ -32,7 +31,6 @@ type UserRepository interface {
 	RemovePasswordIfSet(ctx context.Context, userID string) (*model.User, error)
 	Update(ctx context.Context, user *model.User) error
 	DeleteAccountIfAllowed(ctx context.Context, userID string, checkAndPrepare TxHook) (string, error)
-	CompleteOnboarding(ctx context.Context, userID string, now timestamp.Time, updateProfile TxHook) (string, error)
 }
 
 type userRepository struct {
@@ -76,9 +74,9 @@ func (r *userRepository) ByEmail(ctx context.Context, email string) (*model.User
 }
 
 func (r *userRepository) Update(ctx context.Context, user *model.User) error {
-	query := `UPDATE users SET email = $1, password_hash = $2, pending_email = $3, onboarded_at = $4 WHERE id = $5`
+	query := `UPDATE users SET email = $1, password_hash = $2, pending_email = $3 WHERE id = $4`
 
-	result, err := r.db.ExecContext(ctx, query, user.Email, user.PasswordHash, user.PendingEmail, user.OnboardedAt, user.ID)
+	result, err := r.db.ExecContext(ctx, query, user.Email, user.PasswordHash, user.PendingEmail, user.ID)
 	if err != nil {
 		if classified := classifyUserWriteError(err); errors.Is(classified, ErrDuplicateEmail) {
 			return classified
@@ -231,41 +229,4 @@ func classifyUserWriteError(err error) error {
 	}
 
 	return err
-}
-
-// CompleteOnboarding sets users.onboarded_at, the one piece of product UX
-// state that lives on users, and runs updateProfile in the same transaction.
-// It returns the account email for the welcome message.
-func (r *userRepository) CompleteOnboarding(ctx context.Context, userID string, now timestamp.Time, updateProfile TxHook) (string, error) {
-	tx, err := r.db.BeginTxx(ctx, nil)
-	if err != nil {
-		return "", fmt.Errorf("begin onboarding transaction: %w", err)
-	}
-
-	defer func() { _ = tx.Rollback() }()
-
-	var email string
-
-	err = tx.QueryRowxContext(ctx, `
-		UPDATE users
-		SET onboarded_at = $1
-		WHERE id = $2
-		RETURNING email
-	`, now, userID).Scan(&email)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return "", ErrUserNotFound
-	case err != nil:
-		return "", fmt.Errorf("complete onboarding user: %w", err)
-	}
-
-	if err := updateProfile.RunInTx(ctx, tx); err != nil {
-		return "", fmt.Errorf("run onboarding hook: %w", err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return "", fmt.Errorf("commit onboarding transaction: %w", err)
-	}
-
-	return email, nil
 }

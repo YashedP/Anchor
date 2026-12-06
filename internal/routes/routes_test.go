@@ -1043,7 +1043,7 @@ func newAuthenticatedSecurityRouteFixtureWithSQLiteOptions(tb testing.TB, sqlite
 		cfg.SessionExpiry,
 		cfg.EmailTokenExpiry,
 	)
-	userService := service.NewUserService(authService, objectCleanupService, emailService)
+	userService := service.NewUserService(authService, profileRepo, objectCleanupService, emailService)
 	profileService := service.NewProfileService(profileRepo)
 	authCookies := httpcookie.NewAuthCookies(cfg)
 
@@ -1054,17 +1054,17 @@ func newAuthenticatedSecurityRouteFixtureWithSQLiteOptions(tb testing.TB, sqlite
 
 	now := timestamp.Now()
 	user := &model.User{
-		ID:          "route-user",
-		Email:       "route@example.com",
-		OnboardedAt: &now,
-		CreatedAt:   now,
+		ID:        "route-user",
+		Email:     "route@example.com",
+		CreatedAt: now,
 	}
 	profile := &model.Profile{
-		ID:        "route-profile",
-		UserID:    user.ID,
-		Name:      "Route User",
-		CreatedAt: now,
-		UpdatedAt: now,
+		ID:          "route-profile",
+		UserID:      user.ID,
+		Name:        "Route User",
+		OnboardedAt: &now,
+		CreatedAt:   now,
+		UpdatedAt:   now,
 	}
 	subscription := &model.Subscription{
 		ID:        "route-subscription",

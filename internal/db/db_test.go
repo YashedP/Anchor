@@ -291,6 +291,18 @@ func TestMigrateDownSQLiteLatestMigrationAndBackUp(t *testing.T) {
 
 	assertSQLiteColumnExists(t, database, "sessions", "previous_token_hash")
 	assertSQLiteObjectExists(t, database, "table", "superseded_refresh_tokens")
+	assertSQLiteTextColumn(t, database, "profiles", "onboarded_at")
+	if _, exists := sqliteColumnInfoIfExists(t, database, "users", "onboarded_at"); exists {
+		t.Fatal("users.onboarded_at survived migration 007")
+	}
+
+	if err := MigrateDown(database, "sqlite"); err != nil {
+		t.Fatalf("MigrateDown(007) error = %v", err)
+	}
+	assertSQLiteTextColumn(t, database, "users", "onboarded_at")
+	if _, exists := sqliteColumnInfoIfExists(t, database, "profiles", "onboarded_at"); exists {
+		t.Fatal("profiles.onboarded_at survived rolling back migration 007")
+	}
 
 	// 006 changes data only, so stepping it down leaves the 005 schema.
 	if err := MigrateDown(database, "sqlite"); err != nil {
@@ -324,6 +336,64 @@ func TestMigrateDownSQLiteLatestMigrationAndBackUp(t *testing.T) {
 	}
 	assertSQLiteObjectExists(t, database, "table", "api_keys")
 	assertSQLiteObjectExists(t, database, "table", "object_cleanup_jobs")
+	assertSQLiteTextColumn(t, database, "profiles", "onboarded_at")
+}
+
+// Hypothesis: moving onboarded_at to profiles loses or invents onboarding
+// state, in either direction.
+func TestProfileOnboardedAtMigrationPreservesStateSQLite(t *testing.T) {
+	database := openSQLiteMigrationDB(t)
+	if err := setupGoose("sqlite"); err != nil {
+		t.Fatalf("setupGoose() error = %v", err)
+	}
+	if err := goose.UpTo(database, ".", 6); err != nil {
+		t.Fatalf("apply migrations through 006: %v", err)
+	}
+	seedProfileOnboardedAtMigrationFixture(t, database)
+
+	if err := RunMigrations(database, "sqlite"); err != nil {
+		t.Fatalf("apply migration 007: %v", err)
+	}
+	assertOnboardingState(t, database, "profiles", "user_id")
+
+	if err := MigrateDown(database, "sqlite"); err != nil {
+		t.Fatalf("MigrateDown(007) error = %v", err)
+	}
+	assertOnboardingState(t, database, "users", "id")
+}
+
+// seedProfileOnboardedAtMigrationFixture adds, at version 006, one onboarded
+// and one not-yet-onboarded account, each with its profile.
+func seedProfileOnboardedAtMigrationFixture(t *testing.T, database *sql.DB) {
+	t.Helper()
+
+	if _, err := database.ExecContext(context.Background(), `
+		INSERT INTO users (id, email, onboarded_at, created_at) VALUES
+			('onboarded-user', 'onboarded@example.com', '2026-07-25T12:00:00Z', '2026-07-25T12:00:00Z'),
+			('pending-user', 'pending@example.com', NULL, '2026-07-25T12:00:00Z');
+		INSERT INTO profiles (id, user_id, name, created_at, updated_at) VALUES
+			('onboarded-profile', 'onboarded-user', 'Onboarded', '2026-07-25T12:00:00Z', '2026-07-25T12:00:00Z'),
+			('pending-profile', 'pending-user', '', '2026-07-25T12:00:00Z', '2026-07-25T12:00:00Z');
+	`); err != nil {
+		t.Fatalf("seed onboarded_at migration fixture: %v", err)
+	}
+}
+
+// assertOnboardingState checks the fixture's onboarding state in whichever
+// table holds onboarded_at, keyed by that table's user column.
+func assertOnboardingState(t *testing.T, database *sql.DB, table, userColumn string) {
+	t.Helper()
+
+	for userID, wantOnboarded := range map[string]bool{"onboarded-user": true, "pending-user": false} {
+		var onboarded bool
+		query := `SELECT onboarded_at IS NOT NULL FROM ` + table + ` WHERE ` + userColumn + ` = $1`
+		if err := database.QueryRowContext(context.Background(), query, userID).Scan(&onboarded); err != nil {
+			t.Fatalf("load %s onboarding state for %s: %v", table, userID, err)
+		}
+		if onboarded != wantOnboarded {
+			t.Fatalf("%s onboarded for %s = %v, want %v", table, userID, onboarded, wantOnboarded)
+		}
+	}
 }
 
 // Hypothesis: the refresh-token migration loses unrelated data or leaves a
@@ -647,7 +717,7 @@ func TestMigrateDownSQLiteInitialSchemaWithChallengeAndSession(t *testing.T) {
 		t.Fatalf("seed challenge and session: %v", err)
 	}
 
-	for version := 6; version >= 1; version-- {
+	for version := 7; version >= 1; version-- {
 		if err := MigrateDown(database, "sqlite"); err != nil {
 			t.Fatalf("MigrateDown() version %d error = %v", version, err)
 		}
@@ -726,10 +796,17 @@ func TestRunMigrationsPostgresCompatibility(t *testing.T) {
 	}
 	assertSupersededRefreshTokenMigrationFixture(t, database)
 	seedConsumedRecoveryMigrationFixture(t, database)
+	if err := goose.UpTo(database, ".", 6); err != nil {
+		t.Fatalf("apply postgres migration 006: %v", err)
+	}
+	assertConsumedRecoveryMigrationFixture(t, database)
+	seedProfileOnboardedAtMigrationFixture(t, database)
 	if err := RunMigrations(database, "pgx"); err != nil {
 		t.Fatalf("RunMigrations(postgres) error = %v", err)
 	}
-	assertConsumedRecoveryMigrationFixture(t, database)
+	assertOnboardingState(t, database, "profiles", "user_id")
+	assertPostgresTimestampColumn(t, database, schema, "profiles", "onboarded_at")
+	assertPostgresColumnMissing(t, database, schema, "users", "onboarded_at")
 	assertPostgresTableExists(t, database, schema, "superseded_refresh_tokens")
 	assertPostgresTimestampColumn(t, database, schema, "superseded_refresh_tokens", "superseded_at")
 	assertPostgresIndexExists(t, database, schema, "idx_superseded_refresh_tokens_session_id")

@@ -19,11 +19,10 @@ import (
 )
 
 const (
-	identityTestUserID          = "user-1"
-	identityTestSessionID       = "session-1"
-	identityTestNewEmail        = "new@example.com"
-	identityTestDisplayName     = "Ada"
-	identityTestOnboardingEmail = "onboarding@example.com"
+	identityTestUserID      = "user-1"
+	identityTestSessionID   = "session-1"
+	identityTestNewEmail    = "new@example.com"
+	identityTestDisplayName = "Ada"
 )
 
 var (
@@ -99,21 +98,19 @@ type authServiceFixture struct {
 }
 
 type fakeUserRepo struct {
-	users                     map[string]*model.User
-	byIDErr                   error
-	byEmailErr                error
-	updateErr                 error
-	setPasswordErr            error
-	removePasswordErr         error
-	deleteAccountErr          error
-	lastByEmail               string
-	deletedID                 string
-	setPasswordUserID         string
-	setPasswordHash           string
-	removePasswordUserID      string
-	deleteAccountUserID       string
-	completedOnboardingUserID string
-	completedOnboardingAt     timestamp.Time
+	users                map[string]*model.User
+	byIDErr              error
+	byEmailErr           error
+	updateErr            error
+	setPasswordErr       error
+	removePasswordErr    error
+	deleteAccountErr     error
+	lastByEmail          string
+	deletedID            string
+	setPasswordUserID    string
+	setPasswordHash      string
+	removePasswordUserID string
+	deleteAccountUserID  string
 }
 
 func newFakeUserRepo() *fakeUserRepo {
@@ -673,17 +670,6 @@ func (r *fakeAuthRepo) MarkOAuthIdentityUsed(_ context.Context, identityID, user
 	r.oauthIdentityUsedEmail = verifiedProviderEmail
 
 	return nil
-}
-
-func (r *fakeUserRepo) CompleteOnboarding(ctx context.Context, userID string, now timestamp.Time, updateProfile store.TxHook) (string, error) {
-	if err := updateProfile.RunInTx(ctx, nil); err != nil {
-		return "", fmt.Errorf("onboarding hook: %w", err)
-	}
-
-	r.completedOnboardingUserID = userID
-	r.completedOnboardingAt = now
-
-	return identityTestOnboardingEmail, nil
 }
 
 func (r *fakeAuthRepo) UpdatePasswordAndReplaceSession(_ context.Context, change store.PasswordChange) (*model.Session, error) {

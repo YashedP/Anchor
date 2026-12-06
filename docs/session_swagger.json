@@ -953,6 +953,9 @@
                     "name": {
                         "type": "string"
                     },
+                    "onboarded_at": {
+                        "type": "string"
+                    },
                     "updated_at": {
                         "type": "string"
                     },
@@ -1184,9 +1187,6 @@
                         "type": "boolean"
                     },
                     "id": {
-                        "type": "string"
-                    },
-                    "onboarded_at": {
                         "type": "string"
                     },
                     "pending_email": {

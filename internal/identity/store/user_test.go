@@ -15,7 +15,6 @@ import (
 func TestUserRepositoryPersistenceAndSentinelErrors(t *testing.T) {
 	database := newRepositoryTestDB(t)
 	repo := store.NewUserRepository(database)
-	now := repositoryTestNow()
 	passwordHash := "hash-user-1"
 
 	if _, err := repo.ByID(context.Background(), "missing-user"); !errors.Is(err, store.ErrUserNotFound) {
@@ -30,14 +29,9 @@ func TestUserRepositoryPersistenceAndSentinelErrors(t *testing.T) {
 	if user.ID != "user-1" || user.PasswordHash == nil || *user.PasswordHash != passwordHash {
 		t.Fatalf("ByID() = %#v, want seeded user", user)
 	}
-	if !user.RequiresOnboarding() {
-		t.Fatal("ByID() RequiresOnboarding() = false, want true for nil onboarded_at")
-	}
 
 	user.Email = "updated@example.com"
 	user.PendingEmail = new("pending@example.com")
-	onboardedAt := timestamp.Ptr(now.Add(2 * time.Minute))
-	user.OnboardedAt = onboardedAt
 	if err := repo.Update(context.Background(), user); err != nil {
 		t.Fatalf("Update() error = %v", err)
 	}
@@ -46,9 +40,7 @@ func TestUserRepositoryPersistenceAndSentinelErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ByID() after update error = %v", err)
 	}
-	if updated.Email != "updated@example.com" || updated.PendingEmail == nil || *updated.PendingEmail != "pending@example.com" ||
-		updated.OnboardedAt == nil || !updated.OnboardedAt.Equal(onboardedAt.Time) ||
-		updated.RequiresOnboarding() {
+	if updated.Email != "updated@example.com" || updated.PendingEmail == nil || *updated.PendingEmail != "pending@example.com" {
 		t.Fatalf("updated user = %#v", updated)
 	}
 

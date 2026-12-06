@@ -161,7 +161,7 @@ func writeSessionResponse(ctx context.Context, w http.ResponseWriter, status int
 	if state.user != nil {
 		response.Authenticated = true
 		response.RefreshRequired = false
-		response.RequiresOnboarding = state.user.RequiresOnboarding()
+		response.RequiresOnboarding = state.profile.RequiresOnboarding()
 		response.User = model.NewUserResponse(state.user)
 	}
 

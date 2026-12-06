@@ -1585,24 +1585,25 @@ func countSetCookies(response *httptest.ResponseRecorder, name string) int {
 
 func contractUser() *model.User {
 	hash := "hash-material"
-	onboardedAt := timestamp.From(contractNow())
 
 	return &model.User{
 		ID:           contractUserID,
 		Email:        contractEmail,
 		PasswordHash: &hash,
-		OnboardedAt:  &onboardedAt,
 		CreatedAt:    timestamp.From(contractNow()),
 	}
 }
 
 func contractProfile() *model.Profile {
+	onboardedAt := timestamp.From(contractNow())
+
 	return &model.Profile{
-		ID:        "profile-contract-1",
-		UserID:    contractUserID,
-		Name:      "Ada Lovelace",
-		CreatedAt: timestamp.From(contractNow()),
-		UpdatedAt: timestamp.From(contractNow()),
+		ID:          "profile-contract-1",
+		UserID:      contractUserID,
+		Name:        "Ada Lovelace",
+		OnboardedAt: &onboardedAt,
+		CreatedAt:   timestamp.From(contractNow()),
+		UpdatedAt:   timestamp.From(contractNow()),
 	}
 }
 

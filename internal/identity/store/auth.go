@@ -436,9 +436,9 @@ func (r *authRepository) CompleteEmailSignIn(
 	case errors.Is(err, sql.ErrNoRows):
 		user.Email = challenge.Email
 		if _, err := tx.ExecContext(ctx, `
-				INSERT INTO users (id, email, password_hash, onboarded_at, created_at)
-				VALUES ($1, $2, $3, $4, $5)
-			`, user.ID, user.Email, user.PasswordHash, user.OnboardedAt, user.CreatedAt); err != nil {
+				INSERT INTO users (id, email, password_hash, created_at)
+				VALUES ($1, $2, $3, $4)
+			`, user.ID, user.Email, user.PasswordHash, user.CreatedAt); err != nil {
 			if classified := classifyUserWriteError(err); errors.Is(classified, ErrDuplicateEmail) {
 				return nil, classified
 			}
@@ -603,9 +603,9 @@ func (r *authRepository) ProvisionOAuthAccount(
 	defer func() { _ = tx.Rollback() }()
 
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO users (id, email, password_hash, onboarded_at, created_at)
-		VALUES ($1, $2, $3, $4, $5)
-	`, user.ID, user.Email, user.PasswordHash, user.OnboardedAt, user.CreatedAt); err != nil {
+		INSERT INTO users (id, email, password_hash, created_at)
+		VALUES ($1, $2, $3, $4)
+	`, user.ID, user.Email, user.PasswordHash, user.CreatedAt); err != nil {
 		if classified := classifyUserWriteError(err); errors.Is(classified, ErrDuplicateEmail) {
 			return classified
 		}

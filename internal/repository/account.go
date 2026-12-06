@@ -141,27 +141,6 @@ func (d *EmailChangeDisplayName) RunInTx(ctx context.Context, tx *sqlx.Tx) error
 	return nil
 }
 
-// OnboardingProfile records the display name chosen at onboarding inside the
-// identity transaction that marks the account onboarded.
-type OnboardingProfile struct {
-	UserID string
-	Name   string
-	Now    timestamp.Time
-}
-
-func (o *OnboardingProfile) RunInTx(ctx context.Context, tx *sqlx.Tx) error {
-	result, err := tx.ExecContext(ctx, `
-		UPDATE profiles
-		SET name = $1, updated_at = $2
-		WHERE user_id = $3
-	`, o.Name, o.Now, o.UserID)
-	if err != nil {
-		return fmt.Errorf("complete onboarding profile: %w", err)
-	}
-
-	return requireAffectedRows(result, ErrProfileNotFound)
-}
-
 // AccountDeletion is the product side of account deletion, run inside the
 // identity transaction that holds the account lock and then deletes the user.
 // It blocks deletion while billing state or a checkout needs the account, and
