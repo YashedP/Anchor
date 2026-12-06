@@ -34,6 +34,10 @@ func SetupRoutes(app *app.App) http.Handler {
 	requireRecentAuth := func(next api.HandlerFunc) api.HandlerFunc {
 		return middleware.RequireAPIRecentAuth(app.AuthService, app.AuthCookies, next)
 	}
+	// Routes whose effect outlives the access token read the session row.
+	requireActiveSession := func(next api.HandlerFunc) api.HandlerFunc {
+		return middleware.RequireAPIActiveSession(app.AuthService, app.AuthCookies, next)
+	}
 
 	// ============================================================================
 	// PUBLIC ROUTES
@@ -76,7 +80,7 @@ func SetupRoutes(app *app.App) http.Handler {
 	router.HandleAPI("PATCH /v1/profile/name", profile.APIUpdateName, middleware.RequireAPIAuth)
 	router.HandleAPI("POST /v1/account/email-challenges", account.APIStartEmailChangeChallenge, authRateLimiter.LimitEmailChangeSend, requireRecentAuth)
 	router.HandleAPI("POST /v1/account/email-challenges/{id}/verify", account.APIVerifyEmailChangeChallenge, authRateLimiter.LimitEmailCodeVerification, middleware.RequireAPISessionAuth)
-	router.HandleAPI("POST /v1/account/password", account.APIChangePassword, middleware.RequireAPIAuth)
+	router.HandleAPI("POST /v1/account/password", account.APIChangePassword, middleware.RequireAPISessionAuth)
 	router.HandleAPI("POST /v1/account/password/set", account.APISetPassword, requireRecentAuth)
 	router.HandleAPI("DELETE /v1/account/password", account.APIRemovePassword, requireRecentAuth)
 	router.HandleAPI("GET /v1/account/sign-in-methods", auth.APISignInMethods, middleware.RequireAPIAuth)
@@ -92,8 +96,8 @@ func SetupRoutes(app *app.App) http.Handler {
 	router.HandleAPI("DELETE /v1/account/api-keys/{id}", apiKey.APIRevoke, requireRecentAuth)
 	router.HandleBearer("GET /v1/me", model.APIActionAccountRead, me.APIGet, middleware.RequireAPIAuth)
 	router.HandleBearer("GET /v1/billing/subscription", model.APIActionBillingSubscriptionRead, billing.APISubscription, middleware.RequireAPIAuth)
-	router.HandleAPI("POST /v1/billing/checkout", billing.APICreateCheckout, middleware.RequireAPIAuth)
-	router.HandleAPI("POST /v1/billing/portal", billing.APICustomerPortal, middleware.RequireAPISessionAuth)
+	router.HandleAPI("POST /v1/billing/checkout", billing.APICreateCheckout, requireActiveSession)
+	router.HandleAPI("POST /v1/billing/portal", billing.APICustomerPortal, requireActiveSession)
 	router.HandleBearer("GET /v1/goals", model.APIActionGoalsRead, goal.APIGoals, middleware.RequireAPIAuth)
 	router.HandleBearer("POST /v1/goals", model.APIActionGoalsWrite, goal.APICreate, middleware.RequireAPIAuth)
 	router.HandleBearer("GET /v1/goals/{id}", model.APIActionGoalsRead, goal.APIGoal, middleware.RequireAPIAuth)

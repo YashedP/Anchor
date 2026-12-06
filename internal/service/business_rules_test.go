@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/repository"
@@ -25,38 +26,87 @@ var errBillingStateUnavailable = errors.New("billing state unavailable")
 func TestAuthServiceUpdatePassword(t *testing.T) {
 	t.Parallel()
 
+	newFixture := func(t *testing.T) *authServiceFixture {
+		t.Helper()
+
+		fixture := newAuthServiceFixture(t)
+		now := timestamp.Now()
+		fixture.sessionRepo.sessionsByID[serviceTestSessionID] = &model.Session{
+			ID: serviceTestSessionID, UserID: serviceTestUserID, TokenHash: "current-hash",
+			ExpiresAt: now.Add(time.Hour), CreatedAt: now, LastSeenAt: now, RecentAuthVerifiedAt: now,
+		}
+
+		return fixture
+	}
+
 	t.Run("rejects passwordless and wrong current password", func(t *testing.T) {
 		t.Parallel()
 
-		fixture := newAuthServiceFixture(t)
+		fixture := newFixture(t)
 		userRepo, svc := fixture.userRepo, fixture.service
 		userRepo.users[serviceTestUserID] = testUser(t, serviceTestUserID, "user@example.com", "", true)
 
-		if err := svc.UpdatePassword(context.Background(), serviceTestUserID, serviceTestSessionID, "old", "new"); !errors.Is(err, service.ErrPasswordlessPasswordUpdate) {
+		if _, err := svc.UpdatePassword(context.Background(), serviceTestUserID, serviceTestSessionID, "old", "new"); !errors.Is(err, service.ErrPasswordlessPasswordUpdate) {
 			t.Fatalf("UpdatePassword() passwordless error = %v, want ErrPasswordlessPasswordUpdate", err)
 		}
 
 		userRepo.users[serviceTestUserID] = testUser(t, serviceTestUserID, "user@example.com", "old-password", true)
-		if err := svc.UpdatePassword(context.Background(), serviceTestUserID, serviceTestSessionID, "wrong", "new"); !errors.Is(err, service.ErrInvalidCurrentPassword) {
+		if _, err := svc.UpdatePassword(context.Background(), serviceTestUserID, serviceTestSessionID, "wrong", "new"); !errors.Is(err, service.ErrInvalidCurrentPassword) {
 			t.Fatalf("UpdatePassword() wrong password error = %v, want ErrInvalidCurrentPassword", err)
 		}
 	})
 
-	t.Run("maps concurrent password state change and passes current session", func(t *testing.T) {
+	// Hypothesis (audit): a revoked but unexpired access token plus the
+	// password can still change the password, or learns whether a guessed
+	// password is right.
+	t.Run("requires the caller's session before checking the password", func(t *testing.T) {
 		t.Parallel()
 
-		fixture := newAuthServiceFixture(t)
+		fixture := newFixture(t)
+		fixture.userRepo.users[serviceTestUserID] = testUser(t, serviceTestUserID, "user@example.com", "old-password", true)
+		delete(fixture.sessionRepo.sessionsByID, serviceTestSessionID)
+
+		for _, guess := range []string{"old-password", "wrong"} {
+			if _, err := fixture.service.UpdatePassword(context.Background(), serviceTestUserID, serviceTestSessionID, guess, "new-password"); !errors.Is(err, service.ErrSessionNotActive) {
+				t.Fatalf("UpdatePassword(revoked session) error = %v, want ErrSessionNotActive", err)
+			}
+		}
+		if fixture.authRepo.updatePasswordUserID != "" {
+			t.Fatal("a revoked session reached the password change")
+		}
+
+		fixture.authRepo.updatePasswordErr = repository.ErrSessionNotFound
+		fixture.sessionRepo.sessionsByID[serviceTestSessionID] = &model.Session{
+			ID: serviceTestSessionID, UserID: serviceTestUserID, ExpiresAt: timestamp.Now().Add(time.Hour),
+		}
+		if _, err := fixture.service.UpdatePassword(context.Background(), serviceTestUserID, serviceTestSessionID, "old-password", "new-password"); !errors.Is(err, service.ErrSessionNotActive) {
+			t.Fatalf("UpdatePassword(session revoked concurrently) error = %v, want ErrSessionNotActive", err)
+		}
+	})
+
+	t.Run("maps concurrent password state change and replaces the session", func(t *testing.T) {
+		t.Parallel()
+
+		fixture := newFixture(t)
 		authRepo, svc := fixture.authRepo, fixture.service
 		authRepo.updatePasswordErr = repository.ErrPasswordStateChanged
 		fixture.userRepo.users[serviceTestUserID] = testUser(t, serviceTestUserID, "user@example.com", "old-password", true)
 
-		if err := svc.UpdatePassword(context.Background(), serviceTestUserID, serviceTestSessionID, "old-password", "new-password"); !errors.Is(err, service.ErrInvalidCurrentPassword) {
+		if _, err := svc.UpdatePassword(context.Background(), serviceTestUserID, serviceTestSessionID, "old-password", "new-password"); !errors.Is(err, service.ErrInvalidCurrentPassword) {
 			t.Fatalf("UpdatePassword() concurrent change error = %v, want ErrInvalidCurrentPassword", err)
 		}
 
 		authRepo.updatePasswordErr = nil
-		if err := svc.UpdatePassword(context.Background(), serviceTestUserID, serviceTestSessionID, "old-password", "new-password"); err != nil {
+		start, err := svc.UpdatePassword(context.Background(), serviceTestUserID, serviceTestSessionID, "old-password", "new-password")
+		if err != nil {
 			t.Fatalf("UpdatePassword() error = %v", err)
+		}
+		if start.Session.ID == serviceTestSessionID || start.RefreshToken == "" || start.AccessToken.Value == "" {
+			t.Fatalf("UpdatePassword() start = %#v, want a new session with both tokens", start)
+		}
+		claims, err := fixture.accessTokens.Verify(start.AccessToken.Value)
+		if err != nil || claims.SessionID != start.Session.ID {
+			t.Fatalf("new access token claims = %#v, %v; want the replacement session", claims, err)
 		}
 
 		if authRepo.updatePasswordUserID != serviceTestUserID ||
@@ -64,7 +114,7 @@ func TestAuthServiceUpdatePassword(t *testing.T) {
 			authRepo.updatePasswordExpectedHash == "" ||
 			authRepo.updatePasswordNewHash == "" ||
 			authRepo.updatePasswordExpectedHash == authRepo.updatePasswordNewHash {
-			t.Fatalf("UpdatePasswordAndDeleteOtherSessions() = user:%q session:%q old:%q new:%q",
+			t.Fatalf("UpdatePasswordAndReplaceSession() = user:%q session:%q old:%q new:%q",
 				authRepo.updatePasswordUserID,
 				authRepo.updatePasswordSessionID,
 				authRepo.updatePasswordExpectedHash,

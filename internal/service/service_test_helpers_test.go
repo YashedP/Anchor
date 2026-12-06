@@ -717,20 +717,23 @@ func (r *fakeUserRepo) CompleteOnboarding(_ context.Context, userID, name string
 	return serviceTestOnboardingEmail, nil
 }
 
-func (r *fakeAuthRepo) UpdatePasswordAndDeleteOtherSessions(
-	_ context.Context,
-	userID, currentSessionID, expectedPasswordHash, newPasswordHash string,
-) error {
+func (r *fakeAuthRepo) UpdatePasswordAndReplaceSession(_ context.Context, change repository.PasswordChange) (*model.Session, error) {
 	if r.updatePasswordErr != nil {
-		return r.updatePasswordErr
+		return nil, r.updatePasswordErr
 	}
 
-	r.updatePasswordUserID = userID
-	r.updatePasswordSessionID = currentSessionID
-	r.updatePasswordExpectedHash = expectedPasswordHash
-	r.updatePasswordNewHash = newPasswordHash
+	r.updatePasswordUserID = change.UserID
+	r.updatePasswordSessionID = change.CurrentSessionID
+	r.updatePasswordExpectedHash = change.ExpectedPasswordHash
+	r.updatePasswordNewHash = change.NewPasswordHash
 
-	return nil
+	return &model.Session{
+		ID:        change.ReplacementID,
+		UserID:    change.UserID,
+		TokenHash: change.ReplacementTokenHash,
+		ExpiresAt: change.Now.Add(time.Hour),
+		CreatedAt: change.Now, LastSeenAt: change.Now, RecentAuthVerifiedAt: change.Now,
+	}, nil
 }
 
 func (r *fakeAuthRepo) CompletePasswordReset(_ context.Context, grantHash, passwordHash string, session *model.Session, _ timestamp.Time) (string, error) {

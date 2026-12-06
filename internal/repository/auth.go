@@ -37,7 +37,7 @@ type AuthRepository interface {
 	MarkOAuthIdentityUsed(ctx context.Context, identityID, userID, verifiedProviderEmail string, now timestamp.Time) error
 	SetPasswordIfUnsetAndInvalidateRecovery(ctx context.Context, userID, passwordHash string) (*model.User, error)
 	RemovePasswordIfSetAndInvalidateRecovery(ctx context.Context, userID string) (*model.User, error)
-	UpdatePasswordAndDeleteOtherSessions(ctx context.Context, userID, currentSessionID, expectedPasswordHash, newPasswordHash string) error
+	UpdatePasswordAndReplaceSession(ctx context.Context, change PasswordChange) (*model.Session, error)
 	CompletePasswordReset(ctx context.Context, grantHash, passwordHash string, session *model.Session, now timestamp.Time) (string, error)
 }
 
@@ -669,13 +669,31 @@ func (r *authRepository) ConnectOAuthIdentity(ctx context.Context, identity *mod
 	return nil
 }
 
-func (r *authRepository) UpdatePasswordAndDeleteOtherSessions(
-	ctx context.Context,
-	userID, currentSessionID, expectedPasswordHash, newPasswordHash string,
-) error {
+// PasswordChange replaces a configured password and the caller's session.
+// Replacement carries the new session's ID and refresh-token hash; the rest
+// of the caller's session (device, expiry, sign-in and recent-auth times) is
+// carried over.
+type PasswordChange struct {
+	UserID               string
+	CurrentSessionID     string
+	ExpectedPasswordHash string
+	NewPasswordHash      string
+	ReplacementID        string
+	ReplacementTokenHash string
+	Now                  timestamp.Time
+}
+
+// UpdatePasswordAndReplaceSession changes the password only if the caller's
+// own session is still active, and in the same transaction deletes every
+// session of the user, that one included, and creates its replacement, so
+// nobody holding the old session's tokens, its refresh chain included,
+// survives the change. It returns ErrSessionNotFound, changing nothing, when
+// the caller's session is gone, and ErrPasswordStateChanged when the password
+// changed concurrently.
+func (r *authRepository) UpdatePasswordAndReplaceSession(ctx context.Context, change PasswordChange) (*model.Session, error) {
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("begin password change transaction: %w", err)
+		return nil, fmt.Errorf("begin password change transaction: %w", err)
 	}
 
 	defer func() { _ = tx.Rollback() }()
@@ -684,31 +702,59 @@ func (r *authRepository) UpdatePasswordAndDeleteOtherSessions(
 		UPDATE users
 		SET password_hash = $1
 		WHERE id = $2 AND password_hash = $3
-	`, newPasswordHash, userID, expectedPasswordHash)
+	`, change.NewPasswordHash, change.UserID, change.ExpectedPasswordHash)
 	if err != nil {
-		return fmt.Errorf("update password: %w", err)
+		return nil, fmt.Errorf("update password: %w", err)
 	}
 
 	if err := requireAffectedRows(result, ErrPasswordStateChanged); err != nil {
-		return err
+		return nil, err
 	}
 
-	if _, err := tx.ExecContext(ctx, `
+	current := &model.Session{}
+
+	err = tx.GetContext(ctx, current, `
 		DELETE FROM sessions
-		WHERE user_id = $1 AND id <> $2
-	`, userID, currentSessionID); err != nil {
-		return fmt.Errorf("delete other sessions: %w", err)
+		WHERE id = $1 AND user_id = $2 AND expires_at > $3
+		RETURNING `+sessionColumns,
+		change.CurrentSessionID, change.UserID, change.Now,
+	)
+
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, ErrSessionNotFound
+	case err != nil:
+		return nil, fmt.Errorf("end current session for password change: %w", err)
 	}
 
-	if err := invalidatePasswordRecovery(ctx, tx, userID); err != nil {
-		return err
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = $1`, change.UserID); err != nil {
+		return nil, fmt.Errorf("delete other sessions: %w", err)
+	}
+
+	replacement := &model.Session{
+		ID:                   change.ReplacementID,
+		UserID:               change.UserID,
+		TokenHash:            change.ReplacementTokenHash,
+		UserAgent:            current.UserAgent,
+		IPAddress:            current.IPAddress,
+		ExpiresAt:            current.ExpiresAt,
+		CreatedAt:            current.CreatedAt,
+		LastSeenAt:           change.Now,
+		RecentAuthVerifiedAt: current.RecentAuthVerifiedAt,
+	}
+	if err := insertSession(ctx, tx, replacement); err != nil {
+		return nil, err
+	}
+
+	if err := invalidatePasswordRecovery(ctx, tx, change.UserID); err != nil {
+		return nil, err
 	}
 
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit password change transaction: %w", err)
+		return nil, fmt.Errorf("commit password change transaction: %w", err)
 	}
 
-	return nil
+	return replacement, nil
 }
 
 func (r *authRepository) SetPasswordIfUnsetAndInvalidateRecovery(

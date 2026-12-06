@@ -189,6 +189,29 @@ func RequireAPIRecentAuth(authService recentAuthService, authCookies *httpcookie
 	})
 }
 
+// RequireAPIActiveSession requires a browser session whose row still exists,
+// for routes whose effect outlives the access token (such as a Stripe Checkout
+// or Portal session). A revoked or expired session is rejected with 401 and its
+// auth cookies are cleared even while its access token is valid.
+func RequireAPIActiveSession(sessions currentSessionReader, authCookies *httpcookie.AuthCookies, next api.HandlerFunc) api.HandlerFunc {
+	return RequireAPISessionAuth(func(w http.ResponseWriter, r *http.Request) error {
+		principal := ctxkeys.Get(r.Context(), ctxkeys.Principal)
+
+		_, err := sessions.CurrentSession(r.Context(), principal.Subject, principal.SessionID)
+
+		switch {
+		case errors.Is(err, service.ErrSessionNotActive):
+			authCookies.ClearAuthTokens(w)
+
+			return api.Unauthorized()
+		case err != nil:
+			return fmt.Errorf("require active session: %w", err)
+		}
+
+		return next(w, r)
+	})
+}
+
 func IsAPIRequest(r *http.Request) bool {
 	return strings.HasPrefix(r.URL.Path, "/v1/")
 }

@@ -122,7 +122,7 @@ type AccountHandler struct {
 }
 
 type accountAuthService interface {
-	UpdatePassword(ctx context.Context, userID, currentSessionID, currentPassword, newPassword string) error
+	UpdatePassword(ctx context.Context, userID, currentSessionID, currentPassword, newPassword string) (*service.SessionStart, error)
 	RequestEmailChange(ctx context.Context, userID, sessionID, newEmail string) (*service.EmailAuthChallengeStart, error)
 	CompleteEmailChange(ctx context.Context, challengeID, browserSecret, code, userID, sessionID string) (*model.User, error)
 	SetPassword(ctx context.Context, userID, newPassword string) error
@@ -414,7 +414,7 @@ func (h *AccountHandler) APIVerifyEmailChangeChallenge(w http.ResponseWriter, r 
 // APIChangePassword changes the current user's password.
 //
 //	@Summary		Change password
-//	@Description	Changes password for an authenticated password account.
+//	@Description	Changes password for an authenticated password account. Reads the current session row: a revoked or expired session returns 401 unauthorized and clears both auth cookies without checking the password. On success every session of the user ends, the current one included, and the current browser continues in a new session: the response sets new access-token and refresh-token cookies, and every token of the old session, its refresh chain included, stops working (other services may accept a remaining access token until it expires).
 //	@Tags			account
 //	@Param			request	body	apiChangePasswordRequest	true	"Password change request"
 //	@Security		SessionCookie && CSRFToken
@@ -437,10 +437,15 @@ func (h *AccountHandler) APIChangePassword(w http.ResponseWriter, r *http.Reques
 		return err //nolint:wrapcheck
 	}
 
-	if err := h.authService.UpdatePassword(r.Context(), userID, sessionID, body.CurrentPassword, body.NewPassword); err != nil {
+	start, err := h.authService.UpdatePassword(r.Context(), userID, sessionID, body.CurrentPassword, body.NewPassword)
+	if err != nil {
 		slog.WarnContext(r.Context(), "api password change failed", "error", err, "user_id", userID)
 
 		switch {
+		case errors.Is(err, service.ErrSessionNotActive):
+			h.authCookies.ClearAuthTokens(w)
+
+			return api.Unauthorized() //nolint:wrapcheck
 		case errors.Is(err, service.ErrInvalidCurrentPassword):
 			return api.Validation(map[string]string{"current_password": "current password is incorrect"}) //nolint:wrapcheck
 		case errors.Is(err, service.ErrPasswordlessPasswordUpdate):
@@ -450,6 +455,8 @@ func (h *AccountHandler) APIChangePassword(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
+	h.authCookies.SetAccessToken(w, start.AccessToken.Value, start.AccessToken.ExpiresAt)
+	h.authCookies.SetRefreshToken(w, start.RefreshToken, start.Session.ExpiresAt.Time)
 	api.WriteNoContent(w)
 
 	return nil

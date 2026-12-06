@@ -1680,7 +1680,13 @@ paths:
       tags:
       - account
     post:
-      description: Changes password for an authenticated password account.
+      description: 'Changes password for an authenticated password account. Reads
+        the current session row: a revoked or expired session returns 401 unauthorized
+        and clears both auth cookies without checking the password. On success every
+        session of the user ends, the current one included, and the current browser
+        continues in a new session: the response sets new access-token and refresh-token
+        cookies, and every token of the old session, its refresh chain included, stops
+        working (other services may accept a remaining access token until it expires).'
       requestBody:
         content:
           application/json:
@@ -2553,8 +2559,11 @@ paths:
       - auth
   /v1/billing/checkout:
     post:
-      description: Durably reserves a checkout session with the selected payment provider
-        and returns its URL. Identical pending requests reuse the URL.
+      description: 'Durably reserves a checkout session with the selected payment
+        provider and returns its URL. Identical pending requests reuse the URL. Requires
+        a browser session whose row still exists, because the Stripe session outlives
+        the access token: a revoked or expired session returns 401 unauthorized and
+        clears both auth cookies.'
       requestBody:
         content:
           application/json:
@@ -2621,8 +2630,10 @@ paths:
       - billing
   /v1/billing/portal:
     post:
-      description: Creates a customer portal session using the provider associated
-        with the current subscription.
+      description: 'Creates a customer portal session using the provider associated
+        with the current subscription. Requires a browser session whose row still
+        exists, because the Stripe session outlives the access token: a revoked or
+        expired session returns 401 unauthorized and clears both auth cookies.'
       responses:
         "200":
           content:

@@ -784,47 +784,68 @@ func (s *AuthService) RemovePassword(ctx context.Context, userID string) (*model
 	return user, nil
 }
 
-// UpdatePassword changes a configured password after checking the current one
-// and deletes every other session of the user in the same transaction.
+// UpdatePassword changes a configured password after checking the current
+// one. It requires the caller's own session row, and replaces that session
+// with a new one (new ID and refresh chain) while deleting every other session
+// of the user, all in one transaction, so a revoked but unexpired access token
+// cannot change the password and nobody sharing the old refresh chain survives
+// the change. The returned start carries the new session's cookies.
 func (s *AuthService) UpdatePassword(
 	ctx context.Context,
 	userID, currentSessionID, currentPassword, newPassword string,
-) error {
+) (*SessionStart, error) {
+	// Check the session before the password, so a revoked session's access
+	// token cannot learn whether a guessed password is right.
+	if _, err := s.CurrentSession(ctx, userID, currentSessionID); err != nil {
+		return nil, err
+	}
+
 	user, err := s.userRepository.ByID(ctx, userID)
 	if err != nil {
-		return fmt.Errorf("failed to get user: %w", err)
+		return nil, fmt.Errorf("failed to get user: %w", err)
 	}
 
 	if !user.HasPasswordConfigured() {
-		return ErrPasswordlessPasswordUpdate
+		return nil, ErrPasswordlessPasswordUpdate
 	}
 
 	err = bcrypt.CompareHashAndPassword([]byte(*user.PasswordHash), []byte(currentPassword))
 	if err != nil {
-		return ErrInvalidCurrentPassword
+		return nil, ErrInvalidCurrentPassword
 	}
 
 	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
 	if err != nil {
-		return fmt.Errorf("failed to hash password: %w", err)
+		return nil, fmt.Errorf("failed to hash password: %w", err)
 	}
 
-	hashStr := string(hashedPassword)
-	if err := s.authRepository.UpdatePasswordAndDeleteOtherSessions(
-		ctx,
-		userID,
-		currentSessionID,
-		*user.PasswordHash,
-		hashStr,
-	); err != nil {
-		if errors.Is(err, repository.ErrPasswordStateChanged) {
-			return ErrInvalidCurrentPassword
-		}
-
-		return fmt.Errorf("failed to update password: %w", err)
+	refreshToken, err := generateSessionToken()
+	if err != nil {
+		return nil, err
 	}
 
-	return nil
+	session, err := s.authRepository.UpdatePasswordAndReplaceSession(ctx, repository.PasswordChange{
+		UserID:               userID,
+		CurrentSessionID:     currentSessionID,
+		ExpectedPasswordHash: *user.PasswordHash,
+		NewPasswordHash:      string(hashedPassword),
+		ReplacementID:        uuid.New().String(),
+		ReplacementTokenHash: hashOpaqueToken(refreshToken),
+		Now:                  timestamp.Now(),
+	})
+
+	switch {
+	case errors.Is(err, repository.ErrPasswordStateChanged):
+		return nil, ErrInvalidCurrentPassword
+	case errors.Is(err, repository.ErrSessionNotFound):
+		return nil, ErrSessionNotActive
+	case err != nil:
+		return nil, fmt.Errorf("failed to update password: %w", err)
+	}
+
+	slog.InfoContext(ctx, "password changed; sessions replaced", "user_id", userID, "session_id", session.ID)
+
+	return s.withAccessToken(&SessionStart{RefreshToken: refreshToken, Session: session})
 }
 
 // StartEmailSignIn creates a browser-bound challenge without provisioning an

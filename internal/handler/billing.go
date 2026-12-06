@@ -87,7 +87,7 @@ func (h *BillingHandler) APISubscription(w http.ResponseWriter, r *http.Request)
 // APICreateCheckout creates a payment-provider checkout session.
 //
 //	@Summary		Create checkout session
-//	@Description	Durably reserves a checkout session with the selected payment provider and returns its URL. Identical pending requests reuse the URL.
+//	@Description	Durably reserves a checkout session with the selected payment provider and returns its URL. Identical pending requests reuse the URL. Requires a browser session whose row still exists, because the Stripe session outlives the access token: a revoked or expired session returns 401 unauthorized and clears both auth cookies.
 //	@Tags			billing
 //	@Produce		json
 //	@Param			request	body	apiCreateCheckoutRequest	true	"Checkout request"
@@ -186,7 +186,7 @@ func (h *BillingHandler) APICreateCheckout(w http.ResponseWriter, r *http.Reques
 // APICustomerPortal creates the current subscription provider's customer portal session.
 //
 //	@Summary		Create customer portal session
-//	@Description	Creates a customer portal session using the provider associated with the current subscription.
+//	@Description	Creates a customer portal session using the provider associated with the current subscription. Requires a browser session whose row still exists, because the Stripe session outlives the access token: a revoked or expired session returns 401 unauthorized and clears both auth cookies.
 //	@Tags			billing
 //	@Produce		json
 //	@Security		SessionCookie && CSRFToken

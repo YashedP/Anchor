@@ -310,11 +310,17 @@ func runSupersededRefreshTokensLifetimeContract(t *testing.T, database *sqlx.DB)
 				t.Fatalf("DeleteByIDAndUser() error = %v", err)
 			}
 		}},
-		{name: "password change", end: func(string) {
+		{name: "password change", end: func(sessionID string) {
 			exec(`UPDATE users SET password_hash = 'old-hash' WHERE id = 'lifetime-user'`)
-			if err := auth.UpdatePasswordAndDeleteOtherSessions(ctx, "lifetime-user", "no-current-session", "old-hash", "new-hash"); err != nil {
-				t.Fatalf("UpdatePasswordAndDeleteOtherSessions() error = %v", err)
+			replacement, err := auth.UpdatePasswordAndReplaceSession(ctx, repository.PasswordChange{
+				UserID: "lifetime-user", CurrentSessionID: sessionID, ExpectedPasswordHash: "old-hash",
+				NewPasswordHash: "new-hash", ReplacementID: "after-change-" + sessionID,
+				ReplacementTokenHash: "after-change-hash-" + sessionID, Now: timestamp.From(now),
+			})
+			if err != nil {
+				t.Fatalf("UpdatePasswordAndReplaceSession() error = %v", err)
 			}
+			exec(`DELETE FROM sessions WHERE id = $1`, replacement.ID)
 		}},
 		{name: "password reset", end: func(sessionID string) {
 			grantHash := "grant-hash-" + sessionID

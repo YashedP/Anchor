@@ -514,6 +514,26 @@ func TestAccountSessionHandlerContracts(t *testing.T) {
 	})
 }
 
+// Hypothesis (audit): a revoked session's access token changes the password.
+func TestAccountHandlerChangePasswordRevokedSession(t *testing.T) {
+	t.Parallel()
+
+	t.Run("change password with a revoked session is unauthorized and clears cookies", func(t *testing.T) {
+		t.Parallel()
+
+		authService := newContractAuthService()
+		authService.updatePasswordErr = service.ErrSessionNotActive
+		accountHandler := handler.NewAccountHandler(authService, newContractUserReader(), &contractFileService{}, contractAuthCookies())
+		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/account/password", `{"current_password":"old","new_password":"correct horse battery","confirm_password":"correct horse battery"}`, api.JSONContentType)
+		response := serveAPI(request, accountHandler.APIChangePassword)
+
+		assertStatus(t, response, http.StatusUnauthorized)
+		if countSetCookies(response, "access_token") != 1 || countSetCookies(response, "refresh_token") != 1 {
+			t.Fatal("revoked-session password change did not clear the auth cookies")
+		}
+	})
+}
+
 //nolint:gocognit // Subtests intentionally keep related account API contracts together.
 func TestAccountHandlerContracts(t *testing.T) {
 	t.Parallel()
@@ -591,6 +611,10 @@ func TestAccountHandlerContracts(t *testing.T) {
 		assertEmptyBody(t, response)
 		if authService.updatePasswordUserID != contractUserID || authService.updatePasswordSessionID != contractSessionID {
 			t.Fatalf("UpdatePassword scoped to userID %q sessionID %q", authService.updatePasswordUserID, authService.updatePasswordSessionID)
+		}
+		// The replacement session's cookies are set; status and body are unchanged.
+		if countSetCookies(response, "access_token") != 1 || countSetCookies(response, "refresh_token") != 1 {
+			t.Fatal("password change did not set the replacement session's cookies")
 		}
 	})
 
@@ -1685,6 +1709,7 @@ type contractAuthService struct {
 
 	updatePasswordUserID    string
 	updatePasswordSessionID string
+	updatePasswordErr       error
 
 	emailChangeUserID      string
 	emailChangeSessionID   string
@@ -1994,11 +2019,19 @@ func (s *contractAuthService) ConfirmRecentAuthPassword(_ context.Context, userI
 	return authtoken.Token{Value: contractReissuedAccessToken, ExpiresAt: contractNow().Add(5 * time.Minute)}, nil
 }
 
-func (s *contractAuthService) UpdatePassword(_ context.Context, userID, sessionID, _, _ string) error {
+func (s *contractAuthService) UpdatePassword(_ context.Context, userID, sessionID, _, _ string) (*service.SessionStart, error) {
 	s.updatePasswordUserID = userID
 	s.updatePasswordSessionID = sessionID
 
-	return nil
+	if s.updatePasswordErr != nil {
+		return nil, s.updatePasswordErr
+	}
+
+	return &service.SessionStart{
+		RefreshToken: "replacement-refresh-token",
+		AccessToken:  authtoken.Token{Value: contractReissuedAccessToken, ExpiresAt: contractNow().Add(5 * time.Minute)},
+		Session:      &model.Session{ID: "replacement-session", UserID: userID, ExpiresAt: timestamp.From(contractNow().Add(time.Hour))},
+	}, nil
 }
 
 func (s *contractAuthService) RequestEmailChange(_ context.Context, userID, sessionID, newEmail string) (*service.EmailAuthChallengeStart, error) {
