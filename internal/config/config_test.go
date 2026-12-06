@@ -427,10 +427,39 @@ func TestAccessTokenKeyConfiguration(t *testing.T) {
 		}
 	})
 
+	// Hypothesis: a lifetime outside [30s, 15m] starts the server, so tokens
+	// outlive revocation for hours or expire inside the refresh grace window.
+	for _, value := range []string{"0s", "-5m", "1s", "29s", "29999ms", "15m1s", "16m", "1h", "24h"} {
+		t.Run("rejects an access-token lifetime of "+value, func(t *testing.T) {
+			setRequiredDevelopmentEnv(t)
+			t.Setenv("ACCESS_TOKEN_EXPIRY", value)
+
+			if _, err := config.Load(); !errors.Is(err, config.ErrInvalidAccessTokenTTL) {
+				t.Fatalf("Load(ACCESS_TOKEN_EXPIRY=%s) error = %v, want ErrInvalidAccessTokenTTL", value, err)
+			}
+		})
+	}
+
+	for value, want := range map[string]time.Duration{"30s": 30 * time.Second, "5m": 5 * time.Minute, "15m": 15 * time.Minute} {
+		t.Run("accepts an access-token lifetime of "+value, func(t *testing.T) {
+			setRequiredDevelopmentEnv(t)
+			t.Setenv("ACCESS_TOKEN_EXPIRY", value)
+
+			cfg, err := config.Load()
+			if err != nil {
+				t.Fatalf("Load(ACCESS_TOKEN_EXPIRY=%s) error = %v", value, err)
+			}
+
+			if cfg.AccessTokenExpiry != want {
+				t.Fatalf("AccessTokenExpiry = %s, want %s", cfg.AccessTokenExpiry, want)
+			}
+		})
+	}
+
 	t.Run("rejects an access token that outlives its session", func(t *testing.T) {
 		setRequiredDevelopmentEnv(t)
-		t.Setenv("SESSION_EXPIRY", "1h")
-		t.Setenv("ACCESS_TOKEN_EXPIRY", "2h")
+		t.Setenv("SESSION_EXPIRY", "1m")
+		t.Setenv("ACCESS_TOKEN_EXPIRY", "2m")
 
 		if _, err := config.Load(); !errors.Is(err, config.ErrInvalidAccessTokenTTL) {
 			t.Fatalf("Load() error = %v, want ErrInvalidAccessTokenTTL", err)

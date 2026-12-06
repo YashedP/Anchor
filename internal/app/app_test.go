@@ -155,3 +155,51 @@ func TestNewAccessTokenServiceKeySources(t *testing.T) {
 		t.Fatal("logs contain private key material")
 	}
 }
+
+// Hypothesis: an issuer and signing key whose worst-case token overflows the
+// browser cookie limit start the server, and browsers then silently drop the
+// access cookie on every response.
+func TestNewAccessTokenServiceRejectsTokensThatOverflowTheCookie(t *testing.T) {
+	t.Parallel()
+
+	key, err := authtoken.GenerateKey(authtoken.AlgorithmMLDSA44)
+	if err != nil {
+		t.Fatalf("GenerateKey() error = %v", err)
+	}
+
+	encoded, err := authtoken.MarshalPrivateKeyPEM(key)
+	if err != nil {
+		t.Fatalf("MarshalPrivateKeyPEM() error = %v", err)
+	}
+
+	newConfig := func(appURL string) *config.Config {
+		return &config.Config{AppEnv: "production", AppURL: appURL, AccessTokenExpiry: 5 * time.Minute, AccessTokenSigningKey: encoded}
+	}
+
+	for name, appURL := range map[string]string{
+		"long host":     "https://" + strings.Repeat("a", 200) + ".example.com",
+		"long path":     "https://api.example.com/" + strings.Repeat("p", 150),
+		"very long URL": "https://api.example.com/" + strings.Repeat("p", 2000),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			if _, err := newAccessTokenService(context.Background(), newConfig(appURL)); !errors.Is(err, ErrAccessTokenCookieTooLarge) {
+				t.Fatalf("newAccessTokenService(%d-byte APP_URL) error = %v, want ErrAccessTokenCookieTooLarge", len(appURL), err)
+			}
+		})
+	}
+
+	t.Run("control: a typical APP_URL fits with room to spare", func(t *testing.T) {
+		t.Parallel()
+
+		tokens, err := newAccessTokenService(context.Background(), newConfig("https://api.example-product.com"))
+		if err != nil {
+			t.Fatalf("newAccessTokenService() error = %v", err)
+		}
+
+		if size := len("__Host-access_token") + tokens.MaxTokenBytes(); size > maxCookieBytes {
+			t.Fatalf("worst-case cookie = %d bytes", size)
+		}
+	})
+}

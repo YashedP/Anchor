@@ -28,7 +28,15 @@ var (
 	ErrBillingStatePresent      = errors.New("billing cannot be disabled while provider state exists")
 	ErrAccessTokenKeyMissing    = errors.New("ACCESS_TOKEN_SIGNING_KEY is required in production")
 	ErrInvalidAccessTokenKeySet = errors.New("invalid access-token key configuration")
+	// ErrAccessTokenCookieTooLarge reports an issuer and signing key whose
+	// widest access token would not fit a browser cookie, which browsers drop
+	// silently, signing every user out on each request.
+	ErrAccessTokenCookieTooLarge = errors.New("access-token cookie would exceed the 4096-byte browser limit; shorten APP_URL or use a smaller signing key")
 )
+
+// maxCookieBytes is the browser limit on a cookie's name plus value (RFC 6265bis
+// section 5.6; enforced by Chromium and Firefox).
+const maxCookieBytes = 4096
 
 type App struct {
 	Cfg                 *config.Config
@@ -243,6 +251,11 @@ func newAccessTokenService(ctx context.Context, cfg *config.Config) (*authtoken.
 	accessTokens, err := authtoken.NewService(keys, cfg.AppURL, cfg.AccessTokenExpiry)
 	if err != nil {
 		return nil, fmt.Errorf("initialize access tokens: %w", err)
+	}
+
+	cookieName := httpcookie.NewAuthCookies(cfg).AccessTokenCookieName()
+	if size := len(cookieName) + accessTokens.MaxTokenBytes(); size > maxCookieBytes {
+		return nil, fmt.Errorf("%w: worst case is %d bytes (alg %s)", ErrAccessTokenCookieTooLarge, size, keys.ActiveAlgorithm())
 	}
 
 	return accessTokens, nil

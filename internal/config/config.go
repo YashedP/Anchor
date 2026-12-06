@@ -27,12 +27,18 @@ var (
 	ErrProductionConfig      = errors.New("required configuration is missing")
 	ErrConflictingKeySource  = errors.New("set either the access-token key value or its _FILE path, not both")
 	ErrAccessTokenKeyFile    = errors.New("access-token key file could not be read")
-	ErrInvalidAccessTokenTTL = errors.New("ACCESS_TOKEN_EXPIRY must be a positive duration no longer than SESSION_EXPIRY")
+	ErrInvalidAccessTokenTTL = errors.New("ACCESS_TOKEN_EXPIRY must be between 30s and 15m and no longer than SESSION_EXPIRY")
 )
 
 const (
 	defaultSessionExpiry    = 7 * 24 * time.Hour
 	defaultAccessTokenTTL   = 5 * time.Minute
+	// MinAccessTokenTTL and MaxAccessTokenTTL bound ACCESS_TOKEN_EXPIRY: below
+	// the minimum, browsers refresh constantly and the 30-second refresh grace
+	// window exceeds the token lifetime; above the maximum, revocation on
+	// ordinary routes lags too long.
+	MinAccessTokenTTL = 30 * time.Second
+	MaxAccessTokenTTL = 15 * time.Minute
 	defaultEmailTokenExpiry = 10 * time.Minute
 	oauthStateKeyBytes      = 32
 	apiKeyPepperBytes       = 32
@@ -258,7 +264,7 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 
-	if cfg.AccessTokenExpiry <= 0 || cfg.AccessTokenExpiry > cfg.SessionExpiry {
+	if cfg.AccessTokenExpiry < MinAccessTokenTTL || cfg.AccessTokenExpiry > MaxAccessTokenTTL || cfg.AccessTokenExpiry > cfg.SessionExpiry {
 		return nil, ErrInvalidAccessTokenTTL
 	}
 
