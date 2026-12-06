@@ -12,6 +12,8 @@ const (
 	corsAllowHeaders = "Content-Type, X-CSRF-Token, Authorization, Accept"
 	// corsExposeHeaders lets the frontend read rate-limit back-off.
 	corsExposeHeaders = "Retry-After"
+	// publicCORSAllowMethods are the methods the public discovery documents serve.
+	publicCORSAllowMethods = "GET, HEAD"
 )
 
 func CORS(cfg *config.Config) func(http.Handler) http.Handler {
@@ -25,6 +27,12 @@ func CORS(cfg *config.Config) func(http.Handler) http.Handler {
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if isWellKnownPath(r) {
+				servePublicCORS(w, r, next)
+
+				return
+			}
+
 			origin := r.Header.Get("Origin")
 			if origin == "" {
 				next.ServeHTTP(w, r)
@@ -56,6 +64,24 @@ func CORS(cfg *config.Config) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// servePublicCORS serves the public /.well-known/ discovery documents to every
+// origin. The headers are the same for every request, with or without Origin,
+// so a shared cache may serve one response to anyone: Allow-Origin is "*",
+// credentials are never allowed, Vary: Origin is not added, and an unlisted
+// Origin is never refused.
+func servePublicCORS(w http.ResponseWriter, r *http.Request, next http.Handler) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+
+	if r.Method == http.MethodOptions && r.Header.Get("Origin") != "" && r.Header.Get("Access-Control-Request-Method") != "" {
+		w.Header().Set("Access-Control-Allow-Methods", publicCORSAllowMethods)
+		w.WriteHeader(http.StatusNoContent)
+
+		return
+	}
+
+	next.ServeHTTP(w, r)
 }
 
 func addVary(header http.Header, value string) {
