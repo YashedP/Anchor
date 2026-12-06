@@ -314,7 +314,7 @@ func (v oauthCallbackStateValidation) validateSessionBinding() error {
 		return validation.Field("session_id", "OAuth state session binding is invalid") //nolint:wrapcheck
 	case v.RefreshOwner != nil && !refreshBound:
 		return validation.Field("refresh_token", "OAuth state session binding is invalid") //nolint:wrapcheck
-	case !accessTokenBound && !(refreshBound && v.RefreshOwner.Live):
+	case !accessTokenBound && (!refreshBound || !v.RefreshOwner.Live):
 		return validation.Field("session_id", "OAuth state requires a credential for its session") //nolint:wrapcheck
 	case v.CSRFToken == "" || v.CSRFToken != v.Envelope.CSRFToken:
 		return validation.Field("csrf_token", "OAuth state csrf binding is invalid") //nolint:wrapcheck

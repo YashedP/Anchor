@@ -27,10 +27,10 @@ func assertOAuthStateCleared(t *testing.T, response *httptest.ResponseRecorder) 
 // to use it can finish the flow under the new session.
 func TestLogoutAndSignInClearAbandonedOAuthState(t *testing.T) {
 	newHandler := func() interface {
-		APILogout(http.ResponseWriter, *http.Request) error
-		APIPasswordAuth(http.ResponseWriter, *http.Request) error
-		APIVerifyEmailChallenge(http.ResponseWriter, *http.Request) error
-		APIResetPassword(http.ResponseWriter, *http.Request) error
+		APILogout(w http.ResponseWriter, r *http.Request) error
+		APIPasswordAuth(w http.ResponseWriter, r *http.Request) error
+		APIVerifyEmailChallenge(w http.ResponseWriter, r *http.Request) error
+		APIResetPassword(w http.ResponseWriter, r *http.Request) error
 	} {
 		return newContractAuthHandler(newContractAuthService(), newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
 	}

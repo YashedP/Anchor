@@ -25,7 +25,7 @@ import (
 
 const (
 	callbackStateValue = "state-value"
-	callbackCSRFToken  = "csrf-browser"
+	callbackCSRFToken  = "csrf-browser" //nolint:gosec // Fake CSRF value for a test request.
 	ownerUserID        = "user-A"
 	ownerSessionID     = "session-A"
 	otherUserID        = "user-B"
@@ -227,67 +227,8 @@ func TestOAuthCallbackRequiresACredentialForTheBoundSession(t *testing.T) {
 	t.Parallel()
 
 	for _, mode := range []string{oauthModeConnect, oauthModeRecentAuth} {
-		rejected := map[string]browser{
-			"only another user's refresh cookie":                  {refreshCookie: "refresh-B-current"},
-			"another user's access token":                         {accessSession: sessionPrincipal(otherUserID, otherSessionID)},
-			"another user's access token and refresh cookie":      {accessSession: sessionPrincipal(otherUserID, otherSessionID), refreshCookie: "refresh-B-current"},
-			"the owner's access token but another user's refresh": {accessSession: sessionPrincipal(ownerUserID, ownerSessionID), refreshCookie: "refresh-B-current"},
-			"the owner's other session":                           {refreshCookie: "refresh-A2-current"},
-			"only a retired refresh token of the bound session":   {refreshCookie: "refresh-A-retired"},
-			"no credential at all":                                {},
-			"an unknown refresh cookie and no access token":       {refreshCookie: "garbage"},
-			"another session's access token of the same user":     {accessSession: sessionPrincipal(ownerUserID, "session-A2")},
-		}
-
-		for name, b := range rejected {
-			t.Run(mode+"/rejects "+name, func(t *testing.T) {
-				t.Parallel()
-
-				fixture := newCallbackFixture(t)
-				b.stateCookie = fixture.stateCookie(t, mode)
-				response := fixture.callback(t, b)
-
-				if code := redirectError(t, response); code != string(authredirect.ErrorOAuthStateInvalid) {
-					t.Fatalf("handoff error = %q, want %q", code, authredirect.ErrorOAuthStateInvalid)
-				}
-				if fixture.service.connectUser != "" || fixture.service.recentUser != "" {
-					t.Fatalf("flow completed for connect=%q recent=%q", fixture.service.connectUser, fixture.service.recentUser)
-				}
-				if fixture.exchanges.Load() != 0 {
-					t.Fatal("the provider code was redeemed before the browser binding was checked")
-				}
-				assertStateCookieCleared(t, fixture, response)
-			})
-		}
-
-		accepted := map[string]browser{
-			"the owner's access token":                            {accessSession: sessionPrincipal(ownerUserID, ownerSessionID)},
-			"the owner's current or previous refresh token only":  {refreshCookie: "refresh-A-current"},
-			"the owner's access token and refresh cookie":         {accessSession: sessionPrincipal(ownerUserID, ownerSessionID), refreshCookie: "refresh-A-current"},
-			"the owner's access token and an older refresh token": {accessSession: sessionPrincipal(ownerUserID, ownerSessionID), refreshCookie: "refresh-A-retired"},
-		}
-
-		for name, b := range accepted {
-			t.Run(mode+"/accepts "+name, func(t *testing.T) {
-				t.Parallel()
-
-				fixture := newCallbackFixture(t)
-				b.stateCookie = fixture.stateCookie(t, mode)
-				response := fixture.callback(t, b)
-
-				if code := redirectError(t, response); code != "" {
-					t.Fatalf("handoff error = %q, want success", code)
-				}
-				gotUser, gotSession := fixture.service.connectUser, fixture.service.connectSession
-				if mode == oauthModeRecentAuth {
-					gotUser, gotSession = fixture.service.recentUser, fixture.service.recentSession
-				}
-				if gotUser != ownerUserID || gotSession != ownerSessionID {
-					t.Fatalf("completed for %q/%q, want the bound session", gotUser, gotSession)
-				}
-				assertStateCookieCleared(t, fixture, response)
-			})
-		}
+		assertCallbacksRejected(t, mode)
+		assertCallbacksAccepted(t, mode)
 	}
 
 	t.Run("a failed refresh-cookie lookup fails closed", func(t *testing.T) {
@@ -321,26 +262,36 @@ func TestOAuthCallbackRequiresACredentialForTheBoundSession(t *testing.T) {
 func TestOAuthCallbackClearsStateOnEveryOutcome(t *testing.T) {
 	t.Parallel()
 
-	for name, b := range map[string]func(f *callbackFixture, t *testing.T) browser{
-		"cancelled at the provider": func(f *callbackFixture, t *testing.T) browser {
+	for name, b := range map[string]func(t *testing.T, f *callbackFixture) browser{
+		"cancelled at the provider": func(t *testing.T, f *callbackFixture) browser {
+			t.Helper()
+
 			return browser{stateCookie: f.stateCookie(t, oauthModeConnect), query: "state=" + callbackStateValue + "&error=access_denied"}
 		},
-		"provider error without state": func(f *callbackFixture, t *testing.T) browser {
+		"provider error without state": func(t *testing.T, f *callbackFixture) browser {
+			t.Helper()
+
 			return browser{stateCookie: f.stateCookie(t, oauthModeSignIn), query: "error=server_error"}
 		},
-		"state mismatch": func(f *callbackFixture, t *testing.T) browser {
+		"state mismatch": func(t *testing.T, f *callbackFixture) browser {
+			t.Helper()
+
 			return browser{stateCookie: f.stateCookie(t, oauthModeSignIn), query: "state=other&code=provider-code"}
 		},
-		"undecryptable state cookie": func(*callbackFixture, *testing.T) browser {
+		"undecryptable state cookie": func(*testing.T, *callbackFixture) browser {
 			return browser{stateCookie: "v2.bm9uY2U.Y2lwaGVydGV4dA"}
 		},
-		"successful sign-in": func(f *callbackFixture, t *testing.T) browser {
+		"successful sign-in": func(t *testing.T, f *callbackFixture) browser {
+			t.Helper()
+
 			return browser{stateCookie: f.stateCookie(t, oauthModeSignIn)}
 		},
-		"successful connect": func(f *callbackFixture, t *testing.T) browser {
+		"successful connect": func(t *testing.T, f *callbackFixture) browser {
+			t.Helper()
+
 			return browser{stateCookie: f.stateCookie(t, oauthModeConnect), accessSession: sessionPrincipal(ownerUserID, ownerSessionID)}
 		},
-		"no state cookie": func(*callbackFixture, *testing.T) browser {
+		"no state cookie": func(*testing.T, *callbackFixture) browser {
 			return browser{}
 		},
 	} {
@@ -348,7 +299,7 @@ func TestOAuthCallbackClearsStateOnEveryOutcome(t *testing.T) {
 			t.Parallel()
 
 			fixture := newCallbackFixture(t)
-			assertStateCookieCleared(t, fixture, fixture.callback(t, b(fixture, t)))
+			assertStateCookieCleared(t, fixture, fixture.callback(t, b(t, fixture)))
 		})
 	}
 }
@@ -420,4 +371,74 @@ func TestOAuthCallbackBoundsProviderCalls(t *testing.T) {
 			t.Fatalf("fetchGitHubIdentity() took %s", elapsed)
 		}
 	})
+}
+
+func assertCallbacksRejected(t *testing.T, mode string) {
+	t.Helper()
+
+	rejected := map[string]browser{
+		"only another user's refresh cookie":                  {refreshCookie: "refresh-B-current"},
+		"another user's access token":                         {accessSession: sessionPrincipal(otherUserID, otherSessionID)},
+		"another user's access token and refresh cookie":      {accessSession: sessionPrincipal(otherUserID, otherSessionID), refreshCookie: "refresh-B-current"},
+		"the owner's access token but another user's refresh": {accessSession: sessionPrincipal(ownerUserID, ownerSessionID), refreshCookie: "refresh-B-current"},
+		"the owner's other session":                           {refreshCookie: "refresh-A2-current"},
+		"only a retired refresh token of the bound session":   {refreshCookie: "refresh-A-retired"},
+		"no credential at all":                                {},
+		"an unknown refresh cookie and no access token":       {refreshCookie: "garbage"},
+		"another session's access token of the same user":     {accessSession: sessionPrincipal(ownerUserID, "session-A2")},
+	}
+
+	for name, b := range rejected {
+		t.Run(mode+"/rejects "+name, func(t *testing.T) {
+			t.Parallel()
+
+			fixture := newCallbackFixture(t)
+			b.stateCookie = fixture.stateCookie(t, mode)
+			response := fixture.callback(t, b)
+
+			if code := redirectError(t, response); code != string(authredirect.ErrorOAuthStateInvalid) {
+				t.Fatalf("handoff error = %q, want %q", code, authredirect.ErrorOAuthStateInvalid)
+			}
+			if fixture.service.connectUser != "" || fixture.service.recentUser != "" {
+				t.Fatalf("flow completed for connect=%q recent=%q", fixture.service.connectUser, fixture.service.recentUser)
+			}
+			if fixture.exchanges.Load() != 0 {
+				t.Fatal("the provider code was redeemed before the browser binding was checked")
+			}
+			assertStateCookieCleared(t, fixture, response)
+		})
+	}
+}
+
+func assertCallbacksAccepted(t *testing.T, mode string) {
+	t.Helper()
+
+	accepted := map[string]browser{
+		"the owner's access token":                            {accessSession: sessionPrincipal(ownerUserID, ownerSessionID)},
+		"the owner's current or previous refresh token only":  {refreshCookie: "refresh-A-current"},
+		"the owner's access token and refresh cookie":         {accessSession: sessionPrincipal(ownerUserID, ownerSessionID), refreshCookie: "refresh-A-current"},
+		"the owner's access token and an older refresh token": {accessSession: sessionPrincipal(ownerUserID, ownerSessionID), refreshCookie: "refresh-A-retired"},
+	}
+
+	for name, b := range accepted {
+		t.Run(mode+"/accepts "+name, func(t *testing.T) {
+			t.Parallel()
+
+			fixture := newCallbackFixture(t)
+			b.stateCookie = fixture.stateCookie(t, mode)
+			response := fixture.callback(t, b)
+
+			if code := redirectError(t, response); code != "" {
+				t.Fatalf("handoff error = %q, want success", code)
+			}
+			gotUser, gotSession := fixture.service.connectUser, fixture.service.connectSession
+			if mode == oauthModeRecentAuth {
+				gotUser, gotSession = fixture.service.recentUser, fixture.service.recentSession
+			}
+			if gotUser != ownerUserID || gotSession != ownerSessionID {
+				t.Fatalf("completed for %q/%q, want the bound session", gotUser, gotSession)
+			}
+			assertStateCookieCleared(t, fixture, response)
+		})
+	}
 }

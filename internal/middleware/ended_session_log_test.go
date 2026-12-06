@@ -30,7 +30,7 @@ func TestEndedSessionGuardLogsTheErrorItReplaces(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(original) })
 
-	const accessToken = "eyJhbGciOiJNTC1EU0EtNDQifQ.secret-payload.secret-signature"
+	const accessToken = "eyJhbGciOiJNTC1EU0EtNDQifQ.secret-payload.secret-signature" //nolint:gosec // Fake token proving it never reaches logs.
 
 	guard := middleware.EndedSessionGuard(&currentSessionStub{err: service.ErrSessionNotActive}, httpcookie.NewAuthCookies(&config.Config{}))
 	handler := api.Handle(guard(func(http.ResponseWriter, *http.Request) error {
@@ -58,8 +58,9 @@ func TestEndedSessionGuardLogsTheErrorItReplaces(t *testing.T) {
 			t.Fatalf("log line %q: %v", line, err)
 		}
 
+		message, _ := entry["error"].(string)
 		if entry["level"] == "WARN" && entry["request_id"] == "request-123" &&
-			strings.Contains(entry["error"].(string), errHandlerFailed.Error()) && entry["session_id"] == "session-1" {
+			strings.Contains(message, errHandlerFailed.Error()) && entry["session_id"] == "session-1" {
 			found = true
 		}
 	}

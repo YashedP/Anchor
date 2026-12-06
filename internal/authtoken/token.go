@@ -120,39 +120,6 @@ func NewService(keys *KeySet, issuer string, ttl time.Duration) (*Service, error
 	return service, nil
 }
 
-// measureWorstCase signs a token with the widest claims this service can issue
-// (maximal identifiers and ten-digit dates) with the active key. Signature
-// lengths are fixed per key, so the result is the exact upper bound on every
-// issued token and its payload segment.
-func (s *Service) measureWorstCase() error {
-	identifier := strings.Repeat("x", MaxIdentifierBytes)
-	date := jwt.NewNumericDate(time.Unix(worstCaseNumericDate, 0))
-
-	value, err := jwt.Signed(s.signer).Claims(wireClaims{
-		Issuer:    s.issuer,
-		Subject:   identifier,
-		Audience:  jwt.Audience{s.audience},
-		Expiry:    date,
-		IssuedAt:  date,
-		ID:        base64.RawURLEncoding.EncodeToString(make([]byte, tokenIDBytes)),
-		SessionID: identifier,
-		AuthTime:  date,
-	}).Serialize()
-	if err != nil {
-		return fmt.Errorf("measure worst-case access token: %w", err)
-	}
-
-	segments := strings.Split(value, ".")
-	if len(segments) != 3 || len(segments[0]) > maxHeaderSegmentBytes {
-		return fmt.Errorf("measure worst-case access token: %w", ErrInvalidToken)
-	}
-
-	s.maxPayloadSegment = len(segments[1])
-	s.maxTokenBytes = len(value)
-
-	return nil
-}
-
 // MaxTokenBytes is the length of the widest access token this service issues
 // for its issuer and active key. Startup checks it against the cookie limit.
 func (s *Service) MaxTokenBytes() int {
@@ -259,6 +226,39 @@ func (s *Service) Verify(value string) (Claims, error) {
 		ExpiresAt: claims.Expiry.Time(),
 		AuthTime:  claims.AuthTime.Time(),
 	}, nil
+}
+
+// measureWorstCase signs a token with the widest claims this service can issue
+// (maximal identifiers and ten-digit dates) with the active key. Signature
+// lengths are fixed per key, so the result is the exact upper bound on every
+// issued token and its payload segment.
+func (s *Service) measureWorstCase() error {
+	identifier := strings.Repeat("x", MaxIdentifierBytes)
+	date := jwt.NewNumericDate(time.Unix(worstCaseNumericDate, 0))
+
+	value, err := jwt.Signed(s.signer).Claims(wireClaims{
+		Issuer:    s.issuer,
+		Subject:   identifier,
+		Audience:  jwt.Audience{s.audience},
+		Expiry:    date,
+		IssuedAt:  date,
+		ID:        base64.RawURLEncoding.EncodeToString(make([]byte, tokenIDBytes)),
+		SessionID: identifier,
+		AuthTime:  date,
+	}).Serialize()
+	if err != nil {
+		return fmt.Errorf("measure worst-case access token: %w", err)
+	}
+
+	segments := strings.Split(value, ".")
+	if len(segments) != 3 || len(segments[0]) > maxHeaderSegmentBytes {
+		return fmt.Errorf("measure worst-case access token: %w", ErrInvalidToken)
+	}
+
+	s.maxPayloadSegment = len(segments[1])
+	s.maxTokenBytes = len(value)
+
+	return nil
 }
 
 func (s *Service) validateClaims(claims wireClaims) error {

@@ -31,14 +31,14 @@ var (
 )
 
 const (
-	defaultSessionExpiry    = 7 * 24 * time.Hour
-	defaultAccessTokenTTL   = 5 * time.Minute
+	defaultSessionExpiry  = 7 * 24 * time.Hour
+	defaultAccessTokenTTL = 5 * time.Minute
 	// MinAccessTokenTTL and MaxAccessTokenTTL bound ACCESS_TOKEN_EXPIRY: below
 	// the minimum, browsers refresh constantly and the 30-second refresh grace
 	// window exceeds the token lifetime; above the maximum, revocation on
 	// ordinary routes lags too long.
-	MinAccessTokenTTL = 30 * time.Second
-	MaxAccessTokenTTL = 15 * time.Minute
+	MinAccessTokenTTL       = 30 * time.Second
+	MaxAccessTokenTTL       = 15 * time.Minute
 	defaultEmailTokenExpiry = 10 * time.Minute
 	oauthStateKeyBytes      = 32
 	apiKeyPepperBytes       = 32

@@ -262,8 +262,10 @@ type rsaPublicStub struct{ public *rsa.PublicKey }
 
 func (s rsaPublicStub) Public() crypto.PublicKey { return s.public }
 
+var errNotSigningKey = errors.New("not a signing key")
+
 func (rsaPublicStub) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
-	return nil, errors.New("not a signing key")
+	return nil, errNotSigningKey
 }
 
 // Hypothesis: an RSA key with a small or unusual public exponent (e = 3 makes

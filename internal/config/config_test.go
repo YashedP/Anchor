@@ -427,6 +427,18 @@ func TestAccessTokenKeyConfiguration(t *testing.T) {
 		}
 	})
 
+	t.Run("rejects an access token that outlives its session", func(t *testing.T) {
+		setRequiredDevelopmentEnv(t)
+		t.Setenv("SESSION_EXPIRY", "1m")
+		t.Setenv("ACCESS_TOKEN_EXPIRY", "2m")
+
+		if _, err := config.Load(); !errors.Is(err, config.ErrInvalidAccessTokenTTL) {
+			t.Fatalf("Load() error = %v, want ErrInvalidAccessTokenTTL", err)
+		}
+	})
+}
+
+func TestAccessTokenLifetimeBounds(t *testing.T) {
 	// Hypothesis: a lifetime outside [30s, 15m] starts the server, so tokens
 	// outlive revocation for hours or expire inside the refresh grace window.
 	for _, value := range []string{"0s", "-5m", "1s", "29s", "29999ms", "15m1s", "16m", "1h", "24h"} {
@@ -455,14 +467,4 @@ func TestAccessTokenKeyConfiguration(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("rejects an access token that outlives its session", func(t *testing.T) {
-		setRequiredDevelopmentEnv(t)
-		t.Setenv("SESSION_EXPIRY", "1m")
-		t.Setenv("ACCESS_TOKEN_EXPIRY", "2m")
-
-		if _, err := config.Load(); !errors.Is(err, config.ErrInvalidAccessTokenTTL) {
-			t.Fatalf("Load() error = %v, want ErrInvalidAccessTokenTTL", err)
-		}
-	})
 }
