@@ -169,6 +169,20 @@ func (rl *RateLimiter) Record(ip string) {
 	rl.requests[ip] = validRequests
 }
 
+// Refund removes the most recent request counted for key, for a request that
+// was counted up front and turned out not to count.
+func (rl *RateLimiter) Refund(key string) {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+
+	validRequests := rl.validRequestsLocked(key, rl.now())
+	if len(validRequests) == 0 {
+		return
+	}
+
+	rl.requests[key] = validRequests[:len(validRequests)-1]
+}
+
 func (rl *RateLimiter) Reset(key string) {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
@@ -861,12 +875,16 @@ func (l *AuthRateLimiter) RequestMiddleware(purpose string, limiter *RateLimiter
 	}
 }
 
+// FailureMiddleware limits failed outcomes per client IP. Each request counts
+// against the limit before the handler runs and the count is refunded when
+// the handler succeeds, so a concurrent burst of slow requests cannot all pass
+// the check before any of their failures is recorded.
 func (l *AuthRateLimiter) FailureMiddleware(purpose string, limiter *RateLimiter) func(http.HandlerFunc) http.HandlerFunc {
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			key := l.ipKey(r, purpose)
 
-			allowed, retryAfter := limiter.Peek(key)
+			allowed, retryAfter := limiter.Allow(key)
 			if !allowed {
 				writeRateLimitExceeded(w, r, l.resolver.Resolve(r), retryAfter)
 
@@ -876,8 +894,8 @@ func (l *AuthRateLimiter) FailureMiddleware(purpose string, limiter *RateLimiter
 			recorder := &statusRecordingResponseWriter{ResponseWriter: w}
 			next(recorder, r)
 
-			if isFailedAuthOutcome(recorder.status, recorder.Header().Get("Location")) {
-				limiter.Record(key)
+			if !isFailedAuthOutcome(recorder.status, recorder.Header().Get("Location")) {
+				limiter.Refund(key)
 			}
 		}
 	}
