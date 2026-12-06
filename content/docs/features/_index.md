@@ -1,13 +1,26 @@
 ---
 title: "Features"
-description: "Goals, steps, notes and the views that show your progress."
+description: "The features that help you track and reach your goals."
 order: 3
 ---
 
-Everything in Law of 100 is built around goals of 100 steps.
+Law of 100 gives you what you need to track a goal from 0 to 100.
 
-- [Tracking Progress](/docs/features/tracking-progress): completing steps, undoing the last one, notes and completion times.
-- [Goal Management](/docs/features/goal-management): creating, editing, sorting and deleting goals, and how goal limits apply.
-- [Export Data](/docs/features/export-data): what exporting your goals will cover, and its current status.
+- **Goal tracking.** Create and manage several goals at once. Each one tracks progress from 0 to 100 with a progress bar and percentage.
+- **Progress at a glance.** Progress bars, percentages and milestones show how far you have come.
+- **Multiple goals.** Work on several skills at once, within your plan's limit.
+- **Any device.** Track from a desktop, tablet or phone; your goals stay in sync.
 
-Your account, sign-in methods, sessions and API keys are managed from **Settings**.
+## Learn more
+
+- [Tracking Progress](/docs/features/tracking-progress): log reps and view your history.
+- [Goal Management](/docs/features/goal-management): edit, archive and organise goals.
+- [Export Data](/docs/features/export-data): take your data with you (Pro and Enterprise).
+
+## Coming soon
+
+- Reminders and notifications
+- Goal templates
+- Progress insights and analytics
+- Community features
+- API access (Enterprise)

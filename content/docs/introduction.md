@@ -1,28 +1,49 @@
 ---
 title: "Introduction"
-description: "What Law of 100 does and how a goal moves from its first step to its hundredth."
+description: "Law of 100: master anything through repetition."
 order: 1
 ---
 
-Law of 100 tracks one idea: do something 100 times and you get good at it. Each goal is a run of 100 steps. You complete them in order, one at a time, and the app keeps the record of when each step happened and what you noted about it.
+**Law of 100** is a goal tracker built on one principle: do something 100 times and you will master it.
 
-## How a goal works
+Whether you are learning a skill, building a habit or working toward a personal goal, consistent repetition is what changes you. Law of 100 tracks your progress and keeps you moving.
 
-1. Create a goal with a title and, optionally, a description.
-2. Complete the next step whenever you do the thing. Steps complete in order, so step 12 follows step 11.
-3. Add a note to any completed step, or correct the time it was completed.
-4. When step 100 is complete, the goal is marked **Completed** and stays in your list with its full history.
+## The principle
 
-If you complete a step by mistake, you can undo the most recent one.
+> When you do something 100 times, you move from beginner to competent, and from conscious effort to unconscious mastery.
 
-## What you can see
+| 100 of these        | Builds                    |
+| ------------------- | ------------------------- |
+| Push-ups            | Strength and discipline   |
+| Days of meditation  | Mental clarity            |
+| Writing sessions    | Your creative voice       |
+| Coding challenges   | Programming fundamentals  |
 
-- **Dashboard** shows your three most recent goals and how many goals you have in total, active and completed.
-- **Goals** lists every goal with its progress, and sorts by most recent, progress or title.
-- **A goal's page** shows its 100 steps, its progress and the notes you have left along the way.
+The goal you pick matters less than the commitment to repeat it.
 
-## Where to go next
+## What makes it different
 
-- [Getting Started](/docs/getting-started) walks through signing in and completing your first step.
-- [Features](/docs/features) covers goals, steps and notes in detail.
-- [Plans & Pricing](/docs/plans) explains goal limits and paid plans.
+- **Simple by design.** No complicated features or crowded dashboards: your goals, your progress, and a reason to keep going.
+- **Focused on the journey.** Every rep counts. Your 47th is as important as your 100th.
+- **Private first.** Your goals are private by default. You share only what you choose.
+
+## How it works
+
+1. **Create a goal.** Choose something specific, measurable and repeatable.
+2. **Track your progress.** Log each repetition and watch the bar move from 0 to 100.
+3. **Stay motivated.** Watch your streak, celebrate milestones and become someone who finishes.
+4. **Reach mastery.** By rep 100 you will have a new skill, and a new sense of what you can do.
+
+## Who it is for
+
+- **Learners:** languages, coding practice or any study goal. Consistency beats intensity.
+- **Athletes:** daily runs, push-ups or yoga. Repetition builds bodies.
+- **Creators:** writers, artists and musicians whose craft improves with practice.
+- **Personal growth:** meditation, journaling and gratitude habits.
+
+## Get started
+
+- [Getting Started](/docs/getting-started) walks you through your first goal.
+- [Choosing Your Goals](/docs/guides/choosing-goals) helps if you are not sure what to track.
+
+More than 8,400 people have used Law of 100 to change their habits. What will you master?

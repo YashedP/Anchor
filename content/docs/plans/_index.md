@@ -1,29 +1,60 @@
 ---
 title: "Plans & Pricing"
-description: "What each plan includes and how billing works."
+description: "Choose the plan that fits your goals."
 order: 4
 ---
 
-Every account starts on the Free plan. Paid plans raise the number of active goals and add export and faster support.
+Law of 100 has three plans. Start free and upgrade when you need more.
 
-| Plan       | Monthly | Yearly    | Active goals |
-| ---------- | ------- | --------- | ------------ |
-| Free       | Free    | Free      | 3            |
-| Pro        | $29     | $279      | 25           |
-| Enterprise | $99     | $950      | Unlimited    |
+| Feature           | Free | Pro    | Enterprise |
+| ----------------- | ---- | ------ | ---------- |
+| Active goals      | 3    | 25     | Unlimited  |
+| Progress tracking | Yes  | Yes    | Yes        |
+| Mobile access     | Yes  | Yes    | Yes        |
+| Data export       | No   | Yes    | Yes        |
+| Priority support  | No   | Yes    | Yes        |
+| API access        | No   | No     | Yes        |
+| Team features     | No   | No     | Yes        |
+| Price             | Free | $9/mo  | $29/mo     |
 
-[Plan Features](/docs/plans/features) lists exactly what each plan includes.
+## Free
 
-## Changing plan
+**Free forever.** For getting started.
 
-Open **Billing** from the sidebar and choose a plan and a billing interval. Checkout is handled by the payment provider; when it completes, the new plan applies to your account.
+You get 3 active goals, full progress tracking, a mobile-friendly app and community support. There is no data export and support is community only.
 
-Once you have a paid subscription, **Billing** links to the provider's billing portal. Use it to change your payment method, switch plans or cancel.
+Best for first-time users, people who want to try it out, and anyone focused on one to three goals.
 
-## Cancelling
+## Pro
 
-A cancelled subscription stays active until the end of the period you have paid for. **Billing** shows the date your access continues until. After that, the account returns to the Free plan. Your goals are kept; if you have more active goals than the Free plan allows, you cannot start new ones until you are under the limit.
+**$9 a month, or $90 a year (save $18).** For serious habit builders.
 
-## Deleting your account
+Everything in Free, plus 25 active goals, data export at any time, priority email support and early access to new features.
 
-An account with an active paid subscription, or a checkout still in progress, cannot be deleted. Cancel the subscription or let the checkout expire first; **Settings** explains which applies.
+Best for people working across several areas at once. For example: "three fitness goals, two for learning Spanish and five creative projects".
+
+[Upgrade to Pro](/app/billing)
+
+## Enterprise
+
+**$29 a month, or $290 a year (save $58).** For power users and teams.
+
+Everything in Pro, plus unlimited goals, API access, team collaboration, dedicated support, custom reporting and an SLA.
+
+Best for teams tracking shared goals, developers building integrations, and coaches working with clients. For example: "our fitness studio tracks 50 clients' goals together".
+
+[Contact sales](/app/billing)
+
+## Compare in detail
+
+[Plan Features](/docs/plans/features) has the full breakdown of each plan.
+
+## 14-day money-back guarantee
+
+If Pro or Enterprise is not right for you, email us within 14 days for a full refund. No questions asked.
+
+## Not sure?
+
+Start on Free. You can upgrade at any time, and your billing is prorated. Most people find out what they need after using the app for a while.
+
+[Create a free account](/auth)
