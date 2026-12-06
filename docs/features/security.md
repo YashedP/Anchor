@@ -37,7 +37,7 @@ Every authenticated request carries one principal. Product code reads only its s
 | `/webhooks/*` | Provider signature | No |
 
 - Ordinary routes never read the session row on success. When one fails unexpectedly for a session principal, the route layer reads the row once and returns `401 unauthorized` if it is gone, logging the replaced error at warn level with the request ID, so a token outliving its user or session never yields `500`. A route that succeeds without touching the missing rows can still answer an empty `200` or a `204`.
-- `/.well-known/*` responses are public and cacheable for five minutes, so they never carry `Set-Cookie` (no CSRF cookie and no legacy-cookie clear) and ignore request credentials, including an `Authorization` header. They are served to any origin with `Access-Control-Allow-Origin: *`, never with `Access-Control-Allow-Credentials` or `Vary: Origin`, and an `Origin` outside `CORS_ALLOWED_ORIGINS` is never refused there; every other route still answers an unlisted `Origin` with `403`.
+- `/.well-known/*` responses are public and cacheable for five minutes, so they never carry `Set-Cookie` (no CSRF cookie) and ignore request credentials, including an `Authorization` header. They are served to any origin with `Access-Control-Allow-Origin: *`, never with `Access-Control-Allow-Credentials` or `Vary: Origin`, and an `Origin` outside `CORS_ALLOWED_ORIGINS` is never refused there; every other route still answers an unlisted `Origin` with `403`.
 - Other routes not registered for bearer access reject `Authorization: Bearer` with `api_key_not_allowed`; the API-key allowlist is the only bearer surface.
 - API keys never satisfy session-only or recent-auth routes, and access tokens never authorize webhooks.
 

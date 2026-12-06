@@ -23,7 +23,6 @@ func TestAuthCookiesProductionNamesUseHostPrefix(t *testing.T) {
 	}{
 		{name: "access token", got: cookies.AccessTokenCookieName(), want: "__Host-access_token"},
 		{name: "refresh token", got: cookies.RefreshTokenCookieName(), want: "__Host-refresh_token"},
-		{name: "legacy session", got: cookies.LegacySessionCookieName(), want: "__Host-session_id"},
 		{name: "csrf", got: cookies.CSRFCookieName(), want: "__Host-csrf_token"},
 		{name: "email sign-in challenge", got: cookies.EmailSignInChallengeCookieName(), want: "__Host-email_sign_in_challenge_secret"},
 		{name: "recent email challenge", got: cookies.RecentEmailChallengeCookieName(), want: "__Host-recent_auth_email_challenge_secret"},
@@ -135,7 +134,6 @@ func TestAuthCookiesClearMethodsExpireCookies(t *testing.T) {
 		cookieName func(*httpcookie.AuthCookies) string
 		clear      func(*httpcookie.AuthCookies, http.ResponseWriter)
 	}{
-		{name: "legacy session", cookieName: (*httpcookie.AuthCookies).LegacySessionCookieName, clear: func(c *httpcookie.AuthCookies, w http.ResponseWriter) { c.ClearLegacySession(w) }},
 		{name: "email sign-in challenge", cookieName: (*httpcookie.AuthCookies).EmailSignInChallengeCookieName, clear: func(c *httpcookie.AuthCookies, w http.ResponseWriter) { c.ClearEmailSignInChallenge(w) }},
 		{name: "recent email challenge", cookieName: (*httpcookie.AuthCookies).RecentEmailChallengeCookieName, clear: func(c *httpcookie.AuthCookies, w http.ResponseWriter) { c.ClearRecentEmailChallenge(w) }},
 		{name: "password reset challenge", cookieName: (*httpcookie.AuthCookies).PasswordResetChallengeCookieName, clear: func(c *httpcookie.AuthCookies, w http.ResponseWriter) { c.ClearPasswordResetChallenge(w) }},
@@ -183,13 +181,8 @@ func TestAuthCookiesReadersRejectMissingAndEmptyValues(t *testing.T) {
 		t.Fatal("AccessToken() ok = true for missing cookie")
 	}
 
-	if cookies.HasLegacySession(request) {
-		t.Fatal("HasLegacySession() = true for missing cookie")
-	}
-
 	request.AddCookie(&http.Cookie{Name: cookies.AccessTokenCookieName(), Value: ""})
 	request.AddCookie(&http.Cookie{Name: cookies.RefreshTokenCookieName(), Value: ""})
-	request.AddCookie(&http.Cookie{Name: cookies.LegacySessionCookieName(), Value: ""})
 
 	if _, ok := cookies.AccessToken(request); ok {
 		t.Fatal("AccessToken() ok = true for empty cookie")
@@ -197,10 +190,6 @@ func TestAuthCookiesReadersRejectMissingAndEmptyValues(t *testing.T) {
 
 	if _, ok := cookies.RefreshToken(request); ok {
 		t.Fatal("RefreshToken() ok = true for empty cookie")
-	}
-
-	if !cookies.HasLegacySession(request) {
-		t.Fatal("HasLegacySession() = false for an empty legacy cookie that still needs clearing")
 	}
 }
 

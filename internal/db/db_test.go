@@ -326,9 +326,9 @@ func TestMigrateDownSQLiteLatestMigrationAndBackUp(t *testing.T) {
 	assertSQLiteObjectExists(t, database, "table", "object_cleanup_jobs")
 }
 
-// Hypothesis: the refresh-token migration loses unrelated data or leaves an
-// opaque legacy session row that the new code would misread as a refresh token.
-func TestSessionRefreshTokenMigrationEndsLegacySessionsOnlySQLite(t *testing.T) {
+// Hypothesis: the refresh-token migration loses unrelated data or leaves a
+// session row whose token_hash the new code would misread as a refresh token.
+func TestSessionRefreshTokenMigrationEndsExistingSessionsOnlySQLite(t *testing.T) {
 	database := openSQLiteMigrationDB(t)
 	if err := setupGoose("sqlite"); err != nil {
 		t.Fatalf("setupGoose() error = %v", err)
@@ -359,7 +359,7 @@ func seedSessionRefreshMigrationFixture(t *testing.T, database *sql.DB) {
 		INSERT INTO sessions (
 			id, user_id, token_hash, expires_at, created_at, last_seen_at, recent_auth_verified_at
 		) VALUES (
-			'legacy-session', 'refresh-user', 'legacy-opaque-hash',
+			'existing-session', 'refresh-user', 'existing-token-hash',
 			'2026-08-01T12:00:00Z', '2026-07-25T12:00:00Z',
 			'2026-07-25T12:00:00Z', '2026-07-25T12:00:00Z'
 		);
@@ -378,13 +378,13 @@ func assertSessionRefreshMigrationFixture(t *testing.T, database *sql.DB) {
 	t.Helper()
 
 	counts := map[string]string{
-		"legacy sessions":         `SELECT COUNT(*) FROM sessions`,
+		"existing sessions":       `SELECT COUNT(*) FROM sessions`,
 		"users":                   `SELECT COUNT(*) FROM users WHERE id = 'refresh-user'`,
 		"profiles":                `SELECT COUNT(*) FROM profiles WHERE id = 'refresh-profile'`,
 		"session-free challenges": `SELECT COUNT(*) FROM email_auth_challenges WHERE id = 'unbound-challenge'`,
 	}
 	want := map[string]int{
-		"legacy sessions":         0,
+		"existing sessions":       0,
 		"users":                   1,
 		"profiles":                1,
 		"session-free challenges": 1,

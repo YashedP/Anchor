@@ -267,23 +267,41 @@ func (s *Service) measureWorstCase() error {
 	return nil
 }
 
+// validateClaims accepts claims only when this service could have issued them
+// and they are inside their validity window. Every failure is the same
+// ErrInvalidToken, so a caller cannot tell which check failed.
 func (s *Service) validateClaims(claims wireClaims) error {
-	now := s.now()
-
-	switch {
-	case claims.Issuer != s.issuer,
-		len(claims.Audience) != 1 || claims.Audience[0] != s.audience,
-		claims.Subject == "", claims.SessionID == "", claims.ID == "",
-		len(claims.Subject) > MaxIdentifierBytes, len(claims.SessionID) > MaxIdentifierBytes,
-		claims.Expiry == nil, claims.IssuedAt == nil, claims.AuthTime == nil:
+	if !s.issuedHere(claims) || !withinLifetime(claims, s.now()) {
 		return ErrInvalidToken
-	case now.After(claims.Expiry.Time().Add(Leeway)),
-		claims.IssuedAt.Time().After(now.Add(Leeway)),
-		claims.NotBefore != nil && claims.NotBefore.Time().After(now.Add(Leeway)):
-		return ErrInvalidToken
-	default:
-		return nil
 	}
+
+	return nil
+}
+
+// issuedHere reports whether the claims have the exact shape this service
+// issues: its issuer, its one audience, and every required claim present.
+func (s *Service) issuedHere(claims wireClaims) bool {
+	return claims.Issuer == s.issuer &&
+		len(claims.Audience) == 1 && claims.Audience[0] == s.audience &&
+		validIdentifier(claims.Subject) &&
+		validIdentifier(claims.SessionID) &&
+		claims.ID != "" &&
+		claims.Expiry != nil && claims.IssuedAt != nil && claims.AuthTime != nil
+}
+
+func validIdentifier(value string) bool {
+	return value != "" && len(value) <= MaxIdentifierBytes
+}
+
+// withinLifetime reports whether now falls inside the token's validity window,
+// allowing Leeway of clock skew. It requires Expiry and IssuedAt, which
+// issuedHere guarantees.
+func withinLifetime(claims wireClaims, now time.Time) bool {
+	latestStart := now.Add(Leeway)
+
+	return !now.After(claims.Expiry.Time().Add(Leeway)) &&
+		!claims.IssuedAt.Time().After(latestStart) &&
+		(claims.NotBefore == nil || !claims.NotBefore.Time().After(latestStart))
 }
 
 // wellFormed checks the compact serialization without decoding it: exactly

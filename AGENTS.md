@@ -68,7 +68,7 @@ You are working inside **boilerplate**, a backend-only Go API boilerplate. This 
 - API routes live under `/v1/*` and return JSON resources or Problem Details errors.
 - New internal JSON keys use lower snake_case unless an external contract requires otherwise.
 - API mutations require `X-CSRF-Token`; `/v1/session` returns the current CSRF token.
-- Browser auth uses access- and refresh-token cookies backed by a session row. Accept access tokens only from their cookie, never from `Authorization`; recent-auth routes and `GET /v1/session` read the session row. Do not reintroduce opaque `session_id` cookies or tokens without a session row.
+- Browser auth uses access- and refresh-token cookies backed by a session row. Accept access tokens only from their cookie, never from `Authorization`; recent-auth routes and `GET /v1/session` read the session row. Do not add browser credentials that are not backed by a session row.
 - Handlers read the caller only from the request principal; product code depends on its subject alone.
 - Billing is Stripe-only. Do not reintroduce payment-provider abstractions for removed providers.
 - Do not add backend-rendered product UI, frontend assets, server-rendered product files, or frontend routes.

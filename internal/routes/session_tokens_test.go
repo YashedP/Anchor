@@ -415,21 +415,10 @@ func TestSetupRoutesSessionReportsRefreshRequired(t *testing.T) {
 	assertRouteProblem(t, fixture.serve(protected), http.StatusUnauthorized, "unauthorized")
 }
 
-// Hypothesis: the legacy opaque cookie or a JWT in the Authorization header
-// still authenticates.
-func TestSetupRoutesRejectsLegacyCookieAndBearerAccessTokens(t *testing.T) {
+// Hypothesis: a JWT in the Authorization header still authenticates.
+func TestSetupRoutesRejectsBearerAccessTokens(t *testing.T) {
 	fixture := newAuthenticatedSecurityRouteFixture(t)
 	accessToken := fixture.sessionStart.AccessToken.Value
-
-	legacy := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/goals", nil)
-	legacy.AddCookie(&http.Cookie{Name: fixture.authCookies.LegacySessionCookieName(), Value: accessToken})
-
-	legacyResponse := fixture.serve(legacy)
-	assertRouteProblem(t, legacyResponse, http.StatusUnauthorized, "unauthorized")
-
-	if cookie, ok := responseCookie(legacyResponse, fixture.authCookies.LegacySessionCookieName()); !ok || cookie.MaxAge != -1 {
-		t.Fatalf("legacy cookie = %#v, want cleared", cookie)
-	}
 
 	bearer := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v1/goals", nil)
 	bearer.Header.Set("Authorization", "Bearer "+accessToken)
@@ -439,9 +428,8 @@ func TestSetupRoutesRejectsLegacyCookieAndBearerAccessTokens(t *testing.T) {
 	}
 }
 
-// Hypothesis: publicly cacheable discovery responses carry Set-Cookie (the
-// legacy-cookie clear, findings 6) or reject a request that happens to carry
-// an Authorization header (finding 8).
+// Hypothesis: publicly cacheable discovery responses carry Set-Cookie or
+// reject a request that happens to carry an Authorization header.
 func TestSetupRoutesServesCacheableDiscoveryWithoutCookies(t *testing.T) {
 	fixture := newAuthenticatedSecurityRouteFixture(t)
 
@@ -450,7 +438,6 @@ func TestSetupRoutesServesCacheableDiscoveryWithoutCookies(t *testing.T) {
 			"plain": func(*http.Request) {},
 			"with credentials": func(request *http.Request) {
 				request.Header.Set("Authorization", "Bearer gbp_not_an_api_key")
-				request.AddCookie(&http.Cookie{Name: fixture.authCookies.LegacySessionCookieName(), Value: "legacy"})
 				request.AddCookie(&http.Cookie{Name: fixture.authCookies.AccessTokenCookieName(), Value: fixture.sessionStart.AccessToken.Value})
 			},
 		} {

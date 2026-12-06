@@ -36,10 +36,8 @@ var (
 
 // AuthMiddleware verifies the access-token cookie by signature and claims
 // alone, with no database read, and adds the session principal to context. An
-// invalid, expired, or missing token leaves the request anonymous. The legacy
-// opaque session cookie is never accepted and is cleared when seen, except on
-// the anonymous, publicly cacheable /.well-known/ documents, whose responses
-// must never carry Set-Cookie.
+// invalid, expired, or missing token leaves the request anonymous. The public
+// /.well-known/ documents skip authentication entirely and ignore credentials.
 func AuthMiddleware(
 	verifier accessTokenVerifier,
 	authCookies *httpcookie.AuthCookies,
@@ -50,10 +48,6 @@ func AuthMiddleware(
 				next.ServeHTTP(w, r)
 
 				return
-			}
-
-			if authCookies.HasLegacySession(r) {
-				authCookies.ClearLegacySession(w)
 			}
 
 			accessToken, ok := authCookies.AccessToken(r)

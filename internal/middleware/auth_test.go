@@ -119,9 +119,9 @@ func TestAuthMiddlewarePassesThroughMissingAccessTokenUnauthenticated(t *testing
 	}
 }
 
-// Hypothesis: a rejected access token, a legacy opaque cookie, or a JWT in the
-// Authorization header authenticates the request.
-func TestAuthMiddlewareRejectsInvalidLegacyAndHeaderTokens(t *testing.T) {
+// Hypothesis: a rejected access token, or a JWT in the Authorization header or
+// the refresh cookie, authenticates the request.
+func TestAuthMiddlewareRejectsInvalidAndMisplacedTokens(t *testing.T) {
 	t.Parallel()
 
 	authCookies := httpcookie.NewAuthCookies(&config.Config{})
@@ -130,18 +130,14 @@ func TestAuthMiddlewareRejectsInvalidLegacyAndHeaderTokens(t *testing.T) {
 	valid := issueMiddlewareToken(t, tokens)
 
 	tests := []struct {
-		name            string
-		prepare         func(*http.Request)
-		wantLegacyClear bool
+		name    string
+		prepare func(*http.Request)
 	}{
 		{name: "garbage access token", prepare: func(r *http.Request) {
 			r.AddCookie(&http.Cookie{Name: authCookies.AccessTokenCookieName(), Value: "not-a-jwt"})
 		}},
 		{name: "token from another issuer key", prepare: func(r *http.Request) {
 			r.AddCookie(&http.Cookie{Name: authCookies.AccessTokenCookieName(), Value: issueMiddlewareToken(t, foreignTokens)})
-		}},
-		{name: "valid token in the legacy cookie", wantLegacyClear: true, prepare: func(r *http.Request) {
-			r.AddCookie(&http.Cookie{Name: authCookies.LegacySessionCookieName(), Value: valid})
 		}},
 		{name: "valid token in the authorization header", prepare: func(r *http.Request) {
 			r.Header.Set("Authorization", "Bearer "+valid)
@@ -173,18 +169,8 @@ func TestAuthMiddlewareRejectsInvalidLegacyAndHeaderTokens(t *testing.T) {
 				t.Fatalf("status = %d, want %d", response.Code, http.StatusNoContent)
 			}
 
-			cookies := response.Result().Cookies()
-			if !test.wantLegacyClear {
-				if len(cookies) != 0 {
-					t.Fatalf("Set-Cookie = %#v, want none", cookies)
-				}
-
-				return
-			}
-
-			cookie := findCookie(t, cookies, authCookies.LegacySessionCookieName())
-			if cookie.Value != "" || cookie.MaxAge != -1 {
-				t.Fatalf("legacy cookie = %#v, want cleared", cookie)
+			if cookies := response.Result().Cookies(); len(cookies) != 0 {
+				t.Fatalf("Set-Cookie = %#v, want none", cookies)
 			}
 		})
 	}
@@ -557,18 +543,4 @@ func apiKeyAuthContext() context.Context {
 	})
 
 	return ctx
-}
-
-func findCookie(t *testing.T, cookies []*http.Cookie, name string) *http.Cookie {
-	t.Helper()
-
-	for _, cookie := range cookies {
-		if cookie.Name == name {
-			return cookie
-		}
-	}
-
-	t.Fatalf("missing cookie %q in %#v", name, cookies)
-
-	return nil
 }
