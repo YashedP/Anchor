@@ -10,6 +10,8 @@ import (
 const (
 	corsAllowMethods = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
 	corsAllowHeaders = "Content-Type, X-CSRF-Token, Authorization, Accept"
+	// corsExposeHeaders lets the frontend read rate-limit back-off.
+	corsExposeHeaders = "Retry-After"
 )
 
 func CORS(cfg *config.Config) func(http.Handler) http.Handler {
@@ -41,6 +43,7 @@ func CORS(cfg *config.Config) func(http.Handler) http.Handler {
 
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
+			w.Header().Set("Access-Control-Expose-Headers", corsExposeHeaders)
 
 			if r.Method == http.MethodOptions {
 				w.Header().Set("Access-Control-Allow-Methods", corsAllowMethods)

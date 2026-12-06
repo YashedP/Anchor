@@ -108,6 +108,12 @@ func authenticateAPIKeyRequest(
 	limiters APIKeyRateLimiters,
 	routePolicy BearerRoutePolicy,
 ) (*http.Request, bool) {
+	// Public discovery documents ignore credentials: a client that sends an
+	// Authorization header everywhere still receives them.
+	if isWellKnownPath(r) {
+		return r, false
+	}
+
 	rawBearer, hasBearer, bearerErr := bearerCredential(r)
 	if !hasBearer {
 		return r, false

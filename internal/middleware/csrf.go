@@ -31,7 +31,7 @@ func CSRFProtection(resolver clientIPResolver, authCookies *httpcookie.AuthCooki
 			if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
 				// Publicly cacheable discovery documents must not carry a
 				// per-browser Set-Cookie that a shared cache could replay.
-				if strings.HasPrefix(r.URL.Path, wellKnownPathPrefix) {
+				if isWellKnownPath(r) {
 					next.ServeHTTP(w, r)
 
 					return
