@@ -25,7 +25,10 @@ same `ACCESS_TOKEN_SIGNING_KEY`; see [Configuration](../configuration.md) for
 generation and rotation. Set `BILLING_ENABLED` explicitly; Stripe configuration
 is required only when enabled.
 
-Instances sharing a database must use the same billing setting. Clear
+Instances sharing a database must keep their clocks synchronised (NTP) to well
+within the 30-second refresh grace window, because refresh-token classification
+compares timestamps written by different instances. They must also use the same
+billing setting. Clear
 provider-linked subscriptions and pending or completed checkout reservations
 before disabling billing.
 

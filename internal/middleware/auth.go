@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -102,6 +103,15 @@ func EndedSessionGuard(sessions currentSessionReader, authCookies *httpcookie.Au
 			}
 
 			if _, sessionErr := sessions.CurrentSession(r.Context(), principal.Subject, principal.SessionID); errors.Is(sessionErr, service.ErrSessionNotActive) {
+				// The 401 replaces the handler's error, so record it: it may be
+				// a real fault rather than the ended session. Only internal IDs
+				// are logged, never the token or a cookie.
+				slog.WarnContext(r.Context(), "request failed after its session ended; answering 401",
+					"error", err,
+					"request_id", ctxkeys.Get(r.Context(), ctxkeys.RequestID),
+					"user_id", principal.Subject,
+					"session_id", principal.SessionID,
+				)
 				authCookies.ClearAuthTokens(w)
 
 				return api.Unauthorized()
