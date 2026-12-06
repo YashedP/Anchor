@@ -17,8 +17,8 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
+	"github.com/YashedP/go-boilerplate/internal/identity"
 	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/service"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
@@ -97,8 +97,8 @@ func TestOAuthCallbackSendsProtectedPKCEVerifier(t *testing.T) {
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/auth/github/callback?state=state-value&code=code-value", nil)
 	request.AddCookie(&http.Cookie{Name: handler.authCookies.OAuthStateCookieName(), Value: cookieValue})
 	response := httptest.NewRecorder()
-	handler.oauthCallback(response, request, string(model.OAuthProviderGitHub), oauthConfig, func(context.Context, *oauth2.Token, *http.Client, string) (service.OAuthIdentityInput, error) {
-		return service.OAuthIdentityInput{}, ErrProviderIdentityUnavailable
+	handler.oauthCallback(response, request, string(model.OAuthProviderGitHub), oauthConfig, func(context.Context, *oauth2.Token, *http.Client, string) (identity.OAuthIdentityInput, error) {
+		return identity.OAuthIdentityInput{}, ErrProviderIdentityUnavailable
 	})
 
 	if verifierReceived != envelope.PKCEVerifier {
@@ -155,30 +155,30 @@ func TestOAuthCallbackStateBindingForAuthenticatedModes(t *testing.T) {
 	}{
 		{name: "matching signed-in session", wantValid: true},
 		{name: "matching access token and refresh cookie", wantValid: true, mutate: func(v *oauthCallbackStateValidation) {
-			v.RefreshOwner = &service.RefreshTokenOwner{UserID: "user-1", SessionID: "session-1", Live: true}
+			v.RefreshOwner = &identity.RefreshTokenOwner{UserID: "user-1", SessionID: "session-1", Live: true}
 		}},
 		{name: "matching access token and an older refresh token of the session", wantValid: true, mutate: func(v *oauthCallbackStateValidation) {
-			v.RefreshOwner = &service.RefreshTokenOwner{UserID: "user-1", SessionID: "session-1"}
+			v.RefreshOwner = &identity.RefreshTokenOwner{UserID: "user-1", SessionID: "session-1"}
 		}},
 		{name: "access token expired in flight, current or previous refresh token", wantValid: true, mutate: func(v *oauthCallbackStateValidation) {
 			v.UserID, v.SessionID = "", ""
-			v.RefreshOwner = &service.RefreshTokenOwner{UserID: "user-1", SessionID: "session-1", Live: true}
+			v.RefreshOwner = &identity.RefreshTokenOwner{UserID: "user-1", SessionID: "session-1", Live: true}
 		}},
 		{name: "no credential at all", mutate: func(v *oauthCallbackStateValidation) { v.UserID, v.SessionID = "", "" }},
 		{name: "only a retired refresh token of the session", mutate: func(v *oauthCallbackStateValidation) {
 			v.UserID, v.SessionID = "", ""
-			v.RefreshOwner = &service.RefreshTokenOwner{UserID: "user-1", SessionID: "session-1"}
+			v.RefreshOwner = &identity.RefreshTokenOwner{UserID: "user-1", SessionID: "session-1"}
 		}},
 		{name: "only another user's refresh cookie", mutate: func(v *oauthCallbackStateValidation) {
 			v.UserID, v.SessionID = "", ""
-			v.RefreshOwner = &service.RefreshTokenOwner{UserID: "user-2", SessionID: "session-2", Live: true}
+			v.RefreshOwner = &identity.RefreshTokenOwner{UserID: "user-2", SessionID: "session-2", Live: true}
 		}},
 		{name: "only another session's refresh cookie of the same user", mutate: func(v *oauthCallbackStateValidation) {
 			v.UserID, v.SessionID = "", ""
-			v.RefreshOwner = &service.RefreshTokenOwner{UserID: "user-1", SessionID: "session-2", Live: true}
+			v.RefreshOwner = &identity.RefreshTokenOwner{UserID: "user-1", SessionID: "session-2", Live: true}
 		}},
 		{name: "matching access token but another user's refresh cookie", mutate: func(v *oauthCallbackStateValidation) {
-			v.RefreshOwner = &service.RefreshTokenOwner{UserID: "user-2", SessionID: "session-2", Live: true}
+			v.RefreshOwner = &identity.RefreshTokenOwner{UserID: "user-2", SessionID: "session-2", Live: true}
 		}},
 		{name: "different signed-in user", mutate: func(v *oauthCallbackStateValidation) { v.UserID = "user-2" }},
 		{name: "different session of the same user", mutate: func(v *oauthCallbackStateValidation) { v.SessionID = "session-2" }},

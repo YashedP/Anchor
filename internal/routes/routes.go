@@ -17,26 +17,23 @@ func SetupRoutes(app *app.App) http.Handler {
 	docs := handler.NewDocsHandler(app.DocsService)
 	legal := handler.NewLegalHandler(app.LegalService)
 	newsletter := handler.NewNewsletterHandler(app.EmailService)
-	authRateLimiter := middleware.NewAuthRateLimiter(app.ClientIPResolver, app.AuthCookies)
-	auth := handler.NewAuthHandler(app.AuthService, app.UserService, app.ProfileService, app.SubscriptionService, app.Cfg, app.ClientIPResolver, app.AuthCookies, authRateLimiter)
-	account := handler.NewAccountHandler(app.AuthService, app.UserService, app.FileService, app.AuthCookies)
+	account := handler.NewAccountHandler(app.IdentityService, app.UserService, app.FileService, app.AuthCookies)
 	profile := handler.NewProfileHandler(app.ProfileService)
 	goal := handler.NewGoalHandler(app.GoalService)
 	apiKey := handler.NewAPIKeyHandler(app.APIKeyService)
-	me := handler.NewMeHandler(app.UserService, app.ProfileService, app.SubscriptionService)
-	billing := handler.NewBillingHandler(app.SubscriptionService, app.UserService, app.PaymentService, app.Cfg.BillingEnabled)
-	apiSession := handler.NewSessionHandler(app.UserService, app.ProfileService, app.SubscriptionService, app.AuthService, app.AuthCookies)
-	wellKnown := handler.NewWellKnownHandler(app.AccessTokens)
+	me := handler.NewMeHandler(app.IdentityService, app.ProfileService, app.SubscriptionService)
+	billing := handler.NewBillingHandler(app.SubscriptionService, app.IdentityService, app.PaymentService, app.Cfg.BillingEnabled)
+	apiSession := handler.NewSessionHandler(app.IdentityService, app.ProfileService, app.SubscriptionService, app.IdentityService, app.AuthCookies)
 
 	router := NewRouter()
-	router.UseAPI(middleware.EndedSessionGuard(app.AuthService, app.AuthCookies))
+	router.UseAPI(middleware.EndedSessionGuard(app.IdentityService, app.AuthCookies))
 
 	requireRecentAuth := func(next api.HandlerFunc) api.HandlerFunc {
-		return middleware.RequireAPIRecentAuth(app.AuthService, app.AuthCookies, next)
+		return middleware.RequireAPIRecentAuth(app.IdentityService, app.AuthCookies, next)
 	}
 	// Routes whose effect outlives the access token read the session row.
 	requireActiveSession := func(next api.HandlerFunc) api.HandlerFunc {
-		return middleware.RequireAPIActiveSession(app.AuthService, app.AuthCookies, next)
+		return middleware.RequireAPIActiveSession(app.IdentityService, app.AuthCookies, next)
 	}
 
 	// ============================================================================
@@ -53,39 +50,13 @@ func SetupRoutes(app *app.App) http.Handler {
 	// API documentation
 	registerDocumentationRoutes(router, app.Cfg.IsProduction())
 
-	// Token discovery: paths fixed by RFC 8414 and convention, outside /v1.
-	router.HandleAPI("GET /.well-known/jwks.json", wellKnown.JWKS)
-	router.HandleAPI("GET /.well-known/oauth-authorization-server", wellKnown.AuthorizationServerMetadata)
+	// Identity: sign-in, sessions, credentials, and token discovery.
+	registerIdentityRoutes(router, app, account, requireRecentAuth)
 
 	// API
 	router.HandleAPI("GET /v1/session", apiSession.Session)
-	router.HandleAPI("POST /v1/auth/email-challenges", auth.APIStartEmailChallenge, authRateLimiter.LimitEmailChallengeSend)
-	router.HandleAPI("POST /v1/auth/email-challenges/{id}/verify", auth.APIVerifyEmailChallenge, authRateLimiter.LimitEmailCodeVerification)
-	router.HandleAPI("POST /v1/auth/password", auth.APIPasswordAuth, authRateLimiter.LimitPasswordLogin)
-	router.HandleAPI("POST /v1/auth/recent/password", auth.APIConfirmRecentAuthPassword, authRateLimiter.LimitRecentAuthPassword, middleware.RequireAPISessionAuth)
-	router.HandleAPI("POST /v1/auth/recent/email-challenges", auth.APIStartRecentEmailChallenge, authRateLimiter.LimitRecentEmailChallengeSend, middleware.RequireAPISessionAuth)
-	router.HandleAPI("POST /v1/auth/recent/email-challenges/{id}/verify", auth.APIVerifyRecentEmailChallenge, authRateLimiter.LimitEmailCodeVerification, middleware.RequireAPISessionAuth)
-	router.HandleAPI("POST /v1/auth/recent/oauth/{provider}", auth.APIStartRecentAuthOAuth, authRateLimiter.LimitRecentAuthOAuthStart, middleware.RequireAPISessionAuth)
-	router.HandleAPI("POST /v1/auth/refresh", auth.APIRefresh, authRateLimiter.LimitRefresh)
-	// Logout accepts an access token or a refresh-token cookie, so it works
-	// after the access token expired; the handler reads whichever is present
-	// and limits, per client IP, refresh cookies that match no session.
-	router.HandleAPI("POST /v1/auth/logout", auth.APILogout)
 	router.HandleAPI("POST /v1/auth/onboarding", account.APICompleteOnboarding, middleware.RequireAPIAuth)
-	router.HandleAPI("POST /v1/auth/password-reset/email-challenges", auth.APIStartPasswordResetChallenge, authRateLimiter.LimitForgotPasswordSend)
-	router.HandleAPI("POST /v1/auth/password-reset/email-challenges/{id}/verify", auth.APIVerifyPasswordResetChallenge, authRateLimiter.LimitEmailCodeVerification)
-	router.HandleAPI("POST /v1/auth/reset-password", auth.APIResetPassword, authRateLimiter.LimitResetPassword)
-	router.HandleAPI("GET /v1/account/sessions", account.APIAccountSessions, middleware.RequireAPISessionAuth)
-	router.HandleAPI("DELETE /v1/account/sessions/{id}", account.APIDeleteAccountSession, requireRecentAuth)
 	router.HandleAPI("PATCH /v1/profile/name", profile.APIUpdateName, middleware.RequireAPIAuth)
-	router.HandleAPI("POST /v1/account/email-challenges", account.APIStartEmailChangeChallenge, authRateLimiter.LimitEmailChangeSend, requireRecentAuth)
-	router.HandleAPI("POST /v1/account/email-challenges/{id}/verify", account.APIVerifyEmailChangeChallenge, authRateLimiter.LimitEmailCodeVerification, middleware.RequireAPISessionAuth)
-	router.HandleAPI("POST /v1/account/password", account.APIChangePassword, middleware.RequireAPISessionAuth)
-	router.HandleAPI("POST /v1/account/password/set", account.APISetPassword, requireRecentAuth)
-	router.HandleAPI("DELETE /v1/account/password", account.APIRemovePassword, requireRecentAuth)
-	router.HandleAPI("GET /v1/account/sign-in-methods", auth.APISignInMethods, middleware.RequireAPIAuth)
-	router.HandleAPI("POST /v1/account/oauth/{provider}/connect", auth.APIStartOAuthConnect, requireRecentAuth)
-	router.HandleAPI("DELETE /v1/account/oauth/{provider}", auth.APIDisconnectOAuth, requireRecentAuth)
 	router.HandleAPI("GET /v1/account/avatar", account.APIAvatar, middleware.RequireAPIAuth)
 	router.HandleAPI("POST /v1/account/avatar", account.APIUploadAvatar, middleware.RequireAPIAuth)
 	router.HandleAPI("DELETE /v1/account/avatar", account.APIDeleteAvatar, middleware.RequireAPIAuth)
@@ -113,12 +84,6 @@ func SetupRoutes(app *app.App) http.Handler {
 	router.HandleAPI("GET /v1/content/docs/{path...}", docs.APIDocsPage)
 	router.HandleAPI("GET /v1/content/legal/{page}", legal.APIShowPage)
 	router.HandleAPI("POST /v1/newsletter/subscribe", newsletter.APISubscribe)
-
-	// OAuth
-	router.HandleFunc("GET /auth/google", authRateLimiter.OAuthStartMiddleware(middleware.RequireGuest(auth.GoogleAuth)))
-	router.HandleFunc("GET /auth/google/callback", authRateLimiter.OAuthCallbackMiddleware(auth.GoogleCallback))
-	router.HandleFunc("GET /auth/github", authRateLimiter.OAuthStartMiddleware(middleware.RequireGuest(auth.GitHubAuth)))
-	router.HandleFunc("GET /auth/github/callback", authRateLimiter.OAuthCallbackMiddleware(auth.GitHubCallback))
 
 	// ============================================================================
 	// WEBHOOKS
@@ -150,6 +115,53 @@ func SetupRoutes(app *app.App) http.Handler {
 	)
 
 	return withHealthCheckFastPath(applicationHandler)
+}
+
+// registerIdentityRoutes registers the routes identity owns: sign-in, email
+// challenges, password reset, refresh, logout, recent auth, OAuth, session
+// management, sign-in methods, email and password changes, OAuth connections,
+// and token discovery. They are grouped so identity can be lifted out with
+// its routes intact; routes that compose product state stay in SetupRoutes.
+func registerIdentityRoutes(router *Router, app *app.App, account *handler.AccountHandler, requireRecentAuth func(api.HandlerFunc) api.HandlerFunc) {
+	authRateLimiter := middleware.NewAuthRateLimiter(app.ClientIPResolver, app.AuthCookies)
+	auth := handler.NewAuthHandler(app.IdentityService, app.IdentityService, app.ProfileService, app.SubscriptionService, app.Cfg, app.ClientIPResolver, app.AuthCookies, authRateLimiter)
+	wellKnown := handler.NewWellKnownHandler(app.AccessTokens)
+
+	// Token discovery: paths fixed by RFC 8414 and convention, outside /v1.
+	router.HandleAPI("GET /.well-known/jwks.json", wellKnown.JWKS)
+	router.HandleAPI("GET /.well-known/oauth-authorization-server", wellKnown.AuthorizationServerMetadata)
+
+	router.HandleAPI("POST /v1/auth/email-challenges", auth.APIStartEmailChallenge, authRateLimiter.LimitEmailChallengeSend)
+	router.HandleAPI("POST /v1/auth/email-challenges/{id}/verify", auth.APIVerifyEmailChallenge, authRateLimiter.LimitEmailCodeVerification)
+	router.HandleAPI("POST /v1/auth/password", auth.APIPasswordAuth, authRateLimiter.LimitPasswordLogin)
+	router.HandleAPI("POST /v1/auth/recent/password", auth.APIConfirmRecentAuthPassword, authRateLimiter.LimitRecentAuthPassword, middleware.RequireAPISessionAuth)
+	router.HandleAPI("POST /v1/auth/recent/email-challenges", auth.APIStartRecentEmailChallenge, authRateLimiter.LimitRecentEmailChallengeSend, middleware.RequireAPISessionAuth)
+	router.HandleAPI("POST /v1/auth/recent/email-challenges/{id}/verify", auth.APIVerifyRecentEmailChallenge, authRateLimiter.LimitEmailCodeVerification, middleware.RequireAPISessionAuth)
+	router.HandleAPI("POST /v1/auth/recent/oauth/{provider}", auth.APIStartRecentAuthOAuth, authRateLimiter.LimitRecentAuthOAuthStart, middleware.RequireAPISessionAuth)
+	router.HandleAPI("POST /v1/auth/refresh", auth.APIRefresh, authRateLimiter.LimitRefresh)
+	// Logout accepts an access token or a refresh-token cookie, so it works
+	// after the access token expired; the handler reads whichever is present
+	// and limits, per client IP, refresh cookies that match no session.
+	router.HandleAPI("POST /v1/auth/logout", auth.APILogout)
+	router.HandleAPI("POST /v1/auth/password-reset/email-challenges", auth.APIStartPasswordResetChallenge, authRateLimiter.LimitForgotPasswordSend)
+	router.HandleAPI("POST /v1/auth/password-reset/email-challenges/{id}/verify", auth.APIVerifyPasswordResetChallenge, authRateLimiter.LimitEmailCodeVerification)
+	router.HandleAPI("POST /v1/auth/reset-password", auth.APIResetPassword, authRateLimiter.LimitResetPassword)
+	router.HandleAPI("GET /v1/account/sessions", account.APIAccountSessions, middleware.RequireAPISessionAuth)
+	router.HandleAPI("DELETE /v1/account/sessions/{id}", account.APIDeleteAccountSession, requireRecentAuth)
+	router.HandleAPI("POST /v1/account/email-challenges", account.APIStartEmailChangeChallenge, authRateLimiter.LimitEmailChangeSend, requireRecentAuth)
+	router.HandleAPI("POST /v1/account/email-challenges/{id}/verify", account.APIVerifyEmailChangeChallenge, authRateLimiter.LimitEmailCodeVerification, middleware.RequireAPISessionAuth)
+	router.HandleAPI("POST /v1/account/password", account.APIChangePassword, middleware.RequireAPISessionAuth)
+	router.HandleAPI("POST /v1/account/password/set", account.APISetPassword, requireRecentAuth)
+	router.HandleAPI("DELETE /v1/account/password", account.APIRemovePassword, requireRecentAuth)
+	router.HandleAPI("GET /v1/account/sign-in-methods", auth.APISignInMethods, middleware.RequireAPIAuth)
+	router.HandleAPI("POST /v1/account/oauth/{provider}/connect", auth.APIStartOAuthConnect, requireRecentAuth)
+	router.HandleAPI("DELETE /v1/account/oauth/{provider}", auth.APIDisconnectOAuth, requireRecentAuth)
+
+	// OAuth
+	router.HandleFunc("GET /auth/google", authRateLimiter.OAuthStartMiddleware(middleware.RequireGuest(auth.GoogleAuth)))
+	router.HandleFunc("GET /auth/google/callback", authRateLimiter.OAuthCallbackMiddleware(auth.GoogleCallback))
+	router.HandleFunc("GET /auth/github", authRateLimiter.OAuthStartMiddleware(middleware.RequireGuest(auth.GitHubAuth)))
+	router.HandleFunc("GET /auth/github/callback", authRateLimiter.OAuthCallbackMiddleware(auth.GitHubCallback))
 }
 
 func withHealthCheckFastPath(next http.Handler) http.Handler {

@@ -15,7 +15,7 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/authtoken"
 	"github.com/YashedP/go-boilerplate/internal/handler"
-	"github.com/YashedP/go-boilerplate/internal/service"
+	"github.com/YashedP/go-boilerplate/internal/identity"
 )
 
 func TestRefreshHandlerContracts(t *testing.T) {
@@ -62,7 +62,7 @@ func TestRefreshHandlerContracts(t *testing.T) {
 	// session read keeps reporting refresh_required and the frontend loops.
 	t.Run("rejected presented token is 401 and clears auth cookies", func(t *testing.T) {
 		authService := newContractAuthService()
-		authService.refreshErr = service.ErrRefreshTokenInvalid
+		authService.refreshErr = identity.ErrRefreshTokenInvalid
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
 		request := newAPIRequest(context.Background(), http.MethodPost, "/v1/auth/refresh", "", "")
 		request.AddCookie(&http.Cookie{Name: "refresh_token", Value: contractRefreshToken})
@@ -121,7 +121,7 @@ func TestRecentAuthPasswordReissuesAccessToken(t *testing.T) {
 	// Hypothesis: confirming recent auth on a deleted session is a 500.
 	t.Run("deleted session is 401 and clears auth cookies", func(t *testing.T) {
 		authService := newContractAuthService()
-		authService.recentAuthPasswordErr = service.ErrSessionNotActive
+		authService.recentAuthPasswordErr = identity.ErrSessionNotActive
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
 		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/auth/recent/password", `{"password":"correct-password"}`, api.JSONContentType)
 		response := serveAPI(request, authHandler.APIConfirmRecentAuthPassword)

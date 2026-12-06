@@ -2,19 +2,15 @@ package service
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
-	"github.com/YashedP/go-boilerplate/internal/repository"
+	"github.com/YashedP/go-boilerplate/internal/identity"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
-var ErrInvalidDatabaseCleanupLimit = errors.New("database cleanup limits must be positive")
+var ErrInvalidDatabaseCleanupLimit = identity.ErrInvalidCleanupLimit
 
-type DatabaseCleanupResourceResult struct {
-	Deleted           int64
-	BatchLimitReached bool
-}
+type DatabaseCleanupResourceResult = identity.CleanupResourceResult
 
 type DatabaseCleanupResult struct {
 	AuthGrants          DatabaseCleanupResourceResult
@@ -24,23 +20,30 @@ type DatabaseCleanupResult struct {
 }
 
 type DatabaseCleanupService struct {
-	repo          repository.DatabaseCleanupRepository
-	objectCleanup databaseObjectCleanupService
+	identityCleanup databaseIdentityCleanup
+	objectCleanup   databaseObjectCleanupService
+}
+
+type databaseIdentityCleanup interface {
+	DeleteExpired(ctx context.Context, expiredAt timestamp.Time, batchSize, maxBatches int) (identity.CleanupResult, error)
 }
 
 type databaseObjectCleanupService interface {
 	RunReady(ctx context.Context, now timestamp.Time, batchSize, maxBatches int) (ObjectCleanupResult, error)
 }
 
-var _ databaseObjectCleanupService = (*ObjectCleanupService)(nil)
+var (
+	_ databaseIdentityCleanup      = (*identity.Cleanup)(nil)
+	_ databaseObjectCleanupService = (*ObjectCleanupService)(nil)
+)
 
 func NewDatabaseCleanupService(
-	repo repository.DatabaseCleanupRepository,
+	identityCleanup databaseIdentityCleanup,
 	objectCleanup databaseObjectCleanupService,
 ) *DatabaseCleanupService {
 	return &DatabaseCleanupService{
-		repo:          repo,
-		objectCleanup: objectCleanup,
+		identityCleanup: identityCleanup,
+		objectCleanup:   objectCleanup,
 	}
 }
 
@@ -55,23 +58,13 @@ func (s *DatabaseCleanupService) Run(
 		return result, ErrInvalidDatabaseCleanupLimit
 	}
 
-	resources := []struct {
-		name   string
-		delete func(context.Context, timestamp.Time, int) (int64, error)
-		result *DatabaseCleanupResourceResult
-	}{
-		{name: "auth grants", delete: s.repo.DeleteExpiredAuthGrants, result: &result.AuthGrants},
-		{name: "email auth challenges", delete: s.repo.DeleteExpiredEmailAuthChallenges, result: &result.EmailAuthChallenges},
-		{name: "sessions", delete: s.repo.DeleteExpiredSessions, result: &result.Sessions},
-	}
+	identityResult, err := s.identityCleanup.DeleteExpired(ctx, expiredAt, batchSize, maxBatches)
+	result.AuthGrants = identityResult.AuthGrants
+	result.EmailAuthChallenges = identityResult.EmailAuthChallenges
+	result.Sessions = identityResult.Sessions
 
-	for _, resource := range resources {
-		resourceResult, err := cleanupResource(ctx, expiredAt, batchSize, maxBatches, resource.delete)
-
-		*resource.result = resourceResult
-		if err != nil {
-			return result, fmt.Errorf("clean expired %s: %w", resource.name, err)
-		}
+	if err != nil {
+		return result, err //nolint:wrapcheck // Identity names the expired resource that failed.
 	}
 
 	objectResult, err := s.objectCleanup.RunReady(ctx, expiredAt, batchSize, maxBatches)
@@ -80,31 +73,6 @@ func (s *DatabaseCleanupService) Run(
 	if err != nil {
 		return result, fmt.Errorf("clean queued objects: %w", err)
 	}
-
-	return result, nil
-}
-
-func cleanupResource(
-	ctx context.Context,
-	expiredAt timestamp.Time,
-	batchSize, maxBatches int,
-	deleteBatch func(context.Context, timestamp.Time, int) (int64, error),
-) (DatabaseCleanupResourceResult, error) {
-	var result DatabaseCleanupResourceResult
-
-	for range maxBatches {
-		deleted, err := deleteBatch(ctx, expiredAt, batchSize)
-		if err != nil {
-			return result, err
-		}
-
-		result.Deleted += deleted
-		if deleted < int64(batchSize) {
-			return result, nil
-		}
-	}
-
-	result.BatchLimitReached = true
 
 	return result, nil
 }

@@ -16,9 +16,9 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/authredirect"
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
+	"github.com/YashedP/go-boilerplate/internal/identity"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/oidcverify"
-	"github.com/YashedP/go-boilerplate/internal/service"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
@@ -74,13 +74,13 @@ func TestOIDCIdentityInput(t *testing.T) {
 	tests := []struct {
 		name    string
 		claims  oidcverify.Claims
-		want    service.OAuthIdentityInput
+		want    identity.OAuthIdentityInput
 		wantErr bool
 	}{
 		{
 			name:   "verified email",
 			claims: oidcverify.Claims{Subject: "subject", Email: "User@Gmail.COM", EmailVerified: true},
-			want: service.OAuthIdentityInput{
+			want: identity.OAuthIdentityInput{
 				Provider:              model.OAuthProviderGoogle,
 				ProviderSubject:       "subject",
 				ProviderEmail:         "user@gmail.com",
@@ -90,7 +90,7 @@ func TestOIDCIdentityInput(t *testing.T) {
 		{
 			name:   "unverified email returns subject only for service policy",
 			claims: oidcverify.Claims{Subject: "subject", Email: "user@gmail.com"},
-			want: service.OAuthIdentityInput{
+			want: identity.OAuthIdentityInput{
 				Provider:        model.OAuthProviderGoogle,
 				ProviderSubject: "subject",
 			},

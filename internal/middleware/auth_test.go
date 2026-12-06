@@ -14,9 +14,9 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
+	"github.com/YashedP/go-boilerplate/internal/identity"
 	"github.com/YashedP/go-boilerplate/internal/middleware"
 	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/service"
 )
 
 func TestAuthMiddlewareDoesNotOverwriteAPIKeyContext(t *testing.T) {
@@ -366,8 +366,8 @@ func TestRequireAPIRecentAuth(t *testing.T) {
 	}{
 		{name: "missing session rejected", ctx: context.Background, wantStatus: http.StatusUnauthorized},
 		{name: "api key auth rejected", ctx: apiKeyAuthContext, wantStatus: http.StatusUnauthorized},
-		{name: "recent auth required", ctx: sessionAuthContext, recentAuthErr: service.ErrRecentAuthRequired, wantStatus: http.StatusForbidden, wantRecentCalls: 1, wantRecentSession: "session-1"},
-		{name: "deleted session is unauthenticated", ctx: sessionAuthContext, recentAuthErr: service.ErrSessionNotActive, wantStatus: http.StatusUnauthorized, wantRecentCalls: 1, wantRecentSession: "session-1", wantClearedCookies: true},
+		{name: "recent auth required", ctx: sessionAuthContext, recentAuthErr: identity.ErrRecentAuthRequired, wantStatus: http.StatusForbidden, wantRecentCalls: 1, wantRecentSession: "session-1"},
+		{name: "deleted session is unauthenticated", ctx: sessionAuthContext, recentAuthErr: identity.ErrSessionNotActive, wantStatus: http.StatusUnauthorized, wantRecentCalls: 1, wantRecentSession: "session-1", wantClearedCookies: true},
 		{name: "session with recent auth accepted", ctx: sessionAuthContext, wantStatus: http.StatusNoContent, wantCalled: true, wantRecentCalls: 1, wantRecentSession: "session-1"},
 	}
 
@@ -436,7 +436,7 @@ func TestEndedSessionGuard(t *testing.T) {
 	}{
 		{name: "success never reads the session", ctx: sessionAuthContext, wantStatus: http.StatusNoContent},
 		{name: "problem errors pass through without a read", ctx: sessionAuthContext, handlerErr: api.Forbidden("forbidden", "no"), wantStatus: http.StatusForbidden, wantCode: "forbidden"},
-		{name: "failure for an ended session becomes 401", ctx: sessionAuthContext, handlerErr: errHandlerFailed, sessionErr: service.ErrSessionNotActive, wantStatus: http.StatusUnauthorized, wantCode: "unauthorized", wantReads: 1, wantClearings: 2},
+		{name: "failure for an ended session becomes 401", ctx: sessionAuthContext, handlerErr: errHandlerFailed, sessionErr: identity.ErrSessionNotActive, wantStatus: http.StatusUnauthorized, wantCode: "unauthorized", wantReads: 1, wantClearings: 2},
 		{name: "failure for a live session stays 500", ctx: sessionAuthContext, handlerErr: errHandlerFailed, wantStatus: http.StatusInternalServerError, wantCode: "internal_error", wantReads: 1},
 		{name: "anonymous failure stays 500", ctx: context.Background, handlerErr: errHandlerFailed, wantStatus: http.StatusInternalServerError, wantCode: "internal_error"},
 		{name: "api key failure stays 500", ctx: apiKeyAuthContext, handlerErr: errHandlerFailed, wantStatus: http.StatusInternalServerError, wantCode: "internal_error"},

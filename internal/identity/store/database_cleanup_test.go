@@ -1,5 +1,5 @@
 //nolint:wsl_v5 // Migration-backed cleanup tests favor compact fixture loops.
-package repository_test
+package store_test
 
 import (
 	"context"
@@ -9,8 +9,8 @@ import (
 
 	"github.com/jmoiron/sqlx"
 
+	"github.com/YashedP/go-boilerplate/internal/identity/store"
 	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
@@ -32,7 +32,7 @@ func runDatabaseCleanupRepositoryContract(t *testing.T, database *sqlx.DB) {
 	ctx := context.Background()
 	now := repositoryTestNow()
 	cutoff := timestamp.From(now)
-	repo := repository.NewDatabaseCleanupRepository(database)
+	repo := store.NewDatabaseCleanupRepository(database)
 
 	seedCleanupAuthGrants(t, database, now)
 	assertCleanupBatches(t, "auth grants", func(limit int) (int64, error) {

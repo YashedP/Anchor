@@ -12,8 +12,8 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
+	"github.com/YashedP/go-boilerplate/internal/identity"
 	"github.com/YashedP/go-boilerplate/internal/middleware"
-	"github.com/YashedP/go-boilerplate/internal/service"
 )
 
 // Hypothesis (audit): the ended-session safety net swallows the handler's
@@ -32,7 +32,7 @@ func TestEndedSessionGuardLogsTheErrorItReplaces(t *testing.T) {
 
 	const accessToken = "eyJhbGciOiJNTC1EU0EtNDQifQ.secret-payload.secret-signature" //nolint:gosec // Fake token proving it never reaches logs.
 
-	guard := middleware.EndedSessionGuard(&currentSessionStub{err: service.ErrSessionNotActive}, httpcookie.NewAuthCookies(&config.Config{}))
+	guard := middleware.EndedSessionGuard(&currentSessionStub{err: identity.ErrSessionNotActive}, httpcookie.NewAuthCookies(&config.Config{}))
 	handler := api.Handle(guard(func(http.ResponseWriter, *http.Request) error {
 		return errHandlerFailed
 	}))

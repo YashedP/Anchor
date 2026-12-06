@@ -1,5 +1,5 @@
 //nolint:wsl_v5 // Scenario tests group setup, action, and assertions tightly for readability.
-package service_test
+package identity_test
 
 import (
 	"context"
@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/YashedP/go-boilerplate/internal/service"
+	"github.com/YashedP/go-boilerplate/internal/identity"
 )
 
 // Hypothesis: binding an OAuth callback to a session by its refresh cookie
@@ -27,7 +27,7 @@ func TestRefreshTokenOwnerNamesSessionAndLiveness(t *testing.T) {
 		other := fixture.newSession(t)
 
 		readOnly := fixture.readOnlyService(t)
-		owner := func(token string) (service.RefreshTokenOwner, error) {
+		owner := func(token string) (identity.RefreshTokenOwner, error) {
 			return readOnly.RefreshTokenOwner(context.Background(), token)
 		}
 
@@ -55,7 +55,7 @@ func TestRefreshTokenOwnerNamesSessionAndLiveness(t *testing.T) {
 			"malformed": "not a token",
 			"unknown":   fixture.start.RefreshToken[:len(fixture.start.RefreshToken)-2] + "AA",
 		} {
-			if _, err := owner(token); !errors.Is(err, service.ErrRefreshTokenInvalid) {
+			if _, err := owner(token); !errors.Is(err, identity.ErrRefreshTokenInvalid) {
 				t.Fatalf("RefreshTokenOwner(%s) error = %v, want ErrRefreshTokenInvalid", name, err)
 			}
 		}
@@ -76,7 +76,7 @@ func TestRefreshTokenOwnerNamesSessionAndLiveness(t *testing.T) {
 		if err := fixture.service.DeleteUserSession(context.Background(), refreshTestUserID, sessionID); err != nil {
 			t.Fatalf("DeleteUserSession() error = %v", err)
 		}
-		if _, err := owner(recovered); !errors.Is(err, service.ErrRefreshTokenInvalid) {
+		if _, err := owner(recovered); !errors.Is(err, identity.ErrRefreshTokenInvalid) {
 			t.Fatalf("RefreshTokenOwner(ended session) error = %v, want ErrRefreshTokenInvalid", err)
 		}
 	})

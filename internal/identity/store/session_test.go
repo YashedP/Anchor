@@ -1,5 +1,5 @@
 //nolint:wsl_v5 // Repository contract tests group setup and assertions tightly for readability.
-package repository_test
+package store_test
 
 import (
 	"context"
@@ -11,8 +11,8 @@ import (
 
 	"github.com/jmoiron/sqlx"
 
+	"github.com/YashedP/go-boilerplate/internal/identity/store"
 	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
@@ -37,7 +37,7 @@ func runSessionRefreshRotationContract(t *testing.T, database *sqlx.DB) {
 	t.Helper()
 
 	ctx := context.Background()
-	sessions := repository.NewSessionRepository(database)
+	sessions := store.NewSessionRepository(database)
 	now := timestamp.From(repositoryTestNow())
 	seedUser(t, database, "rotation-user")
 	seedUser(t, database, "other-user")
@@ -54,7 +54,7 @@ func runSessionRefreshRotationContract(t *testing.T, database *sqlx.DB) {
 		!rotated.LastSeenAt.Equal(now.Add(time.Minute).Time) {
 		t.Fatalf("rotated session = %#v", rotated)
 	}
-	if _, err := sessions.RotateRefreshToken(ctx, "hash-a", testHashC, now.Add(2*time.Minute), testMaxSuperseded); !errors.Is(err, repository.ErrSessionNotFound) {
+	if _, err := sessions.RotateRefreshToken(ctx, "hash-a", testHashC, now.Add(2*time.Minute), testMaxSuperseded); !errors.Is(err, store.ErrSessionNotFound) {
 		t.Fatalf("second rotation of replaced token error = %v, want ErrSessionNotFound", err)
 	}
 
@@ -77,26 +77,26 @@ func runSessionRefreshRotationContract(t *testing.T, database *sqlx.DB) {
 			t.Fatalf("RefreshTokenState(%s) = %#v at %v", hash, state.Session, state.GraceAt)
 		}
 	}
-	if _, err := sessions.RefreshTokenState(ctx, "hash-unknown", now); !errors.Is(err, repository.ErrSessionNotFound) {
+	if _, err := sessions.RefreshTokenState(ctx, "hash-unknown", now); !errors.Is(err, store.ErrSessionNotFound) {
 		t.Fatalf("RefreshTokenState(unknown) error = %v, want ErrSessionNotFound", err)
 	}
 
 	// Hypothesis: an expired session can still rotate or classify a token.
 	afterExpiry := now.Add(25 * time.Hour)
-	if _, err := sessions.RotateRefreshToken(ctx, testHashC, "hash-late", afterExpiry, testMaxSuperseded); !errors.Is(err, repository.ErrSessionNotFound) {
+	if _, err := sessions.RotateRefreshToken(ctx, testHashC, "hash-late", afterExpiry, testMaxSuperseded); !errors.Is(err, store.ErrSessionNotFound) {
 		t.Fatalf("RotateRefreshToken(expired) error = %v, want ErrSessionNotFound", err)
 	}
 	for _, hash := range []string{"hash-a", testHashC} {
-		if _, err := sessions.RefreshTokenState(ctx, hash, afterExpiry); !errors.Is(err, repository.ErrSessionNotFound) {
+		if _, err := sessions.RefreshTokenState(ctx, hash, afterExpiry); !errors.Is(err, store.ErrSessionNotFound) {
 			t.Fatalf("RefreshTokenState(%s, expired) error = %v, want ErrSessionNotFound", hash, err)
 		}
 	}
 
 	// Hypothesis: a session lookup by ID leaks another user's session.
-	if _, err := sessions.ActiveByIDAndUser(ctx, rotationSessionID, "other-user", now); !errors.Is(err, repository.ErrSessionNotFound) {
+	if _, err := sessions.ActiveByIDAndUser(ctx, rotationSessionID, "other-user", now); !errors.Is(err, store.ErrSessionNotFound) {
 		t.Fatalf("ActiveByIDAndUser(other user) error = %v, want ErrSessionNotFound", err)
 	}
-	if _, err := sessions.ActiveByIDAndUser(ctx, rotationSessionID, "rotation-user", afterExpiry); !errors.Is(err, repository.ErrSessionNotFound) {
+	if _, err := sessions.ActiveByIDAndUser(ctx, rotationSessionID, "rotation-user", afterExpiry); !errors.Is(err, store.ErrSessionNotFound) {
 		t.Fatalf("ActiveByIDAndUser(expired) error = %v, want ErrSessionNotFound", err)
 	}
 
@@ -106,7 +106,7 @@ func runSessionRefreshRotationContract(t *testing.T, database *sqlx.DB) {
 	if err != nil || !updated.RecentAuthVerifiedAt.Equal(now.Add(5*time.Minute).Time) || !updated.ExpiresAt.Equal(now.Add(24*time.Hour).Time) {
 		t.Fatalf("UpdateRecentAuthVerifiedAt() = %#v, %v", updated, err)
 	}
-	if _, err := sessions.UpdateRecentAuthVerifiedAt(ctx, rotationSessionID, "other-user", now); !errors.Is(err, repository.ErrSessionNotFound) {
+	if _, err := sessions.UpdateRecentAuthVerifiedAt(ctx, rotationSessionID, "other-user", now); !errors.Is(err, store.ErrSessionNotFound) {
 		t.Fatalf("UpdateRecentAuthVerifiedAt(other user) error = %v, want ErrSessionNotFound", err)
 	}
 }
@@ -125,7 +125,7 @@ func runSessionRefreshRecoveryContract(t *testing.T, database *sqlx.DB) {
 	t.Helper()
 
 	ctx := context.Background()
-	sessions := repository.NewSessionRepository(database)
+	sessions := store.NewSessionRepository(database)
 	start := timestamp.From(repositoryTestNow())
 	seedUser(t, database, "lost-user")
 	seedSession(t, database, "lost-session", "lost-user", "hash-a")
@@ -134,7 +134,7 @@ func runSessionRefreshRecoveryContract(t *testing.T, database *sqlx.DB) {
 	}
 
 	later := start.Add(time.Minute)
-	recovery := repository.RefreshTokenRecovery{
+	recovery := store.RefreshTokenRecovery{
 		SessionID:       "lost-session",
 		PreviousHash:    "hash-a",
 		UndeliveredHash: testHashB,
@@ -152,8 +152,8 @@ func runSessionRefreshRecoveryContract(t *testing.T, database *sqlx.DB) {
 	insideGrace.GraceCutoff = start.Add(-time.Second)
 	pastRecovery := recovery
 	pastRecovery.RecoveryCutoff = start.Add(time.Second)
-	for name, attempt := range map[string]repository.RefreshTokenRecovery{"inside grace": insideGrace, "past recovery": pastRecovery} {
-		if _, err := sessions.RecoverRefreshToken(ctx, attempt); !errors.Is(err, repository.ErrSessionNotFound) {
+	for name, attempt := range map[string]store.RefreshTokenRecovery{"inside grace": insideGrace, "past recovery": pastRecovery} {
+		if _, err := sessions.RecoverRefreshToken(ctx, attempt); !errors.Is(err, store.ErrSessionNotFound) {
 			t.Fatalf("RecoverRefreshToken(%s) error = %v, want ErrSessionNotFound", name, err)
 		}
 	}
@@ -190,8 +190,8 @@ func runSessionRefreshRecoveryContract(t *testing.T, database *sqlx.DB) {
 	again.NewHash = "hash-d"
 	again.Now = later.Add(time.Minute)
 	again.GraceCutoff = again.Now.Add(-30 * time.Second)
-	for name, attempt := range map[string]repository.RefreshTokenRecovery{"same view": recovery, "later": again} {
-		if _, err := sessions.RecoverRefreshToken(ctx, attempt); !errors.Is(err, repository.ErrSessionNotFound) {
+	for name, attempt := range map[string]store.RefreshTokenRecovery{"same view": recovery, "later": again} {
+		if _, err := sessions.RecoverRefreshToken(ctx, attempt); !errors.Is(err, store.ErrSessionNotFound) {
 			t.Fatalf("repeated recovery (%s) error = %v, want ErrSessionNotFound", name, err)
 		}
 	}
@@ -214,7 +214,7 @@ func runSessionRefreshTokenDeletionContract(t *testing.T, database *sqlx.DB) {
 	t.Helper()
 
 	ctx := context.Background()
-	sessions := repository.NewSessionRepository(database)
+	sessions := store.NewSessionRepository(database)
 	now := timestamp.From(repositoryTestNow())
 	seedUser(t, database, "delete-user")
 	seedSession(t, database, "delete-session", "delete-user", "delete-a")
@@ -235,17 +235,17 @@ func runSessionRefreshTokenDeletionContract(t *testing.T, database *sqlx.DB) {
 		{hash: "bystander-a", graceAt: now},
 		{hash: "delete-a", graceAt: now.Add(-time.Second)},
 	} {
-		if err := sessions.EndSessionAfterRefreshTokenReuse(ctx, "delete-session", attempt.hash, attempt.graceAt); !errors.Is(err, repository.ErrRefreshTokenStateChanged) {
+		if err := sessions.EndSessionAfterRefreshTokenReuse(ctx, "delete-session", attempt.hash, attempt.graceAt); !errors.Is(err, store.ErrRefreshTokenStateChanged) {
 			t.Fatalf("EndSessionAfterRefreshTokenReuse(%q) error = %v, want ErrRefreshTokenStateChanged", attempt.hash, err)
 		}
 	}
-	if err := sessions.EndSessionAfterRefreshTokenReuse(ctx, "missing-session", "delete-a", now); !errors.Is(err, repository.ErrSessionNotFound) {
+	if err := sessions.EndSessionAfterRefreshTokenReuse(ctx, "missing-session", "delete-a", now); !errors.Is(err, store.ErrSessionNotFound) {
 		t.Fatalf("EndSessionAfterRefreshTokenReuse(missing session) error = %v, want ErrSessionNotFound", err)
 	}
 
 	// Hypothesis: logout by refresh cookie accepts garbage or a session ID.
 	for _, hash := range []string{"", "garbage", "delete-session"} {
-		if err := sessions.DeleteByAnyRefreshTokenHash(ctx, hash); !errors.Is(err, repository.ErrSessionNotFound) {
+		if err := sessions.DeleteByAnyRefreshTokenHash(ctx, hash); !errors.Is(err, store.ErrSessionNotFound) {
 			t.Fatalf("DeleteByAnyRefreshTokenHash(%q) error = %v, want ErrSessionNotFound", hash, err)
 		}
 	}
@@ -287,12 +287,11 @@ func runSupersededRefreshTokensLifetimeContract(t *testing.T, database *sqlx.DB)
 
 	ctx := context.Background()
 	now := repositoryTestNow()
-	sessions := repository.NewSessionRepository(database)
-	auth := repository.NewAuthRepository(database)
-	users := repository.NewUserRepository(database)
-	cleanup := repository.NewDatabaseCleanupRepository(database)
+	sessions := store.NewSessionRepository(database)
+	auth := store.NewAuthRepository(database)
+	users := store.NewUserRepository(database)
+	cleanup := store.NewDatabaseCleanupRepository(database)
 	seedUser(t, database, "lifetime-user")
-	seedSubscription(t, database, "lifetime-subscription", "lifetime-user")
 
 	exec := func(query string, args ...any) {
 		t.Helper()
@@ -312,7 +311,7 @@ func runSupersededRefreshTokensLifetimeContract(t *testing.T, database *sqlx.DB)
 		}},
 		{name: "password change", end: func(sessionID string) {
 			exec(`UPDATE users SET password_hash = 'old-hash' WHERE id = 'lifetime-user'`)
-			replacement, err := auth.UpdatePasswordAndReplaceSession(ctx, repository.PasswordChange{
+			replacement, err := auth.UpdatePasswordAndReplaceSession(ctx, store.PasswordChange{
 				UserID: "lifetime-user", CurrentSessionID: sessionID, ExpectedPasswordHash: "old-hash",
 				NewPasswordHash: "new-hash", ReplacementID: "after-change-" + sessionID,
 				ReplacementTokenHash: "after-change-hash-" + sessionID, Now: timestamp.From(now),
@@ -344,12 +343,12 @@ func runSupersededRefreshTokensLifetimeContract(t *testing.T, database *sqlx.DB)
 			}
 		}},
 		{name: "refresh-token limit", end: func(sessionID string) {
-			if _, err := sessions.RotateRefreshToken(ctx, sessionID+"-c", sessionID+"-d", timestamp.From(now), 2); !errors.Is(err, repository.ErrRefreshTokenLimitReached) {
+			if _, err := sessions.RotateRefreshToken(ctx, sessionID+"-c", sessionID+"-d", timestamp.From(now), 2); !errors.Is(err, store.ErrRefreshTokenLimitReached) {
 				t.Fatalf("RotateRefreshToken(at limit) error = %v, want ErrRefreshTokenLimitReached", err)
 			}
 		}},
 		{name: "account deletion", end: func(string) {
-			if _, err := users.DeleteAccountIfAllowed(ctx, "lifetime-user", timestamp.From(now)); err != nil {
+			if _, err := users.DeleteAccountIfAllowed(ctx, "lifetime-user", &recordingHook{}); err != nil {
 				t.Fatalf("DeleteAccountIfAllowed() error = %v", err)
 			}
 		}},
@@ -372,7 +371,7 @@ func runSupersededRefreshTokensLifetimeContract(t *testing.T, database *sqlx.DB)
 	}
 }
 
-func rotateChain(t *testing.T, sessions repository.SessionRepository, now timestamp.Time, hashes ...string) {
+func rotateChain(t *testing.T, sessions store.SessionRepository, now timestamp.Time, hashes ...string) {
 	t.Helper()
 
 	for index := 1; index < len(hashes); index++ {
@@ -413,7 +412,7 @@ func TestSessionRefreshRotationRaceHasOneWinnerPostgres(t *testing.T) {
 func runSessionRefreshRotationRace(t *testing.T, database *sqlx.DB) {
 	t.Helper()
 
-	sessions := repository.NewSessionRepository(database)
+	sessions := store.NewSessionRepository(database)
 	now := timestamp.From(repositoryTestNow())
 	seedUser(t, database, "race-user")
 	seedSession(t, database, "race-session", "race-user", "race-hash")
@@ -435,7 +434,7 @@ func runSessionRefreshRotationRace(t *testing.T, database *sqlx.DB) {
 			if index%2 == 0 {
 				_, err = sessions.RotateRefreshToken(context.Background(), "race-current", newHash, later, testMaxSuperseded)
 			} else {
-				_, err = sessions.RecoverRefreshToken(context.Background(), repository.RefreshTokenRecovery{
+				_, err = sessions.RecoverRefreshToken(context.Background(), store.RefreshTokenRecovery{
 					SessionID: "race-session", PreviousHash: "race-hash", UndeliveredHash: "race-current",
 					NewHash: newHash, Now: later, GraceCutoff: later.Add(-30 * time.Second),
 					RecoveryCutoff: later.Add(-6 * time.Minute), MaxSuperseded: testMaxSuperseded,
@@ -446,7 +445,7 @@ func runSessionRefreshRotationRace(t *testing.T, database *sqlx.DB) {
 				mu.Lock()
 				winners = append(winners, newHash)
 				mu.Unlock()
-			case !errors.Is(err, repository.ErrSessionNotFound):
+			case !errors.Is(err, store.ErrSessionNotFound):
 				t.Errorf("contender %d error = %v", index, err)
 			}
 		})

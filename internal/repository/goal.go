@@ -49,13 +49,14 @@ type GoalRepository interface {
 }
 
 type goalRepository struct {
-	db *sqlx.DB
+	db       *sqlx.DB
+	accounts AccountLocker
 }
 
 var _ GoalRepository = (*goalRepository)(nil)
 
-func NewGoalRepository(db *sqlx.DB) *goalRepository {
-	return &goalRepository{db: db}
+func NewGoalRepository(db *sqlx.DB, accounts AccountLocker) *goalRepository {
+	return &goalRepository{db: db, accounts: accounts}
 }
 
 func (r *goalRepository) CreateWithEntriesWithinLimit(
@@ -75,7 +76,7 @@ func (r *goalRepository) CreateWithEntriesWithinLimit(
 
 	defer func() { _ = tx.Rollback() }()
 
-	if err := lockUser(ctx, tx, goal.UserID, ErrUserNotFound); err != nil {
+	if err := lockUser(ctx, r.accounts, tx, goal.UserID); err != nil {
 		return fmt.Errorf("lock goal owner: %w", err)
 	}
 

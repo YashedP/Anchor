@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/repository"
@@ -23,120 +22,19 @@ import (
 
 var errBillingStateUnavailable = errors.New("billing state unavailable")
 
-func TestAuthServiceUpdatePassword(t *testing.T) {
-	t.Parallel()
-
-	newFixture := func(t *testing.T) *authServiceFixture {
-		t.Helper()
-
-		fixture := newAuthServiceFixture(t)
-		now := timestamp.Now()
-		fixture.sessionRepo.sessionsByID[serviceTestSessionID] = &model.Session{
-			ID: serviceTestSessionID, UserID: serviceTestUserID, TokenHash: "current-hash",
-			ExpiresAt: now.Add(time.Hour), CreatedAt: now, LastSeenAt: now, RecentAuthVerifiedAt: now,
-		}
-
-		return fixture
-	}
-
-	t.Run("rejects passwordless and wrong current password", func(t *testing.T) {
-		t.Parallel()
-
-		fixture := newFixture(t)
-		userRepo, svc := fixture.userRepo, fixture.service
-		userRepo.users[serviceTestUserID] = testUser(t, serviceTestUserID, "user@example.com", "", true)
-
-		if _, err := svc.UpdatePassword(context.Background(), serviceTestUserID, serviceTestSessionID, "old", "new"); !errors.Is(err, service.ErrPasswordlessPasswordUpdate) {
-			t.Fatalf("UpdatePassword() passwordless error = %v, want ErrPasswordlessPasswordUpdate", err)
-		}
-
-		userRepo.users[serviceTestUserID] = testUser(t, serviceTestUserID, "user@example.com", "old-password", true)
-		if _, err := svc.UpdatePassword(context.Background(), serviceTestUserID, serviceTestSessionID, "wrong", "new"); !errors.Is(err, service.ErrInvalidCurrentPassword) {
-			t.Fatalf("UpdatePassword() wrong password error = %v, want ErrInvalidCurrentPassword", err)
-		}
-	})
-
-	// Hypothesis (audit): a revoked but unexpired access token plus the
-	// password can still change the password, or learns whether a guessed
-	// password is right.
-	t.Run("requires the caller's session before checking the password", func(t *testing.T) {
-		t.Parallel()
-
-		fixture := newFixture(t)
-		fixture.userRepo.users[serviceTestUserID] = testUser(t, serviceTestUserID, "user@example.com", "old-password", true)
-		delete(fixture.sessionRepo.sessionsByID, serviceTestSessionID)
-
-		for _, guess := range []string{"old-password", "wrong"} {
-			if _, err := fixture.service.UpdatePassword(context.Background(), serviceTestUserID, serviceTestSessionID, guess, "new-password"); !errors.Is(err, service.ErrSessionNotActive) {
-				t.Fatalf("UpdatePassword(revoked session) error = %v, want ErrSessionNotActive", err)
-			}
-		}
-		if fixture.authRepo.updatePasswordUserID != "" {
-			t.Fatal("a revoked session reached the password change")
-		}
-
-		fixture.authRepo.updatePasswordErr = repository.ErrSessionNotFound
-		fixture.sessionRepo.sessionsByID[serviceTestSessionID] = &model.Session{
-			ID: serviceTestSessionID, UserID: serviceTestUserID, ExpiresAt: timestamp.Now().Add(time.Hour),
-		}
-		if _, err := fixture.service.UpdatePassword(context.Background(), serviceTestUserID, serviceTestSessionID, "old-password", "new-password"); !errors.Is(err, service.ErrSessionNotActive) {
-			t.Fatalf("UpdatePassword(session revoked concurrently) error = %v, want ErrSessionNotActive", err)
-		}
-	})
-
-	t.Run("maps concurrent password state change and replaces the session", func(t *testing.T) {
-		t.Parallel()
-
-		fixture := newFixture(t)
-		authRepo, svc := fixture.authRepo, fixture.service
-		authRepo.updatePasswordErr = repository.ErrPasswordStateChanged
-		fixture.userRepo.users[serviceTestUserID] = testUser(t, serviceTestUserID, "user@example.com", "old-password", true)
-
-		if _, err := svc.UpdatePassword(context.Background(), serviceTestUserID, serviceTestSessionID, "old-password", "new-password"); !errors.Is(err, service.ErrInvalidCurrentPassword) {
-			t.Fatalf("UpdatePassword() concurrent change error = %v, want ErrInvalidCurrentPassword", err)
-		}
-
-		authRepo.updatePasswordErr = nil
-		start, err := svc.UpdatePassword(context.Background(), serviceTestUserID, serviceTestSessionID, "old-password", "new-password")
-		if err != nil {
-			t.Fatalf("UpdatePassword() error = %v", err)
-		}
-		if start.Session.ID == serviceTestSessionID || start.RefreshToken == "" || start.AccessToken.Value == "" {
-			t.Fatalf("UpdatePassword() start = %#v, want a new session with both tokens", start)
-		}
-		claims, err := fixture.accessTokens.Verify(start.AccessToken.Value)
-		if err != nil || claims.SessionID != start.Session.ID {
-			t.Fatalf("new access token claims = %#v, %v; want the replacement session", claims, err)
-		}
-
-		if authRepo.updatePasswordUserID != serviceTestUserID ||
-			authRepo.updatePasswordSessionID != serviceTestSessionID ||
-			authRepo.updatePasswordExpectedHash == "" ||
-			authRepo.updatePasswordNewHash == "" ||
-			authRepo.updatePasswordExpectedHash == authRepo.updatePasswordNewHash {
-			t.Fatalf("UpdatePasswordAndReplaceSession() = user:%q session:%q old:%q new:%q",
-				authRepo.updatePasswordUserID,
-				authRepo.updatePasswordSessionID,
-				authRepo.updatePasswordExpectedHash,
-				authRepo.updatePasswordNewHash,
-			)
-		}
-	})
-}
-
 func TestUserServiceCompleteOnboarding(t *testing.T) {
 	t.Parallel()
 
-	userRepo := newFakeUserRepo()
+	accounts := newFakeAccountIdentity()
 	emailService := &fakeEmailService{notificationErr: errWelcomeEmailDown}
-	svc := service.NewUserService(userRepo, &fakeUserObjectCleanup{}, emailService)
+	svc := service.NewUserService(accounts, &fakeUserObjectCleanup{}, emailService)
 
 	if err := svc.CompleteOnboarding(context.Background(), serviceTestUserID, serviceTestDisplayName); err != nil {
 		t.Fatalf("CompleteOnboarding() returned best-effort email error = %v", err)
 	}
 
-	if userRepo.completedOnboardingUserID != serviceTestUserID ||
-		userRepo.completedOnboardingName != serviceTestDisplayName ||
+	if accounts.completedOnboardingUserID != serviceTestUserID ||
+		accounts.completedOnboardingName != serviceTestDisplayName ||
 		len(emailService.welcomeEmails) != 1 ||
 		emailService.welcomeEmails[0].email != serviceTestOnboardingEmail ||
 		emailService.welcomeEmails[0].name != serviceTestDisplayName {
@@ -152,9 +50,9 @@ func TestUserServiceOnboardingLogOmitsDisplayName(t *testing.T) { //nolint:paral
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(originalLogger) })
 
-	userRepo := newFakeUserRepo()
+	accounts := newFakeAccountIdentity()
 	emailService := &fakeEmailService{}
-	svc := service.NewUserService(userRepo, &fakeUserObjectCleanup{}, emailService)
+	svc := service.NewUserService(accounts, &fakeUserObjectCleanup{}, emailService)
 	if err := svc.CompleteOnboarding(context.Background(), serviceTestUserID, privateDisplayName); err != nil {
 		t.Fatalf("CompleteOnboarding() error = %v", err)
 	}
@@ -166,7 +64,7 @@ func TestUserServiceOnboardingLogOmitsDisplayName(t *testing.T) { //nolint:paral
 	if strings.Contains(output, privateDisplayName) || strings.Contains(output, `"name":`) {
 		t.Fatalf("CompleteOnboarding() log = %q, want no display name", output)
 	}
-	if userRepo.completedOnboardingName != privateDisplayName || len(emailService.welcomeEmails) != 1 || emailService.welcomeEmails[0].name != privateDisplayName {
+	if accounts.completedOnboardingName != privateDisplayName || len(emailService.welcomeEmails) != 1 || emailService.welcomeEmails[0].name != privateDisplayName {
 		t.Fatalf("CompleteOnboarding() did not preserve display name persistence and welcome email behavior")
 	}
 }
@@ -179,25 +77,25 @@ func TestUserServiceDeleteAccount(t *testing.T) {
 	t.Run("maps blocked deletion to active subscription", func(t *testing.T) {
 		t.Parallel()
 
-		userRepo := newFakeUserRepo()
-		userRepo.deleteAccountErr = repository.ErrAccountDeletionBlocked
-		svc := service.NewUserService(userRepo, &fakeUserObjectCleanup{}, &fakeEmailService{})
+		accounts := newFakeAccountIdentity()
+		accounts.deleteAccountErr = repository.ErrAccountDeletionBlocked
+		svc := service.NewUserService(accounts, &fakeUserObjectCleanup{}, &fakeEmailService{})
 
 		if err := svc.DeleteAccount(context.Background(), serviceTestUserID); !errors.Is(err, service.ErrActiveSubscription) {
 			t.Fatalf("DeleteAccount() error = %v, want ErrActiveSubscription", err)
 		}
 
-		if userRepo.deletedID != "" {
-			t.Fatalf("DeleteAccount() deleted user %q despite active paid subscription", userRepo.deletedID)
+		if accounts.deletedID != "" {
+			t.Fatalf("DeleteAccount() deleted user %q despite active paid subscription", accounts.deletedID)
 		}
 	})
 
 	t.Run("maps a pending checkout reservation separately", func(t *testing.T) {
 		t.Parallel()
 
-		userRepo := newFakeUserRepo()
-		userRepo.deleteAccountErr = repository.ErrAccountCheckoutPending
-		svc := service.NewUserService(userRepo, &fakeUserObjectCleanup{}, &fakeEmailService{})
+		accounts := newFakeAccountIdentity()
+		accounts.deleteAccountErr = repository.ErrAccountCheckoutPending
+		svc := service.NewUserService(accounts, &fakeUserObjectCleanup{}, &fakeEmailService{})
 
 		if err := svc.DeleteAccount(context.Background(), serviceTestUserID); !errors.Is(err, service.ErrCheckoutPending) {
 			t.Fatalf("DeleteAccount() error = %v, want ErrCheckoutPending", err)
@@ -207,13 +105,12 @@ func TestUserServiceDeleteAccount(t *testing.T) {
 	t.Run("deletes database state before best-effort storage and email", func(t *testing.T) {
 		t.Parallel()
 
-		userRepo := newFakeUserRepo()
-		userRepo.users[serviceTestUserID] = testUser(t, serviceTestUserID, "user@example.com", "password", true)
+		accounts := newFakeAccountIdentity()
+		accounts.users[serviceTestUserID] = testUser(t, serviceTestUserID, "user@example.com", "password", true)
 		jobs := []*model.ObjectCleanupJob{
 			{ID: "job-1", StoragePath: "users/user-1/avatar.jpg"},
 		}
-		userRepo.accountDeletion = &repository.AccountDeletionData{
-			Email:       "user@example.com",
+		accounts.accountDeletion = &repository.AccountDeletion{
 			DisplayName: serviceTestDisplayName,
 			CleanupJobs: jobs,
 		}
@@ -221,14 +118,14 @@ func TestUserServiceDeleteAccount(t *testing.T) {
 			processErr: errStorageDown,
 		}
 		emailService := &fakeEmailService{err: errEmailDown}
-		svc := service.NewUserService(userRepo, objectCleanup, emailService)
+		svc := service.NewUserService(accounts, objectCleanup, emailService)
 
 		if err := svc.DeleteAccount(context.Background(), serviceTestUserID); err != nil {
 			t.Fatalf("DeleteAccount() returned best-effort side-effect error = %v", err)
 		}
 
-		if userRepo.deletedID != serviceTestUserID {
-			t.Fatalf("DeleteAccount() deleted user = %q, want %q", userRepo.deletedID, serviceTestUserID)
+		if accounts.deletedID != serviceTestUserID {
+			t.Fatalf("DeleteAccount() deleted user = %q, want %q", accounts.deletedID, serviceTestUserID)
 		}
 
 		if len(objectCleanup.jobs) != 1 || objectCleanup.jobs[0].ID != "job-1" {
@@ -243,10 +140,10 @@ func TestUserServiceDeleteAccount(t *testing.T) {
 	t.Run("profile not found falls back to generic display name", func(t *testing.T) {
 		t.Parallel()
 
-		userRepo := newFakeUserRepo()
-		userRepo.users[serviceTestUserID] = testUser(t, serviceTestUserID, "user@example.com", "password", true)
+		accounts := newFakeAccountIdentity()
+		accounts.users[serviceTestUserID] = testUser(t, serviceTestUserID, "user@example.com", "password", true)
 		emailService := &fakeEmailService{}
-		svc := service.NewUserService(userRepo, &fakeUserObjectCleanup{}, emailService)
+		svc := service.NewUserService(accounts, &fakeUserObjectCleanup{}, emailService)
 
 		if err := svc.DeleteAccount(context.Background(), serviceTestUserID); err != nil {
 			t.Fatalf("DeleteAccount() error = %v", err)

@@ -13,6 +13,8 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
+var ErrProfileNotFound = errors.New("profile not found")
+
 // ProfileRepository defines persistence operations for profiles.
 // consumeriface:ignore
 type ProfileRepository interface {

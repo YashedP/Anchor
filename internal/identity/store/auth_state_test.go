@@ -1,5 +1,5 @@
 //nolint:paralleltest,wsl_v5 // Migration-backed tests favor compact setup/action/assertion flows.
-package repository_test
+package store_test
 
 import (
 	"context"
@@ -10,8 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/YashedP/go-boilerplate/internal/identity/store"
 	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
@@ -22,7 +22,7 @@ const (
 
 func TestAuthRepositoryPasswordResetChallengeLifecycle(t *testing.T) {
 	database := newRepositoryTestDB(t)
-	repo := repository.NewAuthRepository(database)
+	repo := store.NewAuthRepository(database)
 	now := timestamp.From(repositoryTestNow())
 	seedUserWithEmail(t, database, passwordResetTestUserID, "reset@example.com")
 
@@ -53,13 +53,13 @@ func TestAuthRepositoryPasswordResetChallengeLifecycle(t *testing.T) {
 		ExpiresAt: now.Add(time.Hour),
 		CreatedAt: now,
 	}
-	if err := repo.CompletePasswordResetChallenge(context.Background(), challenge.ID, "browser-hash", "wrong-code", 5, grant, now); !errors.Is(err, repository.ErrEmailAuthCodeInvalid) {
+	if err := repo.CompletePasswordResetChallenge(context.Background(), challenge.ID, "browser-hash", "wrong-code", 5, grant, now); !errors.Is(err, store.ErrEmailAuthCodeInvalid) {
 		t.Fatalf("wrong code error = %v, want ErrEmailAuthCodeInvalid", err)
 	}
 	if failed := emailChallengeFailedAttempts(t, database, challenge.ID); failed != 1 {
 		t.Fatalf("failed attempts = %d, want 1", failed)
 	}
-	if err := repo.CompletePasswordResetChallenge(context.Background(), challenge.ID, "wrong-browser", "code-hash", 5, grant, now); !errors.Is(err, repository.ErrEmailAuthChallengeNotFound) {
+	if err := repo.CompletePasswordResetChallenge(context.Background(), challenge.ID, "wrong-browser", "code-hash", 5, grant, now); !errors.Is(err, store.ErrEmailAuthChallengeNotFound) {
 		t.Fatalf("wrong browser error = %v, want ErrEmailAuthChallengeNotFound", err)
 	}
 	if err := repo.CompletePasswordResetChallenge(context.Background(), challenge.ID, "browser-hash", "code-hash", 5, grant, now); err != nil {
@@ -68,7 +68,7 @@ func TestAuthRepositoryPasswordResetChallengeLifecycle(t *testing.T) {
 	if grant.UserID != passwordResetTestUserID || mustCount(t, database, `SELECT COUNT(*) FROM email_auth_challenges WHERE id = $1`, challenge.ID) != 0 {
 		t.Fatalf("grant/challenge state = %#v, want consumed challenge for reset-user", grant)
 	}
-	if err := repo.CompletePasswordResetChallenge(context.Background(), challenge.ID, "browser-hash", "code-hash", 5, grant, now); !errors.Is(err, repository.ErrEmailAuthChallengeNotFound) {
+	if err := repo.CompletePasswordResetChallenge(context.Background(), challenge.ID, "browser-hash", "code-hash", 5, grant, now); !errors.Is(err, store.ErrEmailAuthChallengeNotFound) {
 		t.Fatalf("replay error = %v, want ErrEmailAuthChallengeNotFound", err)
 	}
 
@@ -94,24 +94,24 @@ func TestAuthRepositoryPasswordResetChallengeLifecycle(t *testing.T) {
 
 func TestAuthRepositoryPasswordResetChallengeRejectsStaleAndPasswordlessEmail(t *testing.T) {
 	database := newRepositoryTestDB(t)
-	repo := repository.NewAuthRepository(database)
+	repo := store.NewAuthRepository(database)
 	now := timestamp.From(repositoryTestNow())
 	seedUserWithEmail(t, database, "passwordless", "passwordless@example.com")
 	mustExec(t, database, `UPDATE users SET password_hash = NULL WHERE id = $1`, "passwordless")
 
 	challenge := passwordResetChallenge("passwordless-reset", "passwordless@example.com", "browser", "code", now)
-	if err := repo.CreatePasswordResetChallenge(context.Background(), challenge.Email, challenge); !errors.Is(err, repository.ErrPasswordNotSet) {
+	if err := repo.CreatePasswordResetChallenge(context.Background(), challenge.Email, challenge); !errors.Is(err, store.ErrPasswordNotSet) {
 		t.Fatalf("passwordless reset error = %v, want ErrPasswordNotSet", err)
 	}
-	if err := repo.CreatePasswordResetChallenge(context.Background(), "missing@example.com", challenge); !errors.Is(err, repository.ErrUserNotFound) {
+	if err := repo.CreatePasswordResetChallenge(context.Background(), "missing@example.com", challenge); !errors.Is(err, store.ErrUserNotFound) {
 		t.Fatalf("missing reset error = %v, want ErrUserNotFound", err)
 	}
 }
 
 func TestAuthRepositoryEmailChangeChallengeInvalidatesOldAddressRecovery(t *testing.T) {
 	database := newRepositoryTestDB(t)
-	repo := repository.NewAuthRepository(database)
-	challengeRepo := repository.NewEmailAuthChallengeRepository(database)
+	repo := store.NewAuthRepository(database)
+	challengeRepo := store.NewEmailAuthChallengeRepository(database)
 	now := timestamp.From(repositoryTestNow())
 	seedUserWithEmail(t, database, "email-owner", "old@example.com")
 	seedSession(t, database, "email-session", "email-owner", "email-session-hash")
@@ -142,18 +142,19 @@ func TestAuthRepositoryEmailChangeChallengeInvalidatesOldAddressRecovery(t *test
 		ExpiresAt:         now.Add(time.Hour),
 		CreatedAt:         now,
 	}
-	request, err := repo.RequestEmailChange(context.Background(), "email-owner", "email-session", emailChallenge)
+	displayName := &recordingHook{}
+	oldEmail, err := repo.RequestEmailChange(context.Background(), "email-owner", "email-session", emailChallenge, displayName)
 	if err != nil {
 		t.Fatalf("RequestEmailChange() error = %v", err)
 	}
-	if request.OldEmail != "old@example.com" || emailChallenge.SessionID == nil || *emailChallenge.SessionID != "email-session" {
-		t.Fatalf("email change request/challenge = %#v/%#v", request, emailChallenge)
+	if oldEmail != "old@example.com" || displayName.runs != 1 || emailChallenge.SessionID == nil || *emailChallenge.SessionID != "email-session" {
+		t.Fatalf("email change old email/hook runs/challenge = %q/%d/%#v", oldEmail, displayName.runs, emailChallenge)
 	}
 
-	if _, err := repo.CompleteEmailChange(context.Background(), emailChallenge.ID, "email-browser", "email-code", "email-owner", "wrong-session", 5, now); !errors.Is(err, repository.ErrEmailAuthChallengeNotFound) {
+	if _, err := repo.CompleteEmailChange(context.Background(), emailChallenge.ID, "email-browser", "email-code", "email-owner", "wrong-session", 5, now); !errors.Is(err, store.ErrEmailAuthChallengeNotFound) {
 		t.Fatalf("wrong session error = %v, want ErrEmailAuthChallengeNotFound", err)
 	}
-	if _, err := repo.CompleteEmailChange(context.Background(), emailChallenge.ID, "email-browser", "wrong-code", "email-owner", "email-session", 5, now); !errors.Is(err, repository.ErrEmailAuthCodeInvalid) {
+	if _, err := repo.CompleteEmailChange(context.Background(), emailChallenge.ID, "email-browser", "wrong-code", "email-owner", "email-session", 5, now); !errors.Is(err, store.ErrEmailAuthCodeInvalid) {
 		t.Fatalf("wrong code error = %v, want ErrEmailAuthCodeInvalid", err)
 	}
 
@@ -184,14 +185,14 @@ func TestAuthRepositoryEmailChangeChallengeInvalidatesOldAddressRecovery(t *test
 		ExpiresAt: now.Add(time.Hour),
 		CreatedAt: now,
 	}
-	if err := repo.CompletePasswordResetChallenge(context.Background(), resetChallenge.ID, resetChallenge.BrowserSecretHash, resetChallenge.CodeHash, 5, grant, now); !errors.Is(err, repository.ErrEmailAuthChallengeNotFound) {
+	if err := repo.CompletePasswordResetChallenge(context.Background(), resetChallenge.ID, resetChallenge.BrowserSecretHash, resetChallenge.CodeHash, 5, grant, now); !errors.Is(err, store.ErrEmailAuthChallengeNotFound) {
 		t.Fatalf("stale password reset challenge error = %v, want ErrEmailAuthChallengeNotFound", err)
 	}
-	if _, err := repo.CompleteRecentEmailAuth(context.Background(), recentChallenge.ID, recentChallenge.BrowserSecretHash, recentChallenge.CodeHash, userID, sessionID, 5, now); !errors.Is(err, repository.ErrEmailAuthChallengeNotFound) {
+	if _, err := repo.CompleteRecentEmailAuth(context.Background(), recentChallenge.ID, recentChallenge.BrowserSecretHash, recentChallenge.CodeHash, userID, sessionID, 5, now); !errors.Is(err, store.ErrEmailAuthChallengeNotFound) {
 		t.Fatalf("stale recent-auth challenge error = %v, want ErrEmailAuthChallengeNotFound", err)
 	}
-	provisionedUser, profile, subscription, signInSession := newEmailAuthProvisioning("stale-sign-in-user", now)
-	if _, err := repo.CompleteEmailSignIn(context.Background(), signInChallenge.ID, signInChallenge.BrowserSecretHash, signInChallenge.CodeHash, 5, provisionedUser, profile, subscription, signInSession, now); !errors.Is(err, repository.ErrEmailAuthChallengeNotFound) {
+	provisionedUser, provision, signInSession := newEmailAuthProvisioning("stale-sign-in-user", now)
+	if _, err := repo.CompleteEmailSignIn(context.Background(), signInChallenge.ID, signInChallenge.BrowserSecretHash, signInChallenge.CodeHash, 5, provisionedUser, signInSession, now, provision); !errors.Is(err, store.ErrEmailAuthChallengeNotFound) {
 		t.Fatalf("stale sign-in challenge error = %v, want ErrEmailAuthChallengeNotFound", err)
 	}
 }
@@ -199,8 +200,8 @@ func TestAuthRepositoryEmailChangeChallengeInvalidatesOldAddressRecovery(t *test
 func TestAuthRepositoryEmailChangeWinsAgainstOldCredentialConsumersPostgres(t *testing.T) {
 	database := newPostgresRepositoryTestDB(t)
 	primePostgresConnectionPool(t, database, 7)
-	authRepo := repository.NewAuthRepository(database)
-	challengeRepo := repository.NewEmailAuthChallengeRepository(database)
+	authRepo := store.NewAuthRepository(database)
+	challengeRepo := store.NewEmailAuthChallengeRepository(database)
 	now := timestamp.From(repositoryTestNow())
 	userID, sessionID := "credential-race-user", "credential-race-session"
 
@@ -228,7 +229,7 @@ func TestAuthRepositoryEmailChangeWinsAgainstOldCredentialConsumersPostgres(t *t
 		ExpiresAt:         now.Add(time.Hour),
 		CreatedAt:         now,
 	}
-	if _, err := authRepo.RequestEmailChange(context.Background(), userID, sessionID, emailChangeChallenge); err != nil {
+	if _, err := authRepo.RequestEmailChange(context.Background(), userID, sessionID, emailChangeChallenge, &recordingHook{}); err != nil {
 		t.Fatalf("RequestEmailChange() error = %v", err)
 	}
 
@@ -341,13 +342,13 @@ func TestAuthRepositoryEmailChangeWinsAgainstOldCredentialConsumersPostgres(t *t
 	if err := <-emailChangeResult; err != nil {
 		t.Fatalf("CompleteEmailChange() error = %v", err)
 	}
-	if err := <-resetChallengeResult; !errors.Is(err, repository.ErrEmailAuthChallengeNotFound) {
+	if err := <-resetChallengeResult; !errors.Is(err, store.ErrEmailAuthChallengeNotFound) {
 		t.Fatalf("racing reset challenge error = %v, want ErrEmailAuthChallengeNotFound", err)
 	}
-	if err := <-resetGrantResult; !errors.Is(err, repository.ErrAuthGrantNotFound) {
+	if err := <-resetGrantResult; !errors.Is(err, store.ErrAuthGrantNotFound) {
 		t.Fatalf("racing reset grant error = %v, want ErrAuthGrantNotFound", err)
 	}
-	if err := <-recentResult; !errors.Is(err, repository.ErrEmailAuthChallengeNotFound) {
+	if err := <-recentResult; !errors.Is(err, store.ErrEmailAuthChallengeNotFound) {
 		t.Fatalf("racing recent challenge error = %v, want ErrEmailAuthChallengeNotFound", err)
 	}
 }
@@ -360,7 +361,7 @@ func isPostgresLockTimeout(err error) bool {
 
 func TestAuthRepositoryEmailChangeConflictRollsBackChallengeConsumption(t *testing.T) {
 	database := newRepositoryTestDB(t)
-	repo := repository.NewAuthRepository(database)
+	repo := store.NewAuthRepository(database)
 	now := timestamp.From(repositoryTestNow())
 	seedUserWithEmail(t, database, "email-owner", "old@example.com")
 	seedSession(t, database, "email-session", "email-owner", "email-session-hash")
@@ -374,12 +375,12 @@ func TestAuthRepositoryEmailChangeConflictRollsBackChallengeConsumption(t *testi
 		ExpiresAt:         now.Add(time.Hour),
 		CreatedAt:         now,
 	}
-	if _, err := repo.RequestEmailChange(context.Background(), "email-owner", "email-session", challenge); err != nil {
+	if _, err := repo.RequestEmailChange(context.Background(), "email-owner", "email-session", challenge, &recordingHook{}); err != nil {
 		t.Fatalf("RequestEmailChange() error = %v", err)
 	}
 	seedUserWithEmail(t, database, "new-owner", emailChangeTestNewEmail)
 
-	if _, err := repo.CompleteEmailChange(context.Background(), challenge.ID, "email-browser", "email-code", "email-owner", "email-session", 5, now); !errors.Is(err, repository.ErrDuplicateEmail) {
+	if _, err := repo.CompleteEmailChange(context.Background(), challenge.ID, "email-browser", "email-code", "email-owner", "email-session", 5, now); !errors.Is(err, store.ErrDuplicateEmail) {
 		t.Fatalf("conflicting completion error = %v, want ErrDuplicateEmail", err)
 	}
 	if got := mustCount(t, database, `SELECT COUNT(*) FROM email_auth_challenges WHERE id = $1`, challenge.ID); got != 1 {
@@ -397,7 +398,7 @@ func TestAuthRepositoryEmailChangeConflictRollsBackChallengeConsumption(t *testi
 
 func TestAuthRepositoryEmailChangePendingMismatchRollsBackChallengeConsumption(t *testing.T) {
 	database := newRepositoryTestDB(t)
-	repo := repository.NewAuthRepository(database)
+	repo := store.NewAuthRepository(database)
 	now := timestamp.From(repositoryTestNow())
 	seedUserWithEmail(t, database, "email-owner", "old@example.com")
 	seedSession(t, database, "email-session", "email-owner", "email-session-hash")
@@ -411,12 +412,12 @@ func TestAuthRepositoryEmailChangePendingMismatchRollsBackChallengeConsumption(t
 		ExpiresAt:         now.Add(time.Hour),
 		CreatedAt:         now,
 	}
-	if _, err := repo.RequestEmailChange(context.Background(), "email-owner", "email-session", challenge); err != nil {
+	if _, err := repo.RequestEmailChange(context.Background(), "email-owner", "email-session", challenge, &recordingHook{}); err != nil {
 		t.Fatalf("RequestEmailChange() error = %v", err)
 	}
 	mustExec(t, database, `UPDATE users SET pending_email = $1 WHERE id = $2`, "different@example.com", "email-owner")
 
-	if _, err := repo.CompleteEmailChange(context.Background(), challenge.ID, "email-browser", "email-code", "email-owner", "email-session", 5, now); !errors.Is(err, repository.ErrPendingEmailMismatch) {
+	if _, err := repo.CompleteEmailChange(context.Background(), challenge.ID, "email-browser", "email-code", "email-owner", "email-session", 5, now); !errors.Is(err, store.ErrPendingEmailMismatch) {
 		t.Fatalf("mismatched completion error = %v, want ErrPendingEmailMismatch", err)
 	}
 	if got := mustCount(t, database, `SELECT COUNT(*) FROM email_auth_challenges WHERE id = $1`, challenge.ID); got != 1 {
@@ -426,7 +427,7 @@ func TestAuthRepositoryEmailChangePendingMismatchRollsBackChallengeConsumption(t
 
 func TestAuthRepositoryPasswordMethodChangesInvalidateRecovery(t *testing.T) {
 	database := newRepositoryTestDB(t)
-	repo := repository.NewAuthRepository(database)
+	repo := store.NewAuthRepository(database)
 	now := timestamp.From(repositoryTestNow())
 	seedUserWithEmail(t, database, "password-method", "password-method@example.com")
 

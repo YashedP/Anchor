@@ -85,3 +85,29 @@ The backend is the token issuer: other services verify access tokens offline
 through its published keys. Mutating browser requests must include CSRF
 protection, and the session bootstrap flow gives the frontend the current account
 state it needs for routing. See [Sessions](sessions.md) for the token model.
+
+## Roadmap
+
+The backend issues tokens but is not yet an OAuth authorization server. This
+provider work is deliberately deferred:
+
+- OIDC discovery.
+- `GET /authorize`: authorization code with PKCE `S256`, exact redirect URIs,
+  and `state` and `nonce`.
+- `POST /token`: `authorization_code` and `refresh_token` grants.
+- ID tokens. The default ML-DSA-44 is not verifiable by most off-the-shelf
+  OIDC clients, so ID tokens would likely be signed with ES256 or RS256.
+- Registered clients, and `client_id` in access tokens.
+- Bearer access tokens, accepted only on allowlisted routes.
+- Later, RFC 8693 token exchange.
+
+Any one of three triggers starts it:
+
+- **MCP server**: remote MCP clients run a standard OAuth code flow against an
+  authorization server and call the MCP server as a resource server.
+- **CLI browser login**: until then, API keys cover CLIs.
+- **Separate identity server**: the web-session layer swaps its in-process
+  identity call for `/token` and sets the same cookies.
+
+Until a trigger exists nothing is built: web apps use session cookies, machines
+use API keys, and no client columns, claims, or tables are added speculatively.

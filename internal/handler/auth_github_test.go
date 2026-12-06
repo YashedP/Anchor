@@ -10,8 +10,8 @@ import (
 	"testing"
 
 	"github.com/YashedP/go-boilerplate/internal/authredirect"
+	"github.com/YashedP/go-boilerplate/internal/identity"
 	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/service"
 )
 
 type githubRoundTripFunc func(*http.Request) (*http.Response, error)
@@ -45,7 +45,7 @@ func TestFetchGitHubIdentitySubjectOnlyWhenVerifiedPrimaryEmailMissing(t *testin
 		t.Fatalf("fetchGitHubIdentity() error = %v", err)
 	}
 
-	want := service.OAuthIdentityInput{
+	want := identity.OAuthIdentityInput{
 		Provider:        model.OAuthProviderGitHub,
 		ProviderSubject: "12345",
 	}

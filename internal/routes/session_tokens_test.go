@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/YashedP/go-boilerplate/internal/api"
-	"github.com/YashedP/go-boilerplate/internal/service"
+	"github.com/YashedP/go-boilerplate/internal/identity"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
@@ -176,7 +176,7 @@ func (f *authenticatedSecurityRouteFixture) ageSupersession(t *testing.T) {
 	t.Helper()
 
 	f.mustExec(t, `UPDATE superseded_refresh_tokens SET superseded_at = $1 WHERE session_id = $2`,
-		timestamp.Now().Add(-service.RefreshGraceWindow-2*time.Second), f.sessionStart.Session.ID)
+		timestamp.Now().Add(-identity.RefreshGraceWindow-2*time.Second), f.sessionStart.Session.ID)
 }
 
 func (f *authenticatedSecurityRouteFixture) rotateOverHTTP(t *testing.T, refreshToken string) string {
@@ -234,7 +234,7 @@ func TestSetupRoutesRefreshRotationGraceAndReuse(t *testing.T) {
 	assertRouteProblem(t, replay, http.StatusUnauthorized, "invalid_refresh_token")
 	assertRouteAuthCookiesCleared(t, fixture, replay)
 
-	if _, err := fixture.authService.CurrentSession(context.Background(), fixture.userID, fixture.sessionStart.Session.ID); !errors.Is(err, service.ErrSessionNotActive) {
+	if _, err := fixture.authService.CurrentSession(context.Background(), fixture.userID, fixture.sessionStart.Session.ID); !errors.Is(err, identity.ErrSessionNotActive) {
 		t.Fatalf("session after reuse = %v, want ended", err)
 	}
 
@@ -493,7 +493,7 @@ func TestSetupRoutesLogoutEndsSessionAndClearsBothCookies(t *testing.T) {
 	refresh := fixture.serve(fixture.refreshRequest(fixture.sessionStart.RefreshToken))
 	assertRouteProblem(t, refresh, http.StatusUnauthorized, "invalid_refresh_token")
 
-	if _, err := fixture.authService.CurrentSession(context.Background(), fixture.userID, fixture.sessionStart.Session.ID); !errors.Is(err, service.ErrSessionNotActive) {
+	if _, err := fixture.authService.CurrentSession(context.Background(), fixture.userID, fixture.sessionStart.Session.ID); !errors.Is(err, identity.ErrSessionNotActive) {
 		t.Fatalf("session after logout = %v, want ended", err)
 	}
 
@@ -542,7 +542,7 @@ func TestSetupRoutesLogoutWorksFromRefreshCookie(t *testing.T) {
 
 			assertRouteAuthCookiesCleared(t, fixture, response)
 
-			if _, err := fixture.authService.CurrentSession(context.Background(), fixture.userID, fixture.sessionStart.Session.ID); !errors.Is(err, service.ErrSessionNotActive) {
+			if _, err := fixture.authService.CurrentSession(context.Background(), fixture.userID, fixture.sessionStart.Session.ID); !errors.Is(err, identity.ErrSessionNotActive) {
 				t.Fatalf("session after refresh-cookie logout = %v, want ended", err)
 			}
 		})

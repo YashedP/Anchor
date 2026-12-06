@@ -10,6 +10,7 @@ import (
 
 	"github.com/jmoiron/sqlx"
 
+	"github.com/YashedP/go-boilerplate/internal/identity/store"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
@@ -21,7 +22,7 @@ func TestSubscriptionRepositoryCreateProviderLookupsAndUniqueness(t *testing.T) 
 	database := newRepositoryTestDB(t)
 	seedUser(t, database, subscriptionTestUserID)
 	seedUser(t, database, "user-2")
-	repo := repository.NewSubscriptionRepository(database)
+	repo := repository.NewSubscriptionRepository(database, store.NewUserRepository(database))
 	now := repositoryTestNow()
 	nowTimestamp := timestamp.From(now)
 
@@ -122,8 +123,8 @@ func verifySubscriptionRepositoryHasBillingState(t *testing.T, database *sqlx.DB
 	ctx := context.Background()
 	seedUser(t, database, "billing-state-user")
 	subscription := seedSubscription(t, database, "billing-state-subscription", "billing-state-user")
-	subscriptions := repository.NewSubscriptionRepository(database)
-	reservations := repository.NewCheckoutReservationRepository(database)
+	subscriptions := repository.NewSubscriptionRepository(database, store.NewUserRepository(database))
+	reservations := repository.NewCheckoutReservationRepository(database, store.NewUserRepository(database))
 
 	hasBillingState, err := subscriptions.HasBillingState(ctx)
 	if err != nil {
@@ -184,7 +185,7 @@ func TestSubscriptionRepositoryProviderEventRecordingAndReconciliation(t *testin
 	database := newRepositoryTestDB(t)
 	seedUser(t, database, "user-1")
 	sub := seedSubscription(t, database, "subscription-1", "user-1")
-	repo := repository.NewSubscriptionRepository(database)
+	repo := repository.NewSubscriptionRepository(database, store.NewUserRepository(database))
 	now := repositoryTestNow()
 	nowTimestamp := timestamp.From(now)
 
@@ -259,7 +260,7 @@ func TestProviderEventsAreDeletedWithOwningAccount(t *testing.T) {
 	database := newRepositoryTestDB(t)
 	seedUser(t, database, "user-1")
 	subscription := seedSubscription(t, database, "subscription-1", "user-1")
-	repo := repository.NewSubscriptionRepository(database)
+	repo := repository.NewSubscriptionRepository(database, store.NewUserRepository(database))
 
 	inserted, err := repo.RecordProviderEvent(
 		context.Background(),
@@ -280,7 +281,7 @@ func TestSubscriptionRepositoryApplyProviderEventIdempotencyOrderingAndClear(t *
 	database := newRepositoryTestDB(t)
 	seedUser(t, database, "user-1")
 	sub := seedSubscription(t, database, "subscription-1", "user-1")
-	repo := repository.NewSubscriptionRepository(database)
+	repo := repository.NewSubscriptionRepository(database, store.NewUserRepository(database))
 	now := repositoryTestNow()
 	nowTimestamp := timestamp.From(now)
 
@@ -446,7 +447,7 @@ func verifyDeterministicProviderEventOrdering(t *testing.T, database *sqlx.DB) {
 func verifyEqualTimeEventPermutations(t *testing.T, database *sqlx.DB) {
 	t.Helper()
 
-	repo := repository.NewSubscriptionRepository(database)
+	repo := repository.NewSubscriptionRepository(database, store.NewUserRepository(database))
 	eventTime := timestamp.From(repositoryTestNow().Add(time.Minute))
 	lowerStatus := model.SubscriptionStatusPastDue
 	higherStatus := model.SubscriptionStatusCanceled
@@ -531,7 +532,7 @@ func verifyCheckoutDeletionOrdering(t *testing.T, database *sqlx.DB) {
 func verifyCheckoutThenDeletion(t *testing.T, database *sqlx.DB) {
 	t.Helper()
 
-	repo := repository.NewSubscriptionRepository(database)
+	repo := repository.NewSubscriptionRepository(database, store.NewUserRepository(database))
 	eventTime := timestamp.From(repositoryTestNow().Add(time.Minute))
 	userID := "user-checkout-first"
 	subscriptionID := "subscription-checkout-first"
@@ -567,7 +568,7 @@ func verifyCheckoutThenDeletion(t *testing.T, database *sqlx.DB) {
 func verifyDeletionThenCheckout(t *testing.T, database *sqlx.DB) {
 	t.Helper()
 
-	repo := repository.NewSubscriptionRepository(database)
+	repo := repository.NewSubscriptionRepository(database, store.NewUserRepository(database))
 	eventTime := timestamp.From(repositoryTestNow().Add(time.Minute))
 	userID := "user-deletion-first"
 	subscriptionID := "subscription-deletion-first"
@@ -624,7 +625,7 @@ func assertTerminalDeletion(
 func verifyConcurrentEqualTimeEvents(t *testing.T, database *sqlx.DB) {
 	t.Helper()
 
-	repo := repository.NewSubscriptionRepository(database)
+	repo := repository.NewSubscriptionRepository(database, store.NewUserRepository(database))
 	eventTime := timestamp.From(repositoryTestNow().Add(time.Minute))
 	lowerStatus := model.SubscriptionStatusPastDue
 	higherStatus := model.SubscriptionStatusCanceled

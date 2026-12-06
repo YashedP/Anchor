@@ -14,6 +14,8 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/db"
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
+	"github.com/YashedP/go-boilerplate/internal/identity"
+	"github.com/YashedP/go-boilerplate/internal/identity/store"
 	"github.com/YashedP/go-boilerplate/internal/middleware"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/ratelimit"
@@ -44,7 +46,7 @@ type App struct {
 	ClientIPResolver    *clientip.Resolver
 	AuthCookies         *httpcookie.AuthCookies
 	AccessTokens        *authtoken.Service
-	AuthService         *service.AuthService
+	IdentityService     *identity.Service
 	UserService         *service.UserService
 	ProfileService      *service.ProfileService
 	EmailService        email.EmailService
@@ -93,17 +95,17 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	}
 
 	// Repositories
-	userRepository := repository.NewUserRepository(database)
-	authRepository := repository.NewAuthRepository(database)
-	authIdentityRepository := repository.NewAuthIdentityRepository(database)
+	userRepository := store.NewUserRepository(database)
+	authRepository := store.NewAuthRepository(database)
+	authIdentityRepository := store.NewAuthIdentityRepository(database)
 	profileRepository := repository.NewProfileRepository(database)
-	sessionRepository := repository.NewSessionRepository(database)
-	emailAuthChallengeRepository := repository.NewEmailAuthChallengeRepository(database)
-	fileRepository := repository.NewFileRepository(database)
+	sessionRepository := store.NewSessionRepository(database)
+	emailAuthChallengeRepository := store.NewEmailAuthChallengeRepository(database)
+	fileRepository := repository.NewFileRepository(database, userRepository)
 	objectCleanupRepository := repository.NewObjectCleanupRepository(database)
-	subscriptionRepository := repository.NewSubscriptionRepository(database)
-	checkoutReservationRepository := repository.NewCheckoutReservationRepository(database)
-	goalRepository := repository.NewGoalRepository(database)
+	subscriptionRepository := repository.NewSubscriptionRepository(database, userRepository)
+	checkoutReservationRepository := repository.NewCheckoutReservationRepository(database, userRepository)
+	goalRepository := repository.NewGoalRepository(database, userRepository)
 	goalEntryRepository := repository.NewGoalEntryRepository(database)
 	apiKeyRepository := repository.NewAPIKeyRepository(database)
 
@@ -166,19 +168,19 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		FailedKey: ratelimit.NewMemoryLimiter(cfg.APIKeyFailedKeyRateLimitRequests, cfg.APIKeyFailedRateLimitWindow),
 	}
 	authCookies := httpcookie.NewAuthCookies(cfg)
-	authService := service.NewAuthService(
+	identityService := identity.NewService(
 		authRepository,
 		userRepository,
 		authIdentityRepository,
-		profileRepository,
 		sessionRepository,
 		emailAuthChallengeRepository,
+		service.NewAccountHooks(profileRepository),
 		emailService,
 		accessTokens,
 		cfg.SessionExpiry,
 		cfg.EmailTokenExpiry,
 	)
-	userService := service.NewUserService(userRepository, objectCleanupService, emailService)
+	userService := service.NewUserService(identityService, objectCleanupService, emailService)
 	profileService := service.NewProfileService(profileRepository)
 	blogService := service.NewBlogService(cfg.ContentPath)
 	docsService := service.NewDocsService(cfg.ContentPath)
@@ -191,7 +193,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		ClientIPResolver:    clientIPResolver,
 		AuthCookies:         authCookies,
 		AccessTokens:        accessTokens,
-		AuthService:         authService,
+		IdentityService:     identityService,
 		UserService:         userService,
 		ProfileService:      profileService,
 		EmailService:        emailService,

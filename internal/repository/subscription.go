@@ -31,13 +31,14 @@ type SubscriptionRepository interface {
 }
 
 type subscriptionRepository struct {
-	db *sqlx.DB
+	db       *sqlx.DB
+	accounts AccountLocker
 }
 
 var _ SubscriptionRepository = (*subscriptionRepository)(nil)
 
-func NewSubscriptionRepository(db *sqlx.DB) *subscriptionRepository {
-	return &subscriptionRepository{db: db}
+func NewSubscriptionRepository(db *sqlx.DB, accounts AccountLocker) *subscriptionRepository {
+	return &subscriptionRepository{db: db, accounts: accounts}
 }
 
 func (r *subscriptionRepository) Create(ctx context.Context, sub *model.Subscription) error {
@@ -171,7 +172,7 @@ func (r *subscriptionRepository) ReconcileProviderIdentifiers(
 
 	defer func() { _ = tx.Rollback() }()
 
-	if err := lockSubscriptionOwner(ctx, tx, subscriptionID); err != nil {
+	if err := lockSubscriptionOwner(ctx, r.accounts, tx, subscriptionID); err != nil {
 		return false, err
 	}
 
@@ -273,7 +274,7 @@ func (r *subscriptionRepository) ApplyProviderEvent(
 
 	defer func() { _ = tx.Rollback() }()
 
-	if err := lockSubscriptionOwner(ctx, tx, subscriptionID); err != nil {
+	if err := lockSubscriptionOwner(ctx, r.accounts, tx, subscriptionID); err != nil {
 		return false, err
 	}
 

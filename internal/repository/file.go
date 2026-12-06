@@ -26,13 +26,14 @@ type FileRepository interface {
 }
 
 type fileRepository struct {
-	db *sqlx.DB
+	db       *sqlx.DB
+	accounts AccountLocker
 }
 
 var _ FileRepository = (*fileRepository)(nil)
 
-func NewFileRepository(db *sqlx.DB) *fileRepository {
-	return &fileRepository{db: db}
+func NewFileRepository(db *sqlx.DB, accounts AccountLocker) *fileRepository {
+	return &fileRepository{db: db, accounts: accounts}
 }
 
 func (r *fileRepository) ByID(ctx context.Context, userID, id string) (*model.File, error) {
@@ -97,7 +98,7 @@ func (r *fileRepository) ReplaceAvatar(ctx context.Context, file *model.File) (*
 
 	defer func() { _ = tx.Rollback() }()
 
-	if err := lockUser(ctx, tx, file.UserID, ErrUserNotFound); err != nil {
+	if err := lockUser(ctx, r.accounts, tx, file.UserID); err != nil {
 		return nil, fmt.Errorf("lock avatar owner: %w", err)
 	}
 

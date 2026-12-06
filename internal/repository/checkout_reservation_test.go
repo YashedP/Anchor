@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/YashedP/go-boilerplate/internal/identity/store"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
@@ -17,8 +18,8 @@ func TestCheckoutReservationRepositoryLifecycleAndAccountDeletion(t *testing.T) 
 	database := newRepositoryTestDB(t)
 	seedUser(t, database, "checkout-user")
 	subscription := seedSubscription(t, database, "checkout-subscription", "checkout-user")
-	reservations := repository.NewCheckoutReservationRepository(database)
-	users := repository.NewUserRepository(database)
+	reservations := repository.NewCheckoutReservationRepository(database, store.NewUserRepository(database))
+	users := newAccountRepository(database)
 	now := timestamp.From(repositoryTestNow())
 
 	first := newCheckoutReservation("reservation-first", model.SubscriptionPlanPro, model.SubscriptionIntervalMonthly, now)
@@ -102,7 +103,7 @@ func TestCheckoutReservationRepositoryLifecycleAndAccountDeletion(t *testing.T) 
 	providerSubscriptionID := "sub_checkout"
 	paidPlanID := model.SubscriptionPlanPro
 	paidInterval := model.SubscriptionIntervalMonthly
-	applied, err := repository.NewSubscriptionRepository(database).ApplyProviderEvent(
+	applied, err := repository.NewSubscriptionRepository(database, store.NewUserRepository(database)).ApplyProviderEvent(
 		context.Background(),
 		model.ProviderEvent{
 			Provider:  model.ProviderStripe,
@@ -162,8 +163,8 @@ func TestCheckoutCompletionCannotOverwriteHigherRankEqualTimeDeletion(t *testing
 	database := newRepositoryTestDB(t)
 	seedUser(t, database, "ordered-checkout-user")
 	subscription := seedSubscription(t, database, "ordered-checkout-subscription", "ordered-checkout-user")
-	reservations := repository.NewCheckoutReservationRepository(database)
-	subscriptions := repository.NewSubscriptionRepository(database)
+	reservations := repository.NewCheckoutReservationRepository(database, store.NewUserRepository(database))
+	subscriptions := repository.NewSubscriptionRepository(database, store.NewUserRepository(database))
 	now := timestamp.From(repositoryTestNow())
 
 	reservation := newCheckoutReservation(
@@ -253,7 +254,7 @@ func TestCheckoutReservationRepositoryProviderConfirmedExpirationAllowsReplaceme
 	database := newRepositoryTestDB(t)
 	seedUser(t, database, "expired-user")
 	subscription := seedSubscription(t, database, "expired-subscription", "expired-user")
-	reservations := repository.NewCheckoutReservationRepository(database)
+	reservations := repository.NewCheckoutReservationRepository(database, store.NewUserRepository(database))
 	now := timestamp.From(repositoryTestNow())
 
 	first := newCheckoutReservation("reservation-expired", model.SubscriptionPlanPro, model.SubscriptionIntervalMonthly, now)
@@ -291,7 +292,7 @@ func TestCheckoutReservationRepositoryExpirationWebhookValidatesMetadata(t *test
 	database := newRepositoryTestDB(t)
 	seedUser(t, database, "webhook-user")
 	subscription := seedSubscription(t, database, "webhook-subscription", "webhook-user")
-	reservations := repository.NewCheckoutReservationRepository(database)
+	reservations := repository.NewCheckoutReservationRepository(database, store.NewUserRepository(database))
 	now := timestamp.From(repositoryTestNow())
 
 	reservation := newCheckoutReservation("reservation-webhook", model.SubscriptionPlanPro, model.SubscriptionIntervalMonthly, now)
@@ -351,8 +352,8 @@ func TestCheckoutReservationPostgresAcquisitionAndDeletionSerialize(t *testing.T
 	seedUser(t, database, "reservation-race-user")
 	seedSubscription(t, database, "reservation-race-subscription", "reservation-race-user")
 
-	reservations := repository.NewCheckoutReservationRepository(database)
-	users := repository.NewUserRepository(database)
+	reservations := repository.NewCheckoutReservationRepository(database, store.NewUserRepository(database))
+	users := newAccountRepository(database)
 	now := timestamp.From(repositoryTestNow())
 	start := make(chan struct{})
 
@@ -403,7 +404,7 @@ func TestCheckoutReservationPostgresConcurrentAcquisitionReusesOneSlot(t *testin
 	seedUser(t, database, "concurrent-checkout-user")
 	seedSubscription(t, database, "concurrent-checkout-subscription", "concurrent-checkout-user")
 
-	reservations := repository.NewCheckoutReservationRepository(database)
+	reservations := repository.NewCheckoutReservationRepository(database, store.NewUserRepository(database))
 	now := timestamp.From(repositoryTestNow())
 	start := make(chan struct{})
 	results := make(chan *model.CheckoutReservation, 2)

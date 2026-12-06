@@ -15,6 +15,7 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
+	"github.com/YashedP/go-boilerplate/internal/identity"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/service"
@@ -122,8 +123,8 @@ type AccountHandler struct {
 }
 
 type accountAuthService interface {
-	UpdatePassword(ctx context.Context, userID, currentSessionID, currentPassword, newPassword string) (*service.SessionStart, error)
-	RequestEmailChange(ctx context.Context, userID, sessionID, newEmail string) (*service.EmailAuthChallengeStart, error)
+	UpdatePassword(ctx context.Context, userID, currentSessionID, currentPassword, newPassword string) (*identity.SessionStart, error)
+	RequestEmailChange(ctx context.Context, userID, sessionID, newEmail string) (*identity.EmailAuthChallengeStart, error)
 	CompleteEmailChange(ctx context.Context, challengeID, browserSecret, code, userID, sessionID string) (*model.User, error)
 	SetPassword(ctx context.Context, userID, newPassword string) error
 	RemovePassword(ctx context.Context, userID string) (*model.User, error)
@@ -144,7 +145,7 @@ type accountFileService interface {
 }
 
 var (
-	_ accountAuthService = (*service.AuthService)(nil)
+	_ accountAuthService = (*identity.Service)(nil)
 	_ accountUserService = (*service.UserService)(nil)
 	_ accountFileService = (*service.FileService)(nil)
 )
@@ -260,7 +261,7 @@ func (h *AccountHandler) APIDeleteAccountSession(w http.ResponseWriter, r *http.
 	currentSessionID := ctxkeys.Get(r.Context(), ctxkeys.Principal).SessionID
 
 	if err := h.authService.DeleteUserSession(r.Context(), userID, path.ID); err != nil {
-		if errors.Is(err, repository.ErrSessionNotFound) {
+		if errors.Is(err, identity.ErrSessionNotFound) {
 			return api.Error(http.StatusNotFound, "session_not_found", "Session not found", "The requested session was not found.") //nolint:wrapcheck
 		}
 
@@ -324,9 +325,9 @@ func (h *AccountHandler) APIStartEmailChangeChallenge(w http.ResponseWriter, r *
 		slog.WarnContext(r.Context(), "api email change failed", "error", err, "user_id", userID)
 
 		switch {
-		case errors.Is(err, service.ErrEmailAlreadyExists):
+		case errors.Is(err, identity.ErrEmailAlreadyExists):
 			return api.Validation(map[string]string{"email": "email already exists"}) //nolint:wrapcheck
-		case errors.Is(err, service.ErrEmailAlreadySet):
+		case errors.Is(err, identity.ErrEmailAlreadySet):
 			return api.Validation(map[string]string{"email": "email is already set to this value"}) //nolint:wrapcheck
 		default:
 			return fmt.Errorf("request email change: %w", err)
@@ -386,19 +387,19 @@ func (h *AccountHandler) APIVerifyEmailChangeChallenge(w http.ResponseWriter, r 
 
 	user, err := h.authService.CompleteEmailChange(r.Context(), path.ID, secret, body.Code, userID, sessionID)
 	if err != nil {
-		if errors.Is(err, service.ErrEmailAuthChallengeInvalid) ||
-			errors.Is(err, service.ErrPendingEmailMissing) ||
-			errors.Is(err, service.ErrPendingEmailMismatch) {
+		if errors.Is(err, identity.ErrEmailAuthChallengeInvalid) ||
+			errors.Is(err, identity.ErrPendingEmailMissing) ||
+			errors.Is(err, identity.ErrPendingEmailMismatch) {
 			h.authCookies.ClearEmailChangeChallenge(w)
 		}
 
 		switch {
-		case errors.Is(err, service.ErrEmailAuthCodeInvalid),
-			errors.Is(err, service.ErrEmailAuthChallengeInvalid),
-			errors.Is(err, service.ErrPendingEmailMissing),
-			errors.Is(err, service.ErrPendingEmailMismatch):
+		case errors.Is(err, identity.ErrEmailAuthCodeInvalid),
+			errors.Is(err, identity.ErrEmailAuthChallengeInvalid),
+			errors.Is(err, identity.ErrPendingEmailMissing),
+			errors.Is(err, identity.ErrPendingEmailMismatch):
 			return invalidEmailCodeError()
-		case errors.Is(err, service.ErrEmailAlreadyExists):
+		case errors.Is(err, identity.ErrEmailAlreadyExists):
 			return api.Validation(map[string]string{"email": "email already exists"}) //nolint:wrapcheck
 		default:
 			return fmt.Errorf("verify email change challenge: %w", err)
@@ -442,13 +443,13 @@ func (h *AccountHandler) APIChangePassword(w http.ResponseWriter, r *http.Reques
 		slog.WarnContext(r.Context(), "api password change failed", "error", err, "user_id", userID)
 
 		switch {
-		case errors.Is(err, service.ErrSessionNotActive):
+		case errors.Is(err, identity.ErrSessionNotActive):
 			h.authCookies.ClearAuthTokens(w)
 
 			return api.Unauthorized() //nolint:wrapcheck
-		case errors.Is(err, service.ErrInvalidCurrentPassword):
+		case errors.Is(err, identity.ErrInvalidCurrentPassword):
 			return api.Validation(map[string]string{"current_password": "current password is incorrect"}) //nolint:wrapcheck
-		case errors.Is(err, service.ErrPasswordlessPasswordUpdate):
+		case errors.Is(err, identity.ErrPasswordlessPasswordUpdate):
 			return api.Validation(map[string]string{"password": "passwordless account cannot update password"}) //nolint:wrapcheck
 		default:
 			return fmt.Errorf("change password: %w", err)
@@ -492,7 +493,7 @@ func (h *AccountHandler) APISetPassword(w http.ResponseWriter, r *http.Request) 
 		slog.WarnContext(r.Context(), "api set password failed", "error", err, "user_id", userID)
 
 		switch {
-		case errors.Is(err, service.ErrPasswordAlreadySet):
+		case errors.Is(err, identity.ErrPasswordAlreadySet):
 			return api.Validation(map[string]string{"new_password": "password already set"}) //nolint:wrapcheck
 		default:
 			return fmt.Errorf("set password: %w", err)
@@ -523,7 +524,7 @@ func (h *AccountHandler) APIRemovePassword(w http.ResponseWriter, r *http.Reques
 	if _, err := h.authService.RemovePassword(r.Context(), userID); err != nil {
 		slog.WarnContext(r.Context(), "api remove password failed", "error", err, "user_id", userID)
 
-		if errors.Is(err, service.ErrAlreadyPasswordless) {
+		if errors.Is(err, identity.ErrAlreadyPasswordless) {
 			return api.Validation(map[string]string{"password": "account is already passwordless"}) //nolint:wrapcheck
 		}
 

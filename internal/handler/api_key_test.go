@@ -15,6 +15,7 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/handler"
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
+	"github.com/YashedP/go-boilerplate/internal/identity"
 	"github.com/YashedP/go-boilerplate/internal/middleware"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/service"
@@ -58,7 +59,7 @@ func TestAPIKeyManagementRequiresSessionAndRecentAuth(t *testing.T) {
 			ctx: func() context.Context {
 				return withSessionAuth(context.Background(), handlerTestSessionID, handlerTestUserID)
 			},
-			recentErr:       service.ErrRecentAuthRequired,
+			recentErr:       identity.ErrRecentAuthRequired,
 			wantStatus:      http.StatusForbidden,
 			wantRecentCalls: 1,
 		},

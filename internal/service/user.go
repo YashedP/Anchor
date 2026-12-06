@@ -3,9 +3,9 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 
+	"github.com/YashedP/go-boilerplate/internal/identity"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/service/email"
@@ -15,11 +15,18 @@ import (
 var ErrActiveSubscription = errors.New("cannot delete account with active subscription")
 
 // UserService owns the account lifecycle around a user: onboarding and
-// deletion. Credentials and sessions belong to AuthService.
+// deletion. Identity owns the user row; this service runs the product side
+// inside identity's transactions and the side effects after them.
 type UserService struct {
-	userRepository repository.UserRepository
-	objectCleanup  userObjectCleanupService
-	emailService   userEmailService
+	accounts      userAccounts
+	objectCleanup userObjectCleanupService
+	emailService  userEmailService
+}
+
+// userAccounts is the identity half of the account lifecycle.
+type userAccounts interface {
+	DeleteAccount(ctx context.Context, userID string, product identity.TxHook) (string, error)
+	CompleteOnboarding(ctx context.Context, userID string, now timestamp.Time, product identity.TxHook) (string, error)
 }
 
 type userObjectCleanupService interface {
@@ -32,36 +39,30 @@ type userEmailService interface {
 }
 
 var (
+	_ userAccounts             = (*identity.Service)(nil)
 	_ userObjectCleanupService = (*ObjectCleanupService)(nil)
 	_ userEmailService         = email.EmailService(nil)
 )
 
 func NewUserService(
-	userRepository repository.UserRepository,
+	accounts userAccounts,
 	objectCleanup userObjectCleanupService,
 	emailService userEmailService,
 ) *UserService {
 	return &UserService{
-		userRepository: userRepository,
-		objectCleanup:  objectCleanup,
-		emailService:   emailService,
+		accounts:      accounts,
+		objectCleanup: objectCleanup,
+		emailService:  emailService,
 	}
-}
-
-func (s *UserService) ByID(ctx context.Context, id string) (*model.User, error) {
-	user, err := s.userRepository.ByID(ctx, id)
-	if err != nil {
-		return nil, fmt.Errorf("get user by id: %w", err)
-	}
-
-	return user, nil
 }
 
 func (s *UserService) DeleteAccount(ctx context.Context, userID string) error {
 	// Delete authoritative database state before external side effects.
 	now := timestamp.Now()
 
-	deleted, err := s.userRepository.DeleteAccountIfAllowed(ctx, userID, now)
+	deletion := &repository.AccountDeletion{UserID: userID, Now: now}
+
+	email, err := s.accounts.DeleteAccount(ctx, userID, deletion)
 	if err != nil {
 		if errors.Is(err, repository.ErrAccountDeletionBlocked) {
 			return ErrActiveSubscription
@@ -71,17 +72,17 @@ func (s *UserService) DeleteAccount(ctx context.Context, userID string) error {
 			return ErrCheckoutPending
 		}
 
-		return fmt.Errorf("failed to delete user: %w", err)
+		return err //nolint:wrapcheck // Identity wraps it as the user deletion failure.
 	}
 
-	_, err = s.objectCleanup.Process(ctx, deleted.CleanupJobs, timestamp.Now())
+	_, err = s.objectCleanup.Process(ctx, deletion.CleanupJobs, timestamp.Now())
 	if err != nil {
 		slog.WarnContext(ctx, "account object cleanup deferred", "user_id", userID, "error", err)
 	}
 
-	err = s.emailService.SendAccountDeletedEmail(ctx, deleted.Email, deleted.DisplayName)
+	err = s.emailService.SendAccountDeletedEmail(ctx, email, deletion.DisplayName)
 	if err != nil {
-		slog.WarnContext(ctx, "failed to send account deleted email", "user_id", userID, "email", deleted.Email, "error", err)
+		slog.WarnContext(ctx, "failed to send account deleted email", "user_id", userID, "email", email, "error", err)
 	}
 
 	return nil
@@ -90,9 +91,11 @@ func (s *UserService) DeleteAccount(ctx context.Context, userID string) error {
 // CompleteOnboarding records onboarding and the display name, then sends a
 // best-effort welcome email. Onboarding is account UX state, not auth.
 func (s *UserService) CompleteOnboarding(ctx context.Context, userID, name string) error {
-	email, err := s.userRepository.CompleteOnboarding(ctx, userID, name, timestamp.Now())
+	now := timestamp.Now()
+
+	email, err := s.accounts.CompleteOnboarding(ctx, userID, now, &repository.OnboardingProfile{UserID: userID, Name: name, Now: now})
 	if err != nil {
-		return fmt.Errorf("complete onboarding: %w", err)
+		return err //nolint:wrapcheck // Identity wraps it as the onboarding failure.
 	}
 
 	err = s.emailService.SendWelcomeEmail(ctx, email, name)

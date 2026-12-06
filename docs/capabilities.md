@@ -97,6 +97,7 @@ A product requirement's silence is not authorization to remove reusable platform
 - Verifies OpenAPI and Bruno route coverage, security schemes, merge-patch schemas, multipart uploads, environment secrets, and generated-output stability.
 - Provides Bruno examples for auth, sessions, API keys, billing, goals, content, and SEO flows.
 - Enforces consumer-owned dependency interfaces with a repository analyzer to keep service and handler contracts narrow.
+- Separates identity (`internal/identity`, its SQL in `internal/identity/store`) from product code, enforced by `depguard` import rules and a table-ownership test, so identity can later move to its own auth server.
 
 ## Testing And Operations
 

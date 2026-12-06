@@ -1,5 +1,5 @@
 //nolint:wsl_v5 // Scenario tests group setup, action, and assertions tightly for readability.
-package service_test
+package identity_test
 
 import (
 	"context"
@@ -8,13 +8,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/YashedP/go-boilerplate/internal/service"
+	"github.com/YashedP/go-boilerplate/internal/identity"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
 // recoveryWindow mirrors the service's lost-response window for the fixture's
 // five-minute access tokens: the lifetime plus two grace windows.
-const recoveryWindow = 5*time.Minute + 2*service.RefreshGraceWindow
+const recoveryWindow = 5*time.Minute + 2*identity.RefreshGraceWindow
 
 // ageSupersessionBy moves every supersession of the session back by elapsed,
 // as if that long had passed since each token was superseded.
@@ -115,10 +115,10 @@ func (f *refreshFixture) ageTokens(t *testing.T, ages map[string]time.Duration) 
 	}
 }
 
-func (f *refreshFixture) newSession(t *testing.T) *service.SessionStart {
+func (f *refreshFixture) newSession(t *testing.T) *identity.SessionStart {
 	t.Helper()
 
-	start, err := f.service.CreateSession(context.Background(), refreshTestUserID, service.SessionRequestInfo{})
+	start, err := f.service.CreateSession(context.Background(), refreshTestUserID, identity.SessionRequestInfo{})
 	if err != nil {
 		t.Fatalf("CreateSession() error = %v", err)
 	}
@@ -142,7 +142,7 @@ func TestRefreshLostResponseRecoversUntilRecoveryWindowEnds(t *testing.T) {
 		t.Helper()
 
 		for name, elapsed := range map[string]time.Duration{
-			"just after grace":           service.RefreshGraceWindow + 3*time.Second,
+			"just after grace":           identity.RefreshGraceWindow + 3*time.Second,
 			"end of the recovery window": recoveryWindow - 3*time.Second,
 		} {
 			fixture := newRefreshFixture(t, backend, 24*time.Hour)
@@ -190,7 +190,7 @@ func recoverWithSiblingTabs(t *testing.T, fixture *refreshFixture) {
 	}
 	fixture.ageTokens(t, map[string]time.Duration{start.RefreshToken: time.Minute})
 
-	results := make([]*service.RefreshResult, 2)
+	results := make([]*identity.RefreshResult, 2)
 	errs := make([]error, 2)
 	var wait sync.WaitGroup
 	for index := range 2 {
@@ -278,7 +278,7 @@ func TestRefreshReadOnlyPathsNeverWrite(t *testing.T) {
 			"malformed":  "not-a-refresh-token",
 			"session ID": fixture.start.Session.ID,
 		} {
-			if _, err := readOnly.Refresh(ctx, token); !errors.Is(err, service.ErrRefreshTokenInvalid) {
+			if _, err := readOnly.Refresh(ctx, token); !errors.Is(err, identity.ErrRefreshTokenInvalid) {
 				t.Fatalf("Refresh(%s) on a read-only database error = %v, want ErrRefreshTokenInvalid", name, err)
 			}
 			result, err := readOnly.Logout(ctx, "", "", token)
@@ -288,7 +288,7 @@ func TestRefreshReadOnlyPathsNeverWrite(t *testing.T) {
 		}
 
 		// Control: the handle really rejects writes, so rotation fails on it.
-		if _, err := readOnly.Refresh(ctx, current); err == nil || errors.Is(err, service.ErrRefreshTokenInvalid) {
+		if _, err := readOnly.Refresh(ctx, current); err == nil || errors.Is(err, identity.ErrRefreshTokenInvalid) {
 			t.Fatalf("rotation on a read-only database error = %v, want a database error", err)
 		}
 
@@ -298,7 +298,7 @@ func TestRefreshReadOnlyPathsNeverWrite(t *testing.T) {
 			t.Fatalf("expire session: %v", err)
 		}
 		for _, token := range []string{held, current} {
-			if _, err := readOnly.Refresh(ctx, token); !errors.Is(err, service.ErrRefreshTokenInvalid) {
+			if _, err := readOnly.Refresh(ctx, token); !errors.Is(err, identity.ErrRefreshTokenInvalid) {
 				t.Fatalf("Refresh(expired session) on a read-only database error = %v, want ErrRefreshTokenInvalid", err)
 			}
 		}
@@ -380,7 +380,7 @@ func runRefreshRace(t *testing.T, f *refreshFixture, pair []string) {
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
-			case errors.Is(err, service.ErrRefreshTokenInvalid):
+			case errors.Is(err, identity.ErrRefreshTokenInvalid):
 				outcome.failures++
 			case err != nil:
 				t.Errorf("%v: Refresh(%s) error = %v", pair, operation, err)
@@ -462,7 +462,7 @@ func TestRefreshStolenTokenAccessBounds(t *testing.T) {
 	forEachRefreshBackend(t, func(t *testing.T, backend refreshBackend) {
 		t.Helper()
 
-		assertBoundedAccess := func(t *testing.T, f *refreshFixture, result *service.RefreshResult) {
+		assertBoundedAccess := func(t *testing.T, f *refreshFixture, result *identity.RefreshResult) {
 			t.Helper()
 
 			claims, err := f.tokens.Verify(result.AccessToken.Value)
@@ -484,14 +484,14 @@ func TestRefreshStolenTokenAccessBounds(t *testing.T) {
 		single.ageSupersession(t)
 		owner := single.rotate(t, stolen)
 		for _, token := range []string{theft.RefreshToken, stolen} {
-			single.ageSupersessionBy(t, service.RefreshGraceWindow-3*time.Second)
+			single.ageSupersessionBy(t, identity.RefreshGraceWindow-3*time.Second)
 			result := single.refresh(t, token)
 			if result.RefreshToken != "" {
 				t.Fatal("evicted thief obtained a refresh token")
 			}
 			assertBoundedAccess(t, single, result)
 		}
-		single.ageSupersessionBy(t, service.RefreshGraceWindow+3*time.Second)
+		single.ageSupersessionBy(t, identity.RefreshGraceWindow+3*time.Second)
 		single.assertRejected(t, theft.RefreshToken, "thief after GRACE past the recovery")
 		if single.sessionAlive(t) {
 			t.Fatal("thief's late presentation did not end the session")

@@ -24,6 +24,8 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/db"
 	"github.com/YashedP/go-boilerplate/internal/handler"
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
+	"github.com/YashedP/go-boilerplate/internal/identity"
+	"github.com/YashedP/go-boilerplate/internal/identity/store"
 	"github.com/YashedP/go-boilerplate/internal/middleware"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/ratelimit"
@@ -568,7 +570,7 @@ func TestSetupRoutesFreshRecentAuthReachesSensitiveAccountHandlers(t *testing.T)
 				t.Helper()
 
 				_, err := fixture.userRepo.ByID(context.Background(), fixture.userID)
-				if !errors.Is(err, repository.ErrUserNotFound) {
+				if !errors.Is(err, store.ErrUserNotFound) {
 					t.Fatalf("user lookup error = %v, want ErrUserNotFound", err)
 				}
 			},
@@ -582,7 +584,7 @@ func TestSetupRoutesFreshRecentAuthReachesSensitiveAccountHandlers(t *testing.T)
 			assert: func(t *testing.T, fixture *authenticatedSecurityRouteFixture) {
 				t.Helper()
 
-				if _, err := fixture.sessionRepo.ByID(context.Background(), fixture.sessionStart.Session.ID); !errors.Is(err, repository.ErrSessionNotFound) {
+				if _, err := fixture.sessionRepo.ByID(context.Background(), fixture.sessionStart.Session.ID); !errors.Is(err, store.ErrSessionNotFound) {
 					t.Fatalf("ByID() after delete error = %v, want ErrSessionNotFound", err)
 				}
 			},
@@ -966,9 +968,9 @@ type authenticatedSecurityRouteFixture struct {
 		UpdateRecentAuthVerifiedAt(ctx context.Context, sessionID, userID string, verifiedAt timestamp.Time) (*model.Session, error)
 		ByID(ctx context.Context, id string) (*model.Session, error)
 	}
-	sessionStart *service.SessionStart
-	userRepo     repository.UserRepository
-	authService  *service.AuthService
+	sessionStart *identity.SessionStart
+	userRepo     store.UserRepository
+	authService  *identity.Service
 	accessTokens *authtoken.Service
 	database     *sqlx.DB
 	userID       string
@@ -1012,36 +1014,36 @@ func newAuthenticatedSecurityRouteFixtureWithSQLiteOptions(tb testing.TB, sqlite
 		tb.Fatalf("RunMigrations() error = %v", err)
 	}
 
-	authRepo := repository.NewAuthRepository(database)
-	userRepo := repository.NewUserRepository(database)
-	authIdentityRepo := repository.NewAuthIdentityRepository(database)
+	authRepo := store.NewAuthRepository(database)
+	userRepo := store.NewUserRepository(database)
+	authIdentityRepo := store.NewAuthIdentityRepository(database)
 	profileRepo := repository.NewProfileRepository(database)
-	sessionRepo := repository.NewSessionRepository(database)
-	emailChallengeRepo := repository.NewEmailAuthChallengeRepository(database)
-	fileRepo := repository.NewFileRepository(database)
+	sessionRepo := store.NewSessionRepository(database)
+	emailChallengeRepo := store.NewEmailAuthChallengeRepository(database)
+	fileRepo := repository.NewFileRepository(database, userRepo)
 	objectCleanupRepo := repository.NewObjectCleanupRepository(database)
-	subscriptionRepo := repository.NewSubscriptionRepository(database)
+	subscriptionRepo := repository.NewSubscriptionRepository(database, userRepo)
 	emailService := email.NewDevEmailService(cfg.EmailFrom, "", cfg.AppName)
 	fileService := service.NewFileService(fileRepo, routeNoopStorage{})
 	objectCleanupService := service.NewObjectCleanupService(objectCleanupRepo, routeNoopStorage{})
 	subscriptionService := service.NewSubscriptionService(
 		subscriptionRepo,
-		repository.NewCheckoutReservationRepository(database),
+		repository.NewCheckoutReservationRepository(database, userRepo),
 	)
 	accessTokens := newRouteAccessTokens(tb, cfg.AppURL)
-	authService := service.NewAuthService(
+	authService := identity.NewService(
 		authRepo,
 		userRepo,
 		authIdentityRepo,
-		profileRepo,
 		sessionRepo,
 		emailChallengeRepo,
+		service.NewAccountHooks(profileRepo),
 		emailService,
 		accessTokens,
 		cfg.SessionExpiry,
 		cfg.EmailTokenExpiry,
 	)
-	userService := service.NewUserService(userRepo, objectCleanupService, emailService)
+	userService := service.NewUserService(authService, objectCleanupService, emailService)
 	profileService := service.NewProfileService(profileRepo)
 	authCookies := httpcookie.NewAuthCookies(cfg)
 
@@ -1074,7 +1076,7 @@ func newAuthenticatedSecurityRouteFixtureWithSQLiteOptions(tb testing.TB, sqlite
 		UpdatedAt: now,
 	}
 
-	identity := &model.AuthIdentity{
+	authIdentity := &model.AuthIdentity{
 		ID:              "route-identity",
 		UserID:          user.ID,
 		Provider:        model.OAuthProviderGoogle,
@@ -1083,11 +1085,11 @@ func newAuthenticatedSecurityRouteFixtureWithSQLiteOptions(tb testing.TB, sqlite
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}
-	if err := authRepo.ProvisionOAuthAccount(ctx, user, profile, subscription, identity); err != nil {
+	if err := authRepo.ProvisionOAuthAccount(ctx, user, authIdentity, &repository.AccountProvisioning{Profile: profile, Subscription: subscription}); err != nil {
 		tb.Fatalf("provision route user: %v", err)
 	}
 
-	sessionStart, err := authService.CreateSession(ctx, user.ID, service.SessionRequestInfo{
+	sessionStart, err := authService.CreateSession(ctx, user.ID, identity.SessionRequestInfo{
 		UserAgent: "route-test",
 		IPAddress: "127.0.0.1",
 	})
@@ -1101,14 +1103,14 @@ func newAuthenticatedSecurityRouteFixtureWithSQLiteOptions(tb testing.TB, sqlite
 		ClientIPResolver:    resolver,
 		AuthCookies:         authCookies,
 		AccessTokens:        accessTokens,
-		AuthService:         authService,
+		IdentityService:     authService,
 		UserService:         userService,
 		ProfileService:      profileService,
 		EmailService:        emailService,
 		FileService:         fileService,
 		SubscriptionService: subscriptionService,
 		GoalService: service.NewGoalService(
-			repository.NewGoalRepository(database),
+			repository.NewGoalRepository(database, userRepo),
 			repository.NewGoalEntryRepository(database),
 			subscriptionService,
 		),

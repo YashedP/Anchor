@@ -11,6 +11,7 @@ import (
 
 	"github.com/jmoiron/sqlx"
 
+	"github.com/YashedP/go-boilerplate/internal/identity/store"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
@@ -23,7 +24,7 @@ func TestGoalRepositoryCreateWithinLimitIsAtomic(t *testing.T) {
 	subscription := seedSubscription(t, database, "subscription-1", "user-1")
 	seedGoal(t, database, "goal-existing-1", "user-1", "Existing 1", 0, model.GoalStatusActive)
 	seedGoal(t, database, "goal-existing-2", "user-1", "Existing 2", 0, model.GoalStatusActive)
-	repo := repository.NewGoalRepository(database)
+	repo := repository.NewGoalRepository(database, store.NewUserRepository(database))
 
 	start := make(chan struct{})
 	errorsByCreate := make(chan error, 2)
@@ -70,7 +71,7 @@ func TestGoalRepositoryCreateWithinLimitIsAtomicPostgres(t *testing.T) {
 	subscription := seedSubscription(t, database, "subscription-1", "user-1")
 	seedGoal(t, database, "goal-existing-1", "user-1", "Existing 1", 0, model.GoalStatusActive)
 	seedGoal(t, database, "goal-existing-2", "user-1", "Existing 2", 0, model.GoalStatusActive)
-	repo := repository.NewGoalRepository(database)
+	repo := repository.NewGoalRepository(database, store.NewUserRepository(database))
 
 	start := make(chan struct{})
 	results := make(chan error, 2)
@@ -125,7 +126,7 @@ func runGoalRepositoryMetadataUpdatePreservesProgress(t *testing.T, database *sq
 
 	seedUser(t, database, "metadata-user")
 	subscription := seedSubscription(t, database, "metadata-subscription", "metadata-user")
-	repo := repository.NewGoalRepository(database)
+	repo := repository.NewGoalRepository(database, store.NewUserRepository(database))
 	now := timestamp.From(repositoryTestNow())
 
 	for _, test := range []struct {
@@ -226,7 +227,7 @@ func runGoalRepositoryRejectsStaleSubscriptionConstraint(t *testing.T, database 
 		Status: model.GoalStatusActive, CreatedAt: now, UpdatedAt: now,
 	}
 
-	err := repository.NewGoalRepository(database).CreateWithEntriesWithinLimit(context.Background(), goal, 1, constraint)
+	err := repository.NewGoalRepository(database, store.NewUserRepository(database)).CreateWithEntriesWithinLimit(context.Background(), goal, 1, constraint)
 	if !errors.Is(err, repository.ErrSubscriptionChanged) {
 		t.Fatalf("CreateWithEntriesWithinLimit() error = %v, want ErrSubscriptionChanged", err)
 	}
@@ -240,7 +241,7 @@ func TestGoalRepositoryOwnershipSortingAndDeletion(t *testing.T) {
 	seedUser(t, database, "user-1")
 	seedUser(t, database, "user-2")
 	subscription := seedSubscription(t, database, "subscription-1", "user-1")
-	repo := repository.NewGoalRepository(database)
+	repo := repository.NewGoalRepository(database, store.NewUserRepository(database))
 	entryRepo := repository.NewGoalEntryRepository(database)
 	now := repositoryTestNow()
 	nowTimestamp := timestamp.From(now)
@@ -367,7 +368,7 @@ func TestGoalRepositoryEntryTransitions(t *testing.T) {
 	seedUser(t, database, "user-1")
 	seedUser(t, database, "user-2")
 	subscription := seedSubscription(t, database, "subscription-1", "user-1")
-	repo := repository.NewGoalRepository(database)
+	repo := repository.NewGoalRepository(database, store.NewUserRepository(database))
 	entryRepo := repository.NewGoalEntryRepository(database)
 	now := repositoryTestNow()
 	nowTimestamp := timestamp.From(now)
@@ -453,7 +454,7 @@ func TestFileRepositoryOwnershipAndAvatarReplacement(t *testing.T) {
 	database := newRepositoryTestDB(t)
 	seedUser(t, database, "user-1")
 	seedUser(t, database, "user-2")
-	repo := repository.NewFileRepository(database)
+	repo := repository.NewFileRepository(database, store.NewUserRepository(database))
 	now := repositoryTestNow()
 
 	oldAvatar := seedFile(t, database, "file-old-avatar", "user-1", "user-1", model.FileTypeAvatar, now)

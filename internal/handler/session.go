@@ -10,9 +10,8 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
+	"github.com/YashedP/go-boilerplate/internal/identity"
 	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/repository"
-	"github.com/YashedP/go-boilerplate/internal/service"
 )
 
 type SessionHandler struct {
@@ -28,7 +27,7 @@ type currentSessionService interface {
 	RecentAuthStateOf(session *model.Session) *model.RecentAuthState
 }
 
-var _ currentSessionService = (*service.AuthService)(nil)
+var _ currentSessionService = (*identity.Service)(nil)
 
 func NewSessionHandler(
 	userService userReader,
@@ -71,7 +70,7 @@ func (h *SessionHandler) Session(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	session, err := h.sessionService.CurrentSession(r.Context(), principal.Subject, principal.SessionID)
-	if errors.Is(err, service.ErrSessionNotActive) {
+	if errors.Is(err, identity.ErrSessionNotActive) {
 		h.writeEndedSession(w, r, cfg, csrfToken)
 
 		return nil
@@ -82,7 +81,7 @@ func (h *SessionHandler) Session(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	user, err := h.userService.ByID(r.Context(), principal.Subject)
-	if errors.Is(err, repository.ErrUserNotFound) {
+	if errors.Is(err, identity.ErrUserNotFound) {
 		h.writeEndedSession(w, r, cfg, csrfToken)
 
 		return nil

@@ -1,4 +1,4 @@
-//nolint:goconst,paralleltest,wsl_v5 // Repository tests use readable fixture IDs and grouped invariant assertions.
+//nolint:paralleltest,wsl_v5 // Repository tests use readable fixture IDs and grouped invariant assertions.
 package repository_test
 
 import (
@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/YashedP/go-boilerplate/internal/identity/store"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
@@ -18,7 +19,7 @@ const onboardingTestName = "Ada"
 
 func TestUserRepositoryCompleteOnboarding(t *testing.T) {
 	database := newRepositoryTestDB(t)
-	repo := repository.NewUserRepository(database)
+	repo := newAccountRepository(database)
 	seedUserWithEmail(t, database, "onboarding-user", "onboarding@example.com")
 	mustExec(t, database, `UPDATE users SET onboarded_at = NULL WHERE id = $1`, "onboarding-user")
 	now := timestamp.From(repositoryTestNow())
@@ -48,8 +49,8 @@ func TestAccountDeletionSerializesWithProviderTransitionPostgres(t *testing.T) {
 
 	primePostgresConnectionPool(t, database, 2)
 
-	userRepo := repository.NewUserRepository(database)
-	subscriptionRepo := repository.NewSubscriptionRepository(database)
+	userRepo := newAccountRepository(database)
+	subscriptionRepo := repository.NewSubscriptionRepository(database, store.NewUserRepository(database))
 	plan := model.SubscriptionPlanPro
 	status := model.SubscriptionStatusActive
 	eventTime := timestamp.From(repositoryTestNow().Add(time.Minute))
@@ -88,8 +89,8 @@ func TestAccountDeletionSerializesWithCheckoutReconciliationPostgres(t *testing.
 
 	primePostgresConnectionPool(t, database, 2)
 
-	userRepo := repository.NewUserRepository(database)
-	subscriptionRepo := repository.NewSubscriptionRepository(database)
+	userRepo := newAccountRepository(database)
+	subscriptionRepo := repository.NewSubscriptionRepository(database, store.NewUserRepository(database))
 	eventTime := timestamp.From(repositoryTestNow().Add(time.Minute))
 	start := make(chan struct{})
 	reconcileResult := make(chan error, 1)
@@ -129,128 +130,9 @@ func TestAccountDeletionSerializesWithCheckoutReconciliationPostgres(t *testing.
 	}
 }
 
-func TestUserRepositoryPersistenceAndSentinelErrors(t *testing.T) {
-	database := newRepositoryTestDB(t)
-	repo := repository.NewUserRepository(database)
-	now := repositoryTestNow()
-	passwordHash := "hash-user-1"
-
-	if _, err := repo.ByID(context.Background(), "missing-user"); !errors.Is(err, repository.ErrUserNotFound) {
-		t.Fatalf("ByID() missing error = %v, want ErrUserNotFound", err)
-	}
-
-	seedUserWithEmail(t, database, "user-1", "user-1@example.com")
-	user, err := repo.ByID(context.Background(), "user-1")
-	if err != nil {
-		t.Fatalf("ByID() error = %v", err)
-	}
-	if user.ID != "user-1" || user.PasswordHash == nil || *user.PasswordHash != passwordHash {
-		t.Fatalf("ByID() = %#v, want seeded user", user)
-	}
-	if !user.RequiresOnboarding() {
-		t.Fatal("ByID() RequiresOnboarding() = false, want true for nil onboarded_at")
-	}
-
-	user.Email = "updated@example.com"
-	user.PendingEmail = new("pending@example.com")
-	onboardedAt := timestamp.Ptr(now.Add(2 * time.Minute))
-	user.OnboardedAt = onboardedAt
-	if err := repo.Update(context.Background(), user); err != nil {
-		t.Fatalf("Update() error = %v", err)
-	}
-
-	updated, err := repo.ByID(context.Background(), user.ID)
-	if err != nil {
-		t.Fatalf("ByID() after update error = %v", err)
-	}
-	if updated.Email != "updated@example.com" || updated.PendingEmail == nil || *updated.PendingEmail != "pending@example.com" ||
-		updated.OnboardedAt == nil || !updated.OnboardedAt.Equal(onboardedAt.Time) ||
-		updated.RequiresOnboarding() {
-		t.Fatalf("updated user = %#v", updated)
-	}
-
-	if err := repo.Update(context.Background(), &model.User{ID: "missing-user", Email: "missing@example.com"}); !errors.Is(err, repository.ErrUserNotFound) {
-		t.Fatalf("Update() missing error = %v, want ErrUserNotFound", err)
-	}
-
-	seedUserWithEmail(t, database, "user-2", "user-2@example.com")
-	user.Email = "user-2@example.com"
-	if err := repo.Update(context.Background(), user); !errors.Is(err, repository.ErrDuplicateEmail) {
-		t.Fatalf("Update() duplicate email error = %v, want ErrDuplicateEmail", err)
-	}
-
-	if err := repo.Delete(context.Background(), "missing-user"); !errors.Is(err, repository.ErrUserNotFound) {
-		t.Fatalf("Delete() missing error = %v, want ErrUserNotFound", err)
-	}
-	if err := repo.Delete(context.Background(), user.ID); err != nil {
-		t.Fatalf("Delete() error = %v", err)
-	}
-	if _, err := repo.ByID(context.Background(), user.ID); !errors.Is(err, repository.ErrUserNotFound) {
-		t.Fatalf("ByID() after delete error = %v, want ErrUserNotFound", err)
-	}
-}
-
-func TestUserRepositoryByEmail(t *testing.T) {
-	database := newRepositoryTestDB(t)
-	repo := repository.NewUserRepository(database)
-
-	seedUserWithEmail(t, database, "user-1", "user@example.com")
-
-	user, err := repo.ByEmail(context.Background(), "user@example.com")
-	if err != nil {
-		t.Fatalf("ByEmail() error = %v", err)
-	}
-	if _, err := repo.ByEmail(context.Background(), "other@example.com"); !errors.Is(err, repository.ErrUserNotFound) {
-		t.Fatalf("ByEmail() other email error = %v, want ErrUserNotFound", err)
-	}
-	if user.ID != "user-1" {
-		t.Fatalf("ByEmail() user = %#v, want user-1", user)
-	}
-
-	if _, err := repo.ByEmail(context.Background(), "missing@example.com"); !errors.Is(err, repository.ErrUserNotFound) {
-		t.Fatalf("ByEmail() missing error = %v, want ErrUserNotFound", err)
-	}
-}
-
-func TestUserRepositoryConditionalPasswordUpdates(t *testing.T) {
-	database := newRepositoryTestDB(t)
-	repo := repository.NewUserRepository(database)
-
-	seedUserWithEmail(t, database, "with-password", "with-password@example.com")
-	if _, err := repo.SetPasswordIfUnset(context.Background(), "with-password", "new-hash"); !errors.Is(err, repository.ErrPasswordAlreadySet) {
-		t.Fatalf("SetPasswordIfUnset() existing password error = %v, want ErrPasswordAlreadySet", err)
-	}
-	passwordlessEmail := "passwordless@example.com"
-	mustExec(t, database, `INSERT INTO users (id, email, password_hash, created_at) VALUES ($1, $2, $3, $4)`, "passwordless", passwordlessEmail, nil, timestamp.From(repositoryTestNow()))
-	updated, err := repo.SetPasswordIfUnset(context.Background(), "passwordless", "configured-hash")
-	if err != nil {
-		t.Fatalf("SetPasswordIfUnset() passwordless error = %v", err)
-	}
-	if updated.PasswordHash == nil || *updated.PasswordHash != "configured-hash" {
-		t.Fatalf("SetPasswordIfUnset() updated user = %#v, want configured hash", updated)
-	}
-	if _, err := repo.SetPasswordIfUnset(context.Background(), "missing-user", "hash"); !errors.Is(err, repository.ErrUserNotFound) {
-		t.Fatalf("SetPasswordIfUnset() missing user error = %v, want ErrUserNotFound", err)
-	}
-
-	removed, err := repo.RemovePasswordIfSet(context.Background(), "with-password")
-	if err != nil {
-		t.Fatalf("RemovePasswordIfSet() error = %v", err)
-	}
-	if removed.PasswordHash != nil {
-		t.Fatalf("RemovePasswordIfSet() user = %#v, want nil password hash", removed)
-	}
-	if _, err := repo.RemovePasswordIfSet(context.Background(), "with-password"); !errors.Is(err, repository.ErrPasswordNotSet) {
-		t.Fatalf("RemovePasswordIfSet() passwordless error = %v, want ErrPasswordNotSet", err)
-	}
-	if _, err := repo.RemovePasswordIfSet(context.Background(), "missing-user"); !errors.Is(err, repository.ErrUserNotFound) {
-		t.Fatalf("RemovePasswordIfSet() missing user error = %v, want ErrUserNotFound", err)
-	}
-}
-
 func TestUserRepositoryDeleteAccountIfAllowed(t *testing.T) {
 	database := newRepositoryTestDB(t)
-	repo := repository.NewUserRepository(database)
+	repo := newAccountRepository(database)
 	now := repositoryTestNow()
 	nowTimestamp := timestamp.From(now)
 
@@ -309,7 +191,7 @@ func TestUserRepositoryDeleteAccountIfAllowed(t *testing.T) {
 
 func TestUserRepositoryDeleteAccountRelationshipMatrix(t *testing.T) {
 	database := newRepositoryTestDB(t)
-	repo := repository.NewUserRepository(database)
+	repo := newAccountRepository(database)
 	now := repositoryTestNow()
 	nowTimestamp := timestamp.From(now)
 	future := timestamp.From(now.Add(time.Hour))
@@ -423,99 +305,91 @@ func TestProfileRepositoryUniquenessAndNotFound(t *testing.T) {
 	}
 }
 
-func TestAuthIdentityRepositoryUniquenessAndScoping(t *testing.T) {
+// Hypothesis: sign-up must create the user and its product rows atomically;
+// a product insert failure must not leave a user without a profile or
+// subscription.
+func TestAccountProvisioningCommitsWithIdentityTransaction(t *testing.T) {
 	database := newRepositoryTestDB(t)
-	seedUser(t, database, "user-1")
-	seedUser(t, database, "user-2")
-	repo := repository.NewAuthIdentityRepository(database)
+	auth := store.NewAuthRepository(database)
+	ctx := context.Background()
+	now := timestamp.From(repositoryTestNow())
 
-	seedAuthIdentity(t, database, "identity-google", "user-1", model.OAuthProviderGoogle, "google-subject-1")
-	seedAuthIdentity(t, database, "identity-github", "user-1", model.OAuthProviderGitHub, "github-subject-1")
+	newAccount := func(id string) (*model.User, *model.AuthIdentity, *repository.AccountProvisioning) {
+		user := &model.User{ID: id, Email: id + "@example.com", CreatedAt: now}
+		identity := &model.AuthIdentity{
+			ID: "identity-" + id, UserID: id, Provider: model.OAuthProviderGoogle,
+			ProviderSubject: "subject-" + id, ProviderEmail: user.Email, CreatedAt: now, UpdatedAt: now,
+		}
+		provision := &repository.AccountProvisioning{
+			Profile: &model.Profile{ID: "profile-" + id, UserID: id, CreatedAt: now, UpdatedAt: now},
+			Subscription: &model.Subscription{
+				ID: "subscription-" + id, UserID: id, PlanID: model.SubscriptionPlanFree,
+				Status: model.SubscriptionStatusActive, Provider: model.ProviderNone, CreatedAt: now, UpdatedAt: now,
+			},
+		}
 
-	bySubject, err := repo.ByProviderSubject(context.Background(), model.OAuthProviderGoogle, "google-subject-1")
-	if err != nil {
-		t.Fatalf("ByProviderSubject() error = %v", err)
-	}
-	if bySubject.UserID != "user-1" {
-		t.Fatalf("ByProviderSubject() userID = %q, want user-1", bySubject.UserID)
-	}
-
-	if _, err := repo.ByUserProvider(context.Background(), "user-2", model.OAuthProviderGoogle); !errors.Is(err, repository.ErrAuthIdentityNotFound) {
-		t.Fatalf("ByUserProvider() wrong user error = %v, want ErrAuthIdentityNotFound", err)
-	}
-
-	identities, err := repo.ListByUser(context.Background(), "user-1")
-	if err != nil {
-		t.Fatalf("ListByUser() error = %v", err)
-	}
-	if len(identities) != 2 || identities[0].Provider != model.OAuthProviderGitHub || identities[1].Provider != model.OAuthProviderGoogle {
-		t.Fatalf("ListByUser() = %#v, want github then google", identities)
+		return user, identity, provision
 	}
 
-	count, err := repo.CountByUser(context.Background(), "user-1")
-	if err != nil {
-		t.Fatalf("CountByUser() error = %v", err)
+	user, identity, provision := newAccount("provisioned")
+	if err := auth.ProvisionOAuthAccount(ctx, user, identity, provision); err != nil {
+		t.Fatalf("ProvisionOAuthAccount() error = %v", err)
 	}
-	if count != 2 {
-		t.Fatalf("CountByUser() = %d, want 2", count)
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM profiles WHERE id = $1 AND user_id = $2`, provision.Profile.ID, user.ID); got != 1 {
+		t.Fatalf("provisioned profile count = %d, want 1", got)
+	}
+	if got := mustCount(t, database, `SELECT COUNT(*) FROM subscriptions WHERE id = $1 AND user_id = $2 AND plan_id = $3`, provision.Subscription.ID, user.ID, model.SubscriptionPlanFree); got != 1 {
+		t.Fatalf("provisioned free subscription count = %d, want 1", got)
 	}
 
-	if err := repo.DeleteByUserProvider(context.Background(), "user-2", model.OAuthProviderGoogle); !errors.Is(err, repository.ErrAuthIdentityNotFound) {
-		t.Fatalf("DeleteByUserProvider() wrong user error = %v, want ErrAuthIdentityNotFound", err)
+	failing, failingIdentity, failingProvision := newAccount("failing")
+	failingProvision.Subscription.ID = provision.Subscription.ID
+	if err := auth.ProvisionOAuthAccount(ctx, failing, failingIdentity, failingProvision); err == nil {
+		t.Fatal("ProvisionOAuthAccount() error = nil, want duplicate subscription failure")
 	}
-	if err := repo.DeleteByUserProvider(context.Background(), "user-1", model.OAuthProviderGitHub); err != nil {
-		t.Fatalf("DeleteByUserProvider() error = %v", err)
-	}
-	if _, err := repo.ByUserProvider(context.Background(), "user-1", model.OAuthProviderGitHub); !errors.Is(err, repository.ErrAuthIdentityNotFound) {
-		t.Fatalf("ByUserProvider() after delete error = %v, want ErrAuthIdentityNotFound", err)
+	for _, query := range []string{
+		`SELECT COUNT(*) FROM users WHERE id = $1`,
+		`SELECT COUNT(*) FROM profiles WHERE user_id = $1`,
+		`SELECT COUNT(*) FROM auth_identities WHERE user_id = $1`,
+	} {
+		if got := mustCount(t, database, query, failing.ID); got != 0 {
+			t.Fatalf("%s after failed provisioning = %d, want 0", query, got)
+		}
 	}
 }
 
-func TestAuthIdentityRepositoryMarkUsed(t *testing.T) {
+func TestEmailChangeDisplayNameFallsBackToUser(t *testing.T) {
 	database := newRepositoryTestDB(t)
-	seedUser(t, database, "user-1")
-	repo := repository.NewAuthIdentityRepository(database)
-	now := repositoryTestNow()
-	nowTimestamp := timestamp.From(now)
-	identity := &model.AuthIdentity{
-		ID:              "identity-google",
-		UserID:          "user-1",
-		Provider:        model.OAuthProviderGoogle,
-		ProviderSubject: "google-subject-1",
-		ProviderEmail:   "user-1-google@example.com",
-		CreatedAt:       nowTimestamp,
-		UpdatedAt:       nowTimestamp,
-	}
-	seedAuthIdentity(t, database, identity.ID, identity.UserID, identity.Provider, identity.ProviderSubject)
+	auth := store.NewAuthRepository(database)
+	ctx := context.Background()
+	now := timestamp.From(repositoryTestNow())
 
-	usedAt := now.Add(5 * time.Minute)
-	if err := repo.MarkUsed(context.Background(), identity.ID, timestamp.From(usedAt)); err != nil {
-		t.Fatalf("MarkUsed() error = %v", err)
-	}
-	marked, err := repo.ByUserProvider(context.Background(), "user-1", model.OAuthProviderGoogle)
-	if err != nil {
-		t.Fatalf("ByUserProvider() after MarkUsed error = %v", err)
-	}
-	if marked.ProviderEmail != identity.ProviderEmail || marked.LastUsedAt == nil || !marked.LastUsedAt.Equal(usedAt) || !marked.UpdatedAt.Equal(usedAt) {
-		t.Fatalf("marked identity = %#v", marked)
-	}
-
-	refreshedAt := now.Add(10 * time.Minute)
-	if err := repo.MarkUsedWithProviderEmail(context.Background(), identity.ID, "fresh@example.com", timestamp.From(refreshedAt)); err != nil {
-		t.Fatalf("MarkUsedWithProviderEmail() error = %v", err)
-	}
-	marked, err = repo.ByUserProvider(context.Background(), "user-1", model.OAuthProviderGoogle)
-	if err != nil {
-		t.Fatalf("ByUserProvider() after MarkUsedWithProviderEmail error = %v", err)
-	}
-	if marked.ProviderEmail != "fresh@example.com" || marked.LastUsedAt == nil || !marked.LastUsedAt.Equal(refreshedAt) || !marked.UpdatedAt.Equal(refreshedAt) {
-		t.Fatalf("marked identity with provider email = %#v", marked)
-	}
-
-	if err := repo.MarkUsed(context.Background(), "missing-identity", timestamp.From(usedAt)); !errors.Is(err, repository.ErrAuthIdentityNotFound) {
-		t.Fatalf("MarkUsed() missing error = %v, want ErrAuthIdentityNotFound", err)
-	}
-	if err := repo.MarkUsedWithProviderEmail(context.Background(), "missing-identity", "x@example.com", timestamp.From(usedAt)); !errors.Is(err, repository.ErrAuthIdentityNotFound) {
-		t.Fatalf("MarkUsedWithProviderEmail() missing error = %v, want ErrAuthIdentityNotFound", err)
+	for _, test := range []struct {
+		userID  string
+		profile *string
+		want    string
+	}{
+		{userID: "named", profile: new("Ada"), want: "Ada"},
+		{userID: "blank", profile: new(""), want: "User"},
+		{userID: "profileless", want: "User"},
+	} {
+		seedUser(t, database, test.userID)
+		seedSession(t, database, "session-"+test.userID, test.userID, "session-hash-"+test.userID)
+		if test.profile != nil {
+			mustExec(t, database, `INSERT INTO profiles (id, user_id, name, created_at, updated_at) VALUES ($1, $2, $3, $4, $4)`, "profile-"+test.userID, test.userID, *test.profile, now)
+		}
+		challenge := &model.EmailAuthChallenge{
+			ID: "email-change-" + test.userID, Email: "new-" + test.userID + "@example.com",
+			Purpose: model.EmailAuthChallengePurposeEmailChange, BrowserSecretHash: "browser-" + test.userID, CodeHash: "code-" + test.userID,
+			ExpiresAt: now.Add(time.Hour), CreatedAt: now,
+		}
+		displayName := &repository.EmailChangeDisplayName{UserID: test.userID}
+		oldEmail, err := auth.RequestEmailChange(ctx, test.userID, "session-"+test.userID, challenge, displayName)
+		if err != nil {
+			t.Fatalf("%s RequestEmailChange() error = %v", test.userID, err)
+		}
+		if oldEmail != test.userID+"@example.com" || displayName.DisplayName != test.want {
+			t.Fatalf("%s old email/display name = %q/%q, want %q", test.userID, oldEmail, displayName.DisplayName, test.want)
+		}
 	}
 }

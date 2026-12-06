@@ -1,4 +1,4 @@
-package repository
+package store
 
 import (
 	"context"
@@ -27,8 +27,6 @@ type AuthIdentityRepository interface {
 	ByProviderSubject(ctx context.Context, provider model.OAuthProvider, providerSubject string) (*model.AuthIdentity, error)
 	ByUserProvider(ctx context.Context, userID string, provider model.OAuthProvider) (*model.AuthIdentity, error)
 	ListByUser(ctx context.Context, userID string) ([]*model.AuthIdentity, error)
-	CountByUser(ctx context.Context, userID string) (int, error)
-	MarkUsed(ctx context.Context, id string, now timestamp.Time) error
 	MarkUsedWithProviderEmail(ctx context.Context, id, providerEmail string, now timestamp.Time) error
 	DeleteByUserProvider(ctx context.Context, userID string, provider model.OAuthProvider) error
 }
@@ -113,33 +111,6 @@ func (r *authIdentityRepository) ListByUser(ctx context.Context, userID string) 
 	}
 
 	return identities, nil
-}
-
-func (r *authIdentityRepository) CountByUser(ctx context.Context, userID string) (int, error) {
-	var count int
-	if err := r.db.GetContext(ctx, &count, `SELECT COUNT(*) FROM auth_identities WHERE user_id = $1`, userID); err != nil {
-		return 0, fmt.Errorf("count auth identities by user: %w", err)
-	}
-
-	return count, nil
-}
-
-func (r *authIdentityRepository) MarkUsed(
-	ctx context.Context,
-	id string,
-	now timestamp.Time,
-) error {
-	result, err := r.db.ExecContext(ctx, `
-		UPDATE auth_identities
-		SET updated_at = $1,
-		    last_used_at = $1
-		WHERE id = $2
-	`, now, id)
-	if err != nil {
-		return fmt.Errorf("mark auth identity used: %w", err)
-	}
-
-	return requireAffectedRows(result, ErrAuthIdentityNotFound)
 }
 
 func (r *authIdentityRepository) MarkUsedWithProviderEmail(

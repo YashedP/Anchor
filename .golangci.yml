@@ -7,7 +7,6 @@ run:
 linters:
   default: all
   disable:
-    - depguard
     - exhaustruct
     - exhaustruct_v5
     - gomodguard
@@ -23,6 +22,36 @@ linters:
     - wsl
     - revive
   settings:
+    # Identity boundary: only identity, the composition root, and commands
+    # reach identity storage; identity never imports product or HTTP layers.
+    depguard:
+      rules:
+        identity-store:
+          list-mode: lax
+          files:
+            - $all
+            - "!$test"
+            - "!**/internal/identity/**"
+            - "!**/internal/app/**"
+            - "!**/cmd/**"
+          deny:
+            - pkg: github.com/YashedP/go-boilerplate/internal/identity/store
+              desc: identity tables are reached through internal/identity, not its store
+        identity-imports:
+          list-mode: lax
+          files:
+            - "**/internal/identity/**"
+          deny:
+            - pkg: github.com/YashedP/go-boilerplate/internal/service
+              desc: identity must not import product services; declare a consumer-owned interface
+            - pkg: github.com/YashedP/go-boilerplate/internal/repository
+              desc: identity must not import product repositories
+            - pkg: github.com/YashedP/go-boilerplate/internal/handler
+              desc: identity must not import HTTP handlers
+            - pkg: github.com/YashedP/go-boilerplate/internal/middleware
+              desc: identity must not import middleware
+            - pkg: github.com/YashedP/go-boilerplate/internal/routes
+              desc: identity must not import routes
     exhaustive:
       default-signifies-exhaustive: true
     goconst:

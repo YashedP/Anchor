@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/YashedP/go-boilerplate/internal/service"
+	"github.com/YashedP/go-boilerplate/internal/identity"
 )
 
 const (
@@ -25,7 +25,7 @@ func TestSetupRoutesPasswordChangeRequiresTheSessionRow(t *testing.T) {
 	fixture := newAuthenticatedSecurityRouteFixture(t)
 	setRouteUserPassword(t, fixture, routeOldPassword)
 
-	other, err := fixture.authService.CreateSession(context.Background(), fixture.userID, service.SessionRequestInfo{})
+	other, err := fixture.authService.CreateSession(context.Background(), fixture.userID, identity.SessionRequestInfo{})
 	if err != nil {
 		t.Fatalf("CreateSession() error = %v", err)
 	}
@@ -52,7 +52,7 @@ func TestSetupRoutesPasswordChangeReplacesTheCurrentSession(t *testing.T) {
 
 	original := fixture.sessionStart.RefreshToken
 	shared := fixture.rotateOverHTTP(t, original) // the old chain: one superseded token, one current
-	other, err := fixture.authService.CreateSession(context.Background(), fixture.userID, service.SessionRequestInfo{})
+	other, err := fixture.authService.CreateSession(context.Background(), fixture.userID, identity.SessionRequestInfo{})
 	if err != nil {
 		t.Fatalf("CreateSession() error = %v", err)
 	}
@@ -78,7 +78,7 @@ func TestSetupRoutesPasswordChangeReplacesTheCurrentSession(t *testing.T) {
 	// Every token of the old session is dead, its whole refresh chain included,
 	// and so is every other session.
 	for name, sessionID := range map[string]string{"old": fixture.sessionStart.Session.ID, "other": other.Session.ID} {
-		if _, err := fixture.authService.CurrentSession(context.Background(), fixture.userID, sessionID); !errors.Is(err, service.ErrSessionNotActive) {
+		if _, err := fixture.authService.CurrentSession(context.Background(), fixture.userID, sessionID); !errors.Is(err, identity.ErrSessionNotActive) {
 			t.Fatalf("%s session after password change = %v, want ended", name, err)
 		}
 	}

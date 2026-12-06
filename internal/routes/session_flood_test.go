@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/YashedP/go-boilerplate/internal/authtoken"
-	"github.com/YashedP/go-boilerplate/internal/service"
+	"github.com/YashedP/go-boilerplate/internal/identity"
 )
 
 const (
@@ -202,7 +202,7 @@ func TestSetupRoutesUnmatchedLogoutLimitNeverBlocksGenuineLogout(t *testing.T) {
 
 	// Ordinary logouts, with both cookies, are never counted.
 	for range 25 {
-		start, err := fixture.authService.CreateSession(context.Background(), fixture.userID, service.SessionRequestInfo{})
+		start, err := fixture.authService.CreateSession(context.Background(), fixture.userID, identity.SessionRequestInfo{})
 		if err != nil {
 			t.Fatalf("CreateSession() error = %v", err)
 		}

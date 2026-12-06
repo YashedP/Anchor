@@ -18,8 +18,8 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/authtoken"
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
+	"github.com/YashedP/go-boilerplate/internal/identity"
 	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/service"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
@@ -39,7 +39,7 @@ var errCallbackRepositoryDown = errors.New("session repository unavailable")
 type callbackAuthService struct {
 	authAuthService
 
-	owners   map[string]service.RefreshTokenOwner
+	owners   map[string]identity.RefreshTokenOwner
 	ownerErr error
 
 	connectUser, connectSession string
@@ -47,39 +47,39 @@ type callbackAuthService struct {
 	signIns                     int
 }
 
-func (s *callbackAuthService) RefreshTokenOwner(_ context.Context, refreshToken string) (service.RefreshTokenOwner, error) {
+func (s *callbackAuthService) RefreshTokenOwner(_ context.Context, refreshToken string) (identity.RefreshTokenOwner, error) {
 	if s.ownerErr != nil {
-		return service.RefreshTokenOwner{}, s.ownerErr
+		return identity.RefreshTokenOwner{}, s.ownerErr
 	}
 
 	owner, ok := s.owners[refreshToken]
 	if !ok {
-		return service.RefreshTokenOwner{}, service.ErrRefreshTokenInvalid
+		return identity.RefreshTokenOwner{}, identity.ErrRefreshTokenInvalid
 	}
 
 	return owner, nil
 }
 
-func (s *callbackAuthService) ConnectOAuthIdentity(_ context.Context, userID, sessionID string, _ service.OAuthIdentityInput) error {
+func (s *callbackAuthService) ConnectOAuthIdentity(_ context.Context, userID, sessionID string, _ identity.OAuthIdentityInput) error {
 	s.connectUser, s.connectSession = userID, sessionID
 
 	return nil
 }
 
-func (s *callbackAuthService) CompleteRecentAuthOAuth(_ context.Context, userID, sessionID string, _ service.OAuthIdentityInput) (authtoken.Token, error) {
+func (s *callbackAuthService) CompleteRecentAuthOAuth(_ context.Context, userID, sessionID string, _ identity.OAuthIdentityInput) (authtoken.Token, error) {
 	s.recentUser, s.recentSession = userID, sessionID
 
 	return authtoken.Token{Value: "access-token", ExpiresAt: time.Now().Add(5 * time.Minute)}, nil
 }
 
-func (s *callbackAuthService) AuthenticateOAuth(context.Context, service.OAuthIdentityInput) (*model.User, error) {
+func (s *callbackAuthService) AuthenticateOAuth(context.Context, identity.OAuthIdentityInput) (*model.User, error) {
 	s.signIns++
 
 	return &model.User{ID: ownerUserID}, nil
 }
 
-func (s *callbackAuthService) CreateSession(context.Context, string, service.SessionRequestInfo) (*service.SessionStart, error) {
-	return &service.SessionStart{
+func (s *callbackAuthService) CreateSession(context.Context, string, identity.SessionRequestInfo) (*identity.SessionStart, error) {
+	return &identity.SessionStart{
 		Session:      &model.Session{ID: ownerSessionID, UserID: ownerUserID, ExpiresAt: timestamp.From(time.Now().Add(time.Hour))},
 		AccessToken:  authtoken.Token{Value: "access-token", ExpiresAt: time.Now().Add(5 * time.Minute)},
 		RefreshToken: "refresh-token",
@@ -103,7 +103,7 @@ func newCallbackFixture(t *testing.T) *callbackFixture {
 
 	fixture := &callbackFixture{
 		handler: oauthStateTestHandler(),
-		service: &callbackAuthService{owners: map[string]service.RefreshTokenOwner{
+		service: &callbackAuthService{owners: map[string]identity.RefreshTokenOwner{
 			"refresh-A-current":  {UserID: ownerUserID, SessionID: ownerSessionID, Live: true},
 			"refresh-A-retired":  {UserID: ownerUserID, SessionID: ownerSessionID},
 			"refresh-B-current":  {UserID: otherUserID, SessionID: otherSessionID, Live: true},
@@ -178,10 +178,10 @@ func (f *callbackFixture) callback(t *testing.T, b browser) *httptest.ResponseRe
 
 	response := httptest.NewRecorder()
 	f.handler.oauthCallback(response, request, string(model.OAuthProviderGitHub), f.oauthConfig,
-		func(ctx context.Context, _ *oauth2.Token, _ *http.Client, _ string) (service.OAuthIdentityInput, error) {
+		func(ctx context.Context, _ *oauth2.Token, _ *http.Client, _ string) (identity.OAuthIdentityInput, error) {
 			f.identityCtxs = append(f.identityCtxs, ctx)
 
-			return service.OAuthIdentityInput{Provider: model.OAuthProviderGitHub, ProviderSubject: "provider-subject", ProviderEmail: "b@example.com", ProviderEmailVerified: true}, nil
+			return identity.OAuthIdentityInput{Provider: model.OAuthProviderGitHub, ProviderSubject: "provider-subject", ProviderEmail: "b@example.com", ProviderEmailVerified: true}, nil
 		})
 
 	return response

@@ -12,8 +12,8 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/authtoken"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
+	"github.com/YashedP/go-boilerplate/internal/identity"
 	"github.com/YashedP/go-boilerplate/internal/model"
-	"github.com/YashedP/go-boilerplate/internal/service"
 )
 
 type accessTokenVerifier interface {
@@ -30,8 +30,8 @@ type currentSessionReader interface {
 
 var (
 	_ accessTokenVerifier  = (*authtoken.Service)(nil)
-	_ recentAuthService    = (*service.AuthService)(nil)
-	_ currentSessionReader = (*service.AuthService)(nil)
+	_ recentAuthService    = (*identity.Service)(nil)
+	_ currentSessionReader = (*identity.Service)(nil)
 )
 
 // AuthMiddleware verifies the access-token cookie by signature and claims
@@ -102,7 +102,7 @@ func EndedSessionGuard(sessions currentSessionReader, authCookies *httpcookie.Au
 				return err
 			}
 
-			if _, sessionErr := sessions.CurrentSession(r.Context(), principal.Subject, principal.SessionID); errors.Is(sessionErr, service.ErrSessionNotActive) {
+			if _, sessionErr := sessions.CurrentSession(r.Context(), principal.Subject, principal.SessionID); errors.Is(sessionErr, identity.ErrSessionNotActive) {
 				// The 401 replaces the handler's error, so record it: it may be
 				// a real fault rather than the ended session. Only internal IDs
 				// are logged, never the token or a cookie.
@@ -177,11 +177,11 @@ func RequireAPIRecentAuth(authService recentAuthService, authCookies *httpcookie
 		principal := ctxkeys.Get(r.Context(), ctxkeys.Principal)
 		if err := authService.RequireRecentAuth(r.Context(), principal.Subject, principal.SessionID); err != nil {
 			switch {
-			case errors.Is(err, service.ErrSessionNotActive):
+			case errors.Is(err, identity.ErrSessionNotActive):
 				authCookies.ClearAuthTokens(w)
 
 				return api.Unauthorized()
-			case errors.Is(err, service.ErrRecentAuthRequired):
+			case errors.Is(err, identity.ErrRecentAuthRequired):
 				return api.Error(
 					http.StatusForbidden,
 					"recent_auth_required",
@@ -210,7 +210,7 @@ func RequireAPIActiveSession(sessions currentSessionReader, authCookies *httpcoo
 		_, err := sessions.CurrentSession(r.Context(), principal.Subject, principal.SessionID)
 
 		switch {
-		case errors.Is(err, service.ErrSessionNotActive):
+		case errors.Is(err, identity.ErrSessionNotActive):
 			authCookies.ClearAuthTokens(w)
 
 			return api.Unauthorized()

@@ -1,5 +1,5 @@
 //nolint:wsl_v5 // Scenario tests group setup, action, and assertions tightly for readability.
-package service_test
+package identity_test
 
 import (
 	"context"
@@ -19,8 +19,8 @@ import (
 
 	"github.com/YashedP/go-boilerplate/internal/authtoken"
 	"github.com/YashedP/go-boilerplate/internal/db"
-	"github.com/YashedP/go-boilerplate/internal/repository"
-	"github.com/YashedP/go-boilerplate/internal/service"
+	"github.com/YashedP/go-boilerplate/internal/identity"
+	"github.com/YashedP/go-boilerplate/internal/identity/store"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
@@ -162,9 +162,9 @@ func openRefreshPostgres(t *testing.T) (*sqlx.DB, func(t *testing.T) *sqlx.DB) {
 type refreshFixture struct {
 	database      *sqlx.DB
 	openReadOnly  func(t *testing.T) *sqlx.DB
-	service       *service.AuthService
+	service       *identity.Service
 	tokens        *authtoken.Service
-	start         *service.SessionStart
+	start         *identity.SessionStart
 	sessionExpiry time.Duration
 }
 
@@ -183,7 +183,7 @@ func newRefreshFixture(t *testing.T, backend refreshBackend, sessionExpiry time.
 	tokens := newTestAccessTokens(t)
 	authService := newRefreshAuthService(database, tokens, sessionExpiry)
 
-	start, err := authService.CreateSession(context.Background(), refreshTestUserID, service.SessionRequestInfo{})
+	start, err := authService.CreateSession(context.Background(), refreshTestUserID, identity.SessionRequestInfo{})
 	if err != nil {
 		t.Fatalf("CreateSession() error = %v", err)
 	}
@@ -198,14 +198,14 @@ func newRefreshFixture(t *testing.T, backend refreshBackend, sessionExpiry time.
 	}
 }
 
-func newRefreshAuthService(database *sqlx.DB, tokens *authtoken.Service, sessionExpiry time.Duration) *service.AuthService {
-	return service.NewAuthService(
-		repository.NewAuthRepository(database),
-		repository.NewUserRepository(database),
-		repository.NewAuthIdentityRepository(database),
-		repository.NewProfileRepository(database),
-		repository.NewSessionRepository(database),
-		repository.NewEmailAuthChallengeRepository(database),
+func newRefreshAuthService(database *sqlx.DB, tokens *authtoken.Service, sessionExpiry time.Duration) *identity.Service {
+	return identity.NewService(
+		store.NewAuthRepository(database),
+		store.NewUserRepository(database),
+		store.NewAuthIdentityRepository(database),
+		store.NewSessionRepository(database),
+		store.NewEmailAuthChallengeRepository(database),
+		newFakeAccountProducts(),
 		&fakeEmailService{},
 		tokens,
 		sessionExpiry,
@@ -215,7 +215,7 @@ func newRefreshAuthService(database *sqlx.DB, tokens *authtoken.Service, session
 
 // readOnlyService is the fixture's service over a database handle that
 // rejects every write, sharing the fixture's data and signing keys.
-func (f *refreshFixture) readOnlyService(t *testing.T) *service.AuthService {
+func (f *refreshFixture) readOnlyService(t *testing.T) *identity.Service {
 	t.Helper()
 
 	return newRefreshAuthService(f.openReadOnly(t), f.tokens, f.sessionExpiry)
@@ -232,7 +232,7 @@ func forEachRefreshBackend(t *testing.T, run func(t *testing.T, backend refreshB
 	}
 }
 
-func (f *refreshFixture) refresh(t *testing.T, token string) *service.RefreshResult {
+func (f *refreshFixture) refresh(t *testing.T, token string) *identity.RefreshResult {
 	t.Helper()
 
 	result, err := f.service.Refresh(context.Background(), token)
@@ -257,7 +257,7 @@ func (f *refreshFixture) rotate(t *testing.T, token string) string {
 func (f *refreshFixture) assertRejected(t *testing.T, token, why string) {
 	t.Helper()
 
-	if _, err := f.service.Refresh(context.Background(), token); !errors.Is(err, service.ErrRefreshTokenInvalid) {
+	if _, err := f.service.Refresh(context.Background(), token); !errors.Is(err, identity.ErrRefreshTokenInvalid) {
 		t.Fatalf("Refresh(%s) error = %v, want ErrRefreshTokenInvalid", why, err)
 	}
 }
@@ -269,7 +269,7 @@ func (f *refreshFixture) ageSupersession(t *testing.T) {
 
 	if _, err := f.database.ExecContext(context.Background(),
 		`UPDATE superseded_refresh_tokens SET superseded_at = $1 WHERE session_id = $2`,
-		timestamp.Now().Add(-service.RefreshGraceWindow-2*time.Second), f.start.Session.ID,
+		timestamp.Now().Add(-identity.RefreshGraceWindow-2*time.Second), f.start.Session.ID,
 	); err != nil {
 		t.Fatalf("age supersession: %v", err)
 	}
@@ -282,7 +282,7 @@ func (f *refreshFixture) sessionAlive(t *testing.T) bool {
 	switch {
 	case err == nil:
 		return true
-	case errors.Is(err, service.ErrSessionNotActive):
+	case errors.Is(err, identity.ErrSessionNotActive):
 		return false
 	default:
 		t.Fatalf("CurrentSession() error = %v", err)
@@ -342,7 +342,7 @@ func TestRefreshConcurrentTabsShareOneRotation(t *testing.T) {
 		for _, tabs := range []int{2, 3} {
 			fixture := newRefreshFixture(t, backend, 24*time.Hour)
 
-			results := make([]*service.RefreshResult, tabs)
+			results := make([]*identity.RefreshResult, tabs)
 			errs := make([]error, tabs)
 			var wait sync.WaitGroup
 			for index := range tabs {
@@ -595,7 +595,7 @@ func TestRefreshBranchRacesStayConsistent(t *testing.T) {
 					mu.Lock()
 					defer mu.Unlock()
 					switch {
-					case errors.Is(err, service.ErrRefreshTokenInvalid):
+					case errors.Is(err, identity.ErrRefreshTokenInvalid):
 						failures++
 					case err != nil:
 						t.Errorf("Refresh() error = %v", err)
@@ -744,7 +744,7 @@ func TestRefreshAccessTokenNeverOutlivesSession(t *testing.T) {
 			t.Fatalf("shorten session: %v", err)
 		}
 		if _, err := fixture.service.Refresh(context.Background(), rotated.RefreshToken); err != nil &&
-			!errors.Is(err, service.ErrRefreshTokenInvalid) {
+			!errors.Is(err, identity.ErrRefreshTokenInvalid) {
 			t.Fatalf("Refresh(near expiry) error = %v", err)
 		}
 	})

@@ -1,4 +1,4 @@
-package repository
+package store
 
 import (
 	"context"
@@ -62,21 +62,4 @@ func lockUserByEmailReturning(ctx context.Context, tx *sqlx.Tx, email string, no
 	default:
 		return user, nil
 	}
-}
-
-func lockSubscriptionOwner(ctx context.Context, tx *sqlx.Tx, subscriptionID string) error {
-	result, err := tx.ExecContext(ctx, `
-		UPDATE users
-		SET id = id
-		WHERE id = (SELECT user_id FROM subscriptions WHERE id = $1)
-	`, subscriptionID)
-	if err != nil {
-		return fmt.Errorf("lock subscription owner: %w", err)
-	}
-
-	if err := requireAffectedRows(result, ErrSubscriptionNotFound); err != nil {
-		return err
-	}
-
-	return nil
 }

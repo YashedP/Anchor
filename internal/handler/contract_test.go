@@ -20,6 +20,7 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/handler"
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
+	"github.com/YashedP/go-boilerplate/internal/identity"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/service"
@@ -357,7 +358,7 @@ func TestEmailChallengeHandlerContracts(t *testing.T) {
 
 	t.Run("wrong code is uniform unauthorized and retains browser proof", func(t *testing.T) {
 		authService := newContractAuthService()
-		authService.emailChallengeCompleteErr = service.ErrEmailAuthCodeInvalid
+		authService.emailChallengeCompleteErr = identity.ErrEmailAuthCodeInvalid
 		authHandler := newContractAuthHandler(authService, newContractUserReader(), newContractProfileReader(), newContractSubscriptionReader())
 		request := newAPIRequest(context.Background(), http.MethodPost, "/v1/auth/email-challenges/id/verify", `{"code":"ABCD-EFGH"}`, api.JSONContentType)
 		request.SetPathValue("id", "00000000-0000-4000-8000-000000000001")
@@ -503,7 +504,7 @@ func TestAccountSessionHandlerContracts(t *testing.T) {
 		t.Parallel()
 
 		authService := newContractAuthService()
-		authService.deleteUserSessionErr = repository.ErrSessionNotFound
+		authService.deleteUserSessionErr = identity.ErrSessionNotFound
 		accountHandler := handler.NewAccountHandler(authService, newContractUserReader(), &contractFileService{}, contractAuthCookies())
 		sessionID := "550e8400-e29b-41d4-a716-446655440003"
 		request := newAPIRequest(contractCtx(), http.MethodDelete, "/v1/account/sessions/"+sessionID, "", "")
@@ -522,7 +523,7 @@ func TestAccountHandlerChangePasswordRevokedSession(t *testing.T) {
 		t.Parallel()
 
 		authService := newContractAuthService()
-		authService.updatePasswordErr = service.ErrSessionNotActive
+		authService.updatePasswordErr = identity.ErrSessionNotActive
 		accountHandler := handler.NewAccountHandler(authService, newContractUserReader(), &contractFileService{}, contractAuthCookies())
 		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/account/password", `{"current_password":"old","new_password":"correct horse battery","confirm_password":"correct horse battery"}`, api.JSONContentType)
 		response := serveAPI(request, accountHandler.APIChangePassword)
@@ -571,7 +572,7 @@ func TestAccountHandlerContracts(t *testing.T) {
 		t.Parallel()
 
 		authService := newContractAuthService()
-		authService.emailChangeErr = service.ErrEmailAlreadyExists
+		authService.emailChangeErr = identity.ErrEmailAlreadyExists
 		accountHandler := handler.NewAccountHandler(authService, newContractUserReader(), &contractFileService{}, contractAuthCookies())
 		request := newAPIRequest(contractCtx(), http.MethodPost, "/v1/account/email-challenges", `{"email":"new@example.com"}`, api.JSONContentType)
 		response := serveAPI(request, accountHandler.APIStartEmailChangeChallenge)
@@ -917,7 +918,7 @@ func TestProfileSessionAndMeHandlerContracts(t *testing.T) {
 		t.Parallel()
 
 		authService := newContractAuthService()
-		authService.currentSessionErr = service.ErrSessionNotActive
+		authService.currentSessionErr = identity.ErrSessionNotActive
 		userReader := newContractUserReader()
 		sessionHandler := handler.NewSessionHandler(userReader, newContractProfileReader(), newContractSubscriptionReader(), authService, contractAuthCookies())
 		request := newAPIRequest(contractConfigCtx(contractCtx()), http.MethodGet, "/v1/session", "", "")
@@ -1688,7 +1689,7 @@ type contractAuthService struct {
 	resetPasswordNewPassword        string
 	resetPasswordErr                error
 	createSessionUserID             string
-	createSessionInfo               service.SessionRequestInfo
+	createSessionInfo               identity.SessionRequestInfo
 	recentAuthSessionID             string
 	recentAuthState                 *model.RecentAuthState
 	recentAuthPasswordErr           error
@@ -1798,28 +1799,28 @@ func newContractAuthService() *contractAuthService {
 	return &contractAuthService{}
 }
 
-func (s *contractAuthService) StartEmailSignIn(_ context.Context, email string) (*service.EmailAuthChallengeStart, error) {
+func (s *contractAuthService) StartEmailSignIn(_ context.Context, email string) (*identity.EmailAuthChallengeStart, error) {
 	s.emailChallengeEmail = email
 
-	return &service.EmailAuthChallengeStart{
+	return &identity.EmailAuthChallengeStart{
 		ChallengeID:   "00000000-0000-4000-8000-000000000001",
 		BrowserSecret: "email-challenge-secret",
 		ExpiresAt:     timestamp.From(contractNow().Add(time.Hour)),
 	}, nil
 }
 
-func (s *contractAuthService) StartRecentEmailAuth(_ context.Context, userID, sessionID string) (*service.EmailAuthChallengeStart, error) {
+func (s *contractAuthService) StartRecentEmailAuth(_ context.Context, userID, sessionID string) (*identity.EmailAuthChallengeStart, error) {
 	s.recentEmailChallengeUserID = userID
 	s.recentEmailChallengeSessionID = sessionID
 
-	return &service.EmailAuthChallengeStart{ //nolint:gosec // Deterministic handler contract test fixture.
+	return &identity.EmailAuthChallengeStart{ //nolint:gosec // Deterministic handler contract test fixture.
 		ChallengeID:   "00000000-0000-4000-8000-000000000002",
 		BrowserSecret: "recent-email-challenge-secret",
 		ExpiresAt:     timestamp.From(contractNow().Add(time.Hour)),
 	}, nil
 }
 
-func (s *contractAuthService) CompleteEmailSignIn(_ context.Context, challengeID, browserSecret, code string, _ service.SessionRequestInfo) (*service.EmailSignInCompletion, error) {
+func (s *contractAuthService) CompleteEmailSignIn(_ context.Context, challengeID, browserSecret, code string, _ identity.SessionRequestInfo) (*identity.EmailSignInCompletion, error) {
 	s.emailChallengeCompleteCalls++
 	s.emailChallengeID = challengeID
 	s.emailChallengeSecret = browserSecret
@@ -1828,9 +1829,9 @@ func (s *contractAuthService) CompleteEmailSignIn(_ context.Context, challengeID
 		return nil, s.emailChallengeCompleteErr
 	}
 
-	return &service.EmailSignInCompletion{
+	return &identity.EmailSignInCompletion{
 		User: contractUser(),
-		SessionStart: &service.SessionStart{
+		SessionStart: &identity.SessionStart{
 			RefreshToken: contractRefreshToken,
 			AccessToken:  contractAccessTokenGrant(),
 			Session:      contractSession(contractUserID),
@@ -1852,17 +1853,17 @@ func (s *contractAuthService) CompleteRecentEmailAuth(_ context.Context, challen
 	return authtoken.Token{Value: contractReissuedAccessToken, ExpiresAt: contractNow().Add(5 * time.Minute)}, nil
 }
 
-func (s *contractAuthService) StartPasswordReset(_ context.Context, email string) (*service.EmailAuthChallengeStart, error) {
+func (s *contractAuthService) StartPasswordReset(_ context.Context, email string) (*identity.EmailAuthChallengeStart, error) {
 	s.passwordResetEmail = email
 
-	return &service.EmailAuthChallengeStart{
+	return &identity.EmailAuthChallengeStart{
 		ChallengeID:   "00000000-0000-4000-8000-000000000003",
 		BrowserSecret: "password-reset-challenge-secret",
 		ExpiresAt:     timestamp.From(contractNow().Add(time.Hour)),
 	}, nil
 }
 
-func (s *contractAuthService) CompletePasswordResetChallenge(_ context.Context, challengeID, browserSecret, code string) (*service.PasswordResetStart, error) {
+func (s *contractAuthService) CompletePasswordResetChallenge(_ context.Context, challengeID, browserSecret, code string) (*identity.PasswordResetStart, error) {
 	s.passwordResetChallengeID = challengeID
 	s.passwordResetSecret = browserSecret
 	s.passwordResetCode = code
@@ -1870,10 +1871,10 @@ func (s *contractAuthService) CompletePasswordResetChallenge(_ context.Context, 
 		return nil, s.passwordResetChallengeErr
 	}
 
-	return &service.PasswordResetStart{GrantSecret: "password-reset-grant", ExpiresAt: timestamp.From(contractNow().Add(time.Hour))}, nil
+	return &identity.PasswordResetStart{GrantSecret: "password-reset-grant", ExpiresAt: timestamp.From(contractNow().Add(time.Hour))}, nil
 }
 
-func (s *contractAuthService) ResetPassword(_ context.Context, grantSecret, newPassword string, _ service.SessionRequestInfo) (*service.PasswordResetCompletion, error) {
+func (s *contractAuthService) ResetPassword(_ context.Context, grantSecret, newPassword string, _ identity.SessionRequestInfo) (*identity.PasswordResetCompletion, error) {
 	s.resetPasswordCalls++
 	s.resetPasswordGrant = grantSecret
 	s.resetPasswordNewPassword = newPassword
@@ -1881,9 +1882,9 @@ func (s *contractAuthService) ResetPassword(_ context.Context, grantSecret, newP
 		return nil, s.resetPasswordErr
 	}
 
-	return &service.PasswordResetCompletion{
+	return &identity.PasswordResetCompletion{
 		UserID: contractUserID,
-		SessionStart: &service.SessionStart{
+		SessionStart: &identity.SessionStart{
 			RefreshToken: contractRefreshToken,
 			AccessToken:  contractAccessTokenGrant(),
 			Session:      contractSession(contractUserID),
@@ -1891,7 +1892,7 @@ func (s *contractAuthService) ResetPassword(_ context.Context, grantSecret, newP
 	}, nil
 }
 
-func (s *contractAuthService) AuthenticateOAuth(context.Context, service.OAuthIdentityInput) (*model.User, error) {
+func (s *contractAuthService) AuthenticateOAuth(context.Context, identity.OAuthIdentityInput) (*model.User, error) {
 	return contractUser(), nil
 }
 
@@ -1902,11 +1903,11 @@ func (s *contractAuthService) StartRecentAuthOAuth(_ context.Context, userID str
 	return nil
 }
 
-func (s *contractAuthService) CompleteRecentAuthOAuth(context.Context, string, string, service.OAuthIdentityInput) (authtoken.Token, error) {
+func (s *contractAuthService) CompleteRecentAuthOAuth(context.Context, string, string, identity.OAuthIdentityInput) (authtoken.Token, error) {
 	return authtoken.Token{Value: contractReissuedAccessToken, ExpiresAt: contractNow().Add(5 * time.Minute)}, nil
 }
 
-func (s *contractAuthService) ConnectOAuthIdentity(context.Context, string, string, service.OAuthIdentityInput) error {
+func (s *contractAuthService) ConnectOAuthIdentity(context.Context, string, string, identity.OAuthIdentityInput) error {
 	return nil
 }
 
@@ -1929,11 +1930,11 @@ func (s *contractAuthService) SignInMethods(_ context.Context, userID string) (*
 	}, nil
 }
 
-func (s *contractAuthService) CreateSession(_ context.Context, userID string, info service.SessionRequestInfo) (*service.SessionStart, error) {
+func (s *contractAuthService) CreateSession(_ context.Context, userID string, info identity.SessionRequestInfo) (*identity.SessionStart, error) {
 	s.createSessionUserID = userID
 	s.createSessionInfo = info
 
-	return &service.SessionStart{
+	return &identity.SessionStart{
 		RefreshToken: contractRefreshToken,
 		AccessToken:  contractAccessTokenGrant(),
 		Session:      contractSession(userID),
@@ -1962,17 +1963,17 @@ func (s *contractAuthService) CurrentSession(_ context.Context, userID, sessionI
 	return session, nil
 }
 
-func (s *contractAuthService) RefreshTokenOwner(context.Context, string) (service.RefreshTokenOwner, error) {
-	return service.RefreshTokenOwner{}, service.ErrRefreshTokenInvalid
+func (s *contractAuthService) RefreshTokenOwner(context.Context, string) (identity.RefreshTokenOwner, error) {
+	return identity.RefreshTokenOwner{}, identity.ErrRefreshTokenInvalid
 }
 
-func (s *contractAuthService) Refresh(_ context.Context, refreshToken string) (*service.RefreshResult, error) {
+func (s *contractAuthService) Refresh(_ context.Context, refreshToken string) (*identity.RefreshResult, error) {
 	s.refreshToken = refreshToken
 	if s.refreshErr != nil {
 		return nil, s.refreshErr
 	}
 
-	result := &service.RefreshResult{AccessToken: contractAccessTokenGrant(), Session: contractSession(contractUserID)}
+	result := &identity.RefreshResult{AccessToken: contractAccessTokenGrant(), Session: contractSession(contractUserID)}
 	if !s.refreshInGraceWindow {
 		result.RefreshToken = contractRotatedRefreshToken
 	}
@@ -1986,12 +1987,12 @@ func (s *contractAuthService) ListUserSessions(_ context.Context, userID string)
 	return s.sessions, nil
 }
 
-func (s *contractAuthService) Logout(_ context.Context, userID, sessionID, refreshToken string) (service.LogoutResult, error) {
+func (s *contractAuthService) Logout(_ context.Context, userID, sessionID, refreshToken string) (identity.LogoutResult, error) {
 	s.logoutUserID = userID
 	s.logoutSessionID = sessionID
 	s.logoutRefreshToken = refreshToken
 
-	return service.LogoutResult{}, s.logoutErr
+	return identity.LogoutResult{}, s.logoutErr
 }
 
 func (s *contractAuthService) DeleteUserSession(_ context.Context, userID, sessionID string) error {
@@ -2023,7 +2024,7 @@ func (s *contractAuthService) ConfirmRecentAuthPassword(_ context.Context, userI
 	return authtoken.Token{Value: contractReissuedAccessToken, ExpiresAt: contractNow().Add(5 * time.Minute)}, nil
 }
 
-func (s *contractAuthService) UpdatePassword(_ context.Context, userID, sessionID, _, _ string) (*service.SessionStart, error) {
+func (s *contractAuthService) UpdatePassword(_ context.Context, userID, sessionID, _, _ string) (*identity.SessionStart, error) {
 	s.updatePasswordUserID = userID
 	s.updatePasswordSessionID = sessionID
 
@@ -2031,14 +2032,14 @@ func (s *contractAuthService) UpdatePassword(_ context.Context, userID, sessionI
 		return nil, s.updatePasswordErr
 	}
 
-	return &service.SessionStart{
+	return &identity.SessionStart{
 		RefreshToken: "replacement-refresh-token",
 		AccessToken:  authtoken.Token{Value: contractReissuedAccessToken, ExpiresAt: contractNow().Add(5 * time.Minute)},
 		Session:      &model.Session{ID: "replacement-session", UserID: userID, ExpiresAt: timestamp.From(contractNow().Add(time.Hour))},
 	}, nil
 }
 
-func (s *contractAuthService) RequestEmailChange(_ context.Context, userID, sessionID, newEmail string) (*service.EmailAuthChallengeStart, error) {
+func (s *contractAuthService) RequestEmailChange(_ context.Context, userID, sessionID, newEmail string) (*identity.EmailAuthChallengeStart, error) {
 	s.emailChangeUserID = userID
 	s.emailChangeSessionID = sessionID
 	s.emailChangeNewEmail = newEmail
@@ -2047,7 +2048,7 @@ func (s *contractAuthService) RequestEmailChange(_ context.Context, userID, sess
 		return nil, s.emailChangeErr
 	}
 
-	return &service.EmailAuthChallengeStart{
+	return &identity.EmailAuthChallengeStart{
 		ChallengeID:   "00000000-0000-4000-8000-000000000004",
 		BrowserSecret: "email-change-challenge-secret",
 		ExpiresAt:     timestamp.From(contractNow().Add(time.Hour)),

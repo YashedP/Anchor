@@ -1,4 +1,4 @@
-package repository
+package store
 
 import (
 	"context"
@@ -26,24 +26,19 @@ var (
 //
 //nolint:interfacebloat // Cross-table auth transactions intentionally share this cohesive persistence boundary.
 type AuthRepository interface {
-	CompleteEmailSignIn(ctx context.Context, challengeID, browserSecretHash, codeHash string, maxAttempts int, user *model.User, profile *model.Profile, subscription *model.Subscription, session *model.Session, now timestamp.Time) (*model.User, error)
+	CompleteEmailSignIn(ctx context.Context, challengeID, browserSecretHash, codeHash string, maxAttempts int, user *model.User, session *model.Session, now timestamp.Time, provision TxHook) (*model.User, error)
 	CompleteRecentEmailAuth(ctx context.Context, challengeID, browserSecretHash, codeHash, userID, sessionID string, maxAttempts int, now timestamp.Time) (*model.Session, error)
 	CreatePasswordResetChallenge(ctx context.Context, email string, challenge *model.EmailAuthChallenge) error
 	CompletePasswordResetChallenge(ctx context.Context, challengeID, browserSecretHash, codeHash string, maxAttempts int, grant *model.AuthGrant, now timestamp.Time) error
-	ProvisionOAuthAccount(ctx context.Context, user *model.User, profile *model.Profile, subscription *model.Subscription, identity *model.AuthIdentity) error
+	ProvisionOAuthAccount(ctx context.Context, user *model.User, identity *model.AuthIdentity, provision TxHook) error
 	ConnectOAuthIdentity(ctx context.Context, identity *model.AuthIdentity) error
-	RequestEmailChange(ctx context.Context, userID, sessionID string, challenge *model.EmailAuthChallenge) (*EmailChangeRequest, error)
+	RequestEmailChange(ctx context.Context, userID, sessionID string, challenge *model.EmailAuthChallenge, loadDisplayName TxHook) (string, error)
 	CompleteEmailChange(ctx context.Context, challengeID, browserSecretHash, codeHash, userID, sessionID string, maxAttempts int, now timestamp.Time) (*model.User, error)
 	MarkOAuthIdentityUsed(ctx context.Context, identityID, userID, verifiedProviderEmail string, now timestamp.Time) error
 	SetPasswordIfUnsetAndInvalidateRecovery(ctx context.Context, userID, passwordHash string) (*model.User, error)
 	RemovePasswordIfSetAndInvalidateRecovery(ctx context.Context, userID string) (*model.User, error)
 	UpdatePasswordAndReplaceSession(ctx context.Context, change PasswordChange) (*model.Session, error)
 	CompletePasswordReset(ctx context.Context, grantHash, passwordHash string, session *model.Session, now timestamp.Time) (string, error)
-}
-
-type EmailChangeRequest struct {
-	OldEmail    string
-	DisplayName string
 }
 
 type emailAuthChallengeVerification uint8
@@ -66,25 +61,28 @@ func NewAuthRepository(db *sqlx.DB) *authRepository {
 	return &authRepository{db: db}
 }
 
+// RequestEmailChange records a pending email and its challenge, runs
+// loadDisplayName in the same transaction, and returns the current email.
 func (r *authRepository) RequestEmailChange(
 	ctx context.Context,
 	userID, sessionID string,
 	challenge *model.EmailAuthChallenge,
-) (*EmailChangeRequest, error) {
+	loadDisplayName TxHook,
+) (string, error) {
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
-		return nil, fmt.Errorf("begin email change request transaction: %w", err)
+		return "", fmt.Errorf("begin email change request transaction: %w", err)
 	}
 
 	defer func() { _ = tx.Rollback() }()
 
 	user, err := lockUserReturning(ctx, tx, userID, ErrUserNotFound)
 	if err != nil {
-		return nil, fmt.Errorf("lock email change user: %w", err)
+		return "", fmt.Errorf("lock email change user: %w", err)
 	}
 
 	if user.Email == challenge.Email {
-		return nil, ErrEmailAlreadySet
+		return "", ErrEmailAlreadySet
 	}
 
 	var existingOwnerID string
@@ -92,56 +90,46 @@ func (r *authRepository) RequestEmailChange(
 	err = tx.GetContext(ctx, &existingOwnerID, `SELECT id FROM users WHERE email = $1`, challenge.Email)
 	switch {
 	case err == nil && existingOwnerID != user.ID:
-		return nil, ErrDuplicateEmail
+		return "", ErrDuplicateEmail
 	case err == nil:
-		return nil, ErrEmailAlreadySet
+		return "", ErrEmailAlreadySet
 	case errors.Is(err, sql.ErrNoRows):
 		// Unclaimed email; verification will promote it if it remains unowned.
 	default:
-		return nil, fmt.Errorf("lookup email change request owner: %w", err)
+		return "", fmt.Errorf("lookup email change request owner: %w", err)
 	}
 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM email_auth_challenges WHERE user_id = $1 AND purpose = $2`, user.ID, model.EmailAuthChallengePurposeEmailChange); err != nil {
-		return nil, fmt.Errorf("delete previous email change challenges: %w", err)
+		return "", fmt.Errorf("delete previous email change challenges: %w", err)
 	}
 
 	result, err := tx.ExecContext(ctx, `UPDATE users SET pending_email = $1 WHERE id = $2`, challenge.Email, user.ID)
 	if err != nil {
-		return nil, fmt.Errorf("save pending email: %w", err)
+		return "", fmt.Errorf("save pending email: %w", err)
 	}
 
 	if err := requireAffectedRows(result, ErrUserNotFound); err != nil {
-		return nil, err
+		return "", err
 	}
 
 	challenge.UserID = &user.ID
 	challenge.SessionID = &sessionID
 
 	if err := insertEmailAuthChallenge(ctx, tx, challenge); err != nil {
-		return nil, fmt.Errorf("create email change challenge: %w", err)
+		return "", fmt.Errorf("create email change challenge: %w", err)
 	}
 
-	displayName := "User"
-
-	var profileName string
-
-	err = tx.GetContext(ctx, &profileName, `SELECT name FROM profiles WHERE user_id = $1`, user.ID)
-	switch {
-	case err == nil && profileName != "":
-		displayName = profileName
-	case err == nil:
-		// Keep the generic fallback for blank profile names.
-	case errors.Is(err, sql.ErrNoRows):
-		// Keep the generic fallback for missing profile state.
-	default:
-		return nil, fmt.Errorf("load email change display name: %w", err)
+	// The greeting name is product state; the hook reads it in this
+	// transaction so the emails match what was committed.
+	if err := loadDisplayName.RunInTx(ctx, tx); err != nil {
+		return "", fmt.Errorf("run email change hook: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit email change request transaction: %w", err)
+		return "", fmt.Errorf("commit email change request transaction: %w", err)
 	}
 
-	return &EmailChangeRequest{OldEmail: user.Email, DisplayName: displayName}, nil
+	return user.Email, nil
 }
 
 func (r *authRepository) CompleteEmailChange(
@@ -390,15 +378,18 @@ func lockEmailAuthChallengeOwner(
 	}
 }
 
+// CompleteEmailSignIn consumes a sign-in email code and creates a session for
+// the address's current owner. When no account owns the address it inserts
+// the user and runs provision in the same transaction, so a new account and
+// its product rows commit together.
 func (r *authRepository) CompleteEmailSignIn(
 	ctx context.Context,
 	challengeID, browserSecretHash, codeHash string,
 	maxAttempts int,
 	user *model.User,
-	profile *model.Profile,
-	subscription *model.Subscription,
 	session *model.Session,
 	now timestamp.Time,
+	provision TxHook,
 ) (*model.User, error) {
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
@@ -455,15 +446,8 @@ func (r *authRepository) CompleteEmailSignIn(
 			return nil, fmt.Errorf("create email-code user: %w", err)
 		}
 
-		if _, err := tx.ExecContext(ctx, `
-				INSERT INTO profiles (id, user_id, name, created_at, updated_at)
-				VALUES ($1, $2, $3, $4, $5)
-			`, profile.ID, profile.UserID, profile.Name, profile.CreatedAt, profile.UpdatedAt); err != nil {
-			return nil, fmt.Errorf("create email-code profile: %w", err)
-		}
-
-		if err := insertSubscription(ctx, tx, subscription); err != nil {
-			return nil, fmt.Errorf("create email-code subscription: %w", err)
+		if err := provision.RunInTx(ctx, tx); err != nil {
+			return nil, fmt.Errorf("provision email-code account: %w", err)
 		}
 
 		authenticated = *user
@@ -603,12 +587,13 @@ func consumeEmailAuthChallenge(
 	}
 }
 
+// ProvisionOAuthAccount inserts a new user, runs provision for its product
+// rows, and connects the OAuth identity, all in one transaction.
 func (r *authRepository) ProvisionOAuthAccount(
 	ctx context.Context,
 	user *model.User,
-	profile *model.Profile,
-	subscription *model.Subscription,
 	identity *model.AuthIdentity,
+	provision TxHook,
 ) error {
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
@@ -628,15 +613,8 @@ func (r *authRepository) ProvisionOAuthAccount(
 		return fmt.Errorf("create provisioned oauth user: %w", err)
 	}
 
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO profiles (id, user_id, name, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5)
-	`, profile.ID, profile.UserID, profile.Name, profile.CreatedAt, profile.UpdatedAt); err != nil {
-		return fmt.Errorf("create provisioned oauth profile: %w", err)
-	}
-
-	if err := insertSubscription(ctx, tx, subscription); err != nil {
-		return fmt.Errorf("create provisioned oauth subscription: %w", err)
+	if err := provision.RunInTx(ctx, tx); err != nil {
+		return fmt.Errorf("provision oauth account: %w", err)
 	}
 
 	if err := insertAuthIdentity(ctx, tx, identity); err != nil {
@@ -979,42 +957,6 @@ func lockOptionalEmailAuthChallengeOwner(
 
 	if err := lockUser(ctx, tx, userID.String, ErrEmailAuthChallengeNotFound); err != nil {
 		return fmt.Errorf("lock email auth challenge owner: %w", err)
-	}
-
-	return nil
-}
-
-type sqlExecutor interface {
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-}
-
-func insertSubscription(ctx context.Context, executor sqlExecutor, sub *model.Subscription) error {
-	query := `
-		INSERT INTO subscriptions (
-			id, user_id, plan_id, status, provider,
-			provider_customer_id, provider_subscription_id,
-			current_period_end, cancel_at_period_end, amount, currency, interval,
-			created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-	`
-
-	if _, err := executor.ExecContext(ctx, query,
-		sub.ID,
-		sub.UserID,
-		sub.PlanID,
-		sub.Status,
-		sub.Provider,
-		sub.ProviderCustomerID,
-		sub.ProviderSubscriptionID,
-		sub.CurrentPeriodEnd,
-		sub.CancelAtPeriodEnd,
-		sub.Amount,
-		sub.Currency,
-		sub.Interval,
-		sub.CreatedAt,
-		sub.UpdatedAt,
-	); err != nil {
-		return fmt.Errorf("insert subscription: %w", err)
 	}
 
 	return nil

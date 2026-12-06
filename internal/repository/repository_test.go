@@ -14,7 +14,9 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	dbpkg "github.com/YashedP/go-boilerplate/internal/db"
+	"github.com/YashedP/go-boilerplate/internal/identity/store"
 	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
@@ -23,6 +25,42 @@ var repositoryMigrationMu sync.Mutex
 
 type repositoryGetter interface {
 	GetContext(ctx context.Context, dest any, query string, args ...any) error
+}
+
+// accountRepository composes identity storage with the product hooks the
+// application passes it, so product tests exercise the same transactions.
+type accountRepository struct {
+	users store.UserRepository
+}
+
+type deletedAccount struct {
+	Email       string
+	DisplayName string
+	CleanupJobs []*model.ObjectCleanupJob
+}
+
+func newAccountRepository(database *sqlx.DB) *accountRepository {
+	return &accountRepository{users: store.NewUserRepository(database)}
+}
+
+func (r *accountRepository) DeleteAccountIfAllowed(ctx context.Context, userID string, now timestamp.Time) (*deletedAccount, error) {
+	deletion := &repository.AccountDeletion{UserID: userID, Now: now}
+
+	email, err := r.users.DeleteAccountIfAllowed(ctx, userID, deletion)
+	if err != nil {
+		return nil, fmt.Errorf("delete account: %w", err)
+	}
+
+	return &deletedAccount{Email: email, DisplayName: deletion.DisplayName, CleanupJobs: deletion.CleanupJobs}, nil
+}
+
+func (r *accountRepository) CompleteOnboarding(ctx context.Context, userID, name string, now timestamp.Time) (string, error) {
+	email, err := r.users.CompleteOnboarding(ctx, userID, now, &repository.OnboardingProfile{UserID: userID, Name: name, Now: now})
+	if err != nil {
+		return "", fmt.Errorf("complete onboarding: %w", err)
+	}
+
+	return email, nil
 }
 
 func newRepositoryTestDB(t *testing.T) *sqlx.DB {
@@ -226,96 +264,6 @@ func seedSubscription(t *testing.T, database *sqlx.DB, id, userID string) *model
 	return sub
 }
 
-func seedSession(t *testing.T, database *sqlx.DB, id, userID, tokenHash string) {
-	t.Helper()
-
-	now := repositoryTestNow()
-	session := &model.Session{
-		ID:                   id,
-		UserID:               userID,
-		TokenHash:            tokenHash,
-		UserAgent:            "repository-test-agent",
-		IPAddress:            "203.0.113.10",
-		ExpiresAt:            timestamp.From(now.Add(24 * time.Hour)),
-		CreatedAt:            timestamp.From(now),
-		LastSeenAt:           timestamp.From(now),
-		RecentAuthVerifiedAt: timestamp.From(now),
-	}
-	mustExec(
-		t,
-		database,
-		`INSERT INTO sessions (
-			id, user_id, token_hash, user_agent, ip_address, expires_at, created_at, last_seen_at, recent_auth_verified_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-		session.ID,
-		session.UserID,
-		session.TokenHash,
-		session.UserAgent,
-		session.IPAddress,
-		session.ExpiresAt,
-		session.CreatedAt,
-		session.LastSeenAt,
-		session.RecentAuthVerifiedAt,
-	)
-}
-
-func seedAuthGrant(t *testing.T, database *sqlx.DB, id, userID, tokenHash string) *model.AuthGrant {
-	t.Helper()
-
-	grant := &model.AuthGrant{
-		ID:        id,
-		UserID:    userID,
-		Type:      model.AuthGrantTypePasswordReset,
-		TokenHash: tokenHash,
-		ExpiresAt: timestamp.From(repositoryTestNow().Add(time.Hour)),
-		CreatedAt: timestamp.From(repositoryTestNow()),
-	}
-	mustExec(
-		t,
-		database,
-		`INSERT INTO auth_grants (id, user_id, type, token_hash, expires_at, created_at) VALUES ($1, $2, $3, $4, $5, $6)`,
-		grant.ID,
-		grant.UserID,
-		grant.Type,
-		grant.TokenHash,
-		grant.ExpiresAt,
-		grant.CreatedAt,
-	)
-
-	return grant
-}
-
-func seedAuthIdentity(t *testing.T, database *sqlx.DB, id, userID string, provider model.OAuthProvider, subject string) {
-	t.Helper()
-
-	now := repositoryTestNow()
-	identity := &model.AuthIdentity{
-		ID:              id,
-		UserID:          userID,
-		Provider:        provider,
-		ProviderSubject: subject,
-		ProviderEmail:   fmt.Sprintf("%s-%s@example.com", userID, provider),
-		CreatedAt:       timestamp.From(now),
-		UpdatedAt:       timestamp.From(now),
-	}
-	mustExec(
-		t,
-		database,
-		`INSERT INTO auth_identities (
-			id, user_id, provider, provider_subject, provider_email,
-			created_at, updated_at, last_used_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-		identity.ID,
-		identity.UserID,
-		identity.Provider,
-		identity.ProviderSubject,
-		identity.ProviderEmail,
-		identity.CreatedAt,
-		identity.UpdatedAt,
-		identity.LastUsedAt,
-	)
-}
-
 func seedGoal(t *testing.T, database *sqlx.DB, id, userID, title string, currentStep int, status model.GoalStatus) {
 	t.Helper()
 
@@ -382,4 +330,37 @@ func seedFile(t *testing.T, database *sqlx.DB, id, userID, ownerID string, fileT
 	)
 
 	return file
+}
+
+func seedSession(t *testing.T, database *sqlx.DB, id, userID, tokenHash string) {
+	t.Helper()
+
+	now := repositoryTestNow()
+	session := &model.Session{
+		ID:                   id,
+		UserID:               userID,
+		TokenHash:            tokenHash,
+		UserAgent:            "repository-test-agent",
+		IPAddress:            "203.0.113.10",
+		ExpiresAt:            timestamp.From(now.Add(24 * time.Hour)),
+		CreatedAt:            timestamp.From(now),
+		LastSeenAt:           timestamp.From(now),
+		RecentAuthVerifiedAt: timestamp.From(now),
+	}
+	mustExec(
+		t,
+		database,
+		`INSERT INTO sessions (
+			id, user_id, token_hash, user_agent, ip_address, expires_at, created_at, last_seen_at, recent_auth_verified_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+		session.ID,
+		session.UserID,
+		session.TokenHash,
+		session.UserAgent,
+		session.IPAddress,
+		session.ExpiresAt,
+		session.CreatedAt,
+		session.LastSeenAt,
+		session.RecentAuthVerifiedAt,
+	)
 }
