@@ -5,7 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"slices"
+	"strings"
 	"time"
 
 	jose "github.com/go-jose/go-jose/v4"
@@ -21,6 +21,15 @@ const (
 	tokenIDBytes = 16
 	// maxTokenBytes bounds parsing work; an ML-DSA-44 token is about 3.5 KB.
 	maxTokenBytes = 8 << 10
+	// maxHeaderSegmentBytes bounds the encoded JWS header before it is decoded.
+	// The issued header ({"alg","kid","typ"}) encodes to about 120 bytes.
+	maxHeaderSegmentBytes = 256
+	// MaxIdentifierBytes bounds the sub and sid claims. The application issues
+	// 36-byte UUIDs; the bound leaves room without letting a payload grow.
+	MaxIdentifierBytes = 64
+	// worstCaseNumericDate is the widest NumericDate an issued token carries:
+	// ten digits, which lasts until the year 2286.
+	worstCaseNumericDate = 9_999_999_999
 )
 
 var (
@@ -29,6 +38,9 @@ var (
 	// ErrSessionEnded reports that the session expires before an access token
 	// issued now could live a whole second, so no token is issued.
 	ErrSessionEnded = errors.New("session ends before an access token can be issued")
+	// ErrIdentifierTooLong reports a subject or session ID longer than
+	// MaxIdentifierBytes, which the verifier's payload bound would reject.
+	ErrIdentifierTooLong = errors.New("access-token subject or session ID is too long")
 )
 
 // acceptedAlgorithms is the parser allowlist. It excludes none and every
@@ -75,6 +87,11 @@ type Service struct {
 	audience string
 	ttl      time.Duration
 	now      func() time.Time
+	// maxPayloadSegment is the encoded length of the widest payload this
+	// service issues; longer payloads are rejected before they are decoded.
+	maxPayloadSegment int
+	// maxTokenBytes is the length of the widest token this service issues.
+	maxTokenBytes int
 }
 
 // NewService creates an access-token service. issuer is also the default audience.
@@ -87,14 +104,59 @@ func NewService(keys *KeySet, issuer string, ttl time.Duration) (*Service, error
 		return nil, fmt.Errorf("create access-token signer: %w", err)
 	}
 
-	return &Service{
+	service := &Service{
 		keys:     keys,
 		signer:   signer,
 		issuer:   issuer,
 		audience: issuer,
 		ttl:      ttl,
 		now:      time.Now,
-	}, nil
+	}
+
+	if err := service.measureWorstCase(); err != nil {
+		return nil, err
+	}
+
+	return service, nil
+}
+
+// measureWorstCase signs a token with the widest claims this service can issue
+// (maximal identifiers and ten-digit dates) with the active key. Signature
+// lengths are fixed per key, so the result is the exact upper bound on every
+// issued token and its payload segment.
+func (s *Service) measureWorstCase() error {
+	identifier := strings.Repeat("x", MaxIdentifierBytes)
+	date := jwt.NewNumericDate(time.Unix(worstCaseNumericDate, 0))
+
+	value, err := jwt.Signed(s.signer).Claims(wireClaims{
+		Issuer:    s.issuer,
+		Subject:   identifier,
+		Audience:  jwt.Audience{s.audience},
+		Expiry:    date,
+		IssuedAt:  date,
+		ID:        base64.RawURLEncoding.EncodeToString(make([]byte, tokenIDBytes)),
+		SessionID: identifier,
+		AuthTime:  date,
+	}).Serialize()
+	if err != nil {
+		return fmt.Errorf("measure worst-case access token: %w", err)
+	}
+
+	segments := strings.Split(value, ".")
+	if len(segments) != 3 || len(segments[0]) > maxHeaderSegmentBytes {
+		return fmt.Errorf("measure worst-case access token: %w", ErrInvalidToken)
+	}
+
+	s.maxPayloadSegment = len(segments[1])
+	s.maxTokenBytes = len(value)
+
+	return nil
+}
+
+// MaxTokenBytes is the length of the widest access token this service issues
+// for its issuer and active key. Startup checks it against the cookie limit.
+func (s *Service) MaxTokenBytes() int {
+	return s.maxTokenBytes
 }
 
 // Issuer returns the iss value, which is also the default audience.
@@ -116,6 +178,10 @@ func (s *Service) Lifetime() time.Duration {
 // configured lifetime or at sessionExpiresAt, whichever is earlier, so it never
 // outlives its session.
 func (s *Service) Issue(subject, sessionID string, authTime, sessionExpiresAt time.Time) (Token, error) {
+	if len(subject) > MaxIdentifierBytes || len(sessionID) > MaxIdentifierBytes {
+		return Token{}, ErrIdentifierTooLong
+	}
+
 	now := s.now().UTC().Truncate(time.Second)
 
 	expiresAt := now.Add(s.ttl)
@@ -150,11 +216,13 @@ func (s *Service) Issue(subject, sessionID string, authTime, sessionExpiresAt ti
 }
 
 // Verify checks an access token's signature and claims without any storage
-// lookup. The kid selects the key, the key pins the algorithm, embedded key
-// headers (jwk, jku, x5u, x5c) are ignored, typ must be at+jwt, and iss and aud
-// must match exactly.
+// lookup. Before anything is decoded, the header and payload segments are
+// bounded and every segment must be canonical unpadded base64url. The kid
+// selects the key, the key pins the algorithm, embedded key headers (jwk, jku,
+// x5u, x5c) are ignored, typ must be at+jwt, iss must match exactly, and aud
+// must be exactly the one expected audience.
 func (s *Service) Verify(value string) (Claims, error) {
-	if value == "" || len(value) > maxTokenBytes {
+	if !s.wellFormed(value) {
 		return Claims{}, ErrInvalidToken
 	}
 
@@ -198,8 +266,9 @@ func (s *Service) validateClaims(claims wireClaims) error {
 
 	switch {
 	case claims.Issuer != s.issuer,
-		!slices.Contains(claims.Audience, s.audience),
+		len(claims.Audience) != 1 || claims.Audience[0] != s.audience,
 		claims.Subject == "", claims.SessionID == "", claims.ID == "",
+		len(claims.Subject) > MaxIdentifierBytes, len(claims.SessionID) > MaxIdentifierBytes,
 		claims.Expiry == nil, claims.IssuedAt == nil, claims.AuthTime == nil:
 		return ErrInvalidToken
 	case now.After(claims.Expiry.Time().Add(Leeway)),
@@ -209,6 +278,50 @@ func (s *Service) validateClaims(claims wireClaims) error {
 	default:
 		return nil
 	}
+}
+
+// wellFormed checks the compact serialization without decoding it: exactly
+// three segments, a header and payload no longer than any token this service
+// issues, and every segment canonical unpadded base64url. Canonical means the
+// URL-safe alphabet only (no padding, whitespace, or standard-alphabet
+// characters) and zero unused trailing bits, so each byte string has exactly
+// one accepted encoding.
+func (s *Service) wellFormed(value string) bool {
+	if value == "" || len(value) > maxTokenBytes || strings.Count(value, ".") != 2 {
+		return false
+	}
+
+	segments := strings.Split(value, ".")
+	if len(segments[0]) > maxHeaderSegmentBytes || len(segments[1]) > s.maxPayloadSegment {
+		return false
+	}
+
+	for _, segment := range segments {
+		if !canonicalBase64URL(segment) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func canonicalBase64URL(segment string) bool {
+	if segment == "" {
+		return false
+	}
+
+	for i := range len(segment) {
+		switch c := segment[i]; {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-', c == '_':
+		default:
+			return false
+		}
+	}
+
+	// Strict rejects a length of 1 mod 4 and non-zero unused trailing bits.
+	_, err := base64.RawURLEncoding.Strict().DecodeString(segment)
+
+	return err == nil
 }
 
 func newTokenID() (string, error) {

@@ -30,14 +30,16 @@ const (
 )
 
 const (
-	minRSAKeyBits    = 2048
-	rsaGeneratedBits = 3072
-	pemPrivateKey    = "PRIVATE KEY"
-	pemPublicKey     = "PUBLIC KEY"
+	minRSAKeyBits = 2048
+	// rsaPublicExponent is the only accepted RSA public exponent (F4).
+	rsaPublicExponent = 65537
+	rsaGeneratedBits  = 3072
+	pemPrivateKey     = "PRIVATE KEY"
+	pemPublicKey      = "PUBLIC KEY"
 )
 
 var (
-	ErrUnsupportedKey       = errors.New("unsupported access-token key: use ML-DSA-44, ECDSA P-256, or RSA of at least 2048 bits")
+	ErrUnsupportedKey       = errors.New("unsupported access-token key: use ML-DSA-44, ECDSA P-256, or RSA of at least 2048 bits with public exponent 65537")
 	ErrUnsupportedAlgorithm = errors.New("unsupported access-token algorithm: use ML-DSA-44, ES256, or RS256")
 	ErrInvalidKeyPEM        = errors.New("invalid access-token key PEM")
 )
@@ -161,7 +163,7 @@ func algorithmForPublicKey(public crypto.PublicKey) (jose.SignatureAlgorithm, er
 
 		return AlgorithmES256, nil
 	case *rsa.PublicKey:
-		if key.N.BitLen() < minRSAKeyBits {
+		if key.N == nil || key.N.BitLen() < minRSAKeyBits || key.E != rsaPublicExponent {
 			return "", ErrUnsupportedKey
 		}
 
