@@ -37,7 +37,6 @@ const (
 )
 
 const (
-	authRateLimitPurposeLegacyAuth       = "auth"
 	authRateLimitPurposePassword         = "password"
 	authRateLimitPurposeRecentPassword   = "recent_password"
 	authRateLimitPurposeEmailChallenge   = "email_challenge"
@@ -544,12 +543,6 @@ func validateRateLimitOAuthProvider(provider string) error {
 	}
 
 	return api.Validation(map[string]string{"provider": "Enter a valid provider."}) //nolint:wrapcheck
-}
-
-// RateLimitAuth creates middleware for legacy auth endpoints.
-// Limits: 5 failed authentication attempts inside any rolling 15-minute window.
-func RateLimitAuth(resolver clientIPResolver) func(http.HandlerFunc) http.HandlerFunc {
-	return NewAuthRateLimiter(resolver).FailureMiddleware(authRateLimitPurposeLegacyAuth, NewRateLimiter(authRateLimitRequests, authRateLimitWindow))
 }
 
 func RateLimitRecentAuthPassword(resolver clientIPResolver) func(http.HandlerFunc) http.HandlerFunc {

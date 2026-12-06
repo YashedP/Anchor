@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/middleware"
@@ -609,7 +610,8 @@ func assertAuthRateLimitScenario(t *testing.T, test authRateLimitScenario) {
 	t.Helper()
 
 	calls := 0
-	handler := middleware.RateLimitAuth(fakeClientIPResolver{ip: middlewareTestDeniedIP})(func(w http.ResponseWriter, _ *http.Request) {
+	handler := middleware.NewAuthRateLimiter(fakeClientIPResolver{ip: middlewareTestDeniedIP}).
+		FailureMiddleware("failure-test", middleware.NewRateLimiter(5, 15*time.Minute))(func(w http.ResponseWriter, _ *http.Request) {
 		calls++
 
 		if test.location != "" {

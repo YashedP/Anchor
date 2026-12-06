@@ -15,12 +15,10 @@ import (
 )
 
 const (
-	csrfFormField        = "csrf_token"
-	csrfHeader           = "X-Csrf-Token"
-	csrfTokenLen         = 32
-	csrfFormMaxBodyBytes = 1 << 20
-	csrfCookieMaxAge     = 7 * 24 * 60 * 60
-	wellKnownPathPrefix  = "/.well-known/"
+	csrfHeader          = "X-Csrf-Token"
+	csrfTokenLen        = 32
+	csrfCookieMaxAge    = 7 * 24 * 60 * 60
+	wellKnownPathPrefix = "/.well-known/"
 )
 
 // CSRFProtection validates CSRF tokens on all state-changing requests
@@ -61,13 +59,8 @@ func CSRFProtection(resolver clientIPResolver, authCookies *httpcookie.AuthCooki
 			token := getOrGenerateCSRFToken(w, r, authCookies)
 			ctx := ctxkeys.Set(r.Context(), ctxkeys.CSRFToken, token)
 
-			// API clients must send the token in X-CSRF-Token. Legacy form
-			// endpoints keep form-field compatibility until the frontend is removed.
+			// Every client sends the token in the X-CSRF-Token header.
 			submittedToken := r.Header.Get(csrfHeader)
-			if submittedToken == "" && !IsAPIRequest(r) {
-				r.Body = http.MaxBytesReader(w, r.Body, csrfFormMaxBodyBytes)
-				submittedToken = r.PostFormValue(csrfFormField)
-			}
 
 			// Validate token using constant-time comparison
 			if !validCSRFToken(token, submittedToken) {
