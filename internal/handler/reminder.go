@@ -314,7 +314,7 @@ func (h *AnchorHandler) APIReminder(w http.ResponseWriter, r *http.Request) erro
 // APIUpdateReminder updates a Reminder definition.
 //
 //	@Summary		Update reminder
-//	@Description	Updates a Reminder with JSON Merge Patch. For a one-time Reminder, due_at or local_due_at may replace the due time; local_due_at is resolved once in the owner's current Anchor home timezone. Expiration date, precision, and alert-policy changes update an unstarted occurrence or safely supersede an active occurrence while preserving its history. Nonexistent DST wall times are rejected; ambiguous times use the earlier instant.
+//	@Description	Updates a Reminder with JSON Merge Patch. For a one-time Reminder, due_at or local_due_at may replace the due time; local_due_at is resolved once in the owner's current Anchor home timezone. A started one-time Reminder can be rescheduled to a future due time, canceling its open occurrence and pending deliveries while preserving history. Expiration date, precision, and alert-policy changes update an unstarted occurrence or safely supersede an active occurrence while preserving its history. Nonexistent DST wall times are rejected; ambiguous times use the earlier instant.
 //	@Tags			reminders
 //	@Accept			application/merge-patch+json
 //	@Produce		json

@@ -14,6 +14,8 @@ February 29 birthdays occur on February 28 in non-leap years.
 
 Use `GET /v1/reminders`, `GET /v1/reminders/{reminder_id}`, `PATCH /v1/reminders/{reminder_id}`, and `DELETE /v1/reminders/{reminder_id}` to manage definitions.
 Deletion stops future scheduling and cancels outstanding work while preserving Notification history.
+A one-time Reminder whose due day has passed can be rescheduled by patching `due_at` or `local_due_at` to a future time.
+Rescheduling cancels its previous open Notification, pending deliveries, and response links while preserving history and scheduling a fresh occurrence.
 An identical create replay returns the existing Reminder with `200`; changed content with the same key returns `409`.
 Replaying a deleted Reminder's key returns `409 reminder_deleted`.
 

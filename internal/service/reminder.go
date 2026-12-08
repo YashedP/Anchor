@@ -310,10 +310,6 @@ func (s *AnchorService) UpdateReminder(
 		return nil, fmt.Errorf("%w: kind is immutable", ErrInvalidReminder)
 	}
 
-	if existing.Kind == model.ReminderKindOneTime && existing.NextDueAt == nil {
-		return nil, ErrReminderStarted
-	}
-
 	if reminder.Kind == model.ReminderKindOneTime && reminder.Policy == nil {
 		return nil, fmt.Errorf("%w: one-time policy is required", ErrInvalidReminder)
 	}
@@ -339,6 +335,11 @@ func (s *AnchorService) UpdateReminder(
 
 	if err := resolveReminderLocalDueAt(&input, settings.HomeTimezone, s.clock.Now()); err != nil {
 		return nil, err
+	}
+
+	if existing.Kind == model.ReminderKindOneTime && existing.NextDueAt == nil &&
+		(input.DueAt == nil || existing.DueAt == nil || input.DueAt.Equal(existing.DueAt.Time)) {
+		return nil, ErrReminderStarted
 	}
 
 	if input.Expiration != nil {

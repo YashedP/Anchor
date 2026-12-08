@@ -195,7 +195,7 @@ func (w *Workers) processDueReminder(ctx context.Context, reminder *model.Remind
 
 func newOneTimeReminderNotification(reminder *model.Reminder, settings *model.AnchorSettings, now timestamp.Time) *model.Notification {
 	id, publicID := repository.NewNotificationID()
-	key := "one-time:" + reminder.ID
+	key := "one-time:" + reminder.ID + ":" + reminder.DueAt.String()
 	hash := sha256.Sum256([]byte(key))
 	state := model.NotificationQueued
 	if settings.GlobalPauseUntil != nil && settings.GlobalPauseUntil.After(now.Time) && reminder.Policy.InitialUrgency != model.UrgencyEmergency {
