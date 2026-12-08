@@ -144,11 +144,30 @@ type reminderPatchResource struct {
 }
 
 type reminderListRequest struct {
-	Kind   string `query:"kind"   validate:"omitempty,oneof=one_time birthday expiration"`
-	Status string `query:"status" validate:"omitempty,oneof=active paused ended"`
-	Search string `query:"q"      validate:"omitempty,max=120"`
-	Limit  int    `query:"limit"  validate:"min=1,max=100"`
-	Cursor string `query:"cursor"`
+	Kind      string `query:"kind"      validate:"omitempty,oneof=one_time birthday expiration"`
+	Status    string `query:"status"    validate:"omitempty,oneof=active paused ended"`
+	Search    string `query:"q"         validate:"omitempty,max=120"`
+	Sort      string `query:"sort"      validate:"oneof=created_at due_at expiration_date"`
+	Direction string `query:"direction" validate:"oneof=asc desc"`
+	Limit     int    `query:"limit"     validate:"min=1,max=100"`
+	Cursor    string `query:"cursor"`
+}
+
+func (r reminderListRequest) Validate() error {
+	fields := map[string]string{}
+	if r.Sort == "due_at" && r.Kind != "one_time" {
+		fields["sort"] = "Due date sorting requires kind=one_time."
+	}
+
+	if r.Sort == "expiration_date" && r.Kind != "expiration" {
+		fields["sort"] = "Expiration date sorting requires kind=expiration."
+	}
+
+	if err := validation.Fields(fields); err != nil {
+		return fmt.Errorf("validate reminder sort: %w", err)
+	}
+
+	return nil
 }
 
 type remindersListResponse struct {
@@ -227,26 +246,36 @@ func (h *AnchorHandler) APICreateReminder(w http.ResponseWriter, r *http.Request
 //	@Produce	json
 //	@Security	SessionCookie
 //	@Security	BearerAPIKey
-//	@Param		kind	query		string	false	"Reminder kind"		Enums(one_time,birthday,expiration)
-//	@Param		status	query		string	false	"Derived status"	Enums(active,paused,ended)
-//	@Param		q		query		string	false	"Name search"
-//	@Param		limit	query		int		false	"Page size from 1 to 100"	default(25)
-//	@Param		cursor	query		string	false	"Opaque cursor"
-//	@Success	200		{object}	remindersListResponse
+//	@Param		kind		query		string	false	"Reminder kind"		Enums(one_time,birthday,expiration)
+//	@Param		status		query		string	false	"Derived status"	Enums(active,paused,ended)
+//	@Param		q			query		string	false	"Name search"
+//	@Param		sort		query		string	false	"Sort field; date sorts require the matching kind"					Enums(created_at,due_at,expiration_date)	default(created_at)
+//	@Param		direction	query		string	false	"Sort direction; defaults to desc for created_at and asc for dates"	Enums(asc,desc)
+//	@Param		limit		query		int		false	"Page size from 1 to 100"											default(25)
+//	@Param		cursor		query		string	false	"Opaque cursor"
+//	@Success	200			{object}	remindersListResponse
 //	@Router		/v1/reminders [get]
 func (h *AnchorHandler) APIReminders(w http.ResponseWriter, r *http.Request) error {
-	request := reminderListRequest{Limit: defaultReminderListLimit}
+	request := reminderListRequest{Limit: defaultReminderListLimit, Sort: "created_at"}
 	if err := api.ParseQuery(r, &request); err != nil {
 		return fmt.Errorf("parse reminder list query: %w", err)
 	}
 
 	request.Search = strings.TrimSpace(request.Search)
+	if request.Direction == "" {
+		request.Direction = "desc"
+		if request.Sort != "created_at" {
+			request.Direction = "asc"
+		}
+	}
+
 	if err := api.Validate(request); err != nil {
 		return fmt.Errorf("validate reminder list query: %w", err)
 	}
 
 	page, err := h.service.Reminders(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject, service.ReminderListInput{
 		Kind: model.ReminderKind(request.Kind), Status: model.AutomationStatus(request.Status), Search: request.Search, Limit: request.Limit, Cursor: request.Cursor,
+		Sort: request.Sort, Direction: request.Direction,
 	})
 	if err != nil {
 		return mapAnchorAPIError(err)

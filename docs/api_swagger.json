@@ -3475,6 +3475,32 @@
                         }
                     },
                     {
+                        "description": "Sort field; date sorts require the matching kind",
+                        "in": "query",
+                        "name": "sort",
+                        "schema": {
+                            "default": "created_at",
+                            "enum": [
+                                "created_at",
+                                "due_at",
+                                "expiration_date"
+                            ],
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Sort direction; defaults to desc for created_at and asc for dates",
+                        "in": "query",
+                        "name": "direction",
+                        "schema": {
+                            "enum": [
+                                "asc",
+                                "desc"
+                            ],
+                            "type": "string"
+                        }
+                    },
+                    {
                         "description": "Page size from 1 to 100",
                         "in": "query",
                         "name": "limit",

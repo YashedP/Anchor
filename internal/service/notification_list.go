@@ -297,7 +297,7 @@ func notificationListPrimaryAt(notification *model.Notification, sortBy string) 
 		}
 
 		return notification.DueAt
-	case "due_at":
+	case sortDueAt:
 		return notification.DueAt
 	default:
 		return notification.StateChangedAt

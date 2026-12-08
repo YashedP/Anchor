@@ -29,7 +29,11 @@ var (
 	ErrInvalidBirthdayPolicy     = errors.New("invalid birthday policy")
 )
 
-const maxReminderRecomputeAttempts = 8
+const (
+	maxReminderRecomputeAttempts = 8
+	sortCreatedAt                = "created_at"
+	sortDueAt                    = "due_at"
+)
 
 type ReminderInput struct {
 	IdempotencyKey               string                     `json:"idempotency_key"`
@@ -58,11 +62,13 @@ type ReminderInput struct {
 }
 
 type ReminderListInput struct {
-	Kind   model.ReminderKind
-	Status model.AutomationStatus
-	Search string
-	Limit  int
-	Cursor string
+	Kind      model.ReminderKind
+	Status    model.AutomationStatus
+	Search    string
+	Sort      string
+	Direction string
+	Limit     int
+	Cursor    string
 }
 
 type ReminderListPage struct {
@@ -74,12 +80,14 @@ type ReminderListPage struct {
 }
 
 type reminderCursor struct {
-	Version     int            `json:"v"`
-	Move        string         `json:"move"`
-	Fingerprint string         `json:"fingerprint"`
-	PageStart   int            `json:"page_start"`
-	CreatedAt   timestamp.Time `json:"created_at"`
-	ID          string         `json:"id"`
+	Version     int             `json:"v"`
+	Move        string          `json:"move"`
+	Fingerprint string          `json:"fingerprint"`
+	PageStart   int             `json:"page_start"`
+	CreatedAt   timestamp.Time  `json:"created_at"`
+	DueAt       *timestamp.Time `json:"due_at,omitempty"`
+	Date        string          `json:"date,omitempty"`
+	ID          string          `json:"id"`
 }
 
 func (s *AnchorService) CreateReminder(
@@ -223,9 +231,20 @@ func (s *AnchorService) Reminders(
 	userID string,
 	input ReminderListInput,
 ) (*ReminderListPage, error) {
+	if input.Sort == "" {
+		input.Sort = sortCreatedAt
+	}
+
+	if input.Direction == "" {
+		input.Direction = "desc"
+		if input.Sort != sortCreatedAt {
+			input.Direction = "asc"
+		}
+	}
+
 	fingerprint := reminderListFingerprint(userID, input)
 
-	cursor, hasCursor, err := decodeReminderCursor(input.Cursor, fingerprint)
+	cursor, hasCursor, err := decodeReminderCursor(input.Cursor, input.Sort, fingerprint)
 	if err != nil {
 		return nil, err
 	}
@@ -233,13 +252,20 @@ func (s *AnchorService) Reminders(
 	query := repository.ReminderListQuery{
 		UserID: userID, Kind: input.Kind, Status: input.Status,
 		Search: strings.TrimSpace(input.Search), Limit: input.Limit,
+		Sort: input.Sort, Direction: input.Direction,
 	}
 
 	pageStart := 0
 	if hasCursor {
 		pageStart = cursor.PageStart
 		query.Backward = cursor.Move == cursorMovePrevious
-		query.Boundary = &repository.ReminderListBoundary{CreatedAt: cursor.CreatedAt, ID: cursor.ID}
+
+		primaryAt := cursor.CreatedAt
+		if input.Sort == sortDueAt {
+			primaryAt = *cursor.DueAt
+		}
+
+		query.Boundary = &repository.ReminderListBoundary{PrimaryAt: primaryAt, Date: cursor.Date, ID: cursor.ID}
 	}
 
 	result, err := s.repo.Reminders(ctx, query)
@@ -253,14 +279,14 @@ func (s *AnchorService) Reminders(
 	}
 
 	if pageStart > 0 {
-		page.PreviousCursor, err = encodeReminderCursor(cursorMovePrevious, max(0, pageStart-input.Limit), result.Items[0], fingerprint)
+		page.PreviousCursor, err = encodeReminderCursor(cursorMovePrevious, max(0, pageStart-input.Limit), result.Items[0], input.Sort, fingerprint)
 		if err != nil {
 			return nil, err
 		}
 	}
 
 	if pageStart+len(result.Items) < result.Total {
-		page.NextCursor, err = encodeReminderCursor(cursorMoveNext, pageStart+len(result.Items), result.Items[len(result.Items)-1], fingerprint)
+		page.NextCursor, err = encodeReminderCursor(cursorMoveNext, pageStart+len(result.Items), result.Items[len(result.Items)-1], input.Sort, fingerprint)
 		if err != nil {
 			return nil, err
 		}
@@ -1295,13 +1321,19 @@ func canonicalReminderHash(input ReminderInput) (string, error) {
 }
 
 func reminderListFingerprint(userID string, input ReminderListInput) string {
-	sum := sha256.Sum256([]byte(userID + "\x00" + string(input.Kind) + "\x00" +
-		string(input.Status) + "\x00" + strings.TrimSpace(input.Search) + "\x00" + strconv.Itoa(input.Limit)))
+	value := userID + "\x00" + string(input.Kind) + "\x00" +
+		string(input.Status) + "\x00" + strings.TrimSpace(input.Search) + "\x00" + strconv.Itoa(input.Limit)
+	// Keep existing creation-order cursors valid for API clients and complete lists.
+	if input.Sort != sortCreatedAt || input.Direction != "desc" {
+		value += "\x00" + input.Sort + "\x00" + input.Direction
+	}
+
+	sum := sha256.Sum256([]byte(value))
 
 	return hex.EncodeToString(sum[:16])
 }
 
-func decodeReminderCursor(value, fingerprint string) (reminderCursor, bool, error) {
+func decodeReminderCursor(value, sortBy, fingerprint string) (reminderCursor, bool, error) {
 	if value == "" {
 		return reminderCursor{}, false, nil
 	}
@@ -1318,14 +1350,34 @@ func decodeReminderCursor(value, fingerprint string) (reminderCursor, bool, erro
 		return reminderCursor{}, false, ErrInvalidReminderCursor
 	}
 
+	if sortBy == "expiration_date" {
+		if _, err := time.Parse(time.DateOnly, cursor.Date); err != nil {
+			return reminderCursor{}, false, ErrInvalidReminderCursor
+		}
+	} else if sortBy == sortDueAt && (cursor.DueAt == nil || cursor.DueAt.IsZero()) {
+		return reminderCursor{}, false, ErrInvalidReminderCursor
+	}
+
 	return cursor, true, nil
 }
 
-func encodeReminderCursor(move string, pageStart int, reminder *model.Reminder, fingerprint string) (string, error) {
-	raw, err := json.Marshal(reminderCursor{
+func encodeReminderCursor(move string, pageStart int, reminder *model.Reminder, sortBy, fingerprint string) (string, error) {
+	cursor := reminderCursor{
 		Version: 1, Move: move, Fingerprint: fingerprint, PageStart: pageStart,
 		CreatedAt: reminder.CreatedAt, ID: reminder.ID,
-	})
+	}
+
+	switch sortBy {
+	case sortDueAt:
+		cursor.DueAt = reminder.DueAt
+	case "expiration_date":
+		cursor.Date = *reminder.ExpirationDate
+		if reminder.ExpirationDatePrecision != nil && *reminder.ExpirationDatePrecision == model.ExpirationDatePrecisionMonth {
+			cursor.Date = cursor.Date[:len("2006-01")] + "-01"
+		}
+	}
+
+	raw, err := json.Marshal(cursor)
 	if err != nil {
 		return "", fmt.Errorf("marshal reminder cursor: %w", err)
 	}

@@ -4,7 +4,7 @@ meta {
   seq: 31
 }
 get {
-  url: {{base_url}}/v1/reminders?limit=25
+  url: {{base_url}}/v1/reminders?kind=one_time&sort=due_at&direction=asc&limit=25
   body: none
   auth: none
 }
