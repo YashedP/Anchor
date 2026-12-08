@@ -25,17 +25,20 @@ const reminderColumns = `id,user_id,kind,name,state,next_due_at,schedule_due_at,
 	birth_month,birth_day,birth_year,expiration_date,expiration_date_precision,occurrence_generation,policy_configuration,revision,created_at,updated_at`
 
 type ReminderListQuery struct {
-	UserID   string
-	Kind     model.ReminderKind
-	Status   model.AutomationStatus
-	Search   string
-	Limit    int
-	Backward bool
-	Boundary *ReminderListBoundary
+	UserID    string
+	Kind      model.ReminderKind
+	Status    model.AutomationStatus
+	Search    string
+	Sort      string
+	Direction string
+	Limit     int
+	Backward  bool
+	Boundary  *ReminderListBoundary
 }
 
 type ReminderListBoundary struct {
-	CreatedAt timestamp.Time
+	PrimaryAt timestamp.Time
+	Date      string
 	ID        string
 }
 
@@ -325,21 +328,45 @@ func (r *anchorRepository) Reminders(ctx context.Context, input ReminderListQuer
 		return nil, fmt.Errorf("count reminders: %w", err)
 	}
 
+	column := "created_at"
+
+	switch input.Sort {
+	case sortDueAt:
+		column = sortDueAt
+	case "expiration_date":
+		// Month-only dates are displayed and counted from the first of the
+		// month, although their delivery schedule uses the last day.
+		column = `(CASE WHEN expiration_date_precision='month'
+			THEN SUBSTR(expiration_date,1,7) || '-01' ELSE expiration_date END)`
+	}
+
 	if input.Boundary != nil {
-		operator := "<"
-		if input.Backward {
-			operator = ">"
+		operator := orderedOperator(input.Direction, !input.Backward)
+
+		var value any = input.Boundary.PrimaryAt
+		if input.Sort == "expiration_date" {
+			value = input.Boundary.Date
 		}
 
-		where += ` AND (created_at ` + operator + ` ? OR (created_at=? AND id ` + operator + ` ?))`
+		where += ` AND (` + column + ` ` + operator + ` ? OR (` + column + `=? AND id ` + operator + ` ?))`
 
-		args = append(args, input.Boundary.CreatedAt, input.Boundary.CreatedAt, input.Boundary.ID)
+		args = append(args, value, value, input.Boundary.ID)
 	}
 
-	order := "created_at DESC,id DESC"
+	direction := sortDescending
+	if input.Direction == directionAsc {
+		direction = sortAscending
+	}
+
 	if input.Backward {
-		order = "created_at ASC,id ASC"
+		if direction == sortAscending {
+			direction = sortDescending
+		} else {
+			direction = sortAscending
+		}
 	}
+
+	order := column + " " + direction + ",id " + direction
 
 	args = append(args, input.Limit)
 

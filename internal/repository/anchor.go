@@ -31,6 +31,7 @@ const (
 	sortDescending        = "DESC"
 	directionAsc          = "asc"
 	sortName              = "name"
+	sortDueAt             = "due_at"
 	notificationSortState = "state"
 	postgresDriverName    = "pgx"
 )
@@ -1304,7 +1305,7 @@ func notificationListOrder(sortBy, direction string, backward bool) string {
 		return "LOWER(title) " + primaryDirection + ", id " + tieDirection
 	case "state":
 		return "state " + primaryDirection + ", LOWER(title) " + tieDirection + ", id " + tieDirection
-	case "due_at":
+	case sortDueAt:
 		return "due_at " + primaryDirection + ", LOWER(title) " + tieDirection + ", id " + tieDirection
 	case "next_action":
 		return notificationNextActionExpression() + " " + primaryDirection +
@@ -1337,7 +1338,7 @@ func notificationListBoundary(input NotificationListQuery) (string, []any) {
 			(due_at ` + operator + ` ? OR (due_at=? AND
 			(LOWER(title) ` + operator + ` ? OR (LOWER(title)=? AND id ` + operator + ` ?))))))`,
 			[]any{boundary.PrimaryAt, boundary.PrimaryAt, boundary.DueAt, boundary.DueAt, boundary.Title, boundary.Title, boundary.ID}
-	case "due_at":
+	case sortDueAt:
 		return `(due_at ` + operator + ` ? OR (due_at=? AND
 			(LOWER(title) ` + operator + ` ? OR (LOWER(title)=? AND id ` + operator + ` ?))))`,
 			[]any{boundary.PrimaryAt, boundary.PrimaryAt, boundary.Title, boundary.Title, boundary.ID}
