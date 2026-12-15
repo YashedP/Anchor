@@ -109,6 +109,7 @@ docs: ## Regenerate OpenAPI documents
 	$(GO) run ./cmd/openapicontract verify docs/session_swagger.json docs/session_swagger.yaml docs/api_swagger.json docs/api_swagger.yaml internal/handler internal/routes/routes.go bruno
 
 lint: lint-interfaces ## Run linters
+	$(GOLANGCI_LINT) config verify
 	$(GOLANGCI_LINT) run ./...
 
 lint-interfaces: ## Run consumer-owned interface analyzer

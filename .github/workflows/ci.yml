@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    # Weekly re-scan so newly published Go advisories fail CI without a code change.
+    - cron: "0 13 * * 1"
   workflow_dispatch:
 
 concurrency:
