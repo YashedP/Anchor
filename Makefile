@@ -1,5 +1,5 @@
 GO ?= go
-GO_TOOLCHAIN ?= go1.27.4
+GO_TOOLCHAIN ?= go1.27.5
 GOVULNCHECK_VERSION ?= v1.6.0
 GOLANGCI_LINT_VERSION ?= v2.15.0
 SWAG_VERSION ?= v2.0.0-rc6
@@ -169,6 +169,7 @@ docs: ## Regenerate OpenAPI documents
 	$(GO) run ./cmd/openapicontract verify docs/session_swagger.json docs/session_swagger.yaml docs/api_swagger.json docs/api_swagger.yaml internal/handler internal/routes/routes.go bruno
 
 lint: lint-interfaces ## Run linters
+	$(GOLANGCI_LINT) config verify
 	$(GOLANGCI_LINT) run ./...
 
 lint-interfaces: ## Run consumer-owned interface analyzer

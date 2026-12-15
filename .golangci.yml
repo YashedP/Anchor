@@ -56,8 +56,8 @@ linters:
       default-signifies-exhaustive: true
     goconst:
       exclude-types:
-        - call
-        - compositelit
+        - Call
+        - CompositeLit
     gosec:
       excludes:
         - G104
