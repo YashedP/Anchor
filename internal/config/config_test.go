@@ -468,3 +468,40 @@ func TestAccessTokenLifetimeBounds(t *testing.T) {
 		})
 	}
 }
+
+func TestMonitoringConfiguration(t *testing.T) {
+	t.Run("defaults the service name from APP_NAME with export off", func(t *testing.T) {
+		setRequiredDevelopmentEnv(t)
+		t.Setenv("APP_NAME", "Law of 100")
+		t.Setenv("OTEL_SERVICE_NAME", "")
+		t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+
+		if cfg.ServiceName != "law-of-100" || cfg.OTLPEndpoint != "" {
+			t.Fatalf("ServiceName = %q, OTLPEndpoint = %q, want law-of-100 and empty", cfg.ServiceName, cfg.OTLPEndpoint)
+		}
+	})
+
+	t.Run("reads the standard OpenTelemetry variables", func(t *testing.T) {
+		setRequiredDevelopmentEnv(t)
+		t.Setenv("OTEL_SERVICE_NAME", "suzu-worker")
+		t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://otelcol:4318")
+
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+
+		if cfg.ServiceName != "suzu-worker" || cfg.OTLPEndpoint != "http://otelcol:4318" {
+			t.Fatalf("ServiceName = %q, OTLPEndpoint = %q", cfg.ServiceName, cfg.OTLPEndpoint)
+		}
+
+		if sanitized := cfg.Sanitized(); sanitized.OTLPEndpoint != "" {
+			t.Fatal("Sanitized() exposed OTLPEndpoint")
+		}
+	})
+}

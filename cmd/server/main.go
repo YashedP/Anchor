@@ -15,6 +15,7 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/logger"
 	"github.com/YashedP/go-boilerplate/internal/routes"
+	"github.com/YashedP/go-boilerplate/internal/telemetry"
 )
 
 const (
@@ -57,7 +58,16 @@ func runMain() error {
 		return fmt.Errorf("load configuration: %w", err)
 	}
 
-	logger.Init(cfg.IsDevelopment(), cfg.SentryDSN)
+	logger.Init(cfg.IsDevelopment(), cfg.SentryDSN, cfg.ServiceName, cfg.AppEnv)
+
+	// The deferred flush runs after the server and database have stopped, so
+	// spans from the final requests are sent.
+	shutdownTelemetry := telemetry.Setup(ctx, telemetry.Config{
+		ServiceName: cfg.ServiceName,
+		Environment: cfg.AppEnv,
+		Endpoint:    cfg.OTLPEndpoint,
+	})
+	defer shutdownTelemetry()
 
 	application, err := app.New(ctx, cfg)
 	if err != nil {
@@ -70,7 +80,7 @@ func runMain() error {
 
 	handler := routes.SetupRoutes(application)
 
-	slog.Info("server starting", "port", cfg.Port, "env", cfg.AppEnv, "url", "http://localhost:"+cfg.Port)
+	slog.Info("server starting", "port", cfg.Port, "url", "http://localhost:"+cfg.Port)
 
 	server := &http.Server{
 		Addr:              ":" + cfg.Port,
