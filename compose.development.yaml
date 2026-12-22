@@ -1,4 +1,14 @@
 services:
   anchor:
+    environment:
+      # No collector runs beside local development: export follows .env and
+      # is off when .env leaves the endpoint empty.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     ports:
       - "127.0.0.1:8090:80"
+
+networks:
+  # Dokploy's network does not exist on a development machine, so Compose
+  # makes a private one of the same name for this project.
+  dokploy-network:
+    external: false
