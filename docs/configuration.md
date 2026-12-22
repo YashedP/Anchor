@@ -91,6 +91,24 @@ Production requires an explicit `BILLING_ENABLED`; development defaults to
 requirements. Frontends should use `public_config.billing_enabled`, not the
 subscription provider.
 
+## Monitoring
+
+Both variables are optional and use OpenTelemetry's standard names; see
+[Logging](features/logging.md).
+
+- `OTEL_SERVICE_NAME` names the process in the `service` log field and in
+  traces and metrics. It defaults to `APP_NAME` in lower-kebab-case. Set it per
+  process when several run from one image, such as an API and a worker.
+- `OTEL_EXPORTER_OTLP_ENDPOINT` is the collector's OTLP/HTTP base URL, such as
+  `http://otelcol:4318`. Leave it empty to keep trace and metric export off.
+  Only OTLP over HTTP is supported, so the gRPC port (4317) does not work, and
+  the per-signal endpoint variables are ignored. Put no credentials in the URL.
+
+`APP_ENV` is reported as `deployment.environment.name`. The exporters also
+honor the standard `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TIMEOUT`,
+`OTEL_EXPORTER_OTLP_COMPRESSION`, `OTEL_RESOURCE_ATTRIBUTES`, and
+`OTEL_METRIC_EXPORT_INTERVAL` variables.
+
 ## Operational Defaults
 
 Local SQLite is convenient for development. PostgreSQL is the production-ready
