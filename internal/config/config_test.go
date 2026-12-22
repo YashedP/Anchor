@@ -1,8 +1,10 @@
 package config_test
 
 import (
+	"bytes"
 	"encoding/base64"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -467,4 +469,66 @@ func TestAccessTokenLifetimeBounds(t *testing.T) {
 			}
 		})
 	}
+}
+
+//nolint:paralleltest // Replaces the process-wide slog default and uses t.Setenv.
+func TestLoadLogsNothingBeforeLoggerSetup(t *testing.T) {
+	setRequiredDevelopmentEnv(t)
+
+	var output bytes.Buffer
+
+	previous := slog.Default()
+
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+
+	if cfg.EnvFileLoaded {
+		t.Fatal("EnvFileLoaded = true, want false: the package directory has no .env file")
+	}
+
+	if output.Len() != 0 {
+		t.Fatalf("Load() logged before logger.Init: %q", output.String())
+	}
+}
+
+func TestMonitoringConfiguration(t *testing.T) {
+	t.Run("defaults the service name from APP_NAME with export off", func(t *testing.T) {
+		setRequiredDevelopmentEnv(t)
+		t.Setenv("APP_NAME", "Law of 100")
+		t.Setenv("OTEL_SERVICE_NAME", "")
+		t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+
+		if cfg.ServiceName != "law-of-100" || cfg.OTLPEndpoint != "" {
+			t.Fatalf("ServiceName = %q, OTLPEndpoint = %q, want law-of-100 and empty", cfg.ServiceName, cfg.OTLPEndpoint)
+		}
+	})
+
+	t.Run("reads the standard OpenTelemetry variables", func(t *testing.T) {
+		setRequiredDevelopmentEnv(t)
+		t.Setenv("OTEL_SERVICE_NAME", "suzu-worker")
+		t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://otelcol-agent:4318")
+
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+
+		if cfg.ServiceName != "suzu-worker" || cfg.OTLPEndpoint != "http://otelcol-agent:4318" {
+			t.Fatalf("ServiceName = %q, OTLPEndpoint = %q", cfg.ServiceName, cfg.OTLPEndpoint)
+		}
+
+		if sanitized := cfg.Sanitized(); sanitized.OTLPEndpoint != "" {
+			t.Fatal("Sanitized() exposed OTLPEndpoint")
+		}
+	})
 }

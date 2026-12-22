@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/joho/godotenv"
 )
@@ -72,6 +73,9 @@ type Config struct {
 	Port         string
 	SupportEmail string
 	ContentPath  string
+	// EnvFileLoaded reports whether a .env file was read. False is normal in a
+	// container, where every value comes from the environment.
+	EnvFileLoaded bool
 
 	// Frontend redirects
 	FrontendAppPath     string
@@ -133,6 +137,13 @@ type Config struct {
 
 	// Observability (optional)
 	SentryDSN string
+	// ServiceName is OTEL_SERVICE_NAME: the service field on log lines and the
+	// service.name of traces and metrics. Defaults to APP_NAME in lower-kebab-case.
+	ServiceName string
+	// OTLPEndpoint is OTEL_EXPORTER_OTLP_ENDPOINT, the Collector's OTLP/HTTP
+	// base URL. Empty keeps trace and metric export off; telemetry.Setup
+	// checks the value and keeps export off when it is malformed.
+	OTLPEndpoint string
 
 	// Storage (S3-compatible: Cloudflare R2, AWS S3, DigitalOcean Spaces, Backblaze B2, etc.)
 	S3Region    string
@@ -146,11 +157,10 @@ type Config struct {
 }
 
 func Load() (*Config, error) {
-	// Load .env file if it exists
-	err := godotenv.Load()
-	if err != nil {
-		slog.Info("no .env file found, using environment variables")
-	}
+	// Load .env file if it exists. Nothing is logged here: the logger is set
+	// up from this configuration, so a line printed now would be plain text
+	// with no service field. The caller reports EnvFileLoaded after logger.Init.
+	envFileLoaded := godotenv.Load() == nil
 
 	var missing missingConfig
 
@@ -179,6 +189,8 @@ func Load() (*Config, error) {
 		Port:         envString("PORT", "8090"),
 		SupportEmail: envString("SUPPORT_EMAIL", "hello@example.com"),
 		ContentPath:  envString("CONTENT_PATH", "content"),
+
+		EnvFileLoaded: envFileLoaded,
 
 		FrontendAppPath:     envPath("FRONTEND_APP_PATH", defaultFrontendAppPath),
 		FrontendBillingPath: envPath("FRONTEND_BILLING_PATH", defaultFrontendBillingPath),
@@ -233,7 +245,9 @@ func Load() (*Config, error) {
 		StripePortalConfigurationID:               envStringRequiredIf(&missing, billingEnabled, "STRIPE_PORTAL_CONFIGURATION_ID"),
 
 		// Observability
-		SentryDSN: envString("SENTRY_DSN", ""),
+		SentryDSN:    envString("SENTRY_DSN", ""),
+		ServiceName:  envString("OTEL_SERVICE_NAME", serviceNameFromAppName(envString("APP_NAME", "Acme"))),
+		OTLPEndpoint: envString("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
 
 		// Storage
 		S3Region:         envStringRequired(&missing, "S3_REGION"),
@@ -527,6 +541,19 @@ func envDuration(key string, def time.Duration) time.Duration {
 	}
 
 	return d
+}
+
+// serviceNameFromAppName turns APP_NAME into the default service name, for
+// example "Law of 100" into "law-of-100".
+func serviceNameFromAppName(appName string) string {
+	name := strings.Join(strings.FieldsFunc(strings.ToLower(appName), func(char rune) bool {
+		return !unicode.IsLetter(char) && !unicode.IsDigit(char)
+	}), "-")
+	if name == "" {
+		return "app"
+	}
+
+	return name
 }
 
 func envBool(key string, def bool) bool {

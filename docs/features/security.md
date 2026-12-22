@@ -82,7 +82,7 @@ Every authenticated request carries one principal. Product code reads only its s
 
 ## Middleware And Abuse Controls
 
-- Preserve middleware order: correlation before logging, sanitized config before consumers, CSRF before protected handlers, and authentication before authorization.
+- Preserve middleware order: telemetry outermost, correlation before logging, sanitized config before consumers, CSRF before protected handlers, and authentication before authorization. `telemetry.RouteMiddleware` stays directly around the mux.
 - When browser code adds a custom header, update CORS and test it through `Access-Control-Request-Headers`.
 - Rate-limit auth, token refresh, API-key use, and failed credential checks. The OAuth callback limiter (5 failures per client IP per 15 minutes) counts each callback before it runs and refunds it on success, so a concurrent burst cannot exceed the limit; as a consequence, more than five callbacks in flight at once from one IP get `429`. The refresh limiter counts only presented-but-rejected refresh tokens and acts after the handler, so it never blocks a valid token. Logout limits, per client IP, requests whose refresh cookie matched no session and that ended no session (20 per 15 minutes, then `429` with cookies still cleared); a logout that ends a session is never limited.
 - Expose `Retry-After` through CORS so the frontend can honour rate-limit back-off.
@@ -92,7 +92,7 @@ Every authenticated request carries one principal. Product code reads only its s
 ## Error Behavior
 
 - Return stable, safe client codes and generic bad-request messages; keep parser details and wrapped errors internal.
-- Never log tokens, signing keys, secrets, credentials, authorization headers, provider secrets, or unsanitized request values.
+- Never log tokens, signing keys, secrets, credentials, authorization headers, provider secrets, or unsanitized request values. The same holds for span attributes and metric labels: spans drop query strings and record `{token}` paths as their pattern, and metric labels take values only from short fixed lists, never ids or email addresses.
 - Normalized account and recipient emails are the only intentional PII logging exception, so production access and retention must account for them.
 - Keep intentional development-only workflow logs out of production and log internal IDs only for diagnostics or audit.
 

@@ -58,6 +58,7 @@ You are working inside **boilerplate**, a backend-only Go API boilerplate. This 
 - **Signed JWT access tokens** (five minutes, ML-DSA-44 by default) and rotating opaque refresh tokens in HttpOnly cookies, anchored to server-side session rows; the API is the token issuer.
 - **Problem Details JSON** for API errors.
 - **Stripe** for billing, **Resend** for email, S3-compatible storage, and optional Sentry error tracking.
+- **OpenTelemetry** traces and metrics over OTLP/HTTP through `internal/telemetry`; logs stay JSON on stdout.
 - **OpenAPI 3.1** generated with `swaggo/swag` and presented with Scalar; public API-key docs are served at `/docs/api/*`, and non-production browser/session development docs are served at `/docs/session/*`.
 
 ## House Rules
@@ -114,6 +115,7 @@ Use targeted Make targets for fast iteration when useful, but before every commi
 | Routes | `internal/routes/routes.go` |
 | Dependency wiring | `internal/app/app.go` |
 | Config | `internal/config/config.go`, `.env.example` |
+| Logging, tracing, metrics | `internal/logger/`, `internal/telemetry/`, `internal/middleware/logging.go` |
 | API helpers | `internal/api/` |
 | Identity (sign-in, sessions, refresh, recent auth) | `internal/identity/`, `internal/identity/store/`, `internal/authtoken/`, `internal/oidcverify/` |
 | Web session (cookies, CSRF, auth handlers) | `internal/httpcookie/`, `internal/middleware/`, `internal/handler/{auth,account,session}.go`, `internal/model/principal.go` |
@@ -125,4 +127,4 @@ Use targeted Make targets for fast iteration when useful, but before every commi
 
 ## Existing Backend Surface
 
-The repo currently includes auth with JWT access tokens and JWKS discovery, account/profile APIs, subscription billing, goals APIs, content APIs for blog/docs/legal markdown, newsletter signup, SEO endpoints, file uploads, Scalar API reference pages backed by generated OpenAPI, structured logging, and optional Sentry error tracking.
+The repo currently includes auth with JWT access tokens and JWKS discovery, account/profile APIs, subscription billing, goals APIs, content APIs for blog/docs/legal markdown, newsletter signup, SEO endpoints, file uploads, Scalar API reference pages backed by generated OpenAPI, structured logging with trace ids, OpenTelemetry traces and metrics, and optional Sentry error tracking.

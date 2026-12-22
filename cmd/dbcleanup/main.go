@@ -15,6 +15,7 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/db"
 	"github.com/YashedP/go-boilerplate/internal/identity"
 	"github.com/YashedP/go-boilerplate/internal/identity/store"
+	"github.com/YashedP/go-boilerplate/internal/logger"
 	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/service"
 	"github.com/YashedP/go-boilerplate/internal/storage"
@@ -49,6 +50,12 @@ func runMain() error {
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("load configuration: %w", err)
+	}
+
+	logger.Init(cfg.IsDevelopment(), cfg.SentryDSN, cfg.ServiceName, cfg.AppEnv)
+
+	if !cfg.EnvFileLoaded {
+		slog.Info("no .env file found, using environment variables")
 	}
 
 	database, err := db.Init(ctx, cfg.DBDriver, cfg.DBConnection)
