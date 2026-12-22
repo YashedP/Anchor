@@ -1,3 +1,4 @@
+//nolint:paralleltest // Uses real goose migrations (package-level state).
 package routes_test
 
 import (
