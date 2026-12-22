@@ -23,6 +23,7 @@ import (
 	"github.com/YashedP/Anchor/internal/identity/store"
 	"github.com/YashedP/Anchor/internal/middleware"
 	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/pushover"
 	"github.com/YashedP/Anchor/internal/ratelimit"
 	"github.com/YashedP/Anchor/internal/repository"
 	"github.com/YashedP/Anchor/internal/routes"
@@ -45,6 +46,8 @@ type authenticatedSecurityRouteFixture struct {
 	userRepo     store.UserRepository
 	authService  *identity.Service
 	accessTokens *authtoken.Service
+	apiKeys      *service.APIKeyService
+	anchor       *service.AnchorService
 	database     *sqlx.DB
 	userID       string
 }
@@ -143,6 +146,21 @@ func newAuthenticatedSecurityRouteFixtureWithSQLiteOptions(tb testing.TB, sqlite
 		tb.Fatalf("CreateSession() error = %v", err)
 	}
 
+	apiKeys := service.NewAPIKeyService(
+		repository.NewAPIKeyRepository(database),
+		bytes.Repeat([]byte{1}, 32),
+		cfg.APIKeyPrefix,
+		time.Hour,
+	)
+
+	credentialCipher, err := service.NewCredentialCipher(bytes.Repeat([]byte{2}, 32), 1)
+	if err != nil {
+		tb.Fatalf("NewCredentialCipher() error = %v", err)
+	}
+
+	anchorRepo := repository.NewAnchorRepository(database)
+	anchor := service.NewAnchorService(anchorRepo, credentialCipher, service.SystemClock{})
+
 	application := &app.App{
 		Cfg:              cfg,
 		DB:               database,
@@ -153,12 +171,11 @@ func newAuthenticatedSecurityRouteFixtureWithSQLiteOptions(tb testing.TB, sqlite
 		UserService:      service.NewUserService(authService, profileRepo, emailService, nil),
 		ProfileService:   service.NewProfileService(profileRepo),
 		EmailService:     emailService,
-		APIKeyService: service.NewAPIKeyService(
-			repository.NewAPIKeyRepository(database),
-			bytes.Repeat([]byte{1}, 32),
-			cfg.APIKeyPrefix,
-			time.Hour,
+		AnchorService:    anchor,
+		PushoverConnectionService: service.NewPushoverConnectionService(
+			anchorRepo, anchor, routeAcceptingPushover{}, service.SystemClock{},
 		),
+		APIKeyService: apiKeys,
 		APIKeyRateLimiters: middleware.APIKeyRateLimiters{
 			PerKey:    routeAllowLimiter{},
 			PerUser:   routeAllowLimiter{},
@@ -177,6 +194,8 @@ func newAuthenticatedSecurityRouteFixtureWithSQLiteOptions(tb testing.TB, sqlite
 		userRepo:     userRepo,
 		authService:  authService,
 		accessTokens: accessTokens,
+		apiKeys:      apiKeys,
+		anchor:       anchor,
 		database:     database,
 		userID:       user.ID,
 	}
@@ -213,6 +232,21 @@ func (f *authenticatedSecurityRouteFixture) authenticatedJSONRequest(method, pat
 	request.AddCookie(&http.Cookie{Name: f.authCookies.AccessTokenCookieName(), Value: f.sessionStart.AccessToken.Value})
 
 	return request
+}
+
+// routeAcceptingPushover accepts every message without contacting Pushover.
+type routeAcceptingPushover struct{}
+
+func (routeAcceptingPushover) Send(context.Context, pushover.SendRequest) (pushover.SendResult, error) {
+	return pushover.SendResult{RequestID: "route-request", HTTPStatus: http.StatusOK}, nil
+}
+
+func (routeAcceptingPushover) Receipt(context.Context, string, string) (pushover.ReceiptResult, error) {
+	return pushover.ReceiptResult{}, nil
+}
+
+func (routeAcceptingPushover) Cancel(context.Context, string, string) error {
+	return nil
 }
 
 type routeAllowLimiter struct{}

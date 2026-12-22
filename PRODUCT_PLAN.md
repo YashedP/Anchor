@@ -404,7 +404,7 @@ No retained history or rule may point to another owner's data.
 Retain session CSRF protections, API-key availability checks, owner SQL scoping, and capability-token isolation.
 Retain existing global request limits and request-size bounds.
 Add a shared reminder-management write budget of 120 requests per 15 minutes per owner using the existing limiter infrastructure, returning the existing `429` Problem Details.
-Include reminder CRUD writes and birthday-policy updates in this budget; retain existing notification-action rate limits.
+Include reminder CRUD writes and birthday-policy updates in this budget; creating, testing, and triggering notifications has no budget of its own.
 Document the existing in-process limiter's restart and multi-instance limitations rather than introducing a distributed limiter for this feature.
 Never log names, birthdays, reminder text, credentials, tokens, or arbitrary client references.
 Log bounded scheduler counts, lag, internal IDs when required, and safe operation/error codes.

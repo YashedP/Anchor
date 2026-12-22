@@ -11,7 +11,9 @@ import (
 )
 
 // AnchorRateLimiter provides separate abuse boundaries for public capabilities,
-// unsigned provider callbacks, and owner-initiated delivery actions.
+// unsigned provider callbacks, and owner changes to schedules and Reminders.
+// Routes that send notifications have no limit here: applications often share
+// one owner and IP address, and a burst must not block an emergency alert.
 type AnchorRateLimiter struct {
 	resolver clientIPResolver
 	response *RateLimiter
