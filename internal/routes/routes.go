@@ -8,6 +8,7 @@ import (
 	"github.com/YashedP/Anchor/internal/handler"
 	"github.com/YashedP/Anchor/internal/middleware"
 	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/telemetry"
 )
 
 func SetupRoutes(app *app.App) http.Handler {
@@ -105,7 +106,8 @@ func SetupRoutes(app *app.App) http.Handler {
 
 	// Global middleware - executed in order (top to bottom)
 	applicationHandler := middleware.Chain(
-		router.Handler(),
+		telemetry.RouteMiddleware(router.Handler()), // Directly around the mux, where the matched pattern is visible.
+		telemetry.HTTPMiddleware(),                  // Outermost: the span covers every middleware and log line below.
 		middleware.CORS(app.Cfg),
 		middleware.RequestContext,
 		middleware.Config(app.Cfg), // Config must precede middleware that reads app configuration.

@@ -94,6 +94,7 @@ You are working inside **Anchor**, a backend-only Go API. This repo owns Anchor 
 - **Signed JWT access tokens** (five minutes, ML-DSA-44 by default) and rotating opaque refresh tokens in HttpOnly cookies, anchored to server-side session rows; the API is the token issuer.
 - **Problem Details JSON** for API errors.
 - **Pushover** for notification delivery, **Resend** for authentication email, and optional Sentry error tracking.
+- **OpenTelemetry** traces and metrics over OTLP/HTTP through `internal/telemetry`; logs stay JSON on stdout.
 - **OpenAPI 3.1** generated with `swaggo/swag` and presented with Scalar; public API-key docs are served at `/docs/api/*`, and non-production browser/session development docs are served at `/docs/session/*`.
 
 ## House Rules
@@ -151,6 +152,7 @@ Use targeted Make targets for fast iteration when useful, but before every commi
 | Routes | `internal/routes/routes.go` |
 | Dependency wiring | `internal/app/app.go` |
 | Config | `internal/config/config.go`, `.env.example` |
+| Logging, tracing, metrics | `internal/logger/`, `internal/telemetry/`, `internal/middleware/logging.go` |
 | API helpers | `internal/api/` |
 | Identity (sign-in, sessions, refresh, recent auth) | `internal/identity/`, `internal/identity/store/`, `internal/authtoken/`, `internal/oidcverify/` |
 | Web session (cookies, CSRF, auth handlers) | `internal/httpcookie/`, `internal/middleware/`, `internal/handler/{auth,account,session}.go`, `internal/model/principal.go` |
@@ -167,4 +169,4 @@ Use targeted Make targets for fast iteration when useful, but before every commi
 The repo includes auth with JWT access tokens and JWKS discovery, account/profile APIs, scoped API keys, Anchor settings,
 automations, schedules, notifications, durable delivery workers, Pushover receipts and
 callbacks, secure mobile response capabilities, Scalar API reference pages backed by generated OpenAPI, structured
-logging, health checks, and optional Sentry error tracking.
+logging with trace ids, OpenTelemetry traces and metrics, health checks, and optional Sentry error tracking.
