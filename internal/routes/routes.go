@@ -16,7 +16,6 @@ func SetupRoutes(app *app.App) http.Handler {
 	account := handler.NewAccountHandler(app.IdentityService, app.UserService, app.AuthCookies)
 	profile := handler.NewProfileHandler(app.ProfileService)
 	apiKey := handler.NewAPIKeyHandler(app.APIKeyService)
-	anchor := handler.NewAnchorHandler(app.AnchorService, app.PushoverConnectionService)
 	notificationResponse := handler.NewNotificationResponseHandler(app.ResponseTokenService)
 	pushoverCallback := handler.NewPushoverCallbackHandler(app.Workers)
 	me := handler.NewMeHandler(app.IdentityService, app.ProfileService)
@@ -33,6 +32,7 @@ func SetupRoutes(app *app.App) http.Handler {
 	requireRecentSessionOrAPIKey := func(next api.HandlerFunc) api.HandlerFunc {
 		return middleware.RequireAPIRecentSessionOrAPIKey(app.IdentityService, app.AuthCookies, next)
 	}
+	anchor := handler.NewAnchorHandler(app.AnchorService, app.PushoverConnectionService, requireRecentSessionOrAPIKey)
 
 	// ============================================================================
 	// PUBLIC ROUTES
@@ -61,7 +61,7 @@ func SetupRoutes(app *app.App) http.Handler {
 	router.HandleAPI("DELETE /v1/account/api-keys/{id}", apiKey.APIRevoke, requireRecentAuth)
 	router.HandleBearer("GET /v1/anchor-settings", model.APIActionAnchorRead, anchor.APISettings, middleware.RequireAPIAuth)
 	router.HandleBearer("GET /v1/dashboard", model.APIActionAnchorRead, anchor.APIDashboard, middleware.RequireAPIAuth)
-	router.HandleBearer("PATCH /v1/anchor-settings", model.APIActionAnchorManage, anchor.APIUpdateSettings, requireRecentSessionOrAPIKey)
+	router.HandleBearer("PATCH /v1/anchor-settings", model.APIActionAnchorManage, anchor.APIUpdateSettings, middleware.RequireAPIAuth)
 	router.HandleBearer("POST /v1/anchor-settings/pushover-test", model.APIActionAnchorManage, anchor.APITestPushover, middleware.RequireAPIAuth)
 	router.HandleBearer("GET /v1/automations", model.APIActionAnchorRead, anchor.APIAutomations, middleware.RequireAPIAuth)
 	router.HandleBearer("POST /v1/automations", model.APIActionAnchorManage, anchor.APICreateAutomation, middleware.RequireAPIAuth)

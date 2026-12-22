@@ -20,6 +20,8 @@ import (
 type AnchorHandler struct {
 	service    anchorService
 	connection pushoverConnectionService
+	// confirmIdentity guards the settings changes that touch Pushover credentials.
+	confirmIdentity func(api.HandlerFunc) api.HandlerFunc
 }
 
 const (
@@ -61,8 +63,12 @@ type anchorService interface {
 
 var _ anchorService = (*service.AnchorService)(nil)
 
-func NewAnchorHandler(anchorService anchorService, connection pushoverConnectionService) *AnchorHandler {
-	return &AnchorHandler{service: anchorService, connection: connection}
+func NewAnchorHandler(
+	anchorService anchorService,
+	connection pushoverConnectionService,
+	confirmIdentity func(api.HandlerFunc) api.HandlerFunc,
+) *AnchorHandler {
+	return &AnchorHandler{service: anchorService, connection: connection, confirmIdentity: confirmIdentity}
 }
 
 type settingsRequest struct {
@@ -80,6 +86,12 @@ type settingsRequest struct {
 	DefaultEmergencyEscalationThreshold *int            `json:"default_emergency_escalation_threshold,omitempty" validate:"omitempty,min=2,max=100"`
 	DefaultMaximumPrompts               *int            `json:"default_maximum_prompts,omitempty"                validate:"omitempty,min=1,max=100"`
 	DefaultCatchUpGraceSeconds          *int            `json:"default_catch_up_grace_seconds,omitempty"        validate:"omitempty,min=0,max=86400"`
+}
+
+// changesPushoverCredentials reports whether the request saves or clears the
+// stored credentials, rather than only preferences.
+func (r settingsRequest) changesPushoverCredentials() bool {
+	return r.PushoverApplicationToken != nil || r.PushoverUserKey != nil || r.ClearPushoverCredentials
 }
 
 func (r settingsRequest) Validate() error {
@@ -433,7 +445,7 @@ func (h *AnchorHandler) APISettings(w http.ResponseWriter, r *http.Request) erro
 // APIUpdateSettings creates or updates owner settings.
 //
 //	@Summary		Update Anchor settings
-//	@Description	Updates Anchor settings, including optional Pushover credentials. Clearing credentials requires no Active Automation with a future scheduled run. Omitted delivery defaults use backend defaults for initial settings and retain saved values afterward. API keys require the anchor:manage action.
+//	@Description	Updates Anchor settings, including optional Pushover credentials. Clearing credentials requires no Active Automation with a future scheduled run. Omitted delivery defaults use backend defaults for initial settings and retain saved values afterward. Browser sessions need recent authentication only to save or clear Pushover credentials. API keys require the anchor:manage action.
 //	@Tags			settings
 //	@Accept			json
 //	@Produce		json
@@ -443,6 +455,7 @@ func (h *AnchorHandler) APISettings(w http.ResponseWriter, r *http.Request) erro
 //	@Success		200		{object}	model.AnchorSettings
 //	@Failure		400		{object}	api.Problem
 //	@Failure		401		{object}	api.Problem
+//	@Failure		403		{object}	api.Problem	"recent_auth_required when a browser session changes Pushover credentials without recent authentication"
 //	@Failure		409		{object}	api.Problem	"active_automations_require_delivery when credential clearing is blocked"
 //	@Failure		422		{object}	api.Problem
 //	@Router			/v1/anchor-settings [patch]
@@ -455,6 +468,17 @@ func (h *AnchorHandler) APIUpdateSettings(w http.ResponseWriter, r *http.Request
 		return err
 	}
 
+	update := func(w http.ResponseWriter, r *http.Request) error {
+		return h.updateSettings(w, r, body)
+	}
+	if body.changesPushoverCredentials() {
+		update = h.confirmIdentity(update)
+	}
+
+	return update(w, r)
+}
+
+func (h *AnchorHandler) updateSettings(w http.ResponseWriter, r *http.Request, body settingsRequest) error {
 	updated, err := h.service.UpdateSettings(r.Context(), ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject, service.SettingsUpdate{
 		HomeTimezone: body.HomeTimezone, QuietEnabled: body.QuietEnabled,
 		QuietStart: body.QuietStart, QuietEnd: body.QuietEnd, GlobalPauseUntil: body.GlobalPauseUntil,
