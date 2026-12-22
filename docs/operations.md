@@ -164,6 +164,7 @@ One-time Reminders deliberately recover after the Automation catch-up grace, sub
 Birthday recovery is bounded by the exclusive start of the local day after the birthday and sends at most one elapsed configured step before resuming future steps.
 The Reminder management limiter is in-process and allows 120 writes per owner per 15 minutes.
 Its counters reset on process restart and are not coordinated across multiple instances.
+Creating notifications, testing Pushover, and triggering an Automation have no limiter of their own; API keys remain subject to the general `API_KEY_PER_KEY_RATE_LIMIT_REQUESTS` and `API_KEY_PER_USER_RATE_LIMIT_REQUESTS` limits.
 
 ### Data-encryption-key rotation
 
