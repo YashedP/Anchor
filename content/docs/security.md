@@ -10,7 +10,7 @@ Pushover credentials are encrypted with the configured Anchor data-encryption ke
 
 ## Browser security
 
-Browser sessions use secure cookies in production. State-changing session requests require CSRF protection, and sensitive account operations require recent authentication.
+Browser sessions use secure cookies in production. State-changing session requests require CSRF protection, and sensitive account operations, including saving or clearing Pushover credentials, require recent authentication.
 
 Response-link secrets stay out of ordinary request URLs, browser storage, analytics, and application logs.
 

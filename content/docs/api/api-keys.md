@@ -1,12 +1,12 @@
 ---
 title: API keys
-description: Create scoped API credentials and call Anchor safely.
+description: Create scoped API keys and call Anchor safely.
 order: 10
 ---
 
 ## Create a key
 
-Open **Settings**, choose **API credentials**, and create a key with only the actions the integration needs. The raw secret is shown once; Anchor stores only its hash.
+Open **Settings**, choose **API keys**, and create a key with only the actions the integration needs. The raw secret is shown once; Anchor stores only its hash.
 
 Send the key in the `Authorization` header:
 
