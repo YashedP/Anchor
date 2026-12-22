@@ -18,7 +18,32 @@ import (
 // span in its context, such as migrations and background jobs, is not traced,
 // so a busy worker cannot flood the trace store with one-query traces.
 func OpenDB(driverName, dataSourceName string) (*sql.DB, error) {
-	options := []otelsql.Option{
+	options := dbOptions(driverName)
+
+	database, err := otelsql.Open(driverName, dataSourceName, options...)
+	if err != nil {
+		return nil, fmt.Errorf("open instrumented database: %w", err)
+	}
+
+	registerPoolMetrics(database, options)
+
+	return database, nil
+}
+
+// OpenDBConnector is OpenDB for a pool built from a driver connector, such as
+// pgx's stdlib.GetConnector with a parsed configuration. driverName is the
+// database/sql name the pool would otherwise be opened with.
+func OpenDBConnector(connector driver.Connector, driverName string) *sql.DB {
+	options := dbOptions(driverName)
+	database := otelsql.OpenDB(connector, options...)
+
+	registerPoolMetrics(database, options)
+
+	return database
+}
+
+func dbOptions(driverName string) []otelsql.Option {
+	return []otelsql.Option{
 		otelsql.WithAttributes(attribute.String("db.system.name", dbSystemName(driverName))),
 		otelsql.WithSpanOptions(otelsql.SpanOptions{
 			OmitConnResetSession: true,
@@ -28,17 +53,12 @@ func OpenDB(driverName, dataSourceName string) (*sql.DB, error) {
 			SpanFilter:           insideTrace,
 		}),
 	}
+}
 
-	database, err := otelsql.Open(driverName, dataSourceName, options...)
-	if err != nil {
-		return nil, fmt.Errorf("open instrumented database: %w", err)
-	}
-
+func registerPoolMetrics(database *sql.DB, options []otelsql.Option) {
 	if _, err := otelsql.RegisterDBStatsMetrics(database, options...); err != nil {
 		slog.Warn("database pool metrics not registered", "error", err.Error())
 	}
-
-	return database, nil
 }
 
 func insideTrace(ctx context.Context, _ otelsql.Method, _ string, _ []driver.NamedValue) bool {

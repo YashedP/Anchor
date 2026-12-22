@@ -4,8 +4,11 @@ package telemetry
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -510,12 +513,54 @@ func checkDatabaseSpans(t *testing.T) {
 	tracer := sdktrace.NewTracerProvider(sdktrace.WithSyncer(spans))
 	otel.SetTracerProvider(tracer)
 
-	database, err := OpenDB("sqlite", ":memory:")
+	opened, err := OpenDB("sqlite", ":memory:")
 	if err != nil {
 		t.Fatalf("OpenDB() error = %v", err)
 	}
 
-	defer func() { _ = database.Close() }()
+	// A plain pool only lends its uninstrumented driver to the connector.
+	plain, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("sql.Open() error = %v", err)
+	}
+
+	defer func() { _ = plain.Close() }()
+
+	pools := map[string]*sql.DB{
+		"OpenDB":          opened,
+		"OpenDBConnector": OpenDBConnector(memoryConnector{driver: plain.Driver()}, "sqlite"),
+	}
+
+	for name, database := range pools {
+		t.Run(name, func(t *testing.T) {
+			defer func() { _ = database.Close() }()
+
+			spans.Reset()
+			checkQuerySpans(t, tracer, spans, database)
+		})
+	}
+}
+
+// memoryConnector opens in-memory SQLite connections through a driver.
+type memoryConnector struct {
+	driver driver.Driver
+}
+
+func (c memoryConnector) Connect(context.Context) (driver.Conn, error) {
+	conn, err := c.driver.Open(":memory:")
+	if err != nil {
+		return nil, fmt.Errorf("open in-memory connection: %w", err)
+	}
+
+	return conn, nil
+}
+
+func (c memoryConnector) Driver() driver.Driver {
+	return c.driver
+}
+
+func checkQuerySpans(t *testing.T, tracer *sdktrace.TracerProvider, spans *tracetest.InMemoryExporter, database *sql.DB) {
+	t.Helper()
 
 	const argument = "secret-argument"
 

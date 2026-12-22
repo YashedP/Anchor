@@ -50,7 +50,7 @@ trace-context propagator, and returns the shutdown function the caller defers.
 - The resource carries `service.name` from `OTEL_SERVICE_NAME` and `deployment.environment.name` from `APP_ENV`.
 - `telemetry.HTTPMiddleware` is the outermost application middleware and `telemetry.RouteMiddleware` wraps the mux. Each request gets a server span and the standard `http.server.request.duration` metric, labelled only with method, status code, and `http.route`. The route is the pattern, such as `/v1/goals/{id}`, never the raw path.
 - `GET /health` bypasses the application chain, so health probes make no spans or metrics.
-- `db.Init` opens the pool through `telemetry.OpenDB`. Queries inside a request become child spans holding the SQL text with its placeholders, never argument values; work with no span in its context, such as migrations and background jobs, is not traced. Connection-pool metrics are always registered.
+- `db.Init` opens the pool through `telemetry.OpenDB`; a pool built from a driver connector uses `telemetry.OpenDBConnector`. Queries inside a request become child spans holding the SQL text with its placeholders, never argument values; work with no span in its context, such as migrations and background jobs, is not traced. Connection-pool metrics are always registered.
 - An incoming `traceparent` continues the caller's trace. Every trace is kept; a caller's sampled flag is ignored. Outbound calls to our own services send `traceparent` when their client uses `telemetry.HTTPTransport`. Baggage is not propagated.
 - Spans never hold the query string (`url.query` is `REDACTED`, and it is cut from outbound `url.full`), and a path matched by a `{token}` pattern is recorded as the pattern. Headers, cookies, and bodies are never recorded.
 
