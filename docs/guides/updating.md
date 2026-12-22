@@ -36,7 +36,7 @@ When a merge brings in `internal/telemetry`:
 - A product that replaced the pool opening in `db.Init` opens it through `telemetry.OpenDB`, or `telemetry.OpenDBConnector` for a driver connector such as pgx's `stdlib.GetConnector`.
 - Remove `service`, `env`, `trace_id`, and `span_id` from the product's own log calls; they are added to every line.
 - A product-owned HTTP client that calls another of our services wraps its transport in `telemetry.HTTPTransport`.
-- Set `OTEL_SERVICE_NAME` per process and `OTEL_EXPORTER_OTLP_ENDPOINT` in the deployment; without the endpoint only the log fields change.
+- Set `OTEL_SERVICE_NAME` per process and `OTEL_EXPORTER_OTLP_ENDPOINT` in the deployment, as a full OTLP/HTTP URL such as `http://otelcol-agent:4318`; without the endpoint only the log fields change.
 
 ## Repair A Legacy Copied Repository
 

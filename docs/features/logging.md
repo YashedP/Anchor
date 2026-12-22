@@ -46,7 +46,7 @@ network: a collector reads them from Docker's log files.
 `telemetry.Setup` installs the tracer and meter providers and the W3C
 trace-context propagator, and returns the shutdown function the caller defers.
 
-- `OTEL_EXPORTER_OTLP_ENDPOINT` is the collector's OTLP/HTTP base URL, such as `http://otelcol:4318`. Empty means export is off: spans still get ids for log lines, and nothing is recorded or sent.
+- `OTEL_EXPORTER_OTLP_ENDPOINT` is the collector's OTLP/HTTP base URL, such as `http://otelcol-agent:4318`. Empty means export is off: spans still get ids for log lines, and nothing is recorded or sent. A value that is not an `http` or `https` URL with a host, or that holds credentials, a query string, or a fragment, also keeps export off and logs one `telemetry export disabled` warning that does not quote the value. Port 4317 is the collector's gRPC port; it logs a warning at start-up because only OTLP over HTTP (4318) is spoken.
 - The resource carries `service.name` from `OTEL_SERVICE_NAME` and `deployment.environment.name` from `APP_ENV`.
 - `telemetry.HTTPMiddleware` is the outermost application middleware and `telemetry.RouteMiddleware` wraps the mux. Each request gets a server span and the standard `http.server.request.duration` metric, labelled only with method, status code, and `http.route`. The route is the pattern, such as `/v1/goals/{id}`, never the raw path.
 - `GET /health` bypasses the application chain, so health probes make no spans or metrics.
@@ -56,9 +56,10 @@ trace-context propagator, and returns the shutdown function the caller defers.
 
 ## Monitoring Never Breaks The App
 
-- `telemetry.Setup` returns no error. A bad endpoint or a failed exporter is logged as a warning and the app starts without that signal.
+- `telemetry.Setup` returns no error. A bad endpoint or a failed exporter is logged as a warning and the app starts without export.
 - Exports run in the background from bounded queues. When the collector is down or unreachable, requests are served as usual and the telemetry is dropped.
 - Export failures log `telemetry dropped` at warn level at most once a minute.
+- OpenTelemetry's own diagnostics go through `slog` as `telemetry internal` warn lines, at most once a minute, so nothing reaches stdout or stderr as plain text. Its info and debug lines are dropped.
 - Shutdown flushes with a five-second deadline, after the server and database have stopped.
 
 ## App Metrics

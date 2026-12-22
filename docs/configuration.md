@@ -100,9 +100,12 @@ Both variables are optional and use OpenTelemetry's standard names; see
   traces and metrics. It defaults to `APP_NAME` in lower-kebab-case. Set it per
   process when several run from one image, such as an API and a worker.
 - `OTEL_EXPORTER_OTLP_ENDPOINT` is the collector's OTLP/HTTP base URL, such as
-  `http://otelcol:4318`. Leave it empty to keep trace and metric export off.
+  `http://otelcol-agent:4318`. Leave it empty to keep trace and metric export off.
   Only OTLP over HTTP is supported, so the gRPC port (4317) does not work, and
-  the per-signal endpoint variables are ignored. Put no credentials in the URL.
+  the per-signal endpoint variables are ignored. The value must be an `http` or
+  `https` URL with a host, and no credentials, query string, or fragment. Any
+  other value, such as `otelcol-agent:4318` with no scheme, logs one warning at
+  start-up and keeps export off.
 
 `APP_ENV` is reported as `deployment.environment.name`. The exporters also
 honor the standard `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TIMEOUT`,

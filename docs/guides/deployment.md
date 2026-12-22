@@ -64,8 +64,9 @@ storage operations, cleanup logs, and client IP resolution.
 
 Logs need no setup: the container prints JSON lines and the host's collector
 reads Docker's log files. To send traces and metrics, set
-`OTEL_EXPORTER_OTLP_ENDPOINT` to a collector the container can reach and
-`OTEL_SERVICE_NAME` to the process name; see
+`OTEL_EXPORTER_OTLP_ENDPOINT` to the OTLP/HTTP address of a collector the
+container can reach, such as `http://otelcol-agent:4318` (not the gRPC port,
+4317), and `OTEL_SERVICE_NAME` to the process name; see
 [Configuration](../configuration.md#monitoring). A collector that is down never
 blocks a deploy or a request; the telemetry is dropped.
 

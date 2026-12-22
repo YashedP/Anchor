@@ -489,14 +489,14 @@ func TestMonitoringConfiguration(t *testing.T) {
 	t.Run("reads the standard OpenTelemetry variables", func(t *testing.T) {
 		setRequiredDevelopmentEnv(t)
 		t.Setenv("OTEL_SERVICE_NAME", "suzu-worker")
-		t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://otelcol:4318")
+		t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://otelcol-agent:4318")
 
 		cfg, err := config.Load()
 		if err != nil {
 			t.Fatalf("Load() error = %v", err)
 		}
 
-		if cfg.ServiceName != "suzu-worker" || cfg.OTLPEndpoint != "http://otelcol:4318" {
+		if cfg.ServiceName != "suzu-worker" || cfg.OTLPEndpoint != "http://otelcol-agent:4318" {
 			t.Fatalf("ServiceName = %q, OTLPEndpoint = %q", cfg.ServiceName, cfg.OTLPEndpoint)
 		}
 
