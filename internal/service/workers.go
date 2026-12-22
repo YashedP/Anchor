@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -43,9 +44,20 @@ type Workers struct {
 	backendURL  string
 	workerID    string
 	waitGroup   sync.WaitGroup
+	// urgentClaims counts consecutive claims above Routine urgency.
+	urgentClaims atomic.Int32
 }
 
-const providerRecoveryWindow = 24 * time.Hour
+const (
+	providerRecoveryWindow = 24 * time.Hour
+	// Pushover asks for at least five seconds between attempts.
+	providerMinimumRetryDelay = 5 * time.Second
+	providerMaximumRetryDelay = time.Hour
+	sweepBatchSize            = 100
+	// urgentClaimStreak is how many Important or Emergency deliveries may go out
+	// in a row before the oldest delivery of any urgency gets a turn.
+	urgentClaimStreak = 10
+)
 
 func NewWorkers(
 	repo anchorWorkerRepository,
@@ -365,144 +377,173 @@ func (w *Workers) processDueAutomation(ctx context.Context, automation *model.Au
 
 func (w *Workers) RunSweeper(ctx context.Context) error {
 	now := timestamp.From(w.clock.Now())
-	notifications, err := w.repo.SweepableNotifications(ctx, now, 100)
+	urgent, err := w.repo.SweepableNotifications(ctx, now, repository.MostUrgentFirst, sweepBatchSize)
 	if err != nil {
 		return err
 	}
+	sweepErr := w.sweepNotifications(ctx, urgent, now)
+	if len(urgent) < sweepBatchSize {
+		return sweepErr
+	}
 
+	// More was due than one batch holds. Take the oldest as well, so urgent
+	// notifications cannot keep the others waiting indefinitely.
+	oldest, err := w.repo.SweepableNotifications(ctx, now, repository.OldestFirst, sweepBatchSize)
+	if err != nil {
+		return errors.Join(sweepErr, err)
+	}
+
+	return errors.Join(sweepErr, w.sweepNotifications(ctx, oldest, now))
+}
+
+// sweepNotifications processes every notification and reports all failures, so
+// one that cannot be processed does not hold back the rest.
+func (w *Workers) sweepNotifications(ctx context.Context, notifications []*model.Notification, now timestamp.Time) error {
+	var failures []error
 	for _, notification := range notifications {
-		if notification.ScheduleState.State != nil {
-			if err := w.processCalendarNotification(ctx, notification, now); err != nil && !errors.Is(err, repository.ErrNotificationConflict) {
-				return err
-			}
-			continue
+		if err := ctx.Err(); err != nil {
+			return errors.Join(append(failures, err)...)
 		}
-		snoozedReplay := notification.State == model.NotificationSnoozed &&
-			notification.PromptCount > 0
-		if notification.DeadlineAt != nil && !notification.DeadlineAt.After(now.Time) {
-			if _, err := w.repo.UpdateNotificationState(ctx, notification.UserID, notification.ID,
-				[]model.NotificationState{model.NotificationQueued, model.NotificationActive, model.NotificationSnoozed},
-				model.NotificationMissed, now, nil, nil); err != nil {
-				return err
-			}
-			if err := w.cleanupNotification(ctx, notification, now); err != nil {
-				return err
-			}
-			continue
+		if err := w.sweepNotification(ctx, notification, now); err != nil {
+			failures = append(failures, fmt.Errorf("sweep notification %s: %w", notification.ID, err))
 		}
+	}
 
-		completionGraceReplay := notification.FinalCompletionGraceReplayPending()
-		if !snoozedReplay && !completionGraceReplay &&
-			notification.PromptCount >= notification.MaximumPrompts {
-			if _, endErr := w.repo.EndAutomaticReminders(
-				ctx,
-				notification.UserID,
-				notification.ID,
-				notification.PromptCount,
-				now,
-			); errors.Is(endErr, repository.ErrNotificationConflict) {
-				continue
-			} else if endErr != nil {
-				return endErr
+	return errors.Join(failures...)
+}
+
+func (w *Workers) sweepNotification(ctx context.Context, notification *model.Notification, now timestamp.Time) error {
+	if notification.ScheduleState.State != nil {
+		if err := w.processCalendarNotification(ctx, notification, now); err != nil && !errors.Is(err, repository.ErrNotificationConflict) {
+			return err
+		}
+		return nil
+	}
+	snoozedReplay := notification.State == model.NotificationSnoozed &&
+		notification.PromptCount > 0
+	if notification.DeadlineAt != nil && !notification.DeadlineAt.After(now.Time) {
+		if _, err := w.repo.UpdateNotificationState(ctx, notification.UserID, notification.ID,
+			[]model.NotificationState{model.NotificationQueued, model.NotificationActive, model.NotificationSnoozed},
+			model.NotificationMissed, now, nil, nil); err != nil {
+			return err
+		}
+		if err := w.cleanupNotification(ctx, notification, now); err != nil {
+			return err
+		}
+		return nil
+	}
+
+	completionGraceReplay := notification.FinalCompletionGraceReplayPending()
+	if !snoozedReplay && !completionGraceReplay &&
+		notification.PromptCount >= notification.MaximumPrompts {
+		if _, endErr := w.repo.EndAutomaticReminders(
+			ctx,
+			notification.UserID,
+			notification.ID,
+			notification.PromptCount,
+			now,
+		); errors.Is(endErr, repository.ErrNotificationConflict) {
+			return nil
+		} else if endErr != nil {
+			return endErr
+		}
+		slog.InfoContext(ctx, "Anchor automatic reminders ended",
+			"automation_id", notification.AutomationID,
+			"notification_id", notification.ID,
+			"escalation_position", notification.PromptCount,
+			"urgency", notification.CurrentUrgency)
+		return nil
+	}
+
+	nextPromptNumber := notification.PromptCount + 1
+	urgency := UrgencyForPrompt(notification, nextPromptNumber)
+	if snoozedReplay || completionGraceReplay {
+		nextPromptNumber = notification.PromptCount
+		urgency = notification.CurrentUrgency
+	}
+
+	if notification.State != model.NotificationSnoozed {
+		settings, settingsErr := w.repo.Settings(ctx, notification.UserID)
+		if settingsErr != nil {
+			return settingsErr
+		}
+		policyNotification := *notification
+		policyNotification.CurrentUrgency = urgency
+		allowedAt, policyErr := NextAllowedDelivery(&policyNotification, settings, now.Time)
+		if policyErr != nil {
+			return policyErr
+		}
+		if allowedAt.IsZero() {
+			if _, updateErr := w.repo.UpdateNotificationState(ctx, notification.UserID, notification.ID,
+				[]model.NotificationState{model.NotificationQueued, model.NotificationActive, model.NotificationSnoozed},
+				model.NotificationMissed, now, nil, nil); updateErr != nil {
+				return updateErr
 			}
-			slog.InfoContext(ctx, "Anchor automatic reminders ended",
+			return nil
+		}
+		if allowedAt.After(now.Time) {
+			if deferErr := w.repo.DeferNotification(ctx, notification.UserID, notification.ID, timestamp.From(allowedAt), now); deferErr != nil {
+				return deferErr
+			}
+			return nil
+		}
+	}
+
+	integration, integrationErr := w.repo.DefaultDeliveryIntegration(ctx, notification.UserID, "pushover")
+	if integrationErr != nil {
+		if errors.Is(integrationErr, repository.ErrAnchorSettingsNotFound) {
+			slog.WarnContext(ctx, "Anchor notification delivery deferred because no integration is configured",
 				"automation_id", notification.AutomationID,
 				"notification_id", notification.ID,
-				"escalation_position", notification.PromptCount,
-				"urgency", notification.CurrentUrgency)
-			continue
+				"user_id", notification.UserID)
+			return nil
 		}
-
-		nextPromptNumber := notification.PromptCount + 1
-		urgency := UrgencyForPrompt(notification, nextPromptNumber)
-		if snoozedReplay || completionGraceReplay {
-			nextPromptNumber = notification.PromptCount
-			urgency = notification.CurrentUrgency
-		}
-
-		if notification.State != model.NotificationSnoozed {
-			settings, settingsErr := w.repo.Settings(ctx, notification.UserID)
-			if settingsErr != nil {
-				return settingsErr
-			}
-			policyNotification := *notification
-			policyNotification.CurrentUrgency = urgency
-			allowedAt, policyErr := NextAllowedDelivery(&policyNotification, settings, now.Time)
-			if policyErr != nil {
-				return policyErr
-			}
-			if allowedAt.IsZero() {
-				if _, updateErr := w.repo.UpdateNotificationState(ctx, notification.UserID, notification.ID,
-					[]model.NotificationState{model.NotificationQueued, model.NotificationActive, model.NotificationSnoozed},
-					model.NotificationMissed, now, nil, nil); updateErr != nil {
-					return updateErr
-				}
-				continue
-			}
-			if allowedAt.After(now.Time) {
-				if deferErr := w.repo.DeferNotification(ctx, notification.UserID, notification.ID, timestamp.From(allowedAt), now); deferErr != nil {
-					return deferErr
-				}
-				continue
-			}
-		}
-
-		integration, integrationErr := w.repo.DefaultDeliveryIntegration(ctx, notification.UserID, "pushover")
-		if integrationErr != nil {
-			if errors.Is(integrationErr, repository.ErrAnchorSettingsNotFound) {
-				slog.WarnContext(ctx, "Anchor notification delivery deferred because no integration is configured",
-					"automation_id", notification.AutomationID,
-					"notification_id", notification.ID,
-					"user_id", notification.UserID)
-				continue
-			}
-			return integrationErr
-		}
-		delivery := newDelivery(notification, integration.ID, 0, urgency, now)
-		nextPromptAt := now.Add(time.Duration(notification.RepeatSeconds) * time.Second)
-		if urgency == model.UrgencyEmergency {
-			nextPromptAt = now.Add(30 * time.Minute)
-		}
-		var queueErr error
-		if snoozedReplay {
-			_, queueErr = w.repo.QueueSnoozedDelivery(
-				ctx,
-				delivery,
-				notification.PromptCount,
-				nextPromptAt,
-				now,
-			)
-		} else if completionGraceReplay {
-			_, queueErr = w.repo.QueueCompletionGraceDelivery(
-				ctx,
-				delivery,
-				notification.PromptCount,
-				nextPromptAt,
-				now,
-			)
-		} else {
-			_, queueErr = w.repo.QueueDeliveryAndAdvancePrompt(
-				ctx,
-				delivery,
-				notification.PromptCount,
-				urgency,
-				nextPromptAt,
-				now,
-			)
-		}
-		if errors.Is(queueErr, repository.ErrNotificationConflict) {
-			continue
-		} else if queueErr != nil {
-			return queueErr
-		}
-		slog.InfoContext(ctx, "Anchor delivery queued",
-			"automation_id", notification.AutomationID, "notification_id", notification.ID,
-			"delivery_id", delivery.ID, "cycle", delivery.Cycle,
-			"escalation_position", nextPromptNumber,
-			"completion_grace_replay", completionGraceReplay,
-			"snooze_replay", snoozedReplay,
-			"urgency", urgency)
+		return integrationErr
 	}
+	delivery := newDelivery(notification, integration.ID, 0, urgency, now)
+	nextPromptAt := now.Add(time.Duration(notification.RepeatSeconds) * time.Second)
+	if urgency == model.UrgencyEmergency {
+		nextPromptAt = now.Add(30 * time.Minute)
+	}
+	var queueErr error
+	if snoozedReplay {
+		_, queueErr = w.repo.QueueSnoozedDelivery(
+			ctx,
+			delivery,
+			notification.PromptCount,
+			nextPromptAt,
+			now,
+		)
+	} else if completionGraceReplay {
+		_, queueErr = w.repo.QueueCompletionGraceDelivery(
+			ctx,
+			delivery,
+			notification.PromptCount,
+			nextPromptAt,
+			now,
+		)
+	} else {
+		_, queueErr = w.repo.QueueDeliveryAndAdvancePrompt(
+			ctx,
+			delivery,
+			notification.PromptCount,
+			urgency,
+			nextPromptAt,
+			now,
+		)
+	}
+	if errors.Is(queueErr, repository.ErrNotificationConflict) {
+		return nil
+	} else if queueErr != nil {
+		return queueErr
+	}
+	slog.InfoContext(ctx, "Anchor delivery queued",
+		"automation_id", notification.AutomationID, "notification_id", notification.ID,
+		"delivery_id", delivery.ID, "cycle", delivery.Cycle,
+		"escalation_position", nextPromptNumber,
+		"completion_grace_replay", completionGraceReplay,
+		"snooze_replay", snoozedReplay,
+		"urgency", urgency)
 
 	return nil
 }
@@ -631,7 +672,7 @@ func providerRetryExpiry(notification *model.Notification, createdAt timestamp.T
 
 func (w *Workers) RunDispatcher(ctx context.Context) error {
 	now := timestamp.From(w.clock.Now())
-	delivery, err := w.repo.ClaimDelivery(ctx, w.workerID, now, now.Add(30*time.Second))
+	delivery, err := w.claimDelivery(ctx, now)
 	if errors.Is(err, repository.ErrNotificationNotFound) || errors.Is(err, repository.ErrNotificationConflict) {
 		return nil
 	}
@@ -648,6 +689,30 @@ func (w *Workers) RunDispatcher(ctx context.Context) error {
 	}
 
 	return w.sendClaimedDelivery(ctx, delivery, notification, preparation, now)
+}
+
+// claimDelivery takes the most urgent due delivery. After a long run of urgent
+// ones it takes the oldest instead, so a steady stream of urgent or repeatedly
+// failing deliveries cannot hold back lower urgencies forever.
+func (w *Workers) claimDelivery(ctx context.Context, now timestamp.Time) (*model.NotificationDelivery, error) {
+	order := repository.MostUrgentFirst
+	if w.urgentClaims.Load() >= urgentClaimStreak {
+		order = repository.OldestFirst
+	}
+	delivery, err := w.repo.ClaimDelivery(ctx, w.workerID, order, now, now.Add(30*time.Second))
+	if errors.Is(err, repository.ErrNotificationNotFound) {
+		w.urgentClaims.Store(0)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if order == repository.OldestFirst || delivery.Priority == 0 {
+		w.urgentClaims.Store(0)
+	} else {
+		w.urgentClaims.Add(1)
+	}
+
+	return delivery, nil
 }
 
 type deliveryDispatchPreparation struct {
@@ -840,7 +905,9 @@ func (w *Workers) handleProviderDeliveryFailure(
 	attempt.Outcome = "failed"
 	safeCode := deliveryFailureCode(sendErr)
 	delivery.ProviderState.LastErrorCode = &safeCode
-	if errors.Is(sendErr, pushover.ErrTemporary) {
+	if errors.Is(sendErr, pushover.ErrTemporary) ||
+		errors.Is(sendErr, pushover.ErrRateLimited) ||
+		errors.Is(sendErr, pushover.ErrQuotaExhausted) {
 		delivery.ProviderState.RecoveryActive = true
 	}
 	if errors.Is(sendErr, pushover.ErrInvalidCredentials) {
@@ -864,7 +931,6 @@ func (w *Workers) handleProviderDeliveryFailure(
 		)
 	}
 	if errors.Is(sendErr, pushover.ErrInvalidContent) ||
-		errors.Is(sendErr, pushover.ErrRateLimited) ||
 		errors.Is(sendErr, pushover.ErrMissingReceipt) && attemptNumber >= 5 {
 		if err := w.repo.FailDelivery(ctx, delivery.ID, finished, delivery.ProviderState); err != nil {
 			return err
@@ -878,7 +944,7 @@ func (w *Workers) handleProviderDeliveryFailure(
 		return err
 	}
 
-	retryDelay := providerRetryDelay(delivery.ID, attemptNumber)
+	retryDelay := failureRetryDelay(sendErr, delivery.ID, attemptNumber)
 	nextAttempt := finished.Add(retryDelay)
 	if retryExpiresAt != nil && nextAttempt.After(retryExpiresAt.Time) {
 		nextAttempt = *retryExpiresAt
@@ -891,11 +957,29 @@ func (w *Workers) handleProviderDeliveryFailure(
 	return w.repo.RetryDelivery(ctx, delivery.ID, nextAttempt, finished, delivery.ProviderState)
 }
 
+// failureRetryDelay adapts the standard backoff to what Pushover said. An
+// exhausted quota is checked about hourly, because it can be raised before it
+// resets, or at the reset if that comes sooner. A short-term limit is never
+// retried before the time Pushover asked for, up to the maximum delay.
+func failureRetryDelay(sendErr error, deliveryID string, attemptNumber int) time.Duration {
+	retryAfter := pushover.RetryAfter(sendErr)
+	if errors.Is(sendErr, pushover.ErrQuotaExhausted) {
+		delay := jitteredRetryDelay(providerMaximumRetryDelay, deliveryID, attemptNumber)
+		if retryAfter > 0 {
+			delay = min(delay, max(retryAfter, providerMinimumRetryDelay))
+		}
+
+		return delay
+	}
+
+	return max(providerRetryDelay(deliveryID, attemptNumber), min(retryAfter, providerMaximumRetryDelay))
+}
+
 func providerRetryDelay(deliveryID string, attemptNumber int) time.Duration {
 	var base time.Duration
 	switch attemptNumber {
 	case 1:
-		return 5 * time.Second
+		return providerMinimumRetryDelay
 	case 2:
 		return 30 * time.Second
 	case 3:
@@ -907,9 +991,13 @@ func providerRetryDelay(deliveryID string, attemptNumber int) time.Duration {
 	case 6:
 		base = 30 * time.Minute
 	default:
-		base = time.Hour
+		base = providerMaximumRetryDelay
 	}
 
+	return jitteredRetryDelay(base, deliveryID, attemptNumber)
+}
+
+func jitteredRetryDelay(base time.Duration, deliveryID string, attemptNumber int) time.Duration {
 	sum := sha256.Sum256([]byte(deliveryID + ":" + strconv.Itoa(attemptNumber)))
 	bucket := int(sum[0])<<8 | int(sum[1])
 	jitter := time.Duration(bucket%1001) * base / 10000
@@ -1007,6 +1095,8 @@ func deliveryFailureCode(err error) string {
 		return "provider_missing_receipt"
 	case errors.Is(err, pushover.ErrRateLimited):
 		return "provider_rate_limited"
+	case errors.Is(err, pushover.ErrQuotaExhausted):
+		return "provider_quota_exhausted"
 	default:
 		return "provider_temporary"
 	}

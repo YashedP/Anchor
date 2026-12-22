@@ -39,9 +39,11 @@ func (s *PushoverConnectionService) Test(ctx context.Context, userID string) err
 	})
 	now := timestamp.From(s.clock.Now())
 	if sendErr != nil {
-		_ = s.repo.MarkConnectionHealth(ctx, userID, model.ConnectionUnhealthy, now)
 		switch {
 		case errors.Is(sendErr, pushover.ErrInvalidCredentials):
+			// Unhealthy suspends every delivery, so only a credential refusal sets it.
+			_ = s.repo.MarkConnectionHealth(ctx, userID, model.ConnectionUnhealthy, now)
+
 			return fmt.Errorf("test Pushover connection: %w", pushover.ErrInvalidCredentials)
 		case errors.Is(sendErr, pushover.ErrInvalidContent):
 			return fmt.Errorf("test Pushover connection: %w", pushover.ErrInvalidContent)
