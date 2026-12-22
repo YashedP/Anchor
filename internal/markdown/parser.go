@@ -3,6 +3,7 @@ package markdown
 import (
 	"bytes"
 	"fmt"
+	"html"
 
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
@@ -10,6 +11,7 @@ import (
 	"github.com/yuin/goldmark/parser"
 	goldmarkhtml "github.com/yuin/goldmark/renderer/html"
 	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
 	"go.abhg.dev/goldmark/frontmatter"
 
 	"github.com/YashedP/Anchor/internal/model"
@@ -116,6 +118,11 @@ func (p *Parser) ExtractHeadings(source []byte) []model.DocHeading {
 	return headings
 }
 
+// extractNodeText returns the heading's plain display text as the HTML renderer
+// would show it: backslash escapes and entity references are resolved,
+// Typographer replacements (curly quotes, apostrophes, dashes) become their
+// characters, and code span content is kept verbatim. The heading id is
+// generated separately by goldmark and is not derived from this text.
 func extractNodeText(node ast.Node, source []byte) string {
 	var textBuf bytes.Buffer
 
@@ -123,17 +130,41 @@ func extractNodeText(node ast.Node, source []byte) string {
 
 	walk = func(current ast.Node) {
 		for child := current.FirstChild(); child != nil; child = child.NextSibling() {
-			if textNode, ok := child.(*ast.Text); ok {
-				textBuf.Write(textNode.Segment.Value(source))
-
-				continue
+			switch n := child.(type) {
+			case *ast.CodeSpan:
+				for code := n.FirstChild(); code != nil; code = code.NextSibling() {
+					if text, ok := code.(*ast.Text); ok {
+						textBuf.Write(text.Segment.Value(source))
+					}
+				}
+			case *ast.Text:
+				if n.IsRaw() {
+					textBuf.Write(n.Segment.Value(source))
+				} else {
+					textBuf.Write(resolveEntities(util.UnescapePunctuations(n.Segment.Value(source))))
+				}
+			case *ast.String:
+				// Typographer emits pre-rendered HTML entities such as &rsquo;
+				// flagged as code (written verbatim to HTML), so decode them.
+				switch {
+				case n.IsCode():
+					textBuf.Write(resolveEntities(n.Value))
+				case n.IsRaw():
+					textBuf.Write(n.Value)
+				default:
+					textBuf.Write(resolveEntities(util.UnescapePunctuations(n.Value)))
+				}
+			default:
+				walk(child)
 			}
-
-			walk(child)
 		}
 	}
 
 	walk(node)
 
 	return textBuf.String()
+}
+
+func resolveEntities(value []byte) []byte {
+	return []byte(html.UnescapeString(string(value)))
 }
