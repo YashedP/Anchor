@@ -38,7 +38,7 @@ network: a collector reads them from Docker's log files.
 - Keep `msg` a fixed phrase and put changing values in fields.
 - Use the context forms (`slog.InfoContext`) so request lines carry the trace.
 - Do not pass `service`, `env`, `trace_id`, or `span_id` as log fields; `slog` would print the key twice.
-- Every binary calls `logger.Init(isDev, sentryDSN, service, env)` once after loading configuration. Lines printed before that, such as a configuration error, are plain text.
+- Every binary calls `logger.Init(isDev, sentryDSN, service, env)` once after loading configuration. Only a start that fails before that, such as a configuration error, prints plain text; a normal start prints none, so `config.Load` logs nothing and each binary reports a missing `.env` file after `logger.Init`.
 
 ## Traces And Metrics
 

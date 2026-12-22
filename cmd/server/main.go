@@ -60,6 +60,10 @@ func runMain() error {
 
 	logger.Init(cfg.IsDevelopment(), cfg.SentryDSN, cfg.ServiceName, cfg.AppEnv)
 
+	if !cfg.EnvFileLoaded {
+		slog.Info("no .env file found, using environment variables")
+	}
+
 	// The deferred flush runs after the server and database have stopped, so
 	// spans from the final requests are sent.
 	shutdownTelemetry := telemetry.Setup(ctx, telemetry.Config{

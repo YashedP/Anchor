@@ -1,8 +1,10 @@
 package config_test
 
 import (
+	"bytes"
 	"encoding/base64"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -466,6 +468,31 @@ func TestAccessTokenLifetimeBounds(t *testing.T) {
 				t.Fatalf("AccessTokenExpiry = %s, want %s", cfg.AccessTokenExpiry, want)
 			}
 		})
+	}
+}
+
+//nolint:paralleltest // Replaces the process-wide slog default and uses t.Setenv.
+func TestLoadLogsNothingBeforeLoggerSetup(t *testing.T) {
+	setRequiredDevelopmentEnv(t)
+
+	var output bytes.Buffer
+
+	previous := slog.Default()
+
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+
+	if cfg.EnvFileLoaded {
+		t.Fatal("EnvFileLoaded = true, want false: the package directory has no .env file")
+	}
+
+	if output.Len() != 0 {
+		t.Fatalf("Load() logged before logger.Init: %q", output.String())
 	}
 }
 

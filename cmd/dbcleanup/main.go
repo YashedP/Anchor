@@ -54,6 +54,10 @@ func runMain() error {
 
 	logger.Init(cfg.IsDevelopment(), cfg.SentryDSN, cfg.ServiceName, cfg.AppEnv)
 
+	if !cfg.EnvFileLoaded {
+		slog.Info("no .env file found, using environment variables")
+	}
+
 	database, err := db.Init(ctx, cfg.DBDriver, cfg.DBConnection)
 	if err != nil {
 		return fmt.Errorf("initialize database: %w", err)

@@ -73,6 +73,9 @@ type Config struct {
 	Port         string
 	SupportEmail string
 	ContentPath  string
+	// EnvFileLoaded reports whether a .env file was read. False is normal in a
+	// container, where every value comes from the environment.
+	EnvFileLoaded bool
 
 	// Frontend redirects
 	FrontendAppPath     string
@@ -154,11 +157,10 @@ type Config struct {
 }
 
 func Load() (*Config, error) {
-	// Load .env file if it exists
-	err := godotenv.Load()
-	if err != nil {
-		slog.Info("no .env file found, using environment variables")
-	}
+	// Load .env file if it exists. Nothing is logged here: the logger is set
+	// up from this configuration, so a line printed now would be plain text
+	// with no service field. The caller reports EnvFileLoaded after logger.Init.
+	envFileLoaded := godotenv.Load() == nil
 
 	var missing missingConfig
 
@@ -187,6 +189,8 @@ func Load() (*Config, error) {
 		Port:         envString("PORT", "8090"),
 		SupportEmail: envString("SUPPORT_EMAIL", "hello@example.com"),
 		ContentPath:  envString("CONTENT_PATH", "content"),
+
+		EnvFileLoaded: envFileLoaded,
 
 		FrontendAppPath:     envPath("FRONTEND_APP_PATH", defaultFrontendAppPath),
 		FrontendBillingPath: envPath("FRONTEND_BILLING_PATH", defaultFrontendBillingPath),
