@@ -36,7 +36,7 @@ Keep plain DTOs, getters, thin commands, framework glue, behavior-free SDK adapt
 - For each appended migration, upgrade representative data from the immediately previous version and prove unrelated data survives.
 - `internal/identity/boundary_test.go` checks table ownership: product tables come from the migrations, identity tables from its list, so add a new identity-owned table there.
 - Use fakes or local servers for Stripe, email, storage, and other providers; normal tests must not require live services, external network access, or credentials.
-- Test telemetry with OpenTelemetry's in-memory span exporter and manual metric reader, never a real collector. Assert the log fields, the route label, the absence of secrets in span attributes, and that requests succeed when the endpoint is unreachable.
+- Test telemetry with OpenTelemetry's in-memory span exporter and manual metric reader, never a real collector. Assert the log fields, the route label, the absence of secrets in span attributes, that requests succeed when the endpoint is unreachable, and that a malformed endpoint turns export off with one JSON warning.
 
 ## Handoff Evidence
 

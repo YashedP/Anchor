@@ -11,7 +11,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -42,7 +41,8 @@ type Config struct {
 	// Environment is APP_ENV: the deployment.environment.name resource attribute.
 	Environment string
 	// Endpoint is OTEL_EXPORTER_OTLP_ENDPOINT, the Collector's OTLP/HTTP base
-	// URL such as http://otelcol:4318. Empty turns export off.
+	// URL such as http://otelcol-agent:4318. Empty turns export off, and so
+	// does a value that is not an http or https URL with a host.
 	Endpoint string
 }
 
@@ -62,6 +62,8 @@ type providers struct {
 // costs the telemetry: exports run in the background from bounded queues.
 func Setup(ctx context.Context, cfg Config) func() {
 	otel.SetErrorHandler(newErrorHandler())
+	// OpenTelemetry's own diagnostics go through slog, not plain text on stderr.
+	otel.SetLogger(newInternalLogger())
 
 	sdk := newProviders(ctx, cfg)
 
@@ -76,9 +78,23 @@ func Setup(ctx context.Context, cfg Config) func() {
 }
 
 func newProviders(ctx context.Context, cfg Config) *providers {
-	endpoint := strings.TrimRight(strings.TrimSpace(cfg.Endpoint), "/")
-	if endpoint == "" {
+	endpoint, err := parseEndpoint(cfg.Endpoint)
+	if err != nil {
+		// The exporters would not fail on this value: they would fall back to
+		// localhost. Export stays off instead, and the line says why.
+		slog.WarnContext(ctx, "telemetry export disabled: OTEL_EXPORTER_OTLP_ENDPOINT is not valid",
+			"error", err.Error())
+
 		return buildProviders(ctx, cfg, nil, nil)
+	}
+
+	if endpoint == nil {
+		return buildProviders(ctx, cfg, nil, nil)
+	}
+
+	if endpoint.Port() == grpcPort {
+		slog.WarnContext(ctx, "OTEL_EXPORTER_OTLP_ENDPOINT uses port 4317, the usual OTLP gRPC port; "+
+			"export here is OTLP over HTTP, usually port 4318")
 	}
 
 	var (
@@ -88,14 +104,14 @@ func newProviders(ctx context.Context, cfg Config) *providers {
 
 	// Creating an OTLP/HTTP exporter does not connect, so a Collector that is
 	// down cannot delay start-up.
-	traceExporter, err := otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(endpoint+tracesPath))
+	traceExporter, err := otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(endpoint.JoinPath(tracesPath).String()))
 	if err != nil {
 		slog.WarnContext(ctx, "trace export disabled", "error", err.Error())
 	} else {
 		spans = traceExporter
 	}
 
-	metricExporter, err := otlpmetrichttp.New(ctx, otlpmetrichttp.WithEndpointURL(endpoint+metricsPath))
+	metricExporter, err := otlpmetrichttp.New(ctx, otlpmetrichttp.WithEndpointURL(endpoint.JoinPath(metricsPath).String()))
 	if err != nil {
 		slog.WarnContext(ctx, "metric export disabled", "error", err.Error())
 	} else {

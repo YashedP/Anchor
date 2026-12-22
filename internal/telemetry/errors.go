@@ -12,10 +12,35 @@ import (
 // fails every batch, and one line a minute says so without flooding the logs.
 const errorLogInterval = time.Minute
 
-type errorHandler struct {
+// logLimiter lets one line through per errorLogInterval and counts the rest.
+type logLimiter struct {
 	mu         sync.Mutex
 	lastLogged time.Time
 	suppressed int
+}
+
+// allow reports whether a line may be logged now, and how many were held back
+// since the last one.
+func (l *logLimiter) allow() (int, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	now := time.Now()
+	if !l.lastLogged.IsZero() && now.Sub(l.lastLogged) < errorLogInterval {
+		l.suppressed++
+
+		return 0, false
+	}
+
+	suppressed := l.suppressed
+	l.suppressed = 0
+	l.lastLogged = now
+
+	return suppressed, true
+}
+
+type errorHandler struct {
+	logLimiter
 }
 
 var _ otel.ErrorHandler = (*errorHandler)(nil)
@@ -31,20 +56,10 @@ func (h *errorHandler) Handle(err error) {
 		return
 	}
 
-	h.mu.Lock()
-
-	now := time.Now()
-	if !h.lastLogged.IsZero() && now.Sub(h.lastLogged) < errorLogInterval {
-		h.suppressed++
-		h.mu.Unlock()
-
+	suppressed, ok := h.allow()
+	if !ok {
 		return
 	}
-
-	suppressed := h.suppressed
-	h.suppressed = 0
-	h.lastLogged = now
-	h.mu.Unlock()
 
 	slog.Warn("telemetry dropped", "error", err.Error(), "suppressed", suppressed)
 }

@@ -138,7 +138,8 @@ type Config struct {
 	// service.name of traces and metrics. Defaults to APP_NAME in lower-kebab-case.
 	ServiceName string
 	// OTLPEndpoint is OTEL_EXPORTER_OTLP_ENDPOINT, the Collector's OTLP/HTTP
-	// base URL. Empty keeps trace and metric export off.
+	// base URL. Empty keeps trace and metric export off; telemetry.Setup
+	// checks the value and keeps export off when it is malformed.
 	OTLPEndpoint string
 
 	// Storage (S3-compatible: Cloudflare R2, AWS S3, DigitalOcean Spaces, Backblaze B2, etc.)
