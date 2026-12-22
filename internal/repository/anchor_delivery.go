@@ -26,6 +26,28 @@ const joinedDeliveryColumns = `d.id, d.public_id, d.notification_id, d.user_id, 
 const attemptColumns = `id, delivery_id, user_id, attempt_number, started_at,
 	finished_at, outcome, http_status, provider_request_id, safe_error_code`
 
+// WorkOrder selects which due work a worker takes first.
+type WorkOrder int
+
+const (
+	// MostUrgentFirst takes Emergency, then Important, then Routine work, oldest
+	// first within each urgency.
+	MostUrgentFirst WorkOrder = iota
+	// OldestFirst ignores urgency.
+	OldestFirst
+)
+
+// sqlPrefix returns the leading ORDER BY term for a trusted urgency column.
+func (o WorkOrder) sqlPrefix(urgencyColumn string) string {
+	if o == OldestFirst {
+		return ""
+	}
+
+	return "CASE " + urgencyColumn +
+		" WHEN '" + string(model.UrgencyEmergency) + "' THEN 0" +
+		" WHEN '" + string(model.UrgencyImportant) + "' THEN 1 ELSE 2 END,"
+}
+
 // AnchorDeliveryRepository owns durable provider work, attempts, and capability tokens.
 // consumeriface:ignore
 type AnchorDeliveryRepository interface {
@@ -61,7 +83,7 @@ type AnchorDeliveryRepository interface {
 	AdvanceCalendarWithoutDelivery(ctx context.Context, userID, notificationID string, expectedStep int, state model.CalendarScheduleState, nextPromptAt *timestamp.Time, updatedAt timestamp.Time) error
 	Delivery(ctx context.Context, deliveryID string) (*model.NotificationDelivery, error)
 	DeliveryByPublicID(ctx context.Context, publicID string) (*model.NotificationDelivery, error)
-	ClaimDelivery(ctx context.Context, workerID string, now, leaseUntil timestamp.Time) (*model.NotificationDelivery, error)
+	ClaimDelivery(ctx context.Context, workerID string, order WorkOrder, now, leaseUntil timestamp.Time) (*model.NotificationDelivery, error)
 	RecordAttempt(ctx context.Context, attempt *model.NotificationDeliveryAttempt) error
 	AcceptDelivery(
 		ctx context.Context,
@@ -438,7 +460,7 @@ func insertNotificationDelivery(
 	return nil
 }
 
-func (r *anchorRepository) ClaimDelivery(ctx context.Context, workerID string, now, leaseUntil timestamp.Time) (*model.NotificationDelivery, error) {
+func (r *anchorRepository) ClaimDelivery(ctx context.Context, workerID string, order WorkOrder, now, leaseUntil timestamp.Time) (*model.NotificationDelivery, error) {
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("begin delivery claim: %w", err)
@@ -450,10 +472,11 @@ func (r *anchorRepository) ClaimDelivery(ctx context.Context, workerID string, n
 		State      string  `db:"state"`
 		LeaseOwner *string `db:"lease_owner"`
 	}
-	err = tx.GetContext(ctx, &candidate, `SELECT id,state,lease_owner FROM notification_deliveries
-		WHERE state IN ($1,$2) AND next_attempt_at <= $3
-		  AND (lease_expires_at IS NULL OR lease_expires_at <= $3)
-		ORDER BY next_attempt_at,id LIMIT 1`,
+	err = tx.GetContext(ctx, &candidate, `SELECT d.id,d.state,d.lease_owner FROM notification_deliveries d
+		INNER JOIN notifications n ON n.id=d.notification_id
+		WHERE d.state IN ($1,$2) AND d.next_attempt_at <= $3
+		  AND (d.lease_expires_at IS NULL OR d.lease_expires_at <= $3)
+		ORDER BY `+order.sqlPrefix("n.current_urgency")+`d.next_attempt_at,n.created_at,d.id LIMIT 1`,
 		model.DeliveryQueued, model.DeliveryClaimed, now)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotificationNotFound

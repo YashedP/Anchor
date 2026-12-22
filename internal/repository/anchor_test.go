@@ -122,15 +122,15 @@ func TestAnchorRepositoryOwnerScopingAndHardDeleteCascade(t *testing.T) {
 	}
 	queueFirstDelivery(t, repo, notification, delivery, now)
 
-	claimed, err := repo.ClaimDelivery(context.Background(), "worker-a", now, now.Add(30*time.Second))
+	claimed, err := repo.ClaimDelivery(context.Background(), "worker-a", repository.MostUrgentFirst, now, now.Add(30*time.Second))
 	if err != nil {
 		t.Fatalf("ClaimDelivery() first error = %v", err)
 	}
-	if _, err := repo.ClaimDelivery(context.Background(), "worker-b", now, now.Add(30*time.Second)); !errors.Is(err, repository.ErrNotificationNotFound) {
+	if _, err := repo.ClaimDelivery(context.Background(), "worker-b", repository.MostUrgentFirst, now, now.Add(30*time.Second)); !errors.Is(err, repository.ErrNotificationNotFound) {
 		t.Fatalf("overlapping ClaimDelivery() error = %v, want no available work", err)
 	}
 	recoveredAt := now.Add(31 * time.Second)
-	recovered, err := repo.ClaimDelivery(context.Background(), "worker-b", recoveredAt, recoveredAt.Add(30*time.Second))
+	recovered, err := repo.ClaimDelivery(context.Background(), "worker-b", repository.MostUrgentFirst, recoveredAt, recoveredAt.Add(30*time.Second))
 	if err != nil || recovered.ID != claimed.ID {
 		t.Fatalf("expired lease recovery = %v/%v, want %s/nil", recovered, err, claimed.ID)
 	}
@@ -241,7 +241,7 @@ func assertActiveReceiptBlocksNextCycle(
 ) {
 	t.Helper()
 
-	sweepable, err := repo.SweepableNotifications(context.Background(), at, 10)
+	sweepable, err := repo.SweepableNotifications(context.Background(), at, repository.MostUrgentFirst, 10)
 	if err != nil {
 		t.Fatalf("SweepableNotifications(active receipt) error = %v", err)
 	}
@@ -251,7 +251,7 @@ func assertActiveReceiptBlocksNextCycle(
 	if err := repo.MarkReceiptExpired(context.Background(), deliveryID, at); err != nil {
 		t.Fatalf("MarkReceiptExpired() error = %v", err)
 	}
-	sweepable, err = repo.SweepableNotifications(context.Background(), at, 10)
+	sweepable, err = repo.SweepableNotifications(context.Background(), at, repository.MostUrgentFirst, 10)
 	if err != nil {
 		t.Fatalf("SweepableNotifications(expired receipt) error = %v", err)
 	}

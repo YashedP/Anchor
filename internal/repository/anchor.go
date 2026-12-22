@@ -83,7 +83,7 @@ type AnchorRepository interface {
 	LatestNotificationForAutomation(ctx context.Context, userID, automationID, excludedIdempotencyKey string) (*model.Notification, error)
 	UpdateNotificationState(ctx context.Context, userID, notificationID string, from []model.NotificationState, to model.NotificationState, at timestamp.Time, snoozedUntil *timestamp.Time, note *string) (*model.Notification, error)
 	EndAutomaticReminders(ctx context.Context, userID, notificationID string, expectedPromptCount int, at timestamp.Time) (*model.Notification, error)
-	SweepableNotifications(ctx context.Context, now timestamp.Time, limit int) ([]*model.Notification, error)
+	SweepableNotifications(ctx context.Context, now timestamp.Time, order WorkOrder, limit int) ([]*model.Notification, error)
 	MarkConnectionHealth(ctx context.Context, userID string, health model.ConnectionHealth, testedAt timestamp.Time) error
 	RecordProviderAcknowledgment(ctx context.Context, userID, notificationID string, terminal bool, acknowledgedAt, nextPromptAt timestamp.Time) (*model.Notification, error)
 	DeferNotification(ctx context.Context, userID, notificationID string, nextPromptAt, updatedAt timestamp.Time) error
@@ -870,7 +870,7 @@ func (r *anchorRepository) EndAutomaticReminders(
 	return updated, nil
 }
 
-func (r *anchorRepository) SweepableNotifications(ctx context.Context, now timestamp.Time, limit int) ([]*model.Notification, error) {
+func (r *anchorRepository) SweepableNotifications(ctx context.Context, now timestamp.Time, order WorkOrder, limit int) ([]*model.Notification, error) {
 	var notifications []*model.Notification
 	err := r.db.SelectContext(ctx, &notifications, `SELECT `+notificationColumns+` FROM notifications
 		WHERE (
@@ -890,7 +890,7 @@ func (r *anchorRepository) SweepableNotifications(ctx context.Context, now times
 			)
 		)
 		OR (state IN ($1,$2,$3) AND deadline_at IS NOT NULL AND deadline_at <= $4)
-		ORDER BY COALESCE(next_prompt_at,snoozed_until,deadline_at),id LIMIT $8`,
+		ORDER BY `+order.sqlPrefix("current_urgency")+`COALESCE(next_prompt_at,snoozed_until,deadline_at),id LIMIT $8`,
 		model.NotificationQueued, model.NotificationActive, model.NotificationSnoozed, now,
 		model.DeliveryQueued, model.DeliveryClaimed, model.DeliveryAccepted, limit)
 	if err != nil {

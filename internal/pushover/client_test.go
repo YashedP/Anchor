@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -188,6 +189,44 @@ func TestClientClassifiesFailuresWithoutReturningProviderBodies(t *testing.T) {
 			}
 			if status, ok := HTTPStatus(err); !ok || status != test.status {
 				t.Fatalf("HTTPStatus(error) = %d/%t, want %d/true", status, ok, test.status)
+			}
+		})
+	}
+}
+
+func TestClientTellsQuotaFromShortTermLimit(t *testing.T) {
+	t.Parallel()
+
+	reset := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
+	tests := []struct {
+		name             string
+		header           map[string]string
+		want             error
+		minimum, maximum time.Duration
+	}{
+		{name: "no headers", want: ErrRateLimited},
+		{name: "retry after", header: map[string]string{"Retry-After": "30"}, want: ErrRateLimited, minimum: 30 * time.Second, maximum: 30 * time.Second},
+		{name: "quota remaining", header: map[string]string{"X-Limit-App-Remaining": "12", "X-Limit-App-Reset": reset}, want: ErrRateLimited},
+		{name: "quota exhausted", header: map[string]string{"X-Limit-App-Remaining": "0", "X-Limit-App-Reset": reset}, want: ErrQuotaExhausted, minimum: 59 * time.Minute, maximum: time.Hour},
+		{name: "quota exhausted without reset", header: map[string]string{"X-Limit-App-Remaining": "0"}, want: ErrQuotaExhausted},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				for key, value := range test.header {
+					w.Header().Set(key, value)
+				}
+				http.Error(w, "not JSON", http.StatusTooManyRequests)
+			}))
+			defer server.Close()
+
+			_, err := NewClient(server.URL, server.Client()).Send(context.Background(), SendRequest{Token: "token", User: "user"})
+			if !errors.Is(err, test.want) {
+				t.Fatalf("Send() error = %v, want %v", err, test.want)
+			}
+			if got := RetryAfter(err); got < test.minimum || got > test.maximum {
+				t.Fatalf("RetryAfter() = %s, want [%s,%s]", got, test.minimum, test.maximum)
 			}
 		})
 	}

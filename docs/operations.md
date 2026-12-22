@@ -145,16 +145,23 @@ Before clearing credentials, pause every Automation and Reminder that still has 
 Automations whose schedules have ended do not block credential clearing.
 Credential clearing cancels active provider receipts, nonterminal Notifications, and queued deliveries while preserving Automation definitions and historical records.
 
-Temporary Pushover network and server failures remain queued durably for up to
-24 hours from the delivery cycle's creation.
+Temporary Pushover network and server failures and `429` limits remain queued
+durably for up to 24 hours from the delivery cycle's creation.
 Retries use increasing delays and stop sooner when the Notification has a
 deadline.
+A `429` that reports no messages remaining means the account's monthly quota is
+exhausted (`provider_quota_exhausted`). Anchor then checks again about hourly,
+or at the reported reset if that is sooner; raise the quota in Pushover to
+deliver earlier. Any other `429` is a short-term limit (`provider_rate_limited`).
 Reaching the deadline marks the Notification Missed, while exhausting the
 provider-recovery window marks it Delivery Failed.
 Reaching the configured maximum prompt count only ends unattended automatic reminders.
 Response-required Notifications stay Active and actionable until the owner responds or a fixed deadline ends them.
 Anchor intentionally uses at-least-once delivery, so an ambiguous provider
 timeout can produce a duplicate rather than silently losing a Notification.
+Workers take Emergency work first, then Important, then Routine, oldest first within each.
+After ten urgent deliveries in a row the oldest waiting delivery goes next, so Routine ones are delayed but not starved.
+A failed Pushover test suspends deliveries only when Pushover refuses the credentials.
 Workers treat missing credentials as an owner-specific configuration condition: they do not consume prompt counters or create deliveries, and they continue processing other owners.
 
 ### Reminder lag and recovery

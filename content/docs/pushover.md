@@ -71,6 +71,10 @@ To verify sound behavior, create temporary Important and Emergency automations a
 
 Anchor records each provider request before sending it. Accepted deliveries may include a Pushover receipt that Anchor checks until Pushover reports acknowledgment, expiry, or cancellation.
 
+When several notifications are waiting, Anchor sends Emergency ones first, then Important, then Routine.
+
+If Pushover is unavailable or limits your account, Anchor keeps the notification and tries again until it is delivered, its deadline passes, or 24 hours have gone by. If your monthly Pushover quota is used up, Anchor checks again about once an hour.
+
 Provider timeouts are treated as ambiguous: Anchor does not assume that a timed-out request was rejected. Its retry and reconciliation behavior avoids fabricating acknowledgments.
 
 Automated tests use local fakes and never contact Pushover.

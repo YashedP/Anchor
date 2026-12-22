@@ -17,14 +17,16 @@ var (
 	ErrInvalidCredentials = errors.New("Pushover credentials are invalid")       //nolint:staticcheck // Pushover is a proper noun.
 	ErrInvalidContent     = errors.New("Pushover rejected notification content") //nolint:staticcheck // Pushover is a proper noun.
 	ErrTemporary          = errors.New("temporary Pushover failure")
-	ErrRateLimited        = errors.New("Pushover rate or quota limit reached")            //nolint:staticcheck // Pushover is a proper noun.
+	ErrRateLimited        = errors.New("Pushover rate limit reached")                     //nolint:staticcheck // Pushover is a proper noun.
+	ErrQuotaExhausted     = errors.New("Pushover monthly message quota exhausted")        //nolint:staticcheck // Pushover is a proper noun.
 	ErrReceiptNotFound    = errors.New("Pushover receipt not found")                      //nolint:staticcheck // Pushover is a proper noun.
 	ErrMissingReceipt     = errors.New("Pushover emergency response omitted its receipt") //nolint:staticcheck // Pushover is a proper noun.
 )
 
 type providerError struct {
-	cause  error
-	status int
+	cause      error
+	status     int
+	retryAfter time.Duration
 }
 
 func (e *providerError) Error() string { return e.cause.Error() }
@@ -46,6 +48,17 @@ func HTTPStatus(err error) (int, bool) {
 	}
 
 	return providerErr.status, true
+}
+
+// RetryAfter returns how long the provider said a rate or quota limit lasts, or
+// zero when it did not say.
+func RetryAfter(err error) time.Duration {
+	var providerErr *providerError
+	if !errors.As(err, &providerErr) {
+		return 0
+	}
+
+	return providerErr.retryAfter
 }
 
 type SendRequest struct {
@@ -124,7 +137,7 @@ func (c *Client) Send(ctx context.Context, request SendRequest) (SendResult, err
 		return SendResult{}, err
 	}
 	if response.Status != 1 {
-		return SendResult{}, withHTTPStatus(classify(status, response.Errors), status)
+		return SendResult{}, withHTTPStatus(classify(response.Errors), status)
 	}
 
 	result := SendResult{
@@ -156,7 +169,7 @@ func (c *Client) Receipt(ctx context.Context, token, receipt string) (ReceiptRes
 			return ReceiptResult{}, ErrReceiptNotFound
 		}
 
-		return ReceiptResult{}, withHTTPStatus(classify(status, nil), status)
+		return ReceiptResult{}, withHTTPStatus(classify(nil), status)
 	}
 
 	return ReceiptResult{
@@ -176,7 +189,7 @@ func (c *Client) Cancel(ctx context.Context, token, receipt string) error {
 		return err
 	}
 	if response.Status != 1 && status != http.StatusNotFound {
-		return withHTTPStatus(classify(status, nil), status)
+		return withHTTPStatus(classify(nil), status)
 	}
 
 	return nil
@@ -216,34 +229,44 @@ func (c *Client) do(request *http.Request, destination any) (int, error) {
 	defer func() { _ = response.Body.Close() }()
 
 	body := io.LimitReader(response.Body, 64<<10)
-	if err := json.NewDecoder(body).Decode(destination); err != nil {
-		if response.StatusCode >= 500 {
-			return response.StatusCode, withHTTPStatus(ErrTemporary, response.StatusCode)
-		}
+	decodeErr := json.NewDecoder(body).Decode(destination)
 
-		return response.StatusCode, fmt.Errorf("decode sanitized Pushover response: %w", err)
-	}
-
-	if response.StatusCode >= 500 || response.StatusCode == http.StatusTooManyRequests {
-		cause := ErrTemporary
-		if response.StatusCode == http.StatusTooManyRequests {
-			cause = ErrRateLimited
-		}
-
-		return response.StatusCode, withHTTPStatus(cause, response.StatusCode)
+	switch {
+	case response.StatusCode >= 500:
+		return response.StatusCode, withHTTPStatus(ErrTemporary, response.StatusCode)
+	case response.StatusCode == http.StatusTooManyRequests:
+		return response.StatusCode, limitError(response.Header)
+	case decodeErr != nil:
+		return response.StatusCode, fmt.Errorf("decode sanitized Pushover response: %w", decodeErr)
 	}
 
 	return response.StatusCode, nil
 }
 
-func classify(status int, messages []string) error {
+// limitError classifies a 429. Pushover documents 429 for an exhausted monthly
+// quota and reports the quota in X-Limit-App-* headers. A 429 that does not
+// report an empty quota is treated as a short-term limit.
+func limitError(header http.Header) error {
+	limit := &providerError{cause: ErrRateLimited, status: http.StatusTooManyRequests}
+
+	if header.Get("X-Limit-App-Remaining") == "0" {
+		limit.cause = ErrQuotaExhausted
+		if reset, err := strconv.ParseInt(header.Get("X-Limit-App-Reset"), 10, 64); err == nil {
+			limit.retryAfter = max(0, time.Until(time.Unix(reset, 0)))
+		}
+
+		return limit
+	}
+
+	if seconds, err := strconv.Atoi(header.Get("Retry-After")); err == nil {
+		limit.retryAfter = max(0, time.Duration(seconds)*time.Second)
+	}
+
+	return limit
+}
+
+func classify(messages []string) error {
 	joined := strings.ToLower(strings.Join(messages, " "))
-	if status == http.StatusTooManyRequests {
-		return ErrRateLimited
-	}
-	if status >= 500 {
-		return ErrTemporary
-	}
 	if strings.Contains(joined, "user") || strings.Contains(joined, "token") {
 		return ErrInvalidCredentials
 	}
