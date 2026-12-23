@@ -598,10 +598,30 @@ func notificationCreated(ctx context.Context, notification *model.Notification, 
 // notificationReplayed marks a request whose idempotency key was seen before:
 // the old notification was returned and nothing is sent.
 func notificationReplayed(ctx context.Context, notification *model.Notification) {
+	recordReplay(ctx, notification, replayNote(notification))
+}
+
+// triggerReplayed is notificationReplayed for a trigger. The scheduler meets its own
+// notification again only after a run that failed or was cut off, and then at every
+// tick until one succeeds: the failure has its line, spaced, so this has none.
+func triggerReplayed(ctx context.Context, notification *model.Notification, scheduled bool) {
+	note := replayNote(notification)
+	if scheduled {
+		note = note.LoggedElsewhere()
+	}
+
+	recordReplay(ctx, notification, note)
+}
+
+func replayNote(notification *model.Notification) decision.Note {
+	return decision.New(vocabulary.DuplicateIgnored, "idempotency_key_seen",
+		decision.Name("state", string(notification.State)), decision.Time("created_at", notification.CreatedAt.Time))
+}
+
+func recordReplay(ctx context.Context, notification *model.Notification, note decision.Note) {
 	noteWork(ctx, notificationAttributes(notification)...)
 	noteWork(ctx, notificationReplayKey.Bool(true))
-	decided(ctx, notification, decision.New(vocabulary.DuplicateIgnored, "idempotency_key_seen",
-		decision.Name("state", string(notification.State)), decision.Time("created_at", notification.CreatedAt.Time)))
+	decided(ctx, notification, note)
 }
 
 // acknowledged records that a notification which has to be completed was only

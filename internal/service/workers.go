@@ -508,9 +508,13 @@ func (w *Workers) processDueAutomation(ctx context.Context, automation *model.Au
 		if updated.State == model.NotificationMissed {
 			noteOutcome(ctx, outcomeMissedLate, reasonPastCatchUpGrace)
 			noteWork(ctx, notificationStateKey.String(string(updated.State)))
-			decided(ctx, updated, decision.New(vocabulary.NotificationMissed, "past_catch_up_grace",
-				decision.Seconds("late_s", now.Sub(due.Time)), decision.Int("grace_s", settings.DefaultCatchUpGraceSeconds)))
-			notificationEnded(ctx, updated, model.NotificationMissed, metrics.EndedCatchUpGrace)
+			// A rule that goes on failing comes here at every tick, with a
+			// notification that an earlier one marked.
+			if notification.State != model.NotificationMissed {
+				decided(ctx, updated, decision.New(vocabulary.NotificationMissed, "past_catch_up_grace",
+					decision.Seconds("late_s", now.Sub(due.Time)), decision.Int("grace_s", settings.DefaultCatchUpGraceSeconds)))
+				notificationEnded(ctx, updated, model.NotificationMissed, metrics.EndedCatchUpGrace)
+			}
 		}
 	}
 

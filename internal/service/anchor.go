@@ -974,7 +974,7 @@ func (s *AnchorService) Trigger(ctx context.Context, userID, automationID string
 
 				return nil, false, repository.ErrIdempotencyConflict
 			}
-			notificationReplayed(ctx, existing)
+			triggerReplayed(ctx, existing, input.Scheduled)
 
 			return existing, true, nil
 		case !errors.Is(lookupErr, repository.ErrNotificationNotFound):
@@ -1039,7 +1039,7 @@ func (s *AnchorService) Trigger(ctx context.Context, userID, automationID string
 		if input.IdempotencyKey != "" {
 			existing, lookupErr := s.repo.AutomationNotificationByIdempotency(ctx, userID, automationID, input.IdempotencyKey)
 			if lookupErr == nil && existing.CanonicalRequestHash != nil && *existing.CanonicalRequestHash == hash {
-				notificationReplayed(ctx, existing)
+				triggerReplayed(ctx, existing, input.Scheduled)
 
 				return existing, true, nil
 			}

@@ -98,6 +98,42 @@ func (w *tracedWorkers) decisionLines(reason string) int {
 	return count
 }
 
+// endedCounts starts to count, and returns how many notifications ended since then
+// by "state reason".
+func (w *tracedWorkers) endedCounts() func() map[string]int64 {
+	w.t.Helper()
+
+	reader := sdkmetric.NewManualReader()
+	otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
+	w.t.Cleanup(func() { otel.SetMeterProvider(metricnoop.NewMeterProvider()) })
+
+	return func() map[string]int64 {
+		w.t.Helper()
+
+		var collected metricdata.ResourceMetrics
+		if err := reader.Collect(context.Background(), &collected); err != nil {
+			w.t.Fatal(err)
+		}
+
+		counts := map[string]int64{}
+		for _, scope := range collected.ScopeMetrics {
+			for _, found := range scope.Metrics {
+				sum, ok := found.Data.(metricdata.Sum[int64])
+				if !ok || found.Name != "anchor.notifications.ended" {
+					continue
+				}
+				for _, point := range sum.DataPoints {
+					state, _ := point.Attributes.Value("state")
+					reason, _ := point.Attributes.Value("reason")
+					counts[state.AsString()+" "+reason.AsString()] += point.Value
+				}
+			}
+		}
+
+		return counts
+	}
+}
+
 func (w *tracedWorkers) exec(query string, args ...any) {
 	w.t.Helper()
 	mustExec(w.t, w.database, query, args...)
@@ -282,6 +318,7 @@ func TestATickEndedByOneBadRuleSaysWhatWaits(t *testing.T) {
 	traced.exec("UPDATE anchor_settings SET home_timezone='Not/AZone'")
 	traced.exec("UPDATE notification_rules SET next_due_at='2026-07-04T11:58:00Z' WHERE id=$1", bad.ID)
 	traced.exec("UPDATE notification_rules SET next_due_at='2026-07-04T11:59:00Z' WHERE id=$1", behind.ID)
+	ended := traced.endedCounts()
 
 	const hour = 121
 	for range hour {
@@ -294,6 +331,15 @@ func TestATickEndedByOneBadRuleSaysWhatWaits(t *testing.T) {
 	}
 	if lines := traced.decisionLines("tick_ended_by_error"); lines != 2 {
 		t.Errorf("%d lines in an hour, want the first and the hourly one", lines)
+	}
+
+	// The rule's notification exists since the first tick and is marked Missed once,
+	// when its grace is over. The ticks after that change nothing.
+	if missed, all := traced.decisionLines("past_catch_up_grace"), len(traced.lines.With("decision")); missed != 1 || all != 3 {
+		t.Errorf("%d lines of a missed notification and %d of decisions in an hour, want 1 and 3", missed, all)
+	}
+	if counts := ended(); len(counts) != 1 || counts["missed catch_up_grace"] != 1 {
+		t.Errorf("one notification ended, counted as %v", counts)
 	}
 
 	tick := spanNamed(t, traced.spans.GetSpans(), "anchor.scheduler")

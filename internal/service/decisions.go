@@ -170,7 +170,9 @@ func (w *Workers) recordSpaced(ctx context.Context, key string, note decision.No
 }
 
 // notificationEnded counts a notification that a rule of Anchor's ended. An update
-// that found it ended already changed nothing and is not counted.
+// that found it ended in another state changed nothing and is not counted. One that
+// found it in the same state looks like a change, so a caller that can meet its own
+// earlier work checks the state before.
 func notificationEnded(ctx context.Context, updated *model.Notification, state model.NotificationState, reason metrics.EndReason) bool {
 	if updated.State != state {
 		return false
