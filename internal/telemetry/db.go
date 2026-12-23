@@ -16,7 +16,8 @@ import (
 // request that ran them, and registers connection-pool metrics. Spans carry
 // the SQL text with its placeholders, never the argument values. Work with no
 // span in its context, such as migrations and background jobs, is not traced,
-// so a busy worker cannot flood the trace store with one-query traces.
+// so a busy worker cannot flood the trace store with one-query traces. Work
+// under WithSpanBudget records at most that many query spans.
 func OpenDB(driverName, dataSourceName string) (*sql.DB, error) {
 	options := dbOptions(driverName)
 
@@ -45,12 +46,14 @@ func OpenDBConnector(connector driver.Connector, driverName string) *sql.DB {
 func dbOptions(driverName string) []otelsql.Option {
 	return []otelsql.Option{
 		otelsql.WithAttributes(attribute.String("db.system.name", dbSystemName(driverName))),
+		otelsql.WithSpanNameFormatter(statementSpanName),
+		otelsql.WithAttributesGetter(statementAttributes),
 		otelsql.WithSpanOptions(otelsql.SpanOptions{
 			OmitConnResetSession: true,
 			OmitConnPrepare:      true,
 			OmitConnectorConnect: true,
 			OmitRows:             true,
-			SpanFilter:           insideTrace,
+			SpanFilter:           recordsStatement,
 		}),
 	}
 }
@@ -61,8 +64,14 @@ func registerPoolMetrics(database *sql.DB, options []otelsql.Option) {
 	}
 }
 
+// recordsStatement is the span filter: a run already declared idle records
+// nothing more, and everything else follows insideTrace.
+func recordsStatement(ctx context.Context, method otelsql.Method, query string, args []driver.NamedValue) bool {
+	return !insideIdleJob(ctx) && insideTrace(ctx, method, query, args)
+}
+
 func insideTrace(ctx context.Context, _ otelsql.Method, _ string, _ []driver.NamedValue) bool {
-	return trace.SpanContextFromContext(ctx).IsValid()
+	return trace.SpanContextFromContext(ctx).IsValid() && takeSpan(ctx)
 }
 
 func dbSystemName(driverName string) string {

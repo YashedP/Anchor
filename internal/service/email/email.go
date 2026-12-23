@@ -5,12 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"strings"
 	"time"
 
 	"github.com/resend/resend-go/v2"
 
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
+	"github.com/YashedP/go-boilerplate/internal/telemetry"
 )
+
+// resendTimeout is the Resend package's own default.
+const resendTimeout = time.Minute
 
 var ErrNewsletterAudienceNotConfigured = errors.New("newsletter audience not configured")
 
@@ -24,7 +30,11 @@ type ResendEmailService struct {
 var _ EmailService = (*ResendEmailService)(nil)
 
 func NewEmailService(apiKey, fromEmail, audienceID, appName string) *ResendEmailService {
-	client := resend.NewClient(apiKey)
+	// The Resend package's own default client, with its calls traced.
+	client := resend.NewCustomClient(&http.Client{
+		Timeout:   resendTimeout,
+		Transport: telemetry.ExternalHTTPTransport(nil),
+	}, strings.Trim(strings.TrimSpace(apiKey), "'"))
 
 	return &ResendEmailService{
 		client:     client,

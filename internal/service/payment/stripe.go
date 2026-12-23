@@ -18,8 +18,12 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/service"
+	"github.com/YashedP/go-boilerplate/internal/telemetry"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
+
+// stripeTimeout is the Stripe package's own default.
+const stripeTimeout = 80 * time.Second
 
 type StripeProvider struct {
 	cfg                 *config.Config
@@ -123,6 +127,11 @@ func NewStripeProvider(
 ) *StripeProvider {
 	// Set Stripe API key
 	stripe.Key = cfg.StripeSecretKey
+	// The Stripe package's own default client, with its calls traced.
+	stripe.SetHTTPClient(&http.Client{
+		Timeout:   stripeTimeout,
+		Transport: telemetry.ExternalHTTPTransport(nil),
+	})
 
 	slog.Info("stripe provider initialized", "app_env", cfg.AppEnv)
 

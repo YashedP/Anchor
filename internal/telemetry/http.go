@@ -112,10 +112,3 @@ func redactTokenPath(r *http.Request) {
 
 	trace.SpanFromContext(r.Context()).SetAttributes(attribute.String("url.path", route))
 }
-
-// HTTPTransport wraps an outbound transport so calls made with a request
-// context get a client span and send the W3C traceparent header. Use it for
-// calls to our own services; a nil base means http.DefaultTransport.
-func HTTPTransport(base http.RoundTripper) http.RoundTripper {
-	return otelhttp.NewTransport(base)
-}

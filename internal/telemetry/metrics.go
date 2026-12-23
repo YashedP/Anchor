@@ -39,11 +39,18 @@ func Counter(name, description string) metric.Int64Counter {
 }
 
 // Histogram returns a histogram for app-defined measurements in the given
-// unit, "s" for durations. Labels follow the rule on Meter.
+// unit, "s" for durations. Labels follow the rule on Meter. Without boundaries
+// the buckets are OpenTelemetry's defaults, which suit milliseconds; pass
+// boundaries for anything measured in seconds.
 //
 //nolint:ireturn // The OpenTelemetry API hands out meters and instruments as interfaces.
-func Histogram(name, description, unit string) metric.Float64Histogram {
-	histogram, err := Meter().Float64Histogram(name, metric.WithDescription(description), metric.WithUnit(unit))
+func Histogram(name, description, unit string, boundaries ...float64) metric.Float64Histogram {
+	options := []metric.Float64HistogramOption{metric.WithDescription(description), metric.WithUnit(unit)}
+	if len(boundaries) > 0 {
+		options = append(options, metric.WithExplicitBucketBoundaries(boundaries...))
+	}
+
+	histogram, err := Meter().Float64Histogram(name, options...)
 	if err != nil {
 		slog.Warn("metric not created", "metric", name, "error", err.Error())
 
