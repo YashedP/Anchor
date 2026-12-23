@@ -632,7 +632,9 @@ func TestVerifySaysWhichKindOfRefusal(t *testing.T) {
 
 	header, payload, _ := strings.Cut(token.Value, ".")
 	payload, signature, _ := strings.Cut(payload, ".")
-	_, forged := service.Verify(header + "." + payload + "." + strings.Repeat("A", len(signature)))
+	forgery := header + "." + payload + "." + strings.Repeat("A", len(signature))
+	_, forged := service.Verify(forgery)
+	_, forgedUnknown := stranger.Verify(forgery) // The key's name is read before the signature.
 
 	service.now = func() time.Time { return time.Now().Add(-24 * time.Hour) }
 	_, early := service.Verify(token.Value)
@@ -641,7 +643,7 @@ func TestVerifySaysWhichKindOfRefusal(t *testing.T) {
 		err              error
 		expired, unknown bool
 	}{
-		"unknown key": {unknown, false, true}, "expired": {expired, true, false}, "forged": {forged, false, false}, "not yet valid": {early, false, false},
+		"unknown key": {unknown, false, true}, "forged with an unknown key": {forgedUnknown, false, true}, "expired": {expired, true, false}, "forged": {forged, false, false}, "not yet valid": {early, false, false},
 	} {
 		if !errors.Is(test.err, ErrInvalidToken) || errors.Is(test.err, ErrTokenExpired) != test.expired || errors.Is(test.err, ErrUnknownKey) != test.unknown {
 			t.Errorf("%s: %v", name, test.err)
