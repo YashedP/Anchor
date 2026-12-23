@@ -128,11 +128,17 @@ func NewStripeProvider(
 ) *StripeProvider {
 	// Set Stripe API key
 	stripe.Key = cfg.StripeSecretKey
-	// The Stripe package's own default client, with its calls traced.
-	stripe.SetHTTPClient(&http.Client{
+	// The Stripe package's own default client, with its calls traced, and its own
+	// default backend, with its messages sent through slog.
+	client := &http.Client{
 		Timeout:   stripeTimeout,
 		Transport: telemetry.ExternalHTTPTransport(nil),
-	})
+	}
+	stripe.SetHTTPClient(client)
+	stripe.SetBackend(stripe.APIBackend, stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{
+		HTTPClient:    client,
+		LeveledLogger: stripeLogger{},
+	}))
 
 	slog.Info("stripe provider initialized", "app_env", cfg.AppEnv)
 
