@@ -136,7 +136,9 @@ func buildProviders(ctx context.Context, cfg Config, spans sdktrace.SpanExporter
 	if spans != nil {
 		tracerOptions = append(tracerOptions,
 			sdktrace.WithSpanProcessor(redactingProcessor{}),
-			sdktrace.WithBatcher(spans, sdktrace.WithExportTimeout(exportTimeout)),
+			sdktrace.WithSpanProcessor(newJobSpanProcessor(
+				sdktrace.NewBatchSpanProcessor(spans, sdktrace.WithExportTimeout(exportTimeout)),
+			)),
 		)
 	}
 

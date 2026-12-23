@@ -35,7 +35,9 @@ When a merge brings in `internal/telemetry`:
 - Each long-running binary other than `cmd/server` calls `telemetry.Setup` after `logger.Init` and defers the returned function, as `cmd/server/main.go` does.
 - A product that replaced the pool opening in `db.Init` opens it through `telemetry.OpenDB`, or `telemetry.OpenDBConnector` for a driver connector such as pgx's `stdlib.GetConnector`.
 - Remove `service`, `env`, `trace_id`, and `span_id` from the product's own log calls; they are added to every line.
-- A product-owned HTTP client that calls another of our services wraps its transport in `telemetry.HTTPTransport`.
+- A product-owned HTTP client that calls another of our services wraps its transport in `telemetry.HTTPTransport`; one that calls anyone else's site uses `telemetry.ExternalHTTPTransport`.
+- Background work runs through `telemetry.RunJob`, or its database statements are not traced. See [Logging](../features/logging.md#background-jobs).
+- `cmd/dbcleanup` sends metrics and traces: prefix its scheduled command with `OTEL_SERVICE_NAME=<product>-cleanup`.
 - `compose.yaml` now sets `OTEL_SERVICE_NAME: boilerplate-api`, the endpoint, `dokploy-network`, and a `logging` block. In the Compose file the product deploys, on every service:
   - set `OTEL_SERVICE_NAME` to the process's own name, `<product>-api`, `<product>-worker`, and so on; never keep `boilerplate-api` and never share one name between two processes;
   - set `OTEL_EXPORTER_OTLP_ENDPOINT: http://otelcol-agent:4318`, the full OTLP/HTTP URL; without it only the log fields change;

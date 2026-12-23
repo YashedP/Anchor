@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/db"
 	"github.com/YashedP/go-boilerplate/internal/identity"
@@ -19,12 +21,18 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/service"
 	"github.com/YashedP/go-boilerplate/internal/storage"
+	"github.com/YashedP/go-boilerplate/internal/telemetry"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
 const (
 	defaultBatchSize  = 500
 	defaultMaxBatches = 10
+
+	cleanupJobName = "database cleanup"
+	// cleanupSpanBudget keeps the trace readable: object cleanup runs
+	// statements for each object.
+	cleanupSpanBudget = 200
 )
 
 func main() {
@@ -58,6 +66,14 @@ func runMain() error {
 		slog.Info("no .env file found, using environment variables")
 	}
 
+	// The deferred flush runs last, so the run's trace and metrics are sent.
+	shutdownTelemetry := telemetry.Setup(ctx, telemetry.Config{
+		ServiceName: cfg.ServiceName,
+		Environment: cfg.AppEnv,
+		Endpoint:    cfg.OTLPEndpoint,
+	})
+	defer shutdownTelemetry()
+
 	database, err := db.Init(ctx, cfg.DBDriver, cfg.DBConnection)
 	if err != nil {
 		return fmt.Errorf("initialize database: %w", err)
@@ -82,7 +98,17 @@ func runMain() error {
 		objectCleanupService,
 	)
 	startedAt := time.Now()
-	result, cleanupErr := cleanupService.Run(ctx, timestamp.Now(), *batchSize, *maxBatches)
+
+	var result service.DatabaseCleanupResult
+
+	cleanupErr := telemetry.RunJob(ctx, cleanupJobName, func(ctx context.Context, job *telemetry.Job) error {
+		var err error
+
+		result, err = cleanupService.Run(ctx, timestamp.Now(), *batchSize, *maxBatches)
+		describeCleanup(job, result)
+
+		return err //nolint:wrapcheck // Wrapped below, with the pool's close error.
+	}, telemetry.WithJobSpanBudget(cleanupSpanBudget))
 	closeErr := database.Close()
 
 	slog.Info(
@@ -113,4 +139,20 @@ func runMain() error {
 	}
 
 	return nil
+}
+
+// describeCleanup puts what was cleaned on the run's span. A run that found
+// nothing expired is idle and leaves no trace.
+func describeCleanup(job *telemetry.Job, result service.DatabaseCleanupResult) {
+	job.SetAttributes(
+		attribute.Int64("cleanup.auth_grants_deleted", result.AuthGrants.Deleted),
+		attribute.Int64("cleanup.email_auth_challenges_deleted", result.EmailAuthChallenges.Deleted),
+		attribute.Int64("cleanup.sessions_deleted", result.Sessions.Deleted),
+		attribute.Int64("cleanup.objects_attempted", result.Objects.Attempted),
+		attribute.Int64("cleanup.objects_failed", result.Objects.Failed),
+	)
+
+	if result.AuthGrants.Deleted+result.EmailAuthChallenges.Deleted+result.Sessions.Deleted+result.Objects.Attempted == 0 {
+		job.Idle()
+	}
 }

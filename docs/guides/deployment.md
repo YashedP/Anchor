@@ -87,9 +87,10 @@ A spin-off sets all four on every service in the Compose file Dokploy deploys:
 A command run inside a running container, such as the scheduled cleanup run
 with `docker exec`, inherits that container's `OTEL_SERVICE_NAME`. Its output
 goes to whatever ran the command, not to the container's log file, so the
-collector does not read it. To tell its lines apart there, prefix the command
-with its own name, such as `OTEL_SERVICE_NAME=<product>-cleanup`. The cleanup
-command does not send traces or metrics.
+collector does not read it. The cleanup command sends its own metrics, and a
+trace when it deleted something, so prefix it with its own name, such as
+`OTEL_SERVICE_NAME=<product>-cleanup`; under the container's name its metrics
+would mix with the API's.
 
 `compose.development.yaml` keeps local runs self-contained: it turns
 `dokploy-network` into a private network of the project and takes the endpoint

@@ -108,5 +108,5 @@ A product requirement's silence is not authorization to remove reusable platform
 - Validates production configuration for OAuth, cookies, CORS, API-key hashing, Stripe, email, storage, and secrets.
 - Keeps storage private behind backend routes and supports conditional avatar responses for efficient caching.
 - Provides structured logging with optional Sentry error tracking while sanitizing exposed configuration and logs.
-- Stamps every log line with `service`, `env`, and the request's `trace_id` and `span_id`, and ships OpenTelemetry request traces, database spans, and HTTP metrics labelled by route pattern over OTLP when an endpoint is configured; a missing or unreachable collector never affects requests.
+- Stamps every log line with `service`, `env`, and the request's `trace_id` and `span_id`, and ships OpenTelemetry request and background-job traces, database spans named by operation and table, outbound call spans, and HTTP metrics labelled by route pattern over OTLP when an endpoint is configured; a missing or unreachable collector never affects requests.
 - Routes `AGENTS.md` to scoped implementation and operational guidance.

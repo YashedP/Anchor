@@ -31,6 +31,7 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/oidcverify"
 	"github.com/YashedP/go-boilerplate/internal/service"
+	"github.com/YashedP/go-boilerplate/internal/telemetry"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 	"github.com/YashedP/go-boilerplate/internal/validation"
 )
@@ -73,6 +74,7 @@ type authHandler struct {
 	clientIPResolver        authClientIPResolver
 	authCookies             *httpcookie.AuthCookies
 	logoutLimiter           unmatchedLogoutLimiter
+	providerClient          *http.Client
 	providerTimeout         time.Duration
 }
 
@@ -158,6 +160,7 @@ func NewAuthHandler(
 		authCookies:             authCookies,
 		logoutLimiter:           logoutLimiter,
 		providerTimeout:         oauthProviderTimeout,
+		providerClient:          &http.Client{Transport: telemetry.ExternalHTTPTransport(nil)},
 		googleOAuthConfig: &oauth2.Config{
 			ClientID:     cfg.GoogleClientID,
 			ClientSecret: cfg.GoogleClientSecret,
@@ -558,7 +561,9 @@ func (h *authHandler) oauthCallback(
 		return
 	}
 
-	token, err := h.exchangeOAuthCode(r.Context(), oauthConfig, callback.Code, envelope.PKCEVerifier)
+	providerCtx := h.withProviderClient(r.Context())
+
+	token, err := h.exchangeOAuthCode(providerCtx, oauthConfig, callback.Code, envelope.PKCEVerifier)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "oauth token exchange failed", "error", err, "provider", provider)
 		http.Redirect(w, r, oauthCallbackErrorRedirectURL(cfg, envelope, authredirect.ErrorOAuthExchangeFailed), http.StatusSeeOther)
@@ -566,7 +571,7 @@ func (h *authHandler) oauthCallback(
 		return
 	}
 
-	identityCtx, cancel := context.WithTimeout(r.Context(), h.oauthTimeout())
+	identityCtx, cancel := context.WithTimeout(providerCtx, h.oauthTimeout())
 	input, err := fetchIdentity(identityCtx, token, oauthConfig.Client(identityCtx, token), envelope.OIDCNonce)
 
 	cancel()
@@ -594,6 +599,18 @@ func (h *authHandler) oauthCallback(
 	default:
 		http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorOAuthStateInvalid), http.StatusSeeOther)
 	}
+}
+
+// withProviderClient makes the oauth2 package send its requests through the
+// client whose calls to the provider are traced.
+//
+//nolint:funcorder // OAuth helpers stay beside provider callbacks so the state flow is readable.
+func (h *authHandler) withProviderClient(ctx context.Context) context.Context {
+	if h.providerClient == nil {
+		return ctx
+	}
+
+	return context.WithValue(ctx, oauth2.HTTPClient, h.providerClient)
 }
 
 // oauthTimeout is the bound on each outbound provider step of a callback.
