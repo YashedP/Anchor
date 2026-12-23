@@ -10,6 +10,7 @@ import (
 
 	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
+	"github.com/YashedP/go-boilerplate/internal/decision"
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/telemetry"
@@ -65,8 +66,10 @@ func CSRFProtection(resolver clientIPResolver, authCookies *httpcookie.AuthCooki
 
 			// Validate token using constant-time comparison
 			if !validCSRFToken(token, submittedToken) {
+				refusal := csrfRefusal(r, submittedToken, authCookies)
 				slog.WarnContext(r.Context(), "csrf validation failed",
-					append(routeAttributes(r), "method", r.Method, "ip", resolver.Resolve(r))...)
+					append(routeAttributes(r), "method", r.Method, "remote_addr", resolver.Resolve(r), "reason", string(refusal.Reason))...)
+				decision.Record(r.Context(), refusal.LoggedElsewhere())
 
 				if IsAPIRequest(r) {
 					api.WriteError(
@@ -89,6 +92,22 @@ func CSRFProtection(resolver clientIPResolver, authCookies *httpcookie.AuthCooki
 
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
+	}
+}
+
+// csrfRefusal says what was wrong with a request's CSRF token, and nothing of it:
+// the header was not sent, the browser sent no cookie to compare it with, or the
+// two differ. The answer is the same for all three.
+func csrfRefusal(r *http.Request, submitted string, authCookies *httpcookie.AuthCookies) decision.Note {
+	_, hasCookie := authCookies.CSRFToken(r)
+
+	switch {
+	case submitted == "":
+		return decision.New(decision.Blocked, "csrf_token_missing")
+	case !hasCookie:
+		return decision.New(decision.Blocked, "csrf_cookie_missing")
+	default:
+		return decision.New(decision.Blocked, "csrf_token_mismatch")
 	}
 }
 

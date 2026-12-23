@@ -14,12 +14,17 @@ const requestIDHeader = "X-Request-ID"
 // RequestContext assigns server-owned correlation data to each request.
 func RequestContext(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requestID := uuid.NewString()
+		requestID, identified := identify(r)
 		w.Header().Set(requestIDHeader, requestID)
 
-		telemetry.RecordRequestID(r.Context(), requestID)
-
-		ctx := ctxkeys.Set(r.Context(), ctxkeys.RequestID, requestID)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		next.ServeHTTP(w, identified)
 	})
+}
+
+// identify gives a request its id, on its span and for its lines.
+func identify(r *http.Request) (string, *http.Request) {
+	requestID := uuid.NewString()
+	telemetry.RecordRequestID(r.Context(), requestID)
+
+	return requestID, r.WithContext(ctxkeys.Set(r.Context(), ctxkeys.RequestID, requestID))
 }

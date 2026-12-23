@@ -106,7 +106,7 @@ func SetupRoutes(app *app.App) http.Handler {
 		telemetry.RouteMiddleware(router.Handler()), // Directly around the mux, where the matched pattern is visible.
 		// Outermost: the span covers every middleware and log line below.
 		telemetry.HTTPMiddleware(telemetry.WithRoutes(router.appMux, router.Patterns()...), decision.PerRequest("request")),
-		middleware.CORS(app.Cfg),
+		middleware.CORS(app.Cfg, app.ClientIPResolver),
 		middleware.RequestContext,
 		middleware.Config(app.Cfg), // Config must precede middleware that reads app configuration.
 		middleware.NonceMiddleware,
