@@ -329,6 +329,12 @@ line,** written where its ids are known.
 | `Anchor automation bulk action completed` | `INFO` | Counts |
 | `Anchor automation bulk action failed for one` | `ERROR`, or `WARN` when Pushover did not confirm a cancel | At most 10 for each request |
 
+**Count failed receipt callbacks from the request line** (`status` 500,
+`problem_code` `internal_error`), not from `ERROR` lines. A callback runs the
+same pass as the timer, so when its failure was logged within the spacing above
+it answers 500 without a line of its own. Its `anchor.reconciler` trace has the
+error every time, with `anchor.request_trace_id`.
+
 ### Delivery metrics
 
 | Metric | Type | Labels |
