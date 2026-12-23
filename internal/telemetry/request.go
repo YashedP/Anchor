@@ -54,6 +54,8 @@ type requestRecord struct {
 	request *http.Request
 	started time.Time
 	options *middlewareOptions
+	// escapedPath is the path as it came, before a handler could change it.
+	escapedPath string
 
 	mu sync.Mutex
 	// pattern is the one the mux matched; empty until it did.
@@ -157,24 +159,37 @@ func RecordClientAddress(ctx context.Context, address string) {
 // HTTPMiddleware was given the routes (WithRoutes), else "unmatched".
 //
 // prefix is set only when no route of the app's own matched, that is for
-// "unmatched" and for a catch-all such as /{path...}. The caller of such a
-// request chose its whole path, so prefix is only the first of several
+// "unmatched" and for a catch-all of every path such as /{path...}. The caller
+// of such a request chose its whole path, so prefix is only the first of several
 // segments, and only if it is at most 16 lower-case letters, digits, dots,
-// dashes and underscores: "/v1/" or "/wp-admin/".
+// dashes and underscores: "/v1/" or "/wp-admin/". It is empty when a registered
+// route has a secret parameter in its first segment, or when HTTPMiddleware was
+// not given the registered patterns.
 func RequestRoute(r *http.Request) (route, prefix string) {
-	pattern := r.Pattern
+	record := requestRecordFrom(r.Context())
+	if record == nil {
+		route = patternPath(routeTable{}.trusted(r.Method, r.Pattern))
+		if route == "" {
+			route = unmatchedRoute
+		}
 
-	if record := requestRecordFrom(r.Context()); record != nil && pattern == "" {
+		return route, ""
+	}
+
+	pattern := record.options.table.trusted(r.Method, r.Pattern)
+	if pattern == "" {
 		pattern = record.matchedOrExpected()
+	}
+
+	// The path is the one the request came with: r may be a copy whose path was
+	// cut, as http.StripPrefix does, so that a later segment comes first.
+	if isRootCatchAll(patternURLPath(pattern)) {
+		prefix = record.options.table.prefix(record.escapedPath)
 	}
 
 	route = patternPath(pattern)
 	if route == "" {
 		route = unmatchedRoute
-	}
-
-	if isCatchAll(route) {
-		prefix = pathPrefix(r.URL.Path)
 	}
 
 	return route, prefix
@@ -191,7 +206,8 @@ func (r *requestRecord) matchedOrExpected() string {
 	}
 
 	if !r.lookedUp && r.options.routes != nil {
-		_, r.expected = r.options.routes.Handler(r.request)
+		_, expected := r.options.routes.Handler(r.request)
+		r.expected = r.options.table.trusted(r.request.Method, expected)
 	}
 
 	r.lookedUp = true
@@ -213,20 +229,10 @@ func (r *requestRecord) matched() bool {
 	return r.pattern != ""
 }
 
-// cleanPath replaces the raw path on the span where it can hold a credential or
-// text its sender chose: a route with a secret parameter shows its pattern, and
-// a request no route of the app's own matched shows the prefix RequestRoute
-// gives. The second rule also covers a secret route called with a wrong method,
-// which only the catch-all matches.
+// cleanPath replaces the raw path on the span with what may be shown of it
+// (routeTable.shownPath).
 func (r *requestRecord) cleanPath() {
-	route := patternPath(r.matchedOrExpected())
-
-	switch {
-	case r.options.isSecret(route):
-		r.span.SetAttributes(urlPathKey.String(route))
-	case (route == "" || isCatchAll(route)) && r.request.URL.Path != "/":
-		r.span.SetAttributes(urlPathKey.String(pathPrefix(r.request.URL.Path) + redactedValue))
-	}
+	r.span.SetAttributes(urlPathKey.String(r.options.table.shownPath(r.matchedOrExpected(), r.escapedPath)))
 }
 
 // logPanic writes the one line about a handler that panicked. It stands in for
@@ -303,37 +309,4 @@ func isAbort(value any) bool {
 	err, ok := value.(error)
 
 	return ok && errors.Is(err, http.ErrAbortHandler)
-}
-
-// patternPath returns a ServeMux pattern without its method.
-func patternPath(pattern string) string {
-	if _, route, found := strings.Cut(pattern, " "); found {
-		return strings.TrimLeft(route, " \t")
-	}
-
-	return pattern
-}
-
-// isCatchAll reports a route that says nothing about the path: none at all, "/"
-// or "/{path...}".
-func isCatchAll(route string) bool {
-	return route == unmatchedRoute || route == "/" ||
-		strings.HasPrefix(route, "/{") && strings.HasSuffix(route, "...}") && strings.Count(route, "/") == 1
-}
-
-// pathPrefix returns the first of several segments of a path no route matched,
-// if it is too short and plain to be a credential, and "" if not.
-func pathPrefix(raw string) string {
-	first, _, several := strings.Cut(strings.TrimPrefix(raw, "/"), "/")
-	if !several || first == "" || len(first) > maxPathPrefix {
-		return ""
-	}
-
-	for _, char := range first {
-		if (char < 'a' || char > 'z') && (char < '0' || char > '9') && !strings.ContainsRune(".-_", char) {
-			return ""
-		}
-	}
-
-	return "/" + first + "/"
 }

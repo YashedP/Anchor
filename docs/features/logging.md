@@ -55,8 +55,8 @@ Each request ends with one `http request` line at `INFO`:
 | `user_id`, `session_id`, `api_key_id` | Who made the request | When known |
 
 - **The raw path is never logged**, and neither is the query string: a path can hold a credential, such as the last part of a provider's callback. Do not log `r.URL.Path` anywhere. A line about a request names its route with `telemetry.RequestRoute(r)`, as the rate-limit and CSRF lines do.
-- A request a middleware refused before the router still names the route it was for, because `telemetry.HTTPMiddleware` is given the router with `telemetry.WithRoutes(mux)`.
-- A path nobody serves is text its sender chose. `route` is then the catch-all's pattern, `/{path...}`, or `unmatched`, and `path_prefix` holds only the first of several segments, and only if it is at most 16 lower-case letters, digits, dots, dashes, and underscores: `/v1/`, `/wp-admin/`. That is enough to tell a frontend's mistake from a scan, and too little for a token.
+- A request a middleware refused before the router still names the route it was for, because `telemetry.HTTPMiddleware` is given the router and its patterns with `telemetry.WithRoutes(router.appMux, router.Patterns()...)`.
+- A path nobody serves is text its sender chose. `route` is then the catch-all's pattern, `/{path...}`, or `unmatched`, and `path_prefix` holds only the first of several segments, and only if it is at most 16 lower-case letters, digits, dots, dashes, and underscores: `/v1/`, `/wp-admin/`. That is enough to tell a frontend's mistake from a scan, and too little for most tokens. An encoded slash does not end a segment. There is no `path_prefix` when a registered route has a [secret parameter](#secret-path-parameters) in its first segment, because a short token would pass.
 - `api.WriteError` records the problem's code, once, for every refusal. Next to an answer that does not go through it, call `telemetry.RecordProblem(ctx, "code")`.
 - A request whose origin CORS refuses has a span with its `problem.code`, but no line.
 
@@ -129,8 +129,33 @@ trace-context propagator, and returns the shutdown function the caller defers.
 - A failed statement's span has the error status and `error.type`: `sqlstate_22P02` for PostgreSQL, `sqlite_busy` or `sqlite_constraint_unique` for SQLite, or `telemetry.ErrorKind`'s word for any other error. SQLite's kinds come from its result code, never from its message: `busy`, `locked`, `readonly`, `interrupt`, `io_error`, `corrupt`, `full`, `cannot_open`, `not_a_database`, `error`, and `constraint` with `_check`, `_foreign_key`, `_not_null`, `_primary_key`, `_rowid`, `_trigger`, or `_unique`. The error's text is never on the span, because PostgreSQL quotes the value it refused. `sql.ErrNoRows` and `driver.ErrSkip` are not failures.
 - An incoming `traceparent` continues the caller's trace. Every trace is kept; a caller's sampled flag is ignored. Baggage is not propagated.
 - Spans never hold the query string (`url.query` is `REDACTED`, and it is cut from outbound `url.full`, along with credentials and the fragment), and the path follows the next rule. Headers, cookies, and bodies are never recorded.
-- **Secret path parameters.** `url.path` holds the raw path of an ordinary route. When a parameter's value is a credential, name the parameter in `telemetry.WithSecretPathParameters("receipt")`, an option of `telemetry.HTTPMiddleware`: every route with `{receipt}` then shows its pattern instead. `{token}` is always marked. A path no route of the app's own matched shows only the request line's `path_prefix` and `REDACTED`, which also covers a secret route called with a wrong method.
+- `url.path` holds the raw path of an ordinary route. A route that ends in `/` or `{name...}` shows its literal start and `REDACTED`, and a path no route of the app's own matched shows `path_prefix` and `REDACTED`. A path with percent-encoding, an empty segment, or a dot segment shows the route's pattern. See [Secret path parameters](#secret-path-parameters).
 - `client.address` is the address on the request line, or empty for a request answered before `middleware.RequestLogging`. It is never what the caller wrote in `X-Forwarded-For`.
+
+### Secret Path Parameters
+
+When a path parameter's value is a credential, name the parameter in
+`telemetry.WithSecretPathParameters("receipt")`, an option of
+`telemetry.HTTPMiddleware`. It marks `{receipt}` in every route; `{token}` is
+always marked. The span of such a route shows the pattern as its `url.path`.
+
+**Guaranteed:** a value in the place where a registered route has a marked
+parameter is never on the request line, the panic line, or the request's span,
+its name included. This holds for every method and host, whatever other route
+or catch-all matched, with no match at all, when a middleware refused the
+request, and however the path is encoded. The place is the position after the
+same literal segments, so a path that goes on after the value is covered too.
+
+**It rests on the list of patterns.** `ServeMux` does not list its routes, so
+`telemetry.WithRoutes` takes them next to the router. `Router` in
+`internal/routes` collects them. A route registered on the mux behind its back
+is not in the list, and its secrets are not protected when another route or none
+matched. With no list at all no part of a raw path is recorded: `url.path` is the
+pattern or `REDACTED`, and there is no `path_prefix`.
+
+**Not covered:** a value sent to another place, such as after a misspelled
+literal; at most the first segment of such a path is shown, unless an ordinary
+route matches it. Nor are the app's own log lines, spans, and errors.
 
 ### Tracing Your Own Work
 

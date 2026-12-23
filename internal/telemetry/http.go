@@ -3,8 +3,6 @@ package telemetry
 import (
 	"context"
 	"net/http"
-	"slices"
-	"strings"
 	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
@@ -35,7 +33,8 @@ type MiddlewareOption func(*middlewareOptions)
 
 type middlewareOptions struct {
 	routes                         *http.ServeMux
-	secrets                        []string
+	patterns, secrets              []string
+	table                          routeTable
 	statements, clientSpans, spare int
 }
 
@@ -50,22 +49,44 @@ func newMiddlewareOptions(options []MiddlewareOption) *middlewareOptions {
 		option(chosen)
 	}
 
+	chosen.table = newRouteTable(chosen.patterns, chosen.secrets)
+
 	return chosen
 }
 
-// WithRoutes gives HTTPMiddleware the app's router, so a request that a
-// middleware refuses before the router still names the route it was for
-// (RequestRoute). The router is only asked, and only for such a request.
-func WithRoutes(mux *http.ServeMux) MiddlewareOption {
-	return func(options *middlewareOptions) { options.routes = mux }
+// WithRoutes gives HTTPMiddleware the app's router and every pattern registered
+// on it, host patterns and the catch-all included.
+//
+// From the router, a request that a middleware refuses before the router still
+// names the route it was for (RequestRoute). The router is only asked, and only
+// for such a request.
+//
+// From the patterns, HTTPMiddleware knows where in a path a secret can be
+// (WithSecretPathParameters). ServeMux does not list its patterns, so pass them.
+// Without them no part of a raw path is recorded: the span's url.path shows the
+// pattern, and the request line has no path_prefix.
+func WithRoutes(mux *http.ServeMux, patterns ...string) MiddlewareOption {
+	return func(options *middlewareOptions) { options.routes, options.patterns = mux, patterns }
 }
 
 // WithSecretPathParameters marks path parameters whose value is a credential,
 // by the name they have in the route patterns: "receipt" for
-// /webhooks/receipts/{receipt}. The span of such a route shows the pattern and
-// not the path, whatever the method and also when the request was refused before
-// the router. {token} is always marked. Log lines never hold a parameter's
-// value, marked or not.
+// /webhooks/receipts/{receipt}. {token} is always marked.
+//
+// What is guaranteed: a value in the place where a registered route has a marked
+// parameter is not written by this package to the request's line, or to the name
+// or an attribute of its span. That holds whatever the method and the host,
+// whatever other route or catch-all matched or none, also when a middleware
+// refused the request, and however the path is encoded. "The place" is the
+// position after the same literal segments, so a path that goes on after it, or
+// ends early, is covered too.
+//
+// What is not: a value sent to another place, such as after a misspelled
+// literal, is ordinary text to this package. Such a path shows at most its first
+// segment under the rules of RequestRoute, unless an ordinary route matches it.
+// The app's own log lines, spans and errors are the app's to keep clean. And a
+// route missing from the patterns given to WithRoutes is protected only when it
+// is the one that matched.
 func WithSecretPathParameters(names ...string) MiddlewareOption {
 	return func(options *middlewareOptions) { options.secrets = append(options.secrets, names...) }
 }
@@ -78,18 +99,6 @@ func WithRequestSpanBudgets(statements, clients, reserve int) MiddlewareOption {
 	return func(options *middlewareOptions) {
 		options.statements, options.clientSpans, options.spare = statements, clients, reserve
 	}
-}
-
-// isSecret reports whether a route has a parameter marked as a credential.
-func (o *middlewareOptions) isSecret(route string) bool {
-	for segment := range strings.SplitSeq(route, "/") {
-		name, isParameter := strings.CutPrefix(segment, "{")
-		if isParameter && slices.Contains(o.secrets, strings.TrimSuffix(strings.TrimSuffix(name, "}"), "...")) {
-			return true
-		}
-	}
-
-	return false
 }
 
 // HTTPMiddleware gives each request a server span and the standard
@@ -122,7 +131,7 @@ func newHTTPMiddleware(options *middlewareOptions, instrumentation ...otelhttp.O
 func recordRequest(options *middlewareOptions, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		span := trace.SpanFromContext(r.Context())
-		record := &requestRecord{span: span, request: r, started: time.Now(), options: options}
+		record := &requestRecord{span: span, request: r, started: time.Now(), options: options, escapedPath: r.URL.EscapedPath()}
 
 		// otelhttp takes the first X-Forwarded-For value, which any caller can
 		// set. Nothing is better than a wrong address: the app gives the checked
@@ -182,7 +191,16 @@ func recordRefused(root trace.Span, statements *SpanBudget, clients *ClientSpanB
 // Place it directly around the http.ServeMux: only the mux's own caller sees
 // the pattern, because the middleware in between copy the request.
 func RouteMiddleware(mux http.Handler) http.Handler {
-	routed := otelhttp.RouteMiddleware(mux)
+	routed := otelhttp.RouteMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mux.ServeHTTP(w, r)
+
+		// Before the pattern becomes the span's name and the metric's label. A
+		// request with a raw path in its place got the mux's own redirect, so no
+		// handler of the app's can have panicked past this.
+		if record := requestRecordFrom(r.Context()); record != nil && record.options.table.trusted(r.Method, r.Pattern) == "" {
+			r.Pattern = ""
+		}
+	}))
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The mux leaves the pattern empty when it answers by itself, as it does

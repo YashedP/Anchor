@@ -73,7 +73,7 @@ func TestSecretPathParameterIsNeverRecorded(t *testing.T) {
 	mux.HandleFunc("POST "+pattern, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	mux.HandleFunc("/{path...}", http.NotFound)
 
-	secret, withRoutes := WithSecretPathParameters("receipt"), WithRoutes(mux)
+	secret, withRoutes := WithSecretPathParameters("receipt"), WithRoutes(mux, "POST "+pattern, "/{path...}")
 
 	for name, test := range map[string]struct {
 		method     string
@@ -86,7 +86,7 @@ func TestSecretPathParameterIsNeverRecorded(t *testing.T) {
 		"served":                  {http.MethodPost, []MiddlewareOption{secret, withRoutes}, passOn, pattern, "", pattern},
 		"wrong method":            {http.MethodGet, []MiddlewareOption{secret, withRoutes}, passOn, "/{path...}", "/webhooks/", "/webhooks/REDACTED"},
 		"refused, routes known":   {http.MethodPost, []MiddlewareOption{secret, withRoutes}, refuse, pattern, "", pattern},
-		"refused, routes unknown": {http.MethodPost, []MiddlewareOption{secret}, refuse, unmatchedRoute, "/webhooks/", "/webhooks/REDACTED"},
+		"refused, routes unknown": {http.MethodPost, []MiddlewareOption{secret}, refuse, unmatchedRoute, "", redactedValue},
 	} {
 		t.Run(name, func(t *testing.T) {
 			lines := captureAllLines(t)

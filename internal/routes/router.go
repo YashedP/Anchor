@@ -17,6 +17,8 @@ type Router struct {
 	bearerMux *http.ServeMux
 	// apiWrappers wrap every JSON API route, outermost first.
 	apiWrappers []func(api.HandlerFunc) api.HandlerFunc
+	// patterns lists what appMux holds; ServeMux does not tell.
+	patterns []string
 }
 
 var _ middleware.BearerRoutePolicy = (*Router)(nil)
@@ -39,9 +41,15 @@ func (r *Router) Handler() http.Handler {
 	return r.appMux
 }
 
+// Patterns returns every pattern registered on the application mux, the fallback
+// included.
+func (r *Router) Patterns() []string {
+	return slices.Clone(r.patterns)
+}
+
 func (r *Router) Handle(pattern string, handler http.Handler) {
 	r.knownMux.Handle(pattern, http.HandlerFunc(noopRouteHandler))
-	r.appMux.Handle(pattern, handler)
+	r.handleApp(pattern, handler)
 }
 
 // HandleFunc registers non-API routes, including browser redirect/handoff
@@ -50,7 +58,7 @@ func (r *Router) Handle(pattern string, handler http.Handler) {
 // Problem Details responses; redirect-based browser routes should stay here.
 func (r *Router) HandleFunc(pattern string, handler http.HandlerFunc) {
 	r.knownMux.HandleFunc(pattern, noopRouteHandler)
-	r.appMux.HandleFunc(pattern, handler)
+	r.handleApp(pattern, handler)
 }
 
 // HandleAPI registers a standard JSON API route that does not accept bearer credentials.
@@ -60,7 +68,7 @@ func (r *Router) HandleAPI(
 	wrappers ...func(api.HandlerFunc) api.HandlerFunc,
 ) {
 	r.knownMux.HandleFunc(pattern, noopRouteHandler)
-	r.appMux.HandleFunc(pattern, api.Handle(r.wrapRouteHandler(wrapAPIHandler(handler, wrappers...))))
+	r.handleApp(pattern, api.Handle(r.wrapRouteHandler(wrapAPIHandler(handler, wrappers...))))
 }
 
 // HandleBearer registers a JSON API route that also accepts bearer credentials
@@ -79,11 +87,11 @@ func (r *Router) HandleBearer(
 	finalHandler := wrapAPIHandler(handler, wrappers...)
 	finalHandler = middleware.RequireBearerScope(requiredScope, finalHandler)
 
-	r.appMux.HandleFunc(pattern, api.Handle(r.wrapRouteHandler(finalHandler)))
+	r.handleApp(pattern, api.Handle(r.wrapRouteHandler(finalHandler)))
 }
 
 func (r *Router) HandleFallback(pattern string, handler http.HandlerFunc) {
-	r.appMux.HandleFunc(pattern, func(w http.ResponseWriter, request *http.Request) {
+	r.handleApp(pattern, http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		allowedMethods := r.allowedMethods(request.URL.Path)
 		if len(allowedMethods) != 0 {
 			w.Header().Set("Allow", strings.Join(allowedMethods, ", "))
@@ -93,7 +101,7 @@ func (r *Router) HandleFallback(pattern string, handler http.HandlerFunc) {
 		}
 
 		handler(w, request)
-	})
+	}))
 }
 
 func (r *Router) Exists(method, path string) bool {
@@ -102,6 +110,12 @@ func (r *Router) Exists(method, path string) bool {
 
 func (r *Router) AllowsBearer(method, path string) bool {
 	return muxMatches(r.bearerMux, method, path)
+}
+
+// handleApp is the one way onto appMux, so that Patterns is complete.
+func (r *Router) handleApp(pattern string, handler http.Handler) {
+	r.appMux.Handle(pattern, handler)
+	r.patterns = append(r.patterns, pattern)
 }
 
 func (r *Router) wrapRouteHandler(handler api.HandlerFunc) api.HandlerFunc {
