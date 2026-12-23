@@ -14,7 +14,8 @@ COPY . .
 ENV GOFLAGS=-buildvcs=false
 
 # The version names this build on the start line and on traces. It is APP_VERSION
-# if given, else the commit in .git.
+# if given, else the commit in .git. One with a character outside the set below
+# is recorded as "unknown": the linker would split it or refuse it.
 ARG APP_VERSION=""
 
 # Build static application and maintenance binaries. The linker ignores a wrong
@@ -28,6 +29,9 @@ RUN set -e; \
         elif [ -f .git/packed-refs ]; then version="$(awk -v ref="$ref" '$2 == ref { print $1 }' .git/packed-refs)"; \
         fi; \
     fi; \
+    case "$version" in \
+        *[!A-Za-z0-9._+:/@~-]*) echo "APP_VERSION has an unsafe character; using \"unknown\"" >&2; version=unknown ;; \
+    esac; \
     module="$(go list -m)"; \
     flags="-X $module/internal/telemetry.buildVersion=$version"; \
     export CGO_ENABLED=0 GOOS=linux; \
