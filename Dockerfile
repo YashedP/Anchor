@@ -17,7 +17,8 @@ ENV GOFLAGS=-buildvcs=false
 # if given, else the commit in .git.
 ARG APP_VERSION=""
 
-# Build static application and maintenance binaries.
+# Build static application and maintenance binaries. The linker ignores a wrong
+# path without a word, so the path starts with this module's own name.
 RUN set -e; \
     version="$APP_VERSION"; \
     if [ -z "$version" ] && [ -f .git/HEAD ]; then \
@@ -27,7 +28,8 @@ RUN set -e; \
         elif [ -f .git/packed-refs ]; then version="$(awk -v ref="$ref" '$2 == ref { print $1 }' .git/packed-refs)"; \
         fi; \
     fi; \
-    flags="-X github.com/YashedP/go-boilerplate/internal/telemetry.buildVersion=$version"; \
+    module="$(go list -m)"; \
+    flags="-X $module/internal/telemetry.buildVersion=$version"; \
     export CGO_ENABLED=0 GOOS=linux; \
     go build -ldflags "$flags" -o /out/server ./cmd/server; \
     go build -ldflags "$flags" -o /out/dbcleanup ./cmd/dbcleanup

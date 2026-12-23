@@ -12,7 +12,8 @@ const (
 )
 
 // buildVersion is set by the container build (Dockerfile):
-// -ldflags "-X github.com/YashedP/go-boilerplate/internal/telemetry.buildVersion=...".
+// -ldflags "-X <module>/internal/telemetry.buildVersion=...", where <module> is
+// what "go list -m" prints. The linker ignores a path that does not exist.
 //
 //nolint:gochecknoglobals // The linker can set nothing else.
 var buildVersion string
