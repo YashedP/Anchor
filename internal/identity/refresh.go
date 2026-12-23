@@ -180,8 +180,9 @@ func (s *Service) endSessionAfterReuse(ctx context.Context, session *model.Sessi
 
 		return ErrRefreshTokenInvalid
 	case errors.Is(err, store.ErrSessionNotFound):
-		// Another request ended the session first.
-		decision.Record(ctx, decision.New(decision.CredentialRejected, "refresh_token_unknown", sessionFacts(session)...))
+		// Another request ended the session first, and its record has the session. This
+		// one is like that of any other token nobody has.
+		decision.Record(ctx, decision.New(decision.CredentialRejected, "refresh_token_unknown"))
 
 		return ErrRefreshTokenInvalid
 	case errors.Is(err, store.ErrRefreshTokenStateChanged):

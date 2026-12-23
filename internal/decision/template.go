@@ -14,6 +14,9 @@ const (
 	// FollowupSkipped: a follow-up, such as a notice or a clean-up step, was not
 	// needed, not done or put off.
 	FollowupSkipped Kind = "followup_skipped"
+	// FollowupDone: a follow-up was done. Recorded only where the answer must not
+	// show whether it was, so that both cases record the same amount.
+	FollowupDone Kind = "followup_done"
 	// FallbackUsed: the first method or value could not be used and another was.
 	FallbackUsed Kind = "fallback_used"
 	// RequestRepeated: the same work was asked for or done again.
@@ -72,6 +75,13 @@ func TemplateKinds() []Definition {
 				"cleanup_limit_reached", "newsletter_signup_failed", "notice_not_sent", "object_deletion_put_off", "object_left_behind",
 				"reset_code_not_delivered", "reset_code_not_needed",
 			},
+		},
+		{
+			Kind:    FollowupDone,
+			Meaning: "A follow-up was done, where the answer must not show whether it was.",
+			// As long as followup_skipped with the names of their groups, so the request
+			// line has the same length for both.
+			Routine: []Reason{"reset_code_emailed"},
 		},
 		{
 			Kind:    FallbackUsed,

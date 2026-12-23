@@ -244,25 +244,26 @@ func refuseAPIKey(r *http.Request, note decision.Note) {
 // apiKeyRefusal says why a key was not accepted. The answer is invalid_token for
 // every cause. keyID is the public part of the key, which finds its row. A key id
 // nobody has and a wrong secret are one reason on purpose: a line that told them
-// apart would confirm the ids someone guesses.
+// apart would confirm the ids someone guesses. Every cause has the same two facts,
+// so that recording it costs the same.
 func apiKeyRefusal(err error, keyID, address string) decision.Note {
-	key := decision.ID("key_id", keyID)
+	facts := []decision.Fact{decision.ID("key_id", keyID), decision.ID("address", address)}
 
 	switch {
 	case errors.Is(err, service.ErrAPIKeyMalformed):
-		return decision.New(decision.CredentialRejected, "api_key_malformed", key)
+		return decision.New(decision.CredentialRejected, "api_key_malformed", facts...)
 	case errors.Is(err, service.ErrAPIKeyRevoked):
-		return decision.New(decision.CredentialRejected, "api_key_revoked", key)
+		return decision.New(decision.CredentialRejected, "api_key_revoked", facts...)
 	case errors.Is(err, service.ErrAPIKeyExpired):
-		return decision.New(decision.CredentialRejected, "api_key_expired", key)
+		return decision.New(decision.CredentialRejected, "api_key_expired", facts...)
 	case errors.Is(err, service.ErrAPIKeySuspended):
-		return decision.New(decision.CredentialRejected, "api_key_suspended", key)
+		return decision.New(decision.CredentialRejected, "api_key_suspended", facts...)
 	case errors.Is(err, service.ErrAPIKeyNotYetValid):
-		return decision.New(decision.CredentialRejected, "api_key_not_yet_valid", key)
+		return decision.New(decision.CredentialRejected, "api_key_not_yet_valid", facts...)
 	case errors.Is(err, service.ErrAPIKeyIPNotAllowed):
-		return decision.New(decision.CredentialRejected, "api_key_address_not_allowed", key, decision.ID("address", address))
+		return decision.New(decision.CredentialRejected, "api_key_address_not_allowed", facts...)
 	default:
-		return decision.New(decision.CredentialRejected, "api_key_not_recognised", key)
+		return decision.New(decision.CredentialRejected, "api_key_not_recognised", facts...)
 	}
 }
 

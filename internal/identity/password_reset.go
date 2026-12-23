@@ -44,9 +44,15 @@ func (s *Service) StartPasswordReset(ctx context.Context, email string) (*EmailA
 
 	if err != nil {
 		if errors.Is(err, store.ErrUserNotFound) || errors.Is(err, store.ErrPasswordNotSet) {
-			// Which of the two is left out on purpose, and so is the address. The other
-			// branch writes a line as well, and the handler holds both answers to the
-			// same time.
+			// Which of the two is left out on purpose, and so is the address.
+			//
+			// The handler's delay hides what this function does, here and below: the
+			// statements, the e-mail, the lines and the events. It does not hide what
+			// is written after it, the request line and the span's totals. So every
+			// branch that is answered 202 records one note with one fact, and the
+			// totals have one entry of the same length whichever it was. A code that
+			// was not delivered gets its note from the handler. What the notes say
+			// differs, and only the log and the trace show it.
 			decision.Record(ctx, decision.New(decision.FollowupSkipped, "reset_code_not_needed", decision.ID("challenge_id", challenge.ID)))
 
 			return start, nil
@@ -61,6 +67,7 @@ func (s *Service) StartPasswordReset(ctx context.Context, email string) (*EmailA
 	}
 
 	slog.InfoContext(ctx, "password reset code sent", "email", email, "email_challenge_id", challenge.ID)
+	decision.Record(ctx, decision.New(decision.FollowupDone, "reset_code_emailed", decision.ID("challenge_id", challenge.ID)))
 
 	return start, nil
 }
