@@ -12,6 +12,7 @@ import (
 
 	"github.com/YashedP/go-boilerplate/internal/markdown"
 	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/telemetry"
 )
 
 var ErrBlogPostNotFound = errors.New("blog post not found")
@@ -48,17 +49,23 @@ func (s *BlogService) Posts(ctx context.Context, sortBy string) ([]*model.BlogPo
 		problems contentProblems
 	)
 
-	for _, file := range files {
-		post, err := s.loadPost(filepath.Base(file[:len(file)-3]), &problems)
-		if err != nil {
-			problems.unreadable = append(problems.unreadable, filepath.Base(file))
-			problems.reason = err
+	// Every request reads and renders the files again. A post that cannot be read is
+	// left out, so the step itself does not fail.
+	_ = telemetry.Phase(ctx, "load blog posts", func(context.Context) error {
+		for _, file := range files {
+			post, err := s.loadPost(filepath.Base(file[:len(file)-3]), &problems)
+			if err != nil {
+				problems.unreadable = append(problems.unreadable, filepath.Base(file))
+				problems.reason = err
 
-			continue
+				continue
+			}
+
+			posts = append(posts, post)
 		}
 
-		posts = append(posts, post)
-	}
+		return nil
+	})
 
 	problems.record(ctx, "blog")
 	s.log.write(ctx, "blog", problems)
@@ -68,9 +75,21 @@ func (s *BlogService) Posts(ctx context.Context, sortBy string) ([]*model.BlogPo
 }
 
 func (s *BlogService) Post(ctx context.Context, slug string) (*model.BlogPost, error) {
-	var problems contentProblems
+	var (
+		post     *model.BlogPost
+		problems contentProblems
+		err      error
+	)
 
-	post, err := s.loadPost(slug, &problems)
+	_ = telemetry.Phase(ctx, "load blog post", func(context.Context) error {
+		post, err = s.loadPost(slug, &problems)
+		if errors.Is(err, ErrBlogPostNotFound) {
+			return nil // A 404, not a step that failed.
+		}
+
+		return err
+	})
+
 	if err != nil {
 		return nil, err
 	}
