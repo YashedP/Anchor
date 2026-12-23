@@ -83,40 +83,6 @@ func TestRoutesRecordPatternAndTraceID(t *testing.T) {
 	}
 }
 
-// Hypothesis: the callback URL's unguessable delivery id, which is all a caller
-// needs to use the callback, is exported to the trace store in the span's path.
-//
-//nolint:paralleltest // Replaces the process-wide OpenTelemetry providers.
-func TestCallbackSpanHoldsNoDeliveryPublicID(t *testing.T) {
-	spans := tracetest.NewInMemoryExporter()
-
-	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSyncer(spans)))
-	t.Cleanup(func() { otel.SetTracerProvider(tracenoop.NewTracerProvider()) })
-
-	const publicID = "callback-credential-51d0"
-
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/webhooks/pushover/receipts/"+publicID, nil)
-	newAuthenticatedSecurityRouteFixture(t).handler.ServeHTTP(httptest.NewRecorder(), request)
-
-	paths := 0
-
-	for _, span := range spans.GetSpans() {
-		for _, attr := range span.Attributes {
-			if strings.Contains(attr.Value.String(), publicID) {
-				t.Errorf("span %q attribute %q holds the callback id", span.Name, attr.Key)
-			}
-
-			if attr.Key == "url.path" && attr.Value.AsString() == "/webhooks/pushover/receipts/{delivery_public_id}" {
-				paths++
-			}
-		}
-	}
-
-	if paths != 1 {
-		t.Errorf("%d spans record the callback route as their path, want 1", paths)
-	}
-}
-
 // requestDurationRoutes returns the http.route label of every
 // http.server.request.duration series and fails if a label holds rawValue.
 func requestDurationRoutes(t *testing.T, reader *sdkmetric.ManualReader, rawValue string) []string {

@@ -3,6 +3,8 @@ package repository_test
 import (
 	"bytes"
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -69,7 +71,10 @@ func TestDispatcherTracesOneDeliveryAndKeepsMetricLabelsFixed(t *testing.T) {
 		t.Fatalf("NewCredentialCipher() error = %v", err)
 	}
 	anchor := service.NewAnchorService(repo, cipher, clock)
-	provider := &fakePushoverProvider{sendErr: pushover.ErrTemporary}
+	fake := &fakePushover{status: http.StatusServiceUnavailable, body: "{}"}
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+	provider := pushover.NewClient(server.URL, server.Client())
 	anchor.SetPushoverProvider(provider)
 	tokens := service.NewResponseTokenService(repo, anchor, clock)
 	workers := service.NewWorkers(repo, anchor, tokens, provider, clock,
@@ -80,7 +85,7 @@ func TestDispatcherTracesOneDeliveryAndKeepsMetricLabelsFixed(t *testing.T) {
 	if err := workers.RunDispatcher(ctx); err != nil {
 		t.Fatalf("idle RunDispatcher() error = %v", err)
 	}
-	if idle := spans.GetSpans(); len(idle) != 0 {
+	if idle := recordedSpans(spans.GetSpans()); len(idle) != 0 {
 		t.Fatalf("idle dispatcher poll exported %d spans, want 0", len(idle))
 	}
 
@@ -102,9 +107,10 @@ func TestDispatcherTracesOneDeliveryAndKeepsMetricLabelsFixed(t *testing.T) {
 	if err := workers.RunSweeper(ctx); err != nil {
 		t.Fatalf("RunSweeper() error = %v", err)
 	}
-	if swept := spans.GetSpans(); len(swept) != 0 {
-		t.Fatalf("sweeper exported %d spans, want 0", len(swept))
+	if got := spanAttribute(spanNamed(t, spans.GetSpans(), "anchor.sweeper.notification"), "anchor.notification_id"); got != notification.ID {
+		t.Fatalf("sweeper's trace names notification %q, want %q", got, notification.ID)
 	}
+	spans.Reset()
 
 	// First dispatch fails temporarily and is rescheduled; the second is accepted.
 	if err := workers.RunDispatcher(ctx); err != nil {
@@ -115,8 +121,7 @@ func TestDispatcherTracesOneDeliveryAndKeepsMetricLabelsFixed(t *testing.T) {
 	spans.Reset()
 
 	clock.now = clock.now.Add(providerRetryWait)
-	provider.sendErr = nil
-	provider.sendResult = pushover.SendResult{RequestID: "request-trace", HTTPStatus: 200}
+	fake.answer(http.StatusOK, `{"status":1,"request":"request-trace"}`)
 	if err := workers.RunDispatcher(ctx); err != nil {
 		t.Fatalf("accepted RunDispatcher() error = %v", err)
 	}

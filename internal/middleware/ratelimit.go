@@ -22,6 +22,7 @@ import (
 	"github.com/YashedP/Anchor/internal/api"
 	"github.com/YashedP/Anchor/internal/ctxkeys"
 	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/telemetry"
 )
 
 const (
@@ -63,6 +64,7 @@ var (
 type RateLimiter struct {
 	mu       sync.RWMutex
 	requests map[string][]time.Time
+	name     string        // What it limits, for logs and traces
 	limit    int           // Max requests allowed
 	window   time.Duration // Time window for rate limiting
 	now      func() time.Time
@@ -107,6 +109,15 @@ func (rl *RateLimiter) Allow(ip string) (bool, time.Duration) {
 	rl.requests[ip] = validRequests
 
 	return true, 0
+}
+
+// newNamedRateLimiter is NewRateLimiter for one of the fixed purposes, which
+// names the limiter on the line and span of a request it refuses.
+func newNamedRateLimiter(name string, limit int) *RateLimiter {
+	rl := NewRateLimiter(limit, authRateLimitWindow)
+	rl.name = name
+
+	return rl
 }
 
 func (rl *RateLimiter) Reserve(keys ...string) (bool, time.Duration) {
@@ -296,19 +307,19 @@ func NewAuthRateLimiter(resolver clientIPResolver, authCookies ...authCookieRead
 	return &AuthRateLimiter{
 		resolver:         resolver,
 		authCookies:      cookies,
-		passwordLogin:    NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		recentPassword:   NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		emailChallenge:   NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		recentEmail:      NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		forgotPassword:   NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		emailChange:      NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		resetPassword:    NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		emailCode:        NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		oauthStart:       NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		oauthCallback:    NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		recentOAuthStart: NewRateLimiter(authRateLimitRequests, authRateLimitWindow),
-		refresh:          NewRateLimiter(refreshRateLimitFailures, authRateLimitWindow),
-		unmatchedLogout:  NewRateLimiter(refreshRateLimitFailures, authRateLimitWindow),
+		passwordLogin:    newNamedRateLimiter(authRateLimitPurposePassword, authRateLimitRequests),
+		recentPassword:   newNamedRateLimiter(authRateLimitPurposeRecentPassword, authRateLimitRequests),
+		emailChallenge:   newNamedRateLimiter(authRateLimitPurposeEmailChallenge, authRateLimitRequests),
+		recentEmail:      newNamedRateLimiter(authRateLimitPurposeRecentEmail, authRateLimitRequests),
+		forgotPassword:   newNamedRateLimiter(authRateLimitPurposeForgotPassword, authRateLimitRequests),
+		emailChange:      newNamedRateLimiter(authRateLimitPurposeEmailChange, authRateLimitRequests),
+		resetPassword:    newNamedRateLimiter(authRateLimitPurposeResetPassword, authRateLimitRequests),
+		emailCode:        newNamedRateLimiter(authRateLimitPurposeEmailCode, authRateLimitRequests),
+		oauthStart:       newNamedRateLimiter(authRateLimitPurposeOAuthStart, authRateLimitRequests),
+		oauthCallback:    newNamedRateLimiter(authRateLimitPurposeOAuthCallback, authRateLimitRequests),
+		recentOAuthStart: newNamedRateLimiter(authRateLimitPurposeRecentOAuthStart, authRateLimitRequests),
+		refresh:          newNamedRateLimiter(authRateLimitPurposeRefresh, refreshRateLimitFailures),
+		unmatchedLogout:  newNamedRateLimiter(authRateLimitPurposeUnmatchedLogout, refreshRateLimitFailures),
 	}
 }
 
@@ -867,7 +878,7 @@ func (l *AuthRateLimiter) RequestMiddleware(purpose string, limiter *RateLimiter
 
 			allowed, retryAfter := limiter.Allow(key)
 			if !allowed {
-				writeRateLimitExceeded(w, r, l.resolver.Resolve(r), retryAfter)
+				writeRateLimitExceeded(w, r, l.resolver.Resolve(r), rateLimitExceededError{limiter: purpose, retryAfter: retryAfter})
 
 				return
 			}
@@ -891,7 +902,7 @@ func (l *AuthRateLimiter) WriteExceeded(w http.ResponseWriter, r *http.Request, 
 		return false
 	}
 
-	writeRateLimitExceeded(w, r, l.resolver.Resolve(r), limitErr.retryAfter)
+	writeRateLimitExceeded(w, r, l.resolver.Resolve(r), limitErr)
 
 	return true
 }
@@ -913,7 +924,7 @@ func (l *AuthRateLimiter) failureMiddleware(
 					beforeLimited(w)
 				}
 
-				writeRateLimitExceeded(w, r, l.resolver.Resolve(r), retryAfter)
+				writeRateLimitExceeded(w, r, l.resolver.Resolve(r), rateLimitExceededError{limiter: purpose, retryAfter: retryAfter})
 
 				return
 			}
@@ -931,7 +942,7 @@ func (l *AuthRateLimiter) failureMiddleware(
 func (l *AuthRateLimiter) checkRequest(_ *http.Request, limiter *RateLimiter, keys ...string) error {
 	allowed, retryAfter := limiter.Reserve(keys...)
 	if !allowed {
-		return rateLimitExceededError{retryAfter: retryAfter}
+		return rateLimitExceededError{limiter: limiter.name, retryAfter: retryAfter}
 	}
 
 	return nil
@@ -941,7 +952,7 @@ func (l *AuthRateLimiter) checkFailure(_ *http.Request, limiter *RateLimiter, ke
 	for _, key := range keys {
 		allowed, retryAfter := limiter.Peek(key)
 		if !allowed {
-			return rateLimitExceededError{retryAfter: retryAfter}
+			return rateLimitExceededError{limiter: limiter.name, retryAfter: retryAfter}
 		}
 	}
 
@@ -986,6 +997,7 @@ func identityKey(kind, value string) string {
 }
 
 type rateLimitExceededError struct {
+	limiter    string
 	retryAfter time.Duration
 }
 
@@ -1038,18 +1050,19 @@ func redirectContainsAuthError(location string) bool {
 	return values.Has("auth_error") || values.Has("recent_auth_error")
 }
 
-func writeRateLimitExceeded(w http.ResponseWriter, r *http.Request, ip string, retryAfter time.Duration) {
-	slog.WarnContext(r.Context(), "rate limit exceeded",
-		"ip", ip,
-		"path", sanitizeRequestPath(r),
-	)
+func writeRateLimitExceeded(w http.ResponseWriter, r *http.Request, ip string, exceeded rateLimitExceededError) {
+	retrySeconds := max(1, int(math.Ceil(exceeded.retryAfter.Seconds())))
 
-	retrySeconds := max(1, int(math.Ceil(retryAfter.Seconds())))
+	telemetry.RecordLimiter(r.Context(), exceeded.limiter)
+	slog.WarnContext(r.Context(), "rate limit exceeded",
+		append(routeAttributes(r), "ip", ip, "limiter", exceeded.limiter, "retry_after_s", retrySeconds)...)
+
 	w.Header().Set("Retry-After", strconv.Itoa(retrySeconds))
 
 	if IsAPIRequest(r) {
 		api.WriteError(w, r, api.RateLimited("Too many authentication attempts. Try again later."))
 	} else {
+		telemetry.RecordProblem(r.Context(), "rate_limited")
 		http.Error(w, "Too many requests. Please try again later.", http.StatusTooManyRequests)
 	}
 }

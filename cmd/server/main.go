@@ -14,6 +14,7 @@ import (
 	"github.com/YashedP/Anchor/internal/app"
 	"github.com/YashedP/Anchor/internal/config"
 	"github.com/YashedP/Anchor/internal/logger"
+	"github.com/YashedP/Anchor/internal/logger/logtext"
 	"github.com/YashedP/Anchor/internal/routes"
 	"github.com/YashedP/Anchor/internal/telemetry"
 )
@@ -43,8 +44,14 @@ const (
 //	@name						Authorization
 
 func main() {
-	if err := runMain(); err != nil {
-		slog.Error("server stopped with error", "error", err)
+	err := runMain()
+	if err != nil {
+		slog.Error("server stopped with error", "error_kind", telemetry.ErrorKind(err), "error", logtext.Clean(err))
+	}
+
+	logger.Flush()
+
+	if err != nil {
 		os.Exit(1)
 	}
 }
@@ -61,7 +68,7 @@ func runMain() error {
 	logger.Init(cfg.IsDevelopment(), cfg.SentryDSN, cfg.ServiceName, cfg.AppEnv)
 
 	if !cfg.EnvFileLoaded {
-		slog.Info("no .env file found, using environment variables")
+		slog.InfoContext(ctx, "no .env file found, using environment variables")
 	}
 
 	// The deferred flush runs after the server and database have stopped, so
@@ -85,7 +92,7 @@ func runMain() error {
 	handler := routes.SetupRoutes(application)
 	application.StartBackground(ctx)
 
-	slog.Info("server starting", "port", cfg.Port, "url", cfg.AppURL)
+	slog.InfoContext(ctx, "server starting", "version", telemetry.Version(), "port", cfg.Port, "url", cfg.AppURL)
 
 	server := &http.Server{
 		Addr:              ":" + cfg.Port,
@@ -94,6 +101,8 @@ func runMain() error {
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      writeTimeout,
 		IdleTimeout:       idleTimeout,
+		// What net/http itself complains about, such as a broken TLS handshake.
+		ErrorLog: logger.StdLogger("http server complaint", slog.LevelWarn),
 	}
 
 	serveErr := serve(ctx, server, shutdownTimeout)
@@ -107,6 +116,8 @@ func runMain() error {
 	case closeErr != nil:
 		return fmt.Errorf("close app: %w", closeErr)
 	default:
+		slog.InfoContext(ctx, "server stopped", "version", telemetry.Version())
+
 		return nil
 	}
 }

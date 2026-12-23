@@ -51,8 +51,6 @@ func (s *Service) StartPasswordReset(ctx context.Context, email string) (*EmailA
 
 	err = s.emailService.SendPasswordResetCodeEmail(ctx, email, formatEmailAuthCode(code), s.emailTokenExpiry)
 	if err != nil {
-		slog.ErrorContext(ctx, "failed to send password reset code", "error", err)
-
 		return start, fmt.Errorf("%w: %w", ErrForgotPasswordDelivery, err)
 	}
 
@@ -130,6 +128,8 @@ func (s *Service) ResetPassword(
 
 		return nil, fmt.Errorf("complete password reset: %w", err)
 	}
+
+	slog.InfoContext(ctx, "password reset; sessions replaced", "user_id", userID, "session_id", sessionStart.Session.ID)
 
 	sessionStart, err = s.withAccessToken(sessionStart)
 	if err != nil {

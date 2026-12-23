@@ -1,4 +1,3 @@
-//nolint:wsl_v5 // Command setup and cleanup result handling are intentionally linear.
 package main
 
 import (
@@ -12,23 +11,35 @@ import (
 	"syscall"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"github.com/YashedP/Anchor/internal/config"
 	"github.com/YashedP/Anchor/internal/db"
 	"github.com/YashedP/Anchor/internal/identity"
 	"github.com/YashedP/Anchor/internal/identity/store"
 	"github.com/YashedP/Anchor/internal/logger"
+	"github.com/YashedP/Anchor/internal/logger/logtext"
 	"github.com/YashedP/Anchor/internal/service"
+	"github.com/YashedP/Anchor/internal/telemetry"
 	"github.com/YashedP/Anchor/internal/timestamp"
 )
 
 const (
 	defaultBatchSize  = 500
 	defaultMaxBatches = 10
+
+	cleanupJobName = "database cleanup"
+	// cleanupSpanBudget keeps the trace readable; the batches have no fixed bound.
+	cleanupSpanBudget = 200
 )
 
 func main() {
-	if err := runMain(); err != nil {
-		slog.Error("database cleanup failed", "error", err)
+	err := runMain()
+
+	logger.Flush()
+
+	if err != nil {
+		// Logged with its trace, inside the run.
 		os.Exit(1)
 	}
 }
@@ -38,52 +49,158 @@ func runMain() error {
 	maxBatches := flag.Int("max-batches", defaultMaxBatches, "maximum batches processed per resource")
 
 	flag.Parse()
-	if *batchSize <= 0 || *maxBatches <= 0 {
-		return service.ErrInvalidDatabaseCleanupLimit
-	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	cfg, err := config.Load()
-	if err != nil {
-		return fmt.Errorf("load configuration: %w", err)
+
+	cfg, cfgErr := config.Load()
+
+	monitoring := cfg
+	if cfgErr != nil {
+		monitoring = config.Monitoring()
 	}
 
-	logger.Init(cfg.IsDevelopment(), cfg.SentryDSN, cfg.ServiceName, cfg.AppEnv)
+	logger.Init(monitoring.IsDevelopment(), monitoring.SentryDSN, monitoring.ServiceName, monitoring.AppEnv)
 
-	if !cfg.EnvFileLoaded {
-		slog.Info("no .env file found, using environment variables")
+	if cfgErr == nil && !cfg.EnvFileLoaded {
+		slog.InfoContext(ctx, "no .env file found, using environment variables")
 	}
 
+	// The deferred flush runs last, so the run's trace and metrics are sent.
+	shutdownTelemetry := telemetry.Setup(ctx, telemetry.Config{
+		ServiceName: monitoring.ServiceName,
+		Environment: monitoring.AppEnv,
+		Endpoint:    monitoring.OTLPEndpoint,
+	})
+	defer shutdownTelemetry()
+
+	return runJob(ctx, *batchSize, *maxBatches, func(ctx context.Context) (cleaner, func() error, error) {
+		if cfgErr != nil {
+			return nil, nil, fmt.Errorf("load configuration: %w", cfgErr)
+		}
+
+		return openCleanup(ctx, cfg)
+	})
+}
+
+// cleaner is the work itself, apart from what it needs to start.
+type cleaner interface {
+	Run(ctx context.Context, expiredAt timestamp.Time, batchSize, maxBatches int) (service.DatabaseCleanupResult, error)
+}
+
+var _ cleaner = (*service.DatabaseCleanupService)(nil)
+
+// runJob is the whole command as one job: a configuration or database that
+// is not there fails the run like the cleanup itself does, and is logged
+// inside its trace.
+func runJob(ctx context.Context, batchSize, maxBatches int, open func(context.Context) (cleaner, func() error, error)) error {
+	return telemetry.RunJob(ctx, cleanupJobName, func(ctx context.Context, job *telemetry.Job) error { //nolint:wrapcheck // The run's own error.
+		job.SetAttributes(
+			attribute.Int("cleanup.batch_size", batchSize),
+			attribute.Int("cleanup.max_batches", maxBatches),
+		)
+
+		startedAt := time.Now()
+
+		if batchSize <= 0 || maxBatches <= 0 {
+			logNotRun(ctx, service.ErrInvalidDatabaseCleanupLimit)
+
+			return service.ErrInvalidDatabaseCleanupLimit
+		}
+
+		cleanup, closePool, err := open(ctx)
+		if err != nil {
+			logNotRun(ctx, err)
+
+			return err
+		}
+
+		result, err := cleanup.Run(ctx, timestamp.Now(), batchSize, maxBatches)
+
+		describeCleanup(job, result)
+		logCleanup(ctx, result, time.Since(startedAt), err)
+
+		return finish(ctx, err, closePool())
+	},
+		telemetry.WithJobSpanBudget(cleanupSpanBudget),
+		telemetry.WithJobLastSuccess(),
+	)
+}
+
+// openCleanup builds the cleanup from the configuration, and returns with it the
+// function that closes its database.
+func openCleanup(ctx context.Context, cfg *config.Config) (*service.DatabaseCleanupService, func() error, error) {
 	database, err := db.Init(ctx, cfg.DBDriver, cfg.DBConnection)
 	if err != nil {
-		return fmt.Errorf("initialize database: %w", err)
+		return nil, nil, fmt.Errorf("initialize database: %w", err)
 	}
 
-	cleanupService := service.NewDatabaseCleanupService(identity.NewCleanup(store.NewDatabaseCleanupRepository(database)))
-	startedAt := time.Now()
-	result, cleanupErr := cleanupService.Run(ctx, timestamp.Now(), *batchSize, *maxBatches)
-	closeErr := database.Close()
+	return service.NewDatabaseCleanupService(
+		identity.NewCleanup(store.NewDatabaseCleanupRepository(database)),
+	), database.Close, nil
+}
 
-	slog.Info(
-		"database cleanup run finished",
-		"duration_ms", time.Since(startedAt).Milliseconds(),
+// logNotRun logs why the cleanup could not start.
+func logNotRun(ctx context.Context, err error) {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		slog.InfoContext(ctx, "database cleanup interrupted", "error", logtext.Error(err))
+
+		return
+	}
+
+	slog.ErrorContext(ctx, "database cleanup did not run", "error_kind", telemetry.ErrorKind(err), "error", logtext.Clean(err))
+}
+
+// finish is the run's error once the pool was closed. The cleanup's own was
+// logged already; a close that failed is logged here.
+func finish(ctx context.Context, cleanupErr, closeErr error) error {
+	if closeErr == nil {
+		return cleanupErr
+	}
+
+	slog.ErrorContext(ctx, "database pool not closed after a cleanup", "error_kind", telemetry.ErrorKind(closeErr), "error", logtext.Clean(closeErr))
+
+	return errors.Join(cleanupErr, fmt.Errorf("close database: %w", closeErr))
+}
+
+// describeCleanup puts what was cleaned on the run's span. A run that found
+// nothing expired is idle and leaves no trace.
+func describeCleanup(job *telemetry.Job, result service.DatabaseCleanupResult) {
+	job.SetAttributes(
+		attribute.Int64("cleanup.auth_grants_deleted", result.AuthGrants.Deleted),
+		attribute.Int64("cleanup.email_auth_challenges_deleted", result.EmailAuthChallenges.Deleted),
+		attribute.Int64("cleanup.sessions_deleted", result.Sessions.Deleted),
+		attribute.Bool("cleanup.auth_grants_limit_reached", result.AuthGrants.BatchLimitReached),
+		attribute.Bool("cleanup.email_auth_challenges_limit_reached", result.EmailAuthChallenges.BatchLimitReached),
+		attribute.Bool("cleanup.sessions_limit_reached", result.Sessions.BatchLimitReached),
+	)
+
+	if result.AuthGrants.Deleted+result.EmailAuthChallenges.Deleted+result.Sessions.Deleted == 0 {
+		job.Idle()
+	}
+}
+
+// logCleanup logs the run's one line, inside its trace: what was deleted, and
+// for a run that failed or was stopped, which may have deleted something first,
+// why it ended.
+func logCleanup(ctx context.Context, result service.DatabaseCleanupResult, elapsed time.Duration, err error) {
+	attrs := []any{
+		"duration_ms", elapsed.Milliseconds(),
 		"auth_grants_deleted", result.AuthGrants.Deleted,
 		"auth_grants_limit_reached", result.AuthGrants.BatchLimitReached,
 		"email_auth_challenges_deleted", result.EmailAuthChallenges.Deleted,
 		"email_auth_challenges_limit_reached", result.EmailAuthChallenges.BatchLimitReached,
 		"sessions_deleted", result.Sessions.Deleted,
 		"sessions_limit_reached", result.Sessions.BatchLimitReached,
-	)
-	if cleanupErr != nil && closeErr != nil {
-		return errors.Join(cleanupErr, fmt.Errorf("close database: %w", closeErr))
-	}
-	if cleanupErr != nil {
-		return fmt.Errorf("run database cleanup: %w", cleanupErr)
-	}
-	if closeErr != nil {
-		return fmt.Errorf("close database: %w", closeErr)
 	}
 
-	return nil
+	switch {
+	case err == nil:
+		slog.InfoContext(ctx, "database cleanup run finished", attrs...)
+	case errors.Is(ctx.Err(), context.Canceled):
+		// The next run does the rest.
+		slog.InfoContext(ctx, "database cleanup interrupted", append(attrs, "error", logtext.Error(err))...)
+	default:
+		slog.ErrorContext(ctx, "database cleanup failed", append(attrs, "error_kind", telemetry.ErrorKind(err), "error", logtext.Clean(err))...)
+	}
 }

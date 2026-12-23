@@ -152,7 +152,7 @@ Use targeted Make targets for fast iteration when useful, but before every commi
 | Routes | `internal/routes/routes.go` |
 | Dependency wiring | `internal/app/app.go` |
 | Config | `internal/config/config.go`, `.env.example` |
-| Logging, tracing, metrics | `internal/logger/`, `internal/telemetry/`, `internal/middleware/logging.go` |
+| Logging, tracing, metrics | `docs/operations.md` (rules, trace names, attributes, lines), `internal/logger/`, `internal/telemetry/`, `internal/middleware/{logging,trace}.go`, `internal/service/{worker,delivery}_telemetry.go` |
 | API helpers | `internal/api/` |
 | Identity (sign-in, sessions, refresh, recent auth) | `internal/identity/`, `internal/identity/store/`, `internal/authtoken/`, `internal/oidcverify/` |
 | Web session (cookies, CSRF, auth handlers) | `internal/httpcookie/`, `internal/middleware/`, `internal/handler/{auth,account,session}.go`, `internal/model/principal.go` |

@@ -52,14 +52,14 @@ func Init(ctx context.Context, driver, connection string) (*sqlx.DB, error) {
 	db.SetMaxIdleConns(maxIdleConns)
 	db.SetConnMaxLifetime(connMaxLifetime)
 
-	slog.Info("database connected", "driver", driver)
-
 	err = db.PingContext(ctx)
 	if err != nil {
 		_ = db.Close()
 
 		return nil, fmt.Errorf("failed to ping database: %w", err)
 	}
+
+	slog.InfoContext(ctx, "database connected", "driver", driver)
 
 	return db, nil
 }

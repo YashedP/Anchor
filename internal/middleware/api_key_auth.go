@@ -4,19 +4,32 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"strconv"
 	"strings"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/YashedP/Anchor/internal/api"
 	"github.com/YashedP/Anchor/internal/ctxkeys"
 	"github.com/YashedP/Anchor/internal/model"
 	"github.com/YashedP/Anchor/internal/ratelimit"
 	"github.com/YashedP/Anchor/internal/service"
+	"github.com/YashedP/Anchor/internal/telemetry"
 )
 
 const bearerScheme = "Bearer"
+
+// The API-key rate limiters' names on the line and span of a request they refuse.
+const (
+	limiterPerKey    = "api_key_per_key"
+	limiterPerUser   = "api_key_per_user"
+	limiterFailedIP  = "api_key_failed_ip"
+	limiterFailedKey = "api_key_failed_key"
+)
 
 var (
 	errDuplicateAuthorization = errors.New("duplicate authorization headers")
@@ -131,10 +144,13 @@ func authenticateAPIKeyRequest(
 
 	ip := resolver.Resolve(r)
 	if bearerErr != nil {
-		if !recordFailedAuthAttempt(w, r, limiters.FailedIP, "ip:"+ip) {
+		noteKeyRefused(r, keyRefusedHeader, "")
+
+		if !recordFailedAuthAttempt(w, r, limiters.FailedIP, limiterFailedIP, "ip:"+ip) {
 			return r, true
 		}
 
+		logKeyRefused(r, keyRefusedHeader, "")
 		writeBearerUnauthorized(w, r, "The bearer token is malformed.")
 
 		return r, true
@@ -162,10 +178,13 @@ func authenticateAPIKeyCredential(
 ) (*http.Request, bool) {
 	keyID := service.APIKeyIDFromRaw(rawBearer, apiKeyPrefix)
 	if keyID == "" {
-		if !recordFailedAuthAttempt(w, r, limiters.FailedIP, "ip:"+ip) {
+		noteKeyRefused(r, keyRefusedMalformed, "")
+
+		if !recordFailedAuthAttempt(w, r, limiters.FailedIP, limiterFailedIP, "ip:"+ip) {
 			return r, true
 		}
 
+		logKeyRefused(r, keyRefusedMalformed, "")
 		writeBearerUnauthorized(w, r, "The bearer token is invalid.")
 
 		return r, true
@@ -182,31 +201,37 @@ func authenticateAPIKeyCredential(
 		return r, true
 	}
 
-	if !enforceAuthenticatedRateLimit(w, r, limiters.PerKey, "key:"+key.ID) ||
-		!enforceAuthenticatedRateLimit(w, r, limiters.PerUser, "user:"+key.UserID) {
-		return r, true
-	}
-
-	ctx := ctxkeys.Set(r.Context(), ctxkeys.Principal, model.Principal{
+	principal := model.Principal{
 		Subject:      key.UserID,
 		Kind:         model.CredentialKindAPIKey,
 		CredentialID: key.ID,
 		Scopes:       key.Actions,
-	})
+	}
+	// Before the rate limits, so a refused request's trace names its caller too.
+	tracePrincipal(r.Context(), principal)
 
-	return r.WithContext(ctx), false
+	if !enforceAuthenticatedRateLimit(w, r, limiters.PerKey, limiterPerKey, "key:"+key.ID) ||
+		!enforceAuthenticatedRateLimit(w, r, limiters.PerUser, limiterPerUser, "user:"+key.UserID) {
+		return r, true
+	}
+
+	return r.WithContext(ctxkeys.Set(r.Context(), ctxkeys.Principal, principal)), false
 }
 
 func handleAPIKeyAuthenticationError(w http.ResponseWriter, r *http.Request, err error, ip, keyID string, limiters APIKeyRateLimiters) {
 	if isInvalidAPIKeyError(err) {
-		if !recordFailedAuthAttempt(w, r, limiters.FailedIP, "ip:"+ip) {
+		reason := apiKeyRefusal(err)
+		noteKeyRefused(r, reason, keyID)
+
+		if !recordFailedAuthAttempt(w, r, limiters.FailedIP, limiterFailedIP, "ip:"+ip) {
 			return
 		}
 
-		if keyID != "" && !recordFailedAuthAttempt(w, r, limiters.FailedKey, "key:"+keyID) {
+		if keyID != "" && !recordFailedAuthAttempt(w, r, limiters.FailedKey, limiterFailedKey, "key:"+keyID) {
 			return
 		}
 
+		logKeyRefused(r, reason, keyID)
 		writeBearerUnauthorized(w, r, "The bearer token is invalid.")
 
 		return
@@ -262,18 +287,71 @@ func isInvalidAPIKeyError(err error) bool {
 		errors.Is(err, service.ErrAPIKeyIPNotAllowed)
 }
 
-func recordFailedAuthAttempt(w http.ResponseWriter, r *http.Request, limiter ratelimit.Limiter, key string) bool {
+// Why a key was refused. The caller is told invalid_token for each of them.
+const (
+	keyRefusedHeader    = "malformed_header"
+	keyRefusedMalformed = "malformed"
+)
+
+// apiKeyRefusal is the reason of an error isInvalidAPIKeyError accepts.
+// "invalid" is a key nobody has, or one with a wrong secret.
+func apiKeyRefusal(err error) string {
+	switch {
+	case errors.Is(err, service.ErrAPIKeyMalformed):
+		return keyRefusedMalformed
+	case errors.Is(err, service.ErrAPIKeyRevoked):
+		return "revoked"
+	case errors.Is(err, service.ErrAPIKeyExpired):
+		return "expired"
+	case errors.Is(err, service.ErrAPIKeySuspended):
+		return "suspended"
+	case errors.Is(err, service.ErrAPIKeyNotYetValid):
+		return "not_yet_valid"
+	case errors.Is(err, service.ErrAPIKeyIPNotAllowed):
+		return "ip_not_allowed"
+	default:
+		return "invalid"
+	}
+}
+
+// noteKeyRefused puts the reason on the request's span. keyID is the public part
+// of the key, which its owner sees beside its name; it is empty when the key has
+// none in the right shape.
+func noteKeyRefused(r *http.Request, reason, keyID string) {
+	span := trace.SpanFromContext(r.Context())
+	span.SetAttributes(attribute.String("api_key.refused_reason", reason))
+
+	if keyID != "" {
+		span.SetAttributes(attribute.String("api_key.key_id", keyID))
+	}
+}
+
+// logKeyRefused writes the line that says why another service's calls fail. One
+// refused by a limiter for failed attempts has none, so guessing cannot fill the
+// log.
+func logKeyRefused(r *http.Request, reason, keyID string) {
+	route, _ := telemetry.RequestRoute(r)
+	fields := []any{"reason", reason, "route", route}
+
+	if keyID != "" {
+		fields = append(fields, "key_id", keyID)
+	}
+
+	slog.WarnContext(r.Context(), "api key refused", fields...)
+}
+
+func recordFailedAuthAttempt(w http.ResponseWriter, r *http.Request, limiter ratelimit.Limiter, name, key string) bool {
 	result := limiter.Allow(r.Context(), key)
 	if result.Allowed {
 		return true
 	}
 
-	writeRateLimited(w, r, result)
+	writeRateLimited(w, r, name, result)
 
 	return false
 }
 
-func enforceAuthenticatedRateLimit(w http.ResponseWriter, r *http.Request, limiter ratelimit.Limiter, key string) bool {
+func enforceAuthenticatedRateLimit(w http.ResponseWriter, r *http.Request, limiter ratelimit.Limiter, name, key string) bool {
 	result := limiter.Allow(r.Context(), key)
 	writeRateLimitHeaders(w, result)
 
@@ -281,12 +359,13 @@ func enforceAuthenticatedRateLimit(w http.ResponseWriter, r *http.Request, limit
 		return true
 	}
 
-	writeRateLimited(w, r, result)
+	writeRateLimited(w, r, name, result)
 
 	return false
 }
 
-func writeRateLimited(w http.ResponseWriter, r *http.Request, result ratelimit.Result) {
+func writeRateLimited(w http.ResponseWriter, r *http.Request, limiter string, result ratelimit.Result) {
+	telemetry.RecordLimiter(r.Context(), limiter)
 	writeRateLimitHeaders(w, result)
 	retryAfter := max(1, int(math.Ceil(result.ResetAfter.Seconds())))
 	w.Header().Set("Retry-After", strconv.Itoa(retryAfter))

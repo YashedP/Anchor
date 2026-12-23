@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"github.com/YashedP/Anchor/internal/model"
 	"github.com/YashedP/Anchor/internal/repository"
 	"github.com/YashedP/Anchor/internal/timestamp"
@@ -174,7 +176,9 @@ func (s *AnchorService) Notifications(
 }
 
 func logNotificationList(ctx context.Context, statusGroup string, resultCount int, startedAt time.Time) {
-	slog.InfoContext(ctx, "Anchor notifications listed",
+	noteWork(ctx, attribute.Int("anchor.result_count", resultCount))
+	// The request line already says that and how fast the list was read.
+	slog.DebugContext(ctx, "Anchor notifications listed",
 		"status_group", statusGroup,
 		"result_count", resultCount,
 		"duration_ms", time.Since(startedAt).Milliseconds(),

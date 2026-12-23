@@ -800,6 +800,8 @@ func (s *AnchorService) CompleteNextAutomation(
 	existing, lookupErr := s.repo.AutomationNotificationByIdempotency(ctx, userID, automationID, idempotencyKey)
 	switch {
 	case lookupErr == nil && existing.CompletedEarly:
+		notificationReplayed(ctx, existing)
+
 		return &model.CompleteNextAutomationResponse{Notification: existing, Automation: automation}, true, nil
 	case lookupErr == nil:
 		return nil, false, ErrAutomationUpcomingRunStarted
@@ -871,6 +873,8 @@ func (s *AnchorService) CompleteNextAutomation(
 			if currentErr != nil {
 				return nil, false, fmt.Errorf("reload automation after early completion replay: %w", currentErr)
 			}
+			notificationReplayed(ctx, existing)
+
 			return &model.CompleteNextAutomationResponse{Notification: existing, Automation: current}, true, nil
 		}
 		if lookupErr == nil {
@@ -881,6 +885,8 @@ func (s *AnchorService) CompleteNextAutomation(
 	if err != nil {
 		return nil, false, fmt.Errorf("complete automation next run: %w", err)
 	}
+
+	notificationCreated(ctx, notification)
 
 	return &model.CompleteNextAutomationResponse{
 		Notification: notification,
@@ -916,8 +922,11 @@ func (s *AnchorService) Trigger(ctx context.Context, userID, automationID string
 		switch {
 		case lookupErr == nil:
 			if existing.CanonicalRequestHash == nil || *existing.CanonicalRequestHash != hash {
+				noteWork(ctx, notificationAttributes(existing)...)
+
 				return nil, false, repository.ErrIdempotencyConflict
 			}
+			notificationReplayed(ctx, existing)
 
 			return existing, true, nil
 		case !errors.Is(lookupErr, repository.ErrNotificationNotFound):
@@ -972,13 +981,15 @@ func (s *AnchorService) Trigger(ctx context.Context, userID, automationID string
 		if input.IdempotencyKey != "" {
 			existing, lookupErr := s.repo.AutomationNotificationByIdempotency(ctx, userID, automationID, input.IdempotencyKey)
 			if lookupErr == nil && existing.CanonicalRequestHash != nil && *existing.CanonicalRequestHash == hash {
+				notificationReplayed(ctx, existing)
+
 				return existing, true, nil
 			}
 		}
 
 		return nil, false, fmt.Errorf("persist triggered notification: %w", err)
 	}
-	markNotificationCreated(ctx, notification)
+	notificationCreated(ctx, notification)
 
 	return notification, false, nil
 }
@@ -1073,8 +1084,11 @@ func (s *AnchorService) CreateDirectNotification(
 	switch {
 	case lookupErr == nil:
 		if existing.CanonicalRequestHash == nil || *existing.CanonicalRequestHash != hash {
+			noteWork(ctx, notificationAttributes(existing)...)
+
 			return nil, false, repository.ErrIdempotencyConflict
 		}
+		notificationReplayed(ctx, existing)
 
 		return existing, true, nil
 	case !errors.Is(lookupErr, repository.ErrNotificationNotFound):
@@ -1135,12 +1149,14 @@ func (s *AnchorService) CreateDirectNotification(
 		existing, lookupErr := s.repo.DirectNotificationByIdempotency(ctx, userID, input.IdempotencyKey)
 		if lookupErr == nil && existing.CanonicalRequestHash != nil &&
 			*existing.CanonicalRequestHash == hash {
+			notificationReplayed(ctx, existing)
+
 			return existing, true, nil
 		}
 
 		return nil, false, fmt.Errorf("persist direct notification: %w", err)
 	}
-	markNotificationCreated(ctx, notification)
+	notificationCreated(ctx, notification)
 
 	return notification, false, nil
 }
@@ -1247,6 +1263,7 @@ func (s *AnchorService) Notification(ctx context.Context, userID, notificationID
 	if err != nil {
 		return nil, fmt.Errorf("get notification: %w", err)
 	}
+	noteWork(ctx, notificationAttributes(notification)...)
 	attempts, err := s.repo.DeliveryAttempts(ctx, userID, notificationID)
 	if err != nil {
 		return nil, fmt.Errorf("get notification delivery attempts: %w", err)
@@ -1272,6 +1289,8 @@ func (s *AnchorService) Respond(ctx context.Context, userID, notificationID, act
 	if err != nil {
 		return nil, fmt.Errorf("load notification for response: %w", err)
 	}
+	noteWork(ctx, notificationAttributes(notification)...)
+	noteWork(ctx, actionKey.String(action))
 
 	now := timestamp.From(s.clock.Now())
 	from := []model.NotificationState{model.NotificationQueued, model.NotificationActive, model.NotificationSnoozed}
@@ -1292,6 +1311,7 @@ func (s *AnchorService) Respond(ctx context.Context, userID, notificationID, act
 			if _, cancelErr := s.repo.CancelNotificationDeliveries(ctx, userID, notificationID, now); cancelErr != nil {
 				return nil, fmt.Errorf("cancel acknowledged delivery cycle: %w", cancelErr)
 			}
+			notificationAnswered(ctx, notification, updated, action)
 
 			return updated, nil
 		} else {
@@ -1331,6 +1351,7 @@ func (s *AnchorService) Respond(ctx context.Context, userID, notificationID, act
 	if _, cancelErr := s.repo.CancelNotificationDeliveries(ctx, userID, notificationID, now); cancelErr != nil {
 		return nil, fmt.Errorf("cancel responded delivery cycle: %w", cancelErr)
 	}
+	notificationAnswered(ctx, notification, updated, action)
 
 	return updated, nil
 }

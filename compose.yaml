@@ -28,6 +28,10 @@ services:
         max-size: "20m"
         max-file: "3"
     restart: unless-stopped
+    # Docker's own limit is 10 seconds, which the server alone may use to finish
+    # open requests. The loops stop at once; after them come the last spans and
+    # metrics (5 seconds) and Sentry (2).
+    stop_grace_period: 30s
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/health"]
       interval: 10s

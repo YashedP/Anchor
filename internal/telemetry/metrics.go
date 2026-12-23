@@ -17,14 +17,17 @@ const meterName = "app"
 // a URL, a raw path or an error message: every distinct value becomes a new
 // time series, and Prometheus runs out of memory. Ids belong in logs and traces.
 //
+// Never name an attribute job or instance: Prometheus sets both on every
+// series, and its value replaces the app's.
+//
 //nolint:ireturn // The OpenTelemetry API hands out meters and instruments as interfaces.
 func Meter() metric.Meter {
 	return otel.Meter(meterName)
 }
 
 // Counter returns a counter for app-defined events, for example
-// Counter("suzu.scans", "Scheduled scans finished"). Prometheus shows it as
-// suzu_scans_total. Labels follow the rule on Meter.
+// Counter("goals.completed", "Goals completed"). Prometheus shows it as
+// goals_completed_total. Labels follow the rule on Meter.
 //
 //nolint:ireturn // The OpenTelemetry API hands out meters and instruments as interfaces.
 func Counter(name, description string) metric.Int64Counter {
@@ -39,11 +42,18 @@ func Counter(name, description string) metric.Int64Counter {
 }
 
 // Histogram returns a histogram for app-defined measurements in the given
-// unit, "s" for durations. Labels follow the rule on Meter.
+// unit, "s" for durations. Labels follow the rule on Meter. Without boundaries
+// the buckets are OpenTelemetry's defaults, which suit milliseconds; pass
+// boundaries for anything measured in seconds.
 //
 //nolint:ireturn // The OpenTelemetry API hands out meters and instruments as interfaces.
-func Histogram(name, description, unit string) metric.Float64Histogram {
-	histogram, err := Meter().Float64Histogram(name, metric.WithDescription(description), metric.WithUnit(unit))
+func Histogram(name, description, unit string, boundaries ...float64) metric.Float64Histogram {
+	options := []metric.Float64HistogramOption{metric.WithDescription(description), metric.WithUnit(unit)}
+	if len(boundaries) > 0 {
+		options = append(options, metric.WithExplicitBucketBoundaries(boundaries...))
+	}
+
+	histogram, err := Meter().Float64Histogram(name, options...)
 	if err != nil {
 		slog.Warn("metric not created", "metric", name, "error", err.Error())
 

@@ -2,7 +2,11 @@
 package handler
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/YashedP/Anchor/internal/authredirect"
@@ -80,5 +84,62 @@ func TestOAuthCallbackErrorRedirectURL(t *testing.T) {
 
 	if got, want := oauthCallbackErrorRedirectURL(cfg, oauthStateEnvelope{Mode: oauthModeRecentAuth}, authredirect.ErrorEmailNotVerified), "https://app.example.com/auth/recent/complete?recent_auth_error=email_not_verified"; got != want {
 		t.Fatalf("oauthCallbackErrorRedirectURL() recent auth = %q, want %q", got, want)
+	}
+}
+
+// Hypothesis: a failure of ours is logged as a refusal, or a refusal or a
+// caller that went away as a failure of ours.
+func TestOAuthFailureLevel(t *testing.T) {
+	t.Parallel()
+
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	for name, test := range map[string]struct {
+		gone bool
+		err  error
+		want slog.Level
+	}{
+		"refusal":     {false, identity.ErrOAuthIdentityAlreadyLinked, slog.LevelWarn},
+		"unexpected":  {false, errTestProviderRequestFailed, slog.LevelError},
+		"caller gone": {true, errTestProviderRequestFailed, slog.LevelInfo},
+	} {
+		ctx := t.Context()
+		if test.gone {
+			ctx = gone
+		}
+
+		if got := oauthFailureLevel(ctx, test.err); got != test.want {
+			t.Errorf("%s: level %v, want %v", name, got, test.want)
+		}
+	}
+}
+
+// Hypothesis: an unexpected error is logged by the handler and again by
+// api.WriteError, or a refusal is logged by neither.
+//
+//nolint:paralleltest // Replaces the process-wide logger.
+func TestRefusalIsLoggedAndUnexpectedErrorLeftToWriteError(t *testing.T) {
+	for name, test := range map[string]struct {
+		answer error
+		lines  int
+	}{
+		"wrong password":  {mapPasswordLoginError(identity.ErrInvalidCredentials), 1},
+		"unexpected":      {mapPasswordLoginError(errTestProviderRequestFailed), 0},
+		"email taken":     {mapEmailChangeError(identity.ErrEmailAlreadyExists), 1},
+		"email not sent":  {mapEmailChangeError(errTestProviderRequestFailed), 0},
+		"revoked session": {mapPasswordChangeError(identity.ErrSessionNotActive), 1},
+	} {
+		var lines bytes.Buffer
+
+		previous := slog.Default()
+
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&lines, nil)))
+		logRefusal(t.Context(), test.answer, "refused")
+		slog.SetDefault(previous)
+
+		if got := strings.Count(lines.String(), "\n"); got != test.lines {
+			t.Errorf("%s: %d lines, want %d", name, got, test.lines)
+		}
 	}
 }

@@ -1,15 +1,21 @@
 package logger
 
 import (
+	"context"
+	"log"
 	"log/slog"
 	"os"
+	"time"
 
 	"github.com/getsentry/sentry-go"
 	slogmulti "github.com/samber/slog-multi"
 	slogsentry "github.com/samber/slog-sentry/v2"
 
+	"github.com/YashedP/Anchor/internal/logger/logtext"
 	"github.com/YashedP/Anchor/internal/telemetry"
 )
+
+const sentryFlushTimeout = 2 * time.Second
 
 // Log is the global logger instance
 //
@@ -22,11 +28,12 @@ var Log *slog.Logger
 // Optionally sends errors to Sentry for error tracking
 //
 // Every stdout line carries service and env, plus trace_id and span_id when the
-// log call's context holds a span (docs/features/logging.md).
+// log call's context holds a span (docs/operations.md).
 func Init(isDev bool, sentryDSN, service, env string) {
 	var (
-		level    slog.Level
-		handlers []slog.Handler
+		level     slog.Level
+		handlers  []slog.Handler
+		sentryErr error
 	)
 
 	// Base handler for stdout (always enabled)
@@ -47,17 +54,15 @@ func Init(isDev bool, sentryDSN, service, env string) {
 
 	// Optional Sentry handler (sends errors only)
 	if sentryDSN != "" {
-		err := sentry.Init(sentry.ClientOptions{
+		sentryErr = sentry.Init(sentry.ClientOptions{
 			Dsn:              sentryDSN,
 			TracesSampleRate: 1.0,
 		})
-		if err == nil {
-			handlers = append(handlers, slogsentry.Option{
+		if sentryErr == nil {
+			// The same service, env and trace ids as the line on stdout.
+			handlers = append(handlers, telemetry.NewLogHandler(slogsentry.Option{
 				Level: slog.LevelError,
-			}.NewSentryHandler())
-
-			// Test Sentry connection
-			sentry.CaptureMessage("Sentry initialized successfully")
+			}.NewSentryHandler(), service, env))
 		}
 	}
 
@@ -73,4 +78,34 @@ func Init(isDev bool, sentryDSN, service, env string) {
 
 	Log = slog.New(handler)
 	slog.SetDefault(Log)
+
+	if sentryErr != nil {
+		// The error can quote the DSN, which holds a key.
+		slog.Warn("sentry not started; errors stay in the log only", "error_kind", telemetry.ErrorKind(sentryErr))
+	}
+}
+
+// Flush waits, for at most two seconds, until errors on their way to Sentry are
+// sent. Call it last before the process exits, or the error that stopped the
+// process can be lost. Without Sentry it does nothing.
+func Flush() {
+	sentry.Flush(sentryFlushTimeout)
+}
+
+// StdLogger is a standard library logger for a package that can only print
+// plain text. Each of its lines becomes one line with the fixed message and the
+// text, cleaned (logtext), in detail.
+func StdLogger(message string, level slog.Level) *log.Logger {
+	return log.New(lineWriter{message: message, level: level}, "", 0)
+}
+
+type lineWriter struct {
+	message string
+	level   slog.Level
+}
+
+func (w lineWriter) Write(line []byte) (int, error) {
+	slog.Log(context.Background(), w.level, w.message, "detail", logtext.Text(string(line)))
+
+	return len(line), nil
 }

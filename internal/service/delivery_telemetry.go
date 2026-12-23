@@ -4,11 +4,8 @@ import (
 	"context"
 	"time"
 
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
-	"go.opentelemetry.io/otel/trace"
 
 	"github.com/YashedP/Anchor/internal/model"
 	"github.com/YashedP/Anchor/internal/telemetry"
@@ -20,25 +17,23 @@ import (
 // trace. Each dispatch of a claimed delivery is one trace, "anchor.delivery",
 // and the request that created the notification is another. Both carry
 // anchor.notification_id, so a search for that id finds the whole story, and
-// every log line inside them carries the trace id.
+// every log line inside them carries the trace id. The loops' own traces are in
+// worker_telemetry.go, and the calls to Pushover have their spans in the
+// pushover package.
 //
 // Ids go on spans and log lines only. Metric labels come from the fixed lists
 // below.
 
 const (
-	deliveryTracerName = "github.com/YashedP/Anchor/internal/service"
-
-	notificationIDKey      = attribute.Key("anchor.notification_id")
-	deliveryIDKey          = attribute.Key("anchor.delivery_id")
-	deliveryCycleKey       = attribute.Key("anchor.delivery.cycle")
-	deliveryAttemptKey     = attribute.Key("anchor.delivery.attempt")
-	deliveryQueuedForKey   = attribute.Key("anchor.delivery.queued_seconds")
-	deliveryOutcomeKey     = attribute.Key("outcome")
-	deliveryUrgencyKey     = attribute.Key("urgency")
-	deliveryErrorTypeKey   = attribute.Key("error.type")
-	providerHTTPStatusKey  = attribute.Key("http.response.status_code")
-	providerNameKey        = attribute.Key("anchor.delivery.provider")
-	deliveryProviderSendOp = "pushover.send"
+	notificationIDKey    = attribute.Key("anchor.notification_id")
+	deliveryIDKey        = attribute.Key("anchor.delivery_id")
+	deliveryCycleKey     = attribute.Key("anchor.delivery.cycle")
+	deliveryAttemptKey   = attribute.Key("anchor.delivery.attempt")
+	deliveryQueuedForKey = attribute.Key("anchor.delivery.queued_seconds")
+	deliveryOutcomeKey   = attribute.Key("outcome")
+	deliveryUrgencyKey   = attribute.Key("urgency")
+	deliveryErrorTypeKey = attribute.Key("error.type")
+	providerNameKey      = attribute.Key("anchor.delivery.provider")
 
 	// Pushover priorities, as newDelivery assigns them.
 	pushoverPriorityImportant = 1
@@ -122,36 +117,20 @@ func urgencyLabel(priority int) string {
 	}
 }
 
-// startDeliverySpan opens the trace for one claimed delivery. It is called
-// only after a claim succeeds, so the dispatcher's empty one-second polls make
-// no traces.
-//
-//nolint:ireturn,spancheck // The OpenTelemetry API hands out spans as interfaces; endDeliverySpan ends this one.
-func startDeliverySpan(ctx context.Context, delivery *model.NotificationDelivery, now time.Time) (context.Context, trace.Span) {
-	return otel.Tracer(deliveryTracerName).Start(ctx, "anchor.delivery",
-		trace.WithSpanKind(trace.SpanKindConsumer),
-		trace.WithAttributes(
-			notificationIDKey.String(delivery.NotificationID),
-			deliveryIDKey.String(delivery.ID),
-			deliveryCycleKey.Int(delivery.Cycle),
-			deliveryUrgencyKey.String(urgencyLabel(delivery.Priority)),
-			// Replaced when the dispatch reaches a result.
-			deliveryOutcomeKey.String(string(deliveryOutcomeNotSent)),
-			providerNameKey.String(delivery.Provider),
-			deliveryQueuedForKey.Int64(int64(max(0, now.Sub(delivery.CreatedAt.Time)).Seconds())),
-		),
+// noteDelivery puts a claimed delivery on its trace.
+func noteDelivery(ctx context.Context, delivery *model.NotificationDelivery, now time.Time) {
+	noteWork(ctx,
+		notificationIDKey.String(delivery.NotificationID),
+		deliveryIDKey.String(delivery.ID),
+		userIDKey.String(delivery.UserID),
+		deliveryCycleKey.Int(delivery.Cycle),
+		deliveryUrgencyKey.String(urgencyLabel(delivery.Priority)),
+		// Replaced when the dispatch reaches a result.
+		deliveryOutcomeKey.String(string(deliveryOutcomeNotSent)),
+		providerNameKey.String(delivery.Provider),
+		deliveryQueuedForKey.Int64(int64(max(0, now.Sub(delivery.CreatedAt.Time)).Seconds())),
+		attemptLagKey.Int64(int64(max(0, now.Sub(delivery.NextAttemptAt.Time)).Seconds())),
 	)
-}
-
-// endDeliverySpan closes the dispatch trace. An error that escapes the
-// dispatch marks the span failed without putting the error text, which may
-// name provider details, on it.
-func endDeliverySpan(span trace.Span, err error) {
-	if err != nil {
-		span.SetStatus(codes.Error, "delivery dispatch failed")
-	}
-
-	span.End()
 }
 
 // recordOutcome puts the dispatch result on the span and counts it.
@@ -168,16 +147,15 @@ func (m deliveryInstruments) recordOutcome(
 		deliveryUrgencyKey.String(urgency),
 	}
 
-	span := trace.SpanFromContext(ctx)
-	span.SetAttributes(deliveryOutcomeKey.String(string(outcome)))
+	noteWork(ctx, deliveryOutcomeKey.String(string(outcome)))
 
 	if safeErrorCode != "" {
 		labels = append(labels, deliveryErrorTypeKey.String(safeErrorCode))
-		span.SetAttributes(deliveryErrorTypeKey.String(safeErrorCode))
+		noteWork(ctx, deliveryErrorTypeKey.String(safeErrorCode))
 	}
 
 	if outcome == deliveryOutcomeFailed || outcome == deliveryOutcomeSuspended {
-		span.SetStatus(codes.Error, safeErrorCode)
+		failWork(ctx)
 	}
 
 	m.results.Add(ctx, 1, metric.WithAttributes(labels...))
@@ -192,40 +170,14 @@ func (m deliveryInstruments) recordAccepted(ctx context.Context, delivery *model
 		metric.WithAttributes(deliveryUrgencyKey.String(urgencyLabel(delivery.Priority))))
 }
 
-// startProviderSendSpan opens the span around the provider call. The provider
-// client is not instrumented at the HTTP layer on purpose: Pushover is a third
-// party, so it gets no traceparent header, and its URLs can hold receipt ids.
-//
-//nolint:ireturn,spancheck // The OpenTelemetry API hands out spans as interfaces; endProviderSendSpan ends this one.
-func startProviderSendSpan(ctx context.Context) (context.Context, trace.Span) {
-	return otel.Tracer(deliveryTracerName).Start(ctx, deliveryProviderSendOp, trace.WithSpanKind(trace.SpanKindClient))
-}
-
-// endProviderSendSpan closes the provider span and records the call's
-// duration. httpStatus is zero when no response arrived; safeErrorCode is
-// empty on success.
-func (m deliveryInstruments) endProviderSendSpan(ctx context.Context, span trace.Span, started time.Time, httpStatus int, safeErrorCode string) {
+// recordSend records how long one send call took, the wait for one of the
+// client's two slots included. The call's own span leaves that wait out.
+func (m deliveryInstruments) recordSend(ctx context.Context, started time.Time, failed bool) {
 	outcome := sendOutcomeAccepted
-
-	if httpStatus != 0 {
-		span.SetAttributes(providerHTTPStatusKey.Int(httpStatus))
-	}
-
-	if safeErrorCode != "" {
+	if failed {
 		outcome = sendOutcomeError
-
-		span.SetAttributes(deliveryErrorTypeKey.String(safeErrorCode))
-		span.SetStatus(codes.Error, safeErrorCode)
 	}
-
-	span.End()
 
 	m.sendDuration.Record(ctx, time.Since(started).Seconds(),
 		metric.WithAttributes(deliveryOutcomeKey.String(outcome)))
-}
-
-// markNotificationCreated ties the creating request to the notification: the
-// request span gets the id that every later delivery trace carries.
-func markNotificationCreated(ctx context.Context, notification *model.Notification) {
-	trace.SpanFromContext(ctx).SetAttributes(notificationIDKey.String(notification.ID))
 }

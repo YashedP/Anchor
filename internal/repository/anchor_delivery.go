@@ -8,6 +8,8 @@ import (
 	"log/slog"
 
 	"github.com/jmoiron/sqlx"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/YashedP/Anchor/internal/model"
 	"github.com/YashedP/Anchor/internal/timestamp"
@@ -502,8 +504,11 @@ func (r *anchorRepository) ClaimDelivery(ctx context.Context, workerID string, o
 		return nil, fmt.Errorf("commit delivery claim: %w", err)
 	}
 	if candidate.State == string(model.DeliveryClaimed) {
-		slog.InfoContext(ctx, "Anchor delivery lease recovered",
-			"delivery_id", candidate.ID, "previous_worker_present", candidate.LeaseOwner != nil)
+		// The earlier send may have reached the phone, so this one can repeat it.
+		trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("anchor.delivery.lease_recovered", true))
+		slog.WarnContext(ctx, "Anchor delivery lease recovered",
+			"notification_id", delivery.NotificationID, "delivery_id", candidate.ID, "cycle", delivery.Cycle,
+			"user_id", delivery.UserID, "previous_worker_present", candidate.LeaseOwner != nil)
 	}
 	delivery.HydrateDocuments()
 

@@ -78,7 +78,7 @@ func (s *Service) refreshOnce(ctx context.Context, presentedHash string) (*Refre
 
 	switch {
 	case state.Current:
-		return s.rotateRefreshToken(ctx, presentedHash, now)
+		return s.rotateRefreshToken(ctx, session, presentedHash, now)
 	case !state.GraceAt.Before(graceCutoff.Time):
 		token, err := s.issueAccessToken(session)
 		if err != nil {
@@ -94,7 +94,7 @@ func (s *Service) refreshOnce(ctx context.Context, presentedHash string) (*Refre
 	}
 }
 
-func (s *Service) rotateRefreshToken(ctx context.Context, presentedHash string, now timestamp.Time) (*RefreshResult, error) {
+func (s *Service) rotateRefreshToken(ctx context.Context, current *model.Session, presentedHash string, now timestamp.Time) (*RefreshResult, error) {
 	nextToken, err := generateSessionToken()
 	if err != nil {
 		return nil, err
@@ -108,7 +108,7 @@ func (s *Service) rotateRefreshToken(ctx context.Context, presentedHash string, 
 	case errors.Is(err, store.ErrSessionNotFound):
 		return nil, errRefreshStateChanged
 	case errors.Is(err, store.ErrRefreshTokenLimitReached):
-		slog.WarnContext(ctx, "session reached its refresh-token limit; session ended")
+		slog.WarnContext(ctx, "session reached its refresh-token limit; session ended", "user_id", current.UserID, "session_id", current.ID)
 
 		return nil, ErrRefreshTokenInvalid
 	default:

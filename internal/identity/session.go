@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/YashedP/Anchor/internal/identity/store"
 	"github.com/YashedP/Anchor/internal/model"
@@ -145,6 +146,8 @@ func (s *Service) DeleteUserSession(ctx context.Context, userID, sessionID strin
 
 		return fmt.Errorf("delete user session: %w", err)
 	}
+
+	slog.InfoContext(ctx, "session revoked", "user_id", userID, "target_session_id", sessionID)
 
 	return nil
 }

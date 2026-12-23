@@ -8,5 +8,9 @@ coverage.out
 data/
 uploads/
 
-.git/
+# Only what names the commit; never .git/config, which can hold a token.
+.git/*
+!.git/HEAD
+!.git/refs
+!.git/packed-refs
 .DS_Store

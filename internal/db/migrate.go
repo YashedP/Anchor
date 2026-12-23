@@ -70,6 +70,9 @@ func migrationPathForDialect(dialect string) (string, error) {
 }
 
 func RunMigrations(db *sql.DB, driver string) error {
+	output := &gooseLogger{}
+	goose.SetLogger(output)
+
 	err := setupGoose(driver)
 	if err != nil {
 		return err
@@ -80,7 +83,7 @@ func RunMigrations(db *sql.DB, driver string) error {
 		return fmt.Errorf("failed to run migrations: %w", err)
 	}
 
-	slog.Info("migrations completed successfully")
+	slog.Info("migrations completed successfully", "applied", output.applied, "version", output.version)
 
 	return nil
 }
@@ -90,6 +93,9 @@ func RunMigrations(db *sql.DB, driver string) error {
 // Use this only from an explicit admin/CLI workflow when rolling back one Goose migration is the desired operator action.
 // Do not delete this helper just because it has no runtime callers.
 func MigrateDown(db *sql.DB, driver string) error {
+	output := &gooseLogger{}
+	goose.SetLogger(output)
+
 	err := setupGoose(driver)
 	if err != nil {
 		return err
@@ -100,7 +106,7 @@ func MigrateDown(db *sql.DB, driver string) error {
 		return fmt.Errorf("failed to rollback migration: %w", err)
 	}
 
-	slog.Info("rolled back one migration")
+	slog.Info("rolled back one migration", "undone", output.applied)
 
 	return nil
 }
