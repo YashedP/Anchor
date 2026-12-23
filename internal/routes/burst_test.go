@@ -199,6 +199,43 @@ func TestABurstOfRefusalsExplainsItself(t *testing.T) {
 			404, catchAllRoute, "/webhooks/REDACTED",
 			map[string]any{"problem_code": "unknown_path", "route_match": "unknown_path", "path_prefix": "/webhooks/", "content_type": plainText, "credential": "none"},
 		},
+		"service's call to a wrong address": {
+			"POST", "/v1/notification",
+			map[string]string{"Authorization": key},
+			403, catchAllRoute, "/v1/REDACTED",
+			map[string]any{
+				"problem_code": "invalid_csrf_token", "route_match": "unknown_path", "path_prefix": "/v1/", "content_type": problemJSON,
+				"credential": "api_key", "key_id": keyID,
+			},
+		},
+		"service's call with a wrong method": {
+			"PUT", "/v1/notifications",
+			map[string]string{"Authorization": key},
+			403, catchAllRoute, "/v1/notifications",
+			map[string]any{
+				"problem_code": "invalid_csrf_token", "route_match": "method_not_allowed", "path_prefix": "/v1/notifications", "content_type": problemJSON,
+				"credential": "api_key", "key_id": keyID,
+			},
+		},
+		"receipt callback with a wrong method": {
+			"GET", "/webhooks/pushover/receipts/" + marker, nil, 405, catchAllRoute, "/webhooks/pushover/receipts/REDACTED",
+			map[string]any{
+				"problem_code": "method_not_allowed", "route_match": "method_not_allowed", "path_prefix": "/webhooks/pushover/receipts/",
+				"content_type": plainText, "credential": "none",
+			},
+		},
+		"receipt callback nobody knows": {
+			"POST", "/webhooks/pushover/receipts/" + marker, nil, 404, "/webhooks/pushover/receipts/{delivery_public_id}",
+			"/webhooks/pushover/receipts/{delivery_public_id}",
+			map[string]any{"problem_code": "callback_not_found", "content_type": problemJSON, "credential": "none"},
+		},
+		"response link to a wrong address": { // Passes the CSRF check, unlike other paths under /v1/.
+			"POST", "/v1/notification-responses/" + marker + "/finish", nil, 404, catchAllRoute, "/v1/notification-responses/REDACTED",
+			map[string]any{
+				"problem_code": "unknown_path", "route_match": "unknown_path", "path_prefix": "/v1/notification-responses/",
+				"content_type": plainText, "credential": "none",
+			},
+		},
 		"foreign origin": {
 			"OPTIONS", "/v1/session",
 			map[string]string{"Origin": "https://evil.example"},

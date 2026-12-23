@@ -140,9 +140,10 @@ ORDER BY occurred_at, id;
 
 `increase()` and `rate()` need two samples. A series begins with its first count,
 so **something that happened once since the server started shows 0, or nothing**.
-For Anchor that is most refusals, and every ending that is rare. Each query below that this affects has
-the counter itself beside it: how often since the server last started. It goes back
-to 0 at every deploy. For one stretch of time, count lines in Loki:
+For Anchor that is most refusals, and every ending that is rare. Each query below
+that this affects has the counter itself beside it: how often since the server last
+started. It goes back to 0 at every deploy. For one stretch of time, count lines in
+Loki:
 
 ```logql
 sum by (route, status) (count_over_time({service_name="anchor-api"} |= "http request" | json | msg="http request" | status >= 400 [1h]))
@@ -220,6 +221,12 @@ a decision says.
    histogram_quantile(0.95, sum by (rule_kind, le) (increase(anchor_scheduler_lag_seconds_bucket{service_name="anchor-api"}[1d])))
    ```
 
+   The first of its kind shows nothing ([why](#when-a-metric-shows-nothing)). Since the server's start:
+
+   ```promql
+   histogram_quantile(0.95, sum by (rule_kind, le) (anchor_scheduler_lag_seconds_bucket{service_name="anchor-api"}))
+   ```
+
 3. **A prompt that was put off** has a `prompt_deferred` decision that says by what, and `until` when:
 
    ```logql
@@ -255,6 +262,12 @@ a decision says.
 
    ```promql
    histogram_quantile(0.95, sum by (operation, le) (increase(anchor_provider_duration_seconds_bucket{service_name="anchor-api"}[1h])))
+   ```
+
+   The first of its kind shows nothing ([why](#when-a-metric-shows-nothing)). Since the server's start:
+
+   ```promql
+   histogram_quantile(0.95, sum by (operation, le) (anchor_provider_duration_seconds_bucket{service_name="anchor-api"}))
    ```
 
 ### 2. Why Was It Never Delivered, Or Why Did It End Missed, Suppressed Or Failed?
@@ -302,6 +315,12 @@ a decision says.
    sum by (state, reason) (increase(anchor_notifications_ended_total{service_name="anchor-api", state=~"missed|suppressed|delivery_failed"}[1d]))
    ```
 
+   The first of its kind shows nothing ([why](#when-a-metric-shows-nothing)). Since the server's start:
+
+   ```promql
+   sum by (state, reason) (anchor_notifications_ended_total{service_name="anchor-api", state=~"missed|suppressed|delivery_failed"})
+   ```
+
 ### 3. Why Did The Phone Ring Twice, Or Go On Ringing After The Answer?
 
 1. Run the pair of queries. Count the rows with `outcome` `accepted`, and the attempts that failed.
@@ -336,7 +355,17 @@ a decision says.
    | `Anchor emergency receipt retained` | An `inform` Emergency: it is done for Anchor and rings until acknowledged, on purpose |
    | None of them | The pass did not reach it: [fault 2](#fault-2-one-bad-receipt-stops-the-reconciler) |
 
-4. **An acknowledgment on the phone that Anchor did not see.** The reconciler asks every 30 s. `Anchor emergency receipt expired` with `decided_by` `anchor_clock` means that Anchor's clock closed the receipt without asking, so an acknowledgment in its last seconds is lost. The checks themselves leave no trace while nothing changes.
+4. **An acknowledgment on the phone that Anchor did not see.** The reconciler asks every 30 s. `Anchor emergency receipt expired` with `decided_by` `anchor_clock` means that Anchor's clock closed the receipt without asking, so an acknowledgment in its last seconds is lost. The checks themselves leave no trace while nothing changes. Pushover also calls back. Its calls, and those that reached no route because the address or the method was wrong:
+
+   ```logql
+   {service_name="anchor-api"} |= "/webhooks/" | json | msg="http request" | line_format "{{.method}} {{.route}} {{.route_match}} {{.path_prefix}} {{.status}} {{.problem_code}} {{.trace_id}}"
+   ```
+
+   A good one has `route` `/webhooks/pushover/receipts/{delivery_public_id}` and 204. Who sent a wrong one is on its span; anyone can write that name:
+
+   ```traceql
+   { resource.service.name = "anchor-api" && span.route.match != "" && span.url.path =~ "/webhooks/.*" } | select(span.user_agent.original, span.client.address, span.url.path, span.route.match)
+   ```
 
 ### 4. A Service Says It Sent A Notification. What Did Anchor Do With It?
 
@@ -359,7 +388,10 @@ a decision says.
    | 409 `idempotency_conflict` | Refused: the key was used for other content. `idempotency_key_reused` names the notification that has it |
    | 409 `delivery_integration_required` | Refused: the owner has no Pushover credentials |
    | 401 `invalid_token` | The key was not accepted, and the caller is not told why. See below |
-   | 403 | The key does not have the action `notifications:create` |
+   | 401 `unauthorized` | It came without a key: `credential` is `none` |
+   | 403 `insufficient_scope` | The key does not have the action `notifications:create` |
+   | 403 `invalid_csrf_token` with `route_match` `unknown_path` or `method_not_allowed` | **The address or the method is wrong,** and the key was not looked at. The right one is `POST /v1/notifications` |
+   | 403 `api_key_not_allowed` | The address is one that takes no keys |
    | 422 | The content or the policy is not valid. The answer names the field; the line does not |
    | 429 | `limiter` names the limit |
    | No line at all | The call did not arrive. Ask the service, or the proxy |
@@ -368,7 +400,13 @@ a decision says.
    {service_name="anchor-api"} | json | trace_id="<trace id>" | msg=~"decision|Anchor notification created|api key refused"
    ```
 
-   A refused key has no `api_key_id`, because nobody was recognised:
+   A refused key has no `api_key_id`, because nobody was recognised. The query above does not find its requests; its public part does, also when the address was wrong:
+
+   ```logql
+   {service_name="anchor-api"} |= "http request" | json | msg="http request" | key_id="<ak...>" | line_format "{{.status}} {{.problem_code}} {{.route_match}} {{.path_prefix}} {{.trace_id}}"
+   ```
+
+   Why it was refused:
 
    ```logql
    {service_name="anchor-api"} |= "api key refused" | json | msg="api key refused" | line_format "{{.reason}} {{.key_id}} {{.route}}"
@@ -381,6 +419,12 @@ What each origin made, and how much of it was suppressed at once:
 
 ```promql
 sum by (origin, state) (increase(anchor_notifications_created_total{service_name="anchor-api"}[1d]))
+```
+
+The first of its kind shows nothing ([why](#when-a-metric-shows-nothing)). Since the server's start:
+
+```promql
+sum by (origin, state) (anchor_notifications_created_total{service_name="anchor-api"})
 ```
 
 ### 5. Why Did This Automation Or Reminder Not Fire, Or Fire At That Time?
@@ -441,7 +485,20 @@ sum by (origin, state) (increase(anchor_notifications_created_total{service_name
    sum by (job_name, outcome) (increase(job_runs_total{service_name="anchor-api", job_name=~"anchor.(scheduler|sweeper|delivery|reconciler)"}[10m]))
    ```
 
-   In ten minutes expect about 20 runs of `anchor.scheduler`, 60 of `anchor.sweeper`, up to 600 of `anchor.delivery` (fewer while Pushover is slow), and 20 of `anchor.reconciler` and one more for each callback. None of a loop is a loop that hangs or a process that is down.
+   In ten minutes expect about 20 runs of `anchor.scheduler`, 60 of `anchor.sweeper`, up to 600 of `anchor.delivery` (fewer while Pushover is slow), and 20 of `anchor.reconciler` and one more for each callback. None of a loop is a loop that hangs or a process that is down. In the first minutes after a start the number is too low.
+
+   When did each loop last end a run, in seconds? It is the loop's interval and up to a minute more, because metrics leave once a minute:
+
+   ```promql
+   time() - max by (job_name) (job_last_run_seconds{service_name="anchor-api", job_name=~"anchor.(scheduler|sweeper|delivery|reconciler)"})
+   ```
+
+   The same for its last run without an error. Much more than the first means that every run since then has failed:
+
+   ```promql
+   time() - max by (job_name) (job_last_success_seconds{service_name="anchor-api", job_name=~"anchor.(scheduler|sweeper|delivery|reconciler)"})
+   ```
+
 2. **Keeping up.** What waits, and for how long the oldest has, measured once a minute ([queues](#backlog-queues)):
 
    ```promql
@@ -463,6 +520,12 @@ sum by (origin, state) (increase(anchor_notifications_created_total{service_name
    sum by (job_name) (increase(job_runs_total{service_name="anchor-api", outcome="error"}[1h]))
    ```
 
+   The first of its kind shows nothing ([why](#when-a-metric-shows-nothing)). Since the server's start:
+
+   ```promql
+   sum by (job_name) (job_runs_total{service_name="anchor-api", outcome="error"})
+   ```
+
    The error of every run is on its trace, also of those without a line:
 
    ```traceql
@@ -475,10 +538,16 @@ sum by (origin, state) (increase(anchor_notifications_created_total{service_name
    sum by (kind) (increase(decisions_total{service_name="anchor-api"}[1d]))
    ```
 
+   The first of its kind shows nothing ([why](#when-a-metric-shows-nothing)). Since the server's start:
+
+   ```promql
+   sum by (kind) (decisions_total{service_name="anchor-api"})
+   ```
+
 ### 7. Is One Of The Six Known Faults At Work?
 
-These were found by reading the code and are **not fixed** (issue #9). Each has a
-mark in the telemetry, so its first real case can be recognised.
+These are known and **not fixed**. Each has a mark in the telemetry, so its first
+real case can be recognised, and all that is needed for that is here.
 
 #### Fault 1: One Bad Rule Stops The Scheduler
 
@@ -533,7 +602,8 @@ max(anchor_backlog_items{service_name="anchor-api", queue="deliveries_held"})
 sum(rate(decisions_total{service_name="anchor-api", kind="delivery_held"}[5m])) * 60
 ```
 
-The second is turns a minute, held rules included. Near 60 there is no turn left
+The second is turns a minute, held rules included. It needs two samples, so it says
+nothing about the first minutes after a start ([why](#when-a-metric-shows-nothing)). Near 60 there is no turn left
 for others, and `deliveries_due` grows.
 
 #### Fault 5: A Resend Every Second
@@ -825,8 +895,7 @@ To put together a visit, a scan, or a burst of requests:
 
 An address is not a person: many share one, and one person has several. The
 services that send notifications can share the address of their host; tell them
-apart by `api_key_id`. If the
-address is the proxy's, see the end of
+apart by `api_key_id`. If the address is the proxy's, see the end of
 [question 8](#8-why-was-this-request-refused-or-failed-and-for-whom).
 
 ### 14. Is Anchor Healthy Right Now?
@@ -1068,7 +1137,7 @@ Anchor's own:
 | `anchor.receipt.step` | `anchor.reconciler.receipt` | `cancel`, `expire` or `check` | app |
 | `anchor.notification.replay` | Requests | The idempotency key was seen before: nothing new is sent | app |
 | `anchor.action` | Requests | `acknowledge`, `complete`, `snooze`, `skip` or `cancel` | app |
-| `api_key.refused_reason`, `api_key.key_id` | Refused requests | As `reason` and `key_id` on `api key refused` | app |
+| `api_key.refused_reason` | Requests whose API key was refused | As `reason` on `api key refused` | app |
 | `anchor.response_link.refused_reason` | Refused response links | `missing`, `unknown_notification`, `unknown_token`, `link_expired`, `link_revoked`, `notification_ended`, `database_error` | app |
 | `anchor.callback.refused_reason` | Refused callbacks | `unknown`, `no_credential`, `credential_mismatch`, `database_error` | app |
 | `anchor.result_count` | `GET /v1/notifications` | How many | app |
@@ -1285,10 +1354,10 @@ These lines say it already, for the reasons marked †:
 ### Problem Codes
 
 `problem_code` on the line, `problem.code` on the span. The caller gets the same
-code in a problem document, but for these: `cors_origin_not_allowed`,
-`unknown_path`, `method_not_allowed`, everything a webhook is refused with, and
-`invalid_csrf_token` and `rate_limited` outside `/v1/` are answered in plain text
-without the code, and `client_closed_request` with nothing.
+code in a problem document, a receipt callback too, but for these:
+`cors_origin_not_allowed`, `unknown_path`, `method_not_allowed`,
+`invalid_csrf_token` outside `/v1/`, and `rate_limited` on `/auth/...` are answered
+in plain text without the code, and `client_closed_request` with nothing.
 
 <!-- table: problem-codes -->
 
@@ -1486,7 +1555,7 @@ Limits to know when reading:
 | A decision is recorded when it is made, also when the work around it failed afterwards | A decision whose result is not in the database. The same trace has the error |
 | A run that found nothing has no trace | `job_runs_total{outcome="idle"}` |
 | A process that was killed | Its last seconds of traces and metrics are lost, an unfinished job's trace too. The line `Anchor delivery lease recovered` follows when it was sending |
-| `increase()` does not see the first count of a series after a start | For something rare, count lines in Loki, or read the counter itself |
+| `increase()` does not see the first count of a series after a start | For something rare, count lines in Loki, or read the counter itself ([more](#when-a-metric-shows-nothing)) |
 | `sum` over the gauges would add the values of two processes in the minutes of a deploy | Use `max by (queue)` |
 | Traces end after 14 days, lines after 30, metrics after 90 | The database alone has the older history, without the reasons |
 | A wait under 50 ms has no span | It is in `wait_seconds_total` |
@@ -1494,7 +1563,7 @@ Limits to know when reading:
 | `GET /health` | Nothing at all |
 | Anyone can send a `traceparent` header | One trace can hold requests of strangers |
 | The collector was down | The time has lines, read later from Docker's files, and no traces or metrics |
-| The cleanup's lines | Not in Loki when it is run with `docker exec` (question 5) |
+| The cleanup's lines | Not in Loki when it is run with `docker exec` ([question 11](#11-did-the-last-cleanup-run-what-did-it-do-and-what-is-left)) |
 | The last minute | Not in Prometheus yet |
 
 ## Keeping This Guide
