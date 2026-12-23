@@ -20,7 +20,7 @@ func isBookkeeping(ctx context.Context) bool {
 		return false
 	}
 
-	if budget, ok := ctx.Value(spanBudgetKey{}).(*SpanBudget); ok {
+	if budget := spanBudgetFrom(ctx); budget != nil {
 		budget.bookkeeping.Add(1)
 	}
 

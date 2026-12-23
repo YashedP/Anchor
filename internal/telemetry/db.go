@@ -89,7 +89,7 @@ type kindOnlyTracer struct{ trace.Tracer }
 func (t kindOnlyTracer) Start(ctx context.Context, name string, options ...trace.SpanStartOption) (context.Context, trace.Span) {
 	ctx, span := t.Tracer.Start(ctx, name, options...) //nolint:spancheck // The caller ends it.
 
-	return ctx, kindOnlySpan{span} //nolint:spancheck // The caller ends it.
+	return ctx, kindOnlySpan{panicSafeSpan{span}} //nolint:spancheck // The caller ends it.
 }
 
 type kindOnlySpan struct{ trace.Span }

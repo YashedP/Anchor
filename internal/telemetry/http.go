@@ -3,71 +3,178 @@ package telemetry
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
-	"sync/atomic"
+	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/attribute"
+	semconv "go.opentelemetry.io/otel/semconv/v1.40.0"
 	"go.opentelemetry.io/otel/trace"
 )
 
 const (
 	httpServerOperation = "http.server"
-	// tokenPathSegment marks route patterns whose raw path holds a credential.
-	tokenPathSegment = "{token}"
+	// tokenPathParameter is always secret (WithSecretPathParameters).
+	tokenPathParameter = "token"
 	// unmatchedRoute is the http.route metric label of a request that no
 	// route pattern matched, most often one a middleware answered before the
 	// router. One fixed word, so dashboards never show an empty route.
 	unmatchedRoute = "unmatched"
+
+	// What one request may record (docs/features/logging.md, "Span budgets").
+	// The template's largest request, creating a goal, runs about 108
+	// statements, and no request makes more than a handful of outside calls.
+	requestStatementSpans = 200
+	requestClientSpans    = 50
+	requestClientReserve  = 10
 )
 
-// routeMatchKey carries a request's routeMatch from HTTPMiddleware to
-// RouteMiddleware through the request copies made in between.
-type routeMatchKey struct{}
+// MiddlewareOption changes what HTTPMiddleware records.
+type MiddlewareOption func(*middlewareOptions)
 
-// routeMatch records whether the mux matched a pattern for one request.
-type routeMatch struct {
-	matched atomic.Bool
+type middlewareOptions struct {
+	routes                         *http.ServeMux
+	secrets                        []string
+	statements, clientSpans, spare int
+}
+
+func newMiddlewareOptions(options []MiddlewareOption) *middlewareOptions {
+	chosen := &middlewareOptions{
+		secrets:     []string{tokenPathParameter},
+		statements:  requestStatementSpans,
+		clientSpans: requestClientSpans,
+		spare:       requestClientReserve,
+	}
+	for _, option := range options {
+		option(chosen)
+	}
+
+	return chosen
+}
+
+// WithRoutes gives HTTPMiddleware the app's router, so a request that a
+// middleware refuses before the router still names the route it was for
+// (RequestRoute). The router is only asked, and only for such a request.
+func WithRoutes(mux *http.ServeMux) MiddlewareOption {
+	return func(options *middlewareOptions) { options.routes = mux }
+}
+
+// WithSecretPathParameters marks path parameters whose value is a credential,
+// by the name they have in the route patterns: "receipt" for
+// /webhooks/receipts/{receipt}. The span of such a route shows the pattern and
+// not the path, whatever the method and also when the request was refused before
+// the router. {token} is always marked. Log lines never hold a parameter's
+// value, marked or not.
+func WithSecretPathParameters(names ...string) MiddlewareOption {
+	return func(options *middlewareOptions) { options.secrets = append(options.secrets, names...) }
+}
+
+// WithRequestSpanBudgets replaces the spans one request may record: statements
+// for the database, and clients for outside calls and waits, of which reserve
+// are kept for failed and slow ones (WithClientSpanBudget). The defaults are
+// 200, 50 and 10.
+func WithRequestSpanBudgets(statements, clients, reserve int) MiddlewareOption {
+	return func(options *middlewareOptions) {
+		options.statements, options.clientSpans, options.spare = statements, clients, reserve
+	}
+}
+
+// isSecret reports whether a route has a parameter marked as a credential.
+func (o *middlewareOptions) isSecret(route string) bool {
+	for segment := range strings.SplitSeq(route, "/") {
+		name, isParameter := strings.CutPrefix(segment, "{")
+		if isParameter && slices.Contains(o.secrets, strings.TrimSuffix(strings.TrimSuffix(name, "}"), "...")) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // HTTPMiddleware gives each request a server span and the standard
 // http.server.request.duration metric, and continues a W3C traceparent sent by
 // the caller. Place it outermost, so every later middleware and log line runs
 // inside the span, and pair it with RouteMiddleware around the mux.
-func HTTPMiddleware() func(http.Handler) http.Handler {
-	return newHTTPMiddleware()
+//
+// Each request has a span budget for its statements and one for its outside
+// calls (WithRequestSpanBudgets); what they left out is counted on its span, in
+// db.spans_refused and client.spans_refused.
+//
+// A handler's panic is logged here as one ERROR line with a cleaned value, and
+// marks the span failed with error.type "panic". Then http.ErrAbortHandler goes
+// on in its place: the client sees the connection cut, as without this
+// middleware, and neither net/http nor the span repeats the panic's text.
+func HTTPMiddleware(options ...MiddlewareOption) func(http.Handler) http.Handler {
+	return newHTTPMiddleware(newMiddlewareOptions(options))
 }
 
-func newHTTPMiddleware(options ...otelhttp.Option) func(http.Handler) http.Handler {
-	instrument := otelhttp.NewMiddleware(httpServerOperation, append(options, otelhttp.WithRouteTracking())...)
+func newHTTPMiddleware(options *middlewareOptions, instrumentation ...otelhttp.Option) func(http.Handler) http.Handler {
+	instrument := otelhttp.NewMiddleware(httpServerOperation, append(instrumentation, otelhttp.WithRouteTracking())...)
 
 	return func(next http.Handler) http.Handler {
-		return instrument(labelUnmatchedRoute(next))
+		return instrument(recordRequest(options, next))
 	}
 }
 
-// labelUnmatchedRoute runs inside the instrumented handler. When the request
-// ends with no matched pattern, it gives the request's metrics the fixed
-// http.route label "unmatched". The span is left without a route.
-func labelUnmatchedRoute(next http.Handler) http.Handler {
+// recordRequest runs inside the instrumented handler and keeps the request's
+// record.
+func recordRequest(options *middlewareOptions, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		match := &routeMatch{}
-		ctx := context.WithValue(r.Context(), routeMatchKey{}, match)
+		span := trace.SpanFromContext(r.Context())
+		record := &requestRecord{span: span, request: r, started: time.Now(), options: options}
 
-		// Deferred so a panicking handler is labelled the same way if an
-		// outer recovery lets the metric be recorded.
+		// otelhttp takes the first X-Forwarded-For value, which any caller can
+		// set. Nothing is better than a wrong address: the app gives the checked
+		// one (RecordClientAddress).
+		span.SetAttributes(semconv.ClientAddress(""))
+
+		ctx := context.WithValue(r.Context(), requestRecordKey{}, record)
+
+		ctx, statements := WithSpanBudget(ctx, options.statements)
+		statements.ofRequest = true
+
+		ctx, clients := WithClientSpanBudget(ctx, options.clientSpans, options.spare)
+		clients.ofRequest = true
+
 		defer func() {
-			if match.matched.Load() {
-				return
+			recovered := recover()
+
+			record.cleanPath()
+			recordRefused(span, statements, clients)
+
+			if recovered != nil {
+				if isAbort(recovered) {
+					span.SetAttributes(attribute.Bool("http.response.aborted", true))
+				} else {
+					record.logPanic(ctx, recovered)
+				}
+
+				// Ended here, or the SDK would add the panic to it as an event.
+				span.End()
+				panic(http.ErrAbortHandler)
 			}
 
-			if labeler, found := otelhttp.LabelerFromContext(ctx); found {
+			// When the request ends with no matched pattern, its metrics get the
+			// fixed http.route label "unmatched". The span is left without one.
+			if labeler, found := otelhttp.LabelerFromContext(ctx); found && !record.matched() {
 				labeler.Add(attribute.String("http.route", unmatchedRoute))
 			}
 		}()
 
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// recordRefused puts what the budgets left out on the root of the trace.
+func recordRefused(root trace.Span, statements *SpanBudget, clients *ClientSpanBudget) {
+	if refused := statements.Refused(); refused > 0 {
+		root.SetAttributes(attribute.Int64("db.spans_refused", refused))
+	}
+
+	if refused := clients.Refused(); refused > 0 {
+		root.SetAttributes(attribute.Int64("client.spans_refused", refused))
+	}
 }
 
 // RouteMiddleware records the matched route pattern, such as /v1/goals/{id},
@@ -78,37 +185,12 @@ func RouteMiddleware(mux http.Handler) http.Handler {
 	routed := otelhttp.RouteMiddleware(mux)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer redactTokenPath(r)
-		defer markRouteMatched(r)
+		// The mux leaves the pattern empty when it answers by itself, as it does
+		// for a method no pattern allows.
+		if record := requestRecordFrom(r.Context()); record != nil {
+			defer func() { record.match(r.Pattern) }()
+		}
 
 		routed.ServeHTTP(w, r)
 	})
-}
-
-// markRouteMatched tells HTTPMiddleware that the mux matched a pattern. The
-// mux leaves the pattern empty when it answers by itself, as it does for a
-// method no pattern allows.
-func markRouteMatched(r *http.Request) {
-	if r.Pattern == "" {
-		return
-	}
-
-	if match, ok := r.Context().Value(routeMatchKey{}).(*routeMatch); ok {
-		match.matched.Store(true)
-	}
-}
-
-// redactTokenPath applies the request log's rule to the span: a path matched
-// by a {token} pattern is recorded as the pattern.
-func redactTokenPath(r *http.Request) {
-	if !strings.Contains(r.Pattern, tokenPathSegment) {
-		return
-	}
-
-	_, route, found := strings.Cut(r.Pattern, " ")
-	if !found {
-		route = r.Pattern
-	}
-
-	trace.SpanFromContext(r.Context()).SetAttributes(attribute.String("url.path", route))
 }
