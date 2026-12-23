@@ -56,6 +56,53 @@ When a merge brings in `internal/telemetry`:
   - add `logging` with `driver: json-file` and options `labels: "com.docker.compose.project,com.docker.compose.service"`, `max-size: "20m"`, `max-file: "3"`.
 - A product that deploys a different Compose file applies the same four settings there and resolves the `compose.yaml` conflict in favour of its own services. [Deployment](deployment.md#monitoring) explains each setting.
 
+## Merging The Observability Pass Into An App
+
+The checklist for an app that merges the template's request line, span budgets,
+decisions, and guide. Each step names what to do; the sections above and
+[Logging](../features/logging.md) say why. An app that has done a step already
+skips it.
+
+Requests:
+
+1. Pass the router and all its patterns: `telemetry.HTTPMiddleware(telemetry.WithRoutes(mux, patterns...), decision.PerRequest("request"))`. Send every registration through the one function that collects the patterns.
+2. Name every path parameter whose value is a credential in `telemetry.WithSecretPathParameters`. `{token}` is always marked.
+3. Remove every line of the app's own that prints `r.URL.Path`. A line names its route with `telemetry.RequestRoute(r)`.
+4. Change dashboards, alerts, and saved searches from `path` to `route`.
+5. Set `telemetry.WithRequestSpanBudgets` if one request runs more than 200 statements or 50 outside calls on purpose. Run work that outlives its request through `telemetry.RunJob`.
+6. Next to an answer that does not go through `api.WriteError`, call `telemetry.RecordProblem`.
+
+Outside calls and jobs:
+
+7. Use a plain transport and `telemetry.StartClientCall` for a client whose path or query holds a credential or a personal identifier.
+8. Check what the app's object keys hold. If it is more than internal ids, take `storage.key` out.
+9. Give every background job `decision.PerJob("job")` beside its span budgets, and append `decision.RecorderOf(ctx).LogAttrs()` to its own line.
+10. Read job metrics by `job_name`; the old label `job` is Prometheus's own.
+
+Processes and the image:
+
+11. Call `logger.Flush()` last in every binary, also before `os.Exit`.
+12. Check the `Dockerfile` and `.dockerignore` as described [below](#the-build-version).
+
+Decisions:
+
+13. Declare the app's kinds, each a constant named like its value, and call `decision.Configure` once at start-up in every binary. Use a kind of the template's where it fits, and list only the reasons the app adds.
+14. An app with a decision helper of its own replaces it. Keep its message and metric name with `Config.Message` and `Config.Metric`, so searches and dashboards go on working.
+15. List in `Config.Without` the template's reasons of the parts the app removed.
+16. Record the app's decision points. Never put a reason for a refused credential in an answer, and never an address or a credential in a fact.
+17. `BlogService.Posts`, `Post`, and `PostsByTag`, and `LegalService.LoadPages` and `Page`, take a context first. An app that calls them passes the request's.
+
+The guide:
+
+18. Extend [Investigating](investigating.md#extending-this-guide-in-an-app): the process names, the app's questions with queries that were run, and its rows in tables with the same marks.
+19. Keep `internal/guidetest/investigating_test.go`, with `decision.Configure` at its start and the app's helpers in `ProblemCalls` and `SpanCalls`. It fails until the tables and the code agree.
+20. Link the guide from the app's `AGENTS.md`.
+
+Then run `make verify`, and after the deploy ask the guide's questions once about
+real requests.
+
+### The Build Version
+
 When a merge brings in the build version (`APP_VERSION`, `internal/telemetry/version.go`), check the product's `Dockerfile` and `.dockerignore` together, also when both merged without a conflict:
 
 - **Its own build lines.** `.dockerignore` now lets `.git/HEAD` and the refs into the build and nothing else of `.git`, and on such a `.git` a plain `go build` fails with `error obtaining VCS status`. `ENV GOFLAGS=-buildvcs=false` in the build stage covers every build line below it. Every stage that builds needs it, and a product that sets `GOFLAGS` itself adds the flag to its own value.

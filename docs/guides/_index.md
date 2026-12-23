@@ -14,3 +14,4 @@ These guides cover backend operation, deployment, updates, and support.
 - [SeaweedFS](seaweedfs.md)
 - [Stripe](stripe.md)
 - [Updating](updating.md)
+- [Investigating](investigating.md)

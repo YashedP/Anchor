@@ -13,6 +13,10 @@ Logs should help answer what happened without exposing secrets. Raw tokens,
 credentials, authorization headers, provider secrets, and sensitive request
 payloads should never be logged.
 
+To find out what happened from what was recorded, read
+[Investigating](../guides/investigating.md). It has the queries, and a table of
+every name.
+
 Normalized account and recipient email addresses are an intentional operational
 PII exception for authentication and email-delivery diagnostics. Production log
 stores must restrict access, define retention, and support deletion obligations.
@@ -53,6 +57,7 @@ Each request ends with one `http request` line at `INFO`:
 | `problem_code` | The `code` of the Problem the request was answered with, such as `goal_limit_reached` | Refused and failed requests |
 | `limiter` | The rate limiter that refused it, such as `password` or `api_key_per_user` | `429` answers |
 | `user_id`, `session_id`, `api_key_id` | Who made the request | When known |
+| `decisions`, `decisions_dropped`, `routine` | How many [decisions](#decisions) the request made: notable ones by kind, routine ones by reason | When it made any |
 
 - **The raw path is never logged**, and neither is the query string: a path can hold a credential, such as the last part of a provider's callback. Do not log `r.URL.Path` anywhere. A line about a request names its route with `telemetry.RequestRoute(r)`, as the rate-limit and CSRF lines do.
 - A request a middleware refused before the router still names the route it was for, because `telemetry.HTTPMiddleware` is given the router and its patterns with `telemetry.WithRoutes(router.appMux, router.Patterns()...)`.
@@ -80,6 +85,90 @@ One rule for every process:
 - Work a shutdown cut off is `INFO`, and so is a request its client cancelled. Work that ran into its own time limit failed.
 - One failure is one line, written by whoever knows its subject and what happens next. The layers below return the error. A handler that returns an unexpected error does not log it: `api.WriteError` does. A payment provider logs its own webhook failures, with the event.
 - A line inside a loop is one summary with a count, or is limited in time.
+
+### Decisions
+
+A failure travels as an error. A **decision** is a choice that is not an error
+and still changes the outcome: why a credential was refused, why an event was
+ignored, why a mail was not sent. `internal/decision` records it:
+
+```go
+decision.Record(ctx, decision.New(decision.EventIgnored, "event_stale",
+	decision.ID("subscription_id", subscription.ID)))
+```
+
+Each is one event named `decision` on the current span, one `INFO` line with that
+message, and one in the counter `decisions`, labelled `kind`. The line has `kind`,
+`reason`, and the facts. The template's kinds and reasons are listed in
+[Investigating](../guides/investigating.md#decisions).
+
+**When to record one.** When a person investigating would ask why, and nothing
+recorded says it. Not for plain validation, not for a refusal whose
+`problem_code` says it all, and not for an error.
+
+**The kind and the reason are constants.** The kind is a constant named like its
+value, and the reason a `lower_snake_case` literal at the call site. Both are
+registered. One that is not is recorded as `unregistered`, and a test fails.
+
+**Notable or routine.** Every reason is one or the other:
+
+- **Notable:** a person investigating a problem would want the line.
+- **Routine:** the expected outcome of healthy work, such as an expired access token. It is counted and put on the span, never written as a line.
+- When in doubt it is notable. A routine reason belongs to one kind only.
+
+A choice that has a line of its own already, one that can hold more, such as an
+error's text, is `decision.New(...).LoggedElsewhere()`: counted, on the span, and
+no second line.
+
+**Facts are typed.** `Int`, `Float`, `Bool`, `Seconds`, `Time`; `Name` for a word
+the code chose; `ID` for an identifier; `Path` for a URL without its query string.
+
+- `ID` records `unusual` for anything not shaped like an identifier, and `Name` for anything with an `@`. A token is shaped like an identifier: never pass one.
+- A key every line has already, and `to` and `email`, cannot name a fact. Texts are cut at 80 characters and paths at 200.
+- Facts that belong to all choices of some work go on its context: `ctx = decision.With(ctx, decision.ID("event_id", event.ID))`.
+
+**Credentials.** A reason may say why a credential was refused only here, never
+in the body, status, headers, or timing of an answer. See
+[Security](security.md#error-behavior).
+
+**The caps.** A unit of work has a recorder: each request through
+`decision.PerRequest("request")` on `telemetry.HTTPMiddleware`, and a job through
+the option `decision.PerJob("job")`. It writes at most 50 notable decisions, the
+same kind and reason at most 3 times, and 3 span events for each routine reason
+(`decision.WithLimit`, `decision.WithRepeatLimit`). All are counted. The totals
+are on the root span as `<prefix>.decisions.<kind>`,
+`<prefix>.routine.<reason>`, and `<prefix>.decisions_dropped`. For a job's own
+line, append `decision.RecorderOf(ctx).LogAttrs()`.
+
+- With a trace and no recorder there is no cap. With neither, as in a command run by hand, nothing is written.
+- A run that ends idle has no trace, so record nothing notable in one.
+
+**Code without a context** returns `decision.Notes` on the value it returns
+anyway (`Add`, `AddOnce`, `AddCount`), and the caller records them. Do one or the
+other, never both.
+
+**In an app.** Declare the kinds beside the constants, and register them once at
+start-up, in every binary:
+
+```go
+const PagingStopped decision.Kind = "paging_stopped"
+
+decision.Configure(decision.Config{
+	Kinds: []decision.Definition{{
+		Kind:    PagingStopped,
+		Meaning: "Paging ended before the site's own end of the list.",
+		Notable: []decision.Reason{"page_limit"},
+		Routine: []decision.Reason{"known_jobs"},
+	}},
+})
+```
+
+They are added to the template's. For a kind both have, list only the new
+reasons. `Config` can also set the line's message, the counter's name, one more
+label with a fixed list of values, and the template's reasons the app does not
+give (`Without`). `decisiontest.CheckVocabulary` fails when the call sites, the
+registry, and the guide's table disagree, and `decisiontest.Record` and `Want`
+check a single choice in a test.
 
 ### Errors In Lines
 
@@ -169,6 +258,8 @@ The method, for a new app or a new feature:
 6. **Cap anything unbounded.** Work whose statement or call count has no fixed bound gets a [span budget](#span-budgets), and says on its span what was left out.
 7. **Name deliberate waits** with a [wait span](#deliberate-waits), so a pause is not taken for a slow server.
 8. **Check every outside address.** If a path or query can hold a credential or a personal identifier, record the call [by hand](#calls-with-a-secret-address).
+9. **Record every choice that is not an error** as a [decision](#decisions), with a registered reason. Traces say where the time went; this says why.
+10. **Write it down in the [guide](../guides/investigating.md#extending-this-guide-in-an-app).** A test compares its tables with the code.
 
 `telemetry.Phase(ctx, "fetch feeds", func(ctx context.Context) error { ... })`
 is point 3 with point 5 built in: the step's span has the kind of the error it
@@ -188,6 +279,8 @@ The server span names the caller, so traces can be searched by user
 | `request.id` | The `X-Request-ID` of the response | Always |
 | `problem.code` | The code of the Problem it was answered with | Refused and failed requests |
 | `rate_limit.limiter` | The rate limiter that refused it | `429` answers |
+| `client.address_source` | Where the client's address came from: `provider_header`, `forwarded_header`, `peer`, or `none` | Requests with a line |
+| `payment.event_id`, `payment.event_type`, `payment.outcome` | The provider's event and what became of it | Payment webhooks whose signature was accepted |
 
 An e-mail address, a token or a key is never recorded. A session id ends or
 opens nothing by itself ([Security](security.md)); the refresh token and its
@@ -338,6 +431,10 @@ out.
 - Shutdown flushes with a five-second deadline, after the server and database have stopped. Traces and metrics flush side by side, so a slow collector cannot use up the time the other signal needs.
 
 ## App Metrics
+
+The template's own are in `internal/metrics`: `auth.attempts`, `emails.sent`,
+`webhooks.received`, and `rate_limit.refused`. An app adds its own in a file
+beside it or in a package of its own.
 
 Define product metrics with `telemetry.Counter`, `telemetry.Histogram`, or
 `telemetry.Meter`. Give `telemetry.Histogram` bucket boundaries when it
