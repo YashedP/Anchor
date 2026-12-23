@@ -55,6 +55,14 @@ When a merge brings in `internal/telemetry`:
   - add `logging` with `driver: json-file` and options `labels: "com.docker.compose.project,com.docker.compose.service"`, `max-size: "20m"`, `max-file: "3"`.
 - A product that deploys a different Compose file applies the same four settings there and resolves the `compose.yaml` conflict in favour of its own services. [Deployment](deployment.md#monitoring) explains each setting.
 
+When a merge brings in the build version (`APP_VERSION`, `internal/telemetry/version.go`), check the product's `Dockerfile` and `.dockerignore` together, also when both merged without a conflict:
+
+- **Its own build lines.** `.dockerignore` now lets `.git/HEAD` and the refs into the build and nothing else of `.git`, and on such a `.git` a plain `go build` fails with `error obtaining VCS status`. `ENV GOFLAGS=-buildvcs=false` in the build stage covers every build line below it. Every stage that builds needs it, and a product that sets `GOFLAGS` itself adds the flag to its own value.
+- **The version in its own binaries.** A product's extra command says `unknown` unless its build line is in the same `RUN` as the template's and has `-ldflags "$flags"`. The flag's path starts with `$(go list -m)`, the product's own module; never write a module path there, because the linker ignores a wrong one silently. Build the image and read `version` on the `server starting` line.
+- **Its own `.dockerignore`.** A product that keeps `.git` out completely still builds, and its version is `unknown` unless it passes `APP_VERSION`. Never let in `.git/config`, which can hold a token.
+- **A product with its own version step keeps it.** One that reads the version with `git rev-parse` on a bind mount of the repository, as Suzu does, needs the objects of `.git` there: it keeps its own `.dockerignore` and its own version step, and takes neither from the template.
+- `APP_VERSION` may hold letters, digits and `. _ + : / @ ~ -`. Anything else, such as a space, builds as `unknown`.
+
 ## Repair A Legacy Copied Repository
 
 Use `--allow-unrelated-histories` only for the first repair of a copied repository, review that merge closely, and preserve its ancestry thereafter.

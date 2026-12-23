@@ -9,13 +9,17 @@ RUN go mod download
 # Copy the rest of the project.
 COPY . .
 
+# .dockerignore lets in only the files of .git that name the commit, and Go's own
+# stamping fails on such a .git. Off here for every build line, also one an app adds.
+ENV GOFLAGS=-buildvcs=false
+
 # The version names this build on the start line and on traces. It is APP_VERSION
-# if given, else the commit in .git: .dockerignore lets in only the files that
-# name it, so Go's own stamping cannot run and is off.
+# if given, else the commit in .git.
 ARG APP_VERSION=""
 
 # Build static application and maintenance binaries.
-RUN version="$APP_VERSION"; \
+RUN set -e; \
+    version="$APP_VERSION"; \
     if [ -z "$version" ] && [ -f .git/HEAD ]; then \
         head="$(cat .git/HEAD)"; ref="${head#ref: }"; \
         if [ "$ref" = "$head" ]; then version="$head"; \
@@ -24,8 +28,9 @@ RUN version="$APP_VERSION"; \
         fi; \
     fi; \
     flags="-X github.com/YashedP/go-boilerplate/internal/telemetry.buildVersion=$version"; \
-    CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -ldflags "$flags" -o /out/server ./cmd/server && \
-    CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -ldflags "$flags" -o /out/dbcleanup ./cmd/dbcleanup
+    export CGO_ENABLED=0 GOOS=linux; \
+    go build -ldflags "$flags" -o /out/server ./cmd/server; \
+    go build -ldflags "$flags" -o /out/dbcleanup ./cmd/dbcleanup
 
 # Deploy stage
 FROM alpine:3.20.2
