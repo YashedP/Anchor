@@ -7,10 +7,12 @@ import (
 	"io"
 	"log/slog"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
@@ -587,11 +589,33 @@ func (h *AccountHandler) APIAvatar(w http.ResponseWriter, r *http.Request) error
 		w.Header().Set("Content-Length", strconv.FormatInt(object.ContentLength, 10))
 	}
 
-	if _, err := io.Copy(w, object.Body); err != nil {
+	client := &clientWriter{Writer: w}
+	if _, err := io.Copy(client, object.Body); err != nil {
+		if client.gone {
+			return fmt.Errorf("stream account avatar: %w: %w", api.ErrClientGone, err)
+		}
+
 		return fmt.Errorf("stream account avatar: %w", err)
 	}
 
 	return nil
+}
+
+// clientWriter tells a client that went away from a store that stopped sending:
+// io.Copy returns the same kind of error for both.
+type clientWriter struct {
+	io.Writer
+
+	gone bool
+}
+
+func (w *clientWriter) Write(body []byte) (int, error) {
+	written, err := w.Writer.Write(body)
+	if errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, net.ErrClosed) {
+		w.gone = true
+	}
+
+	return written, err //nolint:wrapcheck // A writer returns the base's error unchanged.
 }
 
 func avatarNotModified(r *http.Request, object *storage.Object) bool {

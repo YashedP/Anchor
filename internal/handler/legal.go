@@ -3,6 +3,7 @@ package handler
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/YashedP/go-boilerplate/internal/api"
@@ -29,8 +30,8 @@ func NewLegalHandler(legalService legalService) *LegalHandler {
 	// Load legal pages on initialization
 	err := handler.legalService.LoadPages()
 	if err != nil {
-		// Silently continue - pages might be added later
-		_ = err
+		// Continue: pages might be added later.
+		slog.Warn("content not loaded", "content", "legal", "error", err)
 	}
 
 	return handler

@@ -96,6 +96,8 @@ func (s *Service) CompleteEmailChange(
 	)
 	switch {
 	case err == nil:
+		slog.InfoContext(ctx, "account email changed", "user_id", userID, "email_challenge_id", challengeID)
+
 		return user, nil
 	case errors.Is(err, store.ErrEmailAuthCodeInvalid):
 		return nil, ErrEmailAuthCodeInvalid

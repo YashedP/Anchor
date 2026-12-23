@@ -1410,6 +1410,8 @@ func (h *authHandler) APIPasswordAuth(w http.ResponseWriter, r *http.Request) er
 		return fmt.Errorf("create password login session: %w", err)
 	}
 
+	slog.InfoContext(r.Context(), "user authenticated via password", "user_id", user.ID, "session_id", sessionStart.Session.ID)
+
 	h.setSessionCookies(w, sessionStart)
 
 	return h.apiSessionForKnownUser(w, r, http.StatusOK, user, sessionStart.Session)
@@ -1581,7 +1583,7 @@ func (h *authHandler) APIStartPasswordResetChallenge(w http.ResponseWriter, r *h
 	}
 
 	if err != nil {
-		slog.WarnContext(r.Context(), "password reset code delivery failed", "error", logtext.Error(err))
+		slog.WarnContext(r.Context(), "password reset code delivery failed", "email_challenge_id", start.ChallengeID, "error", logtext.Error(err))
 	}
 
 	h.authCookies.SetPasswordResetChallenge(w, start.BrowserSecret, start.ExpiresAt.Time)
@@ -1651,6 +1653,10 @@ func (h *authHandler) APIVerifyPasswordResetChallenge(w http.ResponseWriter, r *
 	return nil
 }
 
+// waitConstantTimeAnswer is the deliberate delay that keeps an answer's time from
+// telling whether the account exists.
+const waitConstantTimeAnswer telemetry.WaitReason = "constant_time_answer"
+
 func paceForgotPasswordResponse(ctx context.Context, startedAt time.Time) {
 	var (
 		randomByte [1]byte
@@ -1665,6 +1671,9 @@ func paceForgotPasswordResponse(ctx context.Context, startedAt time.Time) {
 	if wait <= 0 {
 		return
 	}
+
+	pause := telemetry.StartWait(ctx, waitConstantTimeAnswer)
+	defer func() { pause.End(ctx.Err() != nil) }()
 
 	timer := time.NewTimer(wait)
 	defer timer.Stop()

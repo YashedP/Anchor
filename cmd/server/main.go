@@ -44,8 +44,14 @@ const (
 //	@name						Authorization
 
 func main() {
-	if err := runMain(); err != nil {
-		slog.Error("server stopped with error", "error", logtext.Clean(err))
+	err := runMain()
+	if err != nil {
+		slog.Error("server stopped with error", "error_kind", telemetry.ErrorKind(err), "error", logtext.Clean(err))
+	}
+
+	logger.Flush()
+
+	if err != nil {
 		os.Exit(1)
 	}
 }
@@ -85,7 +91,7 @@ func runMain() error {
 
 	handler := routes.SetupRoutes(application)
 
-	slog.InfoContext(ctx, "server starting", "port", cfg.Port, "url", "http://localhost:"+cfg.Port)
+	slog.InfoContext(ctx, "server starting", "version", telemetry.Version(), "port", cfg.Port, "url", "http://localhost:"+cfg.Port)
 
 	server := &http.Server{
 		Addr:              ":" + cfg.Port,
@@ -94,6 +100,8 @@ func runMain() error {
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      writeTimeout,
 		IdleTimeout:       idleTimeout,
+		// What net/http itself complains about, such as a broken TLS handshake.
+		ErrorLog: logger.StdLogger("http server complaint", slog.LevelWarn),
 	}
 
 	serveErr := serve(ctx, server, shutdownTimeout)
@@ -107,6 +115,8 @@ func runMain() error {
 	case closeErr != nil:
 		return fmt.Errorf("close app: %w", closeErr)
 	default:
+		slog.InfoContext(ctx, "server stopped", "version", telemetry.Version())
+
 		return nil
 	}
 }

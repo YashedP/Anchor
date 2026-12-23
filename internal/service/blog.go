@@ -3,10 +3,12 @@ package service
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/YashedP/go-boilerplate/internal/markdown"
@@ -18,6 +20,10 @@ var ErrBlogPostNotFound = errors.New("blog post not found")
 type BlogService struct {
 	parser      *markdown.Parser
 	contentPath string
+
+	mu sync.Mutex
+	// leftOut is the last logged list of unreadable posts.
+	leftOut string
 }
 
 const (
@@ -40,17 +46,25 @@ func (s *BlogService) Posts(sortBy string) ([]*model.BlogPost, error) {
 		return nil, fmt.Errorf("glob blog posts: %w", err)
 	}
 
-	var posts []*model.BlogPost
+	var (
+		posts   []*model.BlogPost
+		leftOut []string
+		reason  error
+	)
 
 	for _, file := range files {
 		post, err := s.Post(filepath.Base(file[:len(file)-3]))
 		if err != nil {
+			leftOut = append(leftOut, filepath.Base(file))
+			reason = err
+
 			continue
 		}
 
 		posts = append(posts, post)
 	}
 
+	s.logLeftOut(leftOut, reason)
 	sortBlogPosts(posts, sortBy)
 
 	return posts, nil
@@ -137,6 +151,21 @@ func (s *BlogService) PostsByTag(tag, sortBy string) ([]*model.BlogPost, error) 
 	}
 
 	return posts, nil
+}
+
+// logLeftOut names the posts that could not be read, once for as long as the
+// list stays the same: every request reads the posts again.
+func (s *BlogService) logLeftOut(files []string, reason error) {
+	list := strings.Join(files, ", ")
+
+	s.mu.Lock()
+	changed := list != s.leftOut
+	s.leftOut = list
+	s.mu.Unlock()
+
+	if changed && len(files) > 0 {
+		slog.Warn("content not loaded", "content", "blog", "count", len(files), "files", list, "error", reason)
+	}
 }
 
 func sortBlogPosts(posts []*model.BlogPost, sortBy string) {

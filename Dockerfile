@@ -9,9 +9,23 @@ RUN go mod download
 # Copy the rest of the project.
 COPY . .
 
+# The version names this build on the start line and on traces. It is APP_VERSION
+# if given, else the commit in .git: .dockerignore lets in only the files that
+# name it, so Go's own stamping cannot run and is off.
+ARG APP_VERSION=""
+
 # Build static application and maintenance binaries.
-RUN CGO_ENABLED=0 GOOS=linux go build -o /out/server ./cmd/server && \
-    CGO_ENABLED=0 GOOS=linux go build -o /out/dbcleanup ./cmd/dbcleanup
+RUN version="$APP_VERSION"; \
+    if [ -z "$version" ] && [ -f .git/HEAD ]; then \
+        head="$(cat .git/HEAD)"; ref="${head#ref: }"; \
+        if [ "$ref" = "$head" ]; then version="$head"; \
+        elif [ -f ".git/$ref" ]; then version="$(cat ".git/$ref")"; \
+        elif [ -f .git/packed-refs ]; then version="$(awk -v ref="$ref" '$2 == ref { print $1 }' .git/packed-refs)"; \
+        fi; \
+    fi; \
+    flags="-X github.com/YashedP/go-boilerplate/internal/telemetry.buildVersion=$version"; \
+    CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -ldflags "$flags" -o /out/server ./cmd/server && \
+    CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -ldflags "$flags" -o /out/dbcleanup ./cmd/dbcleanup
 
 # Deploy stage
 FROM alpine:3.20.2
