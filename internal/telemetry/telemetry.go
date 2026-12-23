@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -193,7 +194,18 @@ func (p *providers) shutdown(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, shutdownTimeout)
 	defer cancel()
 
-	err := errors.Join(p.tracer.Shutdown(ctx), p.meter.Shutdown(ctx))
+	// Side by side, so each signal has the whole deadline: a Collector that
+	// is slow to take the last spans cannot use up the time metrics need.
+	var (
+		tracerErr, meterErr error
+		flushes             sync.WaitGroup
+	)
+
+	flushes.Go(func() { tracerErr = p.tracer.Shutdown(ctx) })
+	flushes.Go(func() { meterErr = p.meter.Shutdown(ctx) })
+	flushes.Wait()
+
+	err := errors.Join(tracerErr, meterErr)
 	if err != nil {
 		slog.WarnContext(ctx, "telemetry shutdown incomplete", "error", err.Error())
 	}

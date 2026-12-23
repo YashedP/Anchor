@@ -60,7 +60,7 @@ trace-context propagator, and returns the shutdown function the caller defers.
 - Exports run in the background from bounded queues. When the collector is down or unreachable, requests are served as usual and the telemetry is dropped.
 - Export failures log `telemetry dropped` at warn level at most once a minute.
 - OpenTelemetry's own diagnostics go through `slog` as `telemetry internal` warn lines, at most once a minute, so nothing reaches stdout or stderr as plain text. Its info and debug lines are dropped.
-- Shutdown flushes with a five-second deadline, after the server and database have stopped.
+- Shutdown flushes with a five-second deadline, after the server and database have stopped. Traces and metrics flush side by side, so a slow collector cannot use up the time the other signal needs.
 
 ## App Metrics
 
