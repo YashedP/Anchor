@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/cryptotest"
+	"testing/synctest"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -19,25 +21,101 @@ import (
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/YashedP/go-boilerplate/internal/api"
+	"github.com/YashedP/go-boilerplate/internal/config"
+	"github.com/YashedP/go-boilerplate/internal/httpcookie"
+	"github.com/YashedP/go-boilerplate/internal/identity"
 	"github.com/YashedP/go-boilerplate/internal/logger/logtest"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/storage"
 	"github.com/YashedP/go-boilerplate/internal/telemetry"
 )
 
-// Hypothesis: the delay before a password-reset answer looks like slow work.
-func TestPasswordResetDelayIsAWaitSpan(t *testing.T) {
-	spans := tracetest.NewInMemoryExporter()
+// resetStart is a password-reset service that takes a given time.
+type resetStart struct {
+	authAuthService
 
-	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSyncer(spans)))
-	t.Cleanup(func() { otel.SetTracerProvider(tracenoop.NewTracerProvider()) })
+	work time.Duration
+	err  error
+}
 
-	ctx, root := telemetry.Tracer().Start(t.Context(), "root")
-	paceForgotPasswordResponse(ctx, time.Now().Add(100*time.Millisecond-forgotPasswordMinDelay))
-	root.End()
+func (s resetStart) StartPasswordReset(context.Context, string) (*identity.EmailAuthChallengeStart, error) {
+	time.Sleep(s.work)
 
-	if ended := spans.GetSpans(); len(ended) != 2 || ended[0].Name != "wait constant_time_answer" {
-		t.Errorf("spans = %v", ended)
+	return &identity.EmailAuthChallengeStart{ChallengeID: "challenge-1", BrowserSecret: "secret"}, s.err
+}
+
+// Hypothesis: the delay before a password-reset answer is cut, or differs with
+// what the service did, so the answer's time tells whether the account exists.
+// It also must not look like slow work on the trace. The clock is synctest's, so
+// the times are exact and nobody waits.
+func TestPasswordResetAnswerTakesTheSameTimeForEveryAccount(t *testing.T) {
+	const seed = 1 // The same jitter for every outcome.
+
+	type timing struct{ total, waited time.Duration }
+
+	answer := func(t *testing.T, service resetStart) timing {
+		t.Helper()
+		cryptotest.SetGlobalRandom(t, seed)
+
+		var measured timing
+
+		synctest.Test(t, func(t *testing.T) {
+			spans := tracetest.NewInMemoryExporter()
+
+			otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSyncer(spans)))
+			defer otel.SetTracerProvider(tracenoop.NewTracerProvider())
+
+			ctx, root := telemetry.Tracer().Start(t.Context(), "root")
+			auth := &authHandler{authService: service, authCookies: httpcookie.NewAuthCookies(&config.Config{})}
+			request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/auth/password-reset/email-challenges",
+				strings.NewReader(`{"email":"a@example.com"}`))
+			request.Header.Set("Content-Type", "application/json")
+
+			response := httptest.NewRecorder()
+			started := time.Now()
+
+			api.Handle(auth.APIStartPasswordResetChallenge)(response, request)
+
+			measured.total = time.Since(started)
+
+			root.End()
+
+			if response.Code != http.StatusAccepted {
+				t.Errorf("status = %d, want 202", response.Code)
+			}
+
+			ended := spans.GetSpans()
+			if len(ended) != 2 || ended[0].Name != "wait constant_time_answer" {
+				t.Fatalf("spans = %v, want the wait and the root", ended)
+			}
+
+			measured.waited = ended[0].EndTime.Sub(ended[0].StartTime)
+		})
+
+		return measured
+	}
+
+	logtest.Capture(t) // The failed delivery logs a warning.
+
+	unknown := answer(t, resetStart{})
+	if unknown.total < forgotPasswordMinDelay || unknown.total > forgotPasswordMinDelay+forgotPasswordMaxJitter || unknown.waited != unknown.total {
+		t.Errorf("answered after %v with a wait of %v, want %v and at most %v more, all of it waited",
+			unknown.total, unknown.waited, forgotPasswordMinDelay, forgotPasswordMaxJitter)
+	}
+
+	// As fast as for an unknown account: nothing at all may differ.
+	if known := answer(t, resetStart{}); known != unknown {
+		t.Errorf("existing account: %+v, unknown account: %+v", known, unknown)
+	}
+
+	// Sending the code takes time only for an account that exists. The wait
+	// makes up for it.
+	const sending = 300 * time.Millisecond
+
+	for name, err := range map[string]error{"sent": nil, "delivery failed": identity.ErrForgotPasswordDelivery} {
+		if known := answer(t, resetStart{work: sending, err: err}); known.total != unknown.total || known.waited != unknown.waited-sending {
+			t.Errorf("existing account, %s: %+v, unknown account: %+v", name, known, unknown)
+		}
 	}
 }
 
