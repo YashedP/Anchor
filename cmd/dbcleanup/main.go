@@ -23,6 +23,7 @@ import (
 	"github.com/YashedP/Anchor/internal/service"
 	"github.com/YashedP/Anchor/internal/telemetry"
 	"github.com/YashedP/Anchor/internal/timestamp"
+	"github.com/YashedP/Anchor/internal/vocabulary"
 )
 
 const (
@@ -62,6 +63,7 @@ func runMain() error {
 	}
 
 	logger.Init(monitoring.IsDevelopment(), monitoring.SentryDSN, monitoring.ServiceName, monitoring.AppEnv)
+	vocabulary.Configure()
 
 	if cfgErr == nil && !cfg.EnvFileLoaded {
 		slog.InfoContext(ctx, "no .env file found, using environment variables")
