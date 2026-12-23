@@ -578,10 +578,20 @@ func (h *authHandler) oauthCallback(
 	cancel()
 
 	if err != nil {
-		slog.WarnContext(r.Context(), "oauth provider identity unavailable",
+		// An issuer that cannot be reached stops every sign-in through it, so
+		// it is an error someone should look at; one caller's bad identity is
+		// the outside world misbehaving.
+		issuerUnreachable := errors.Is(err, oidcverify.ErrIssuerUnavailable)
+
+		level := slog.LevelWarn
+		if issuerUnreachable {
+			level = slog.LevelError
+		}
+
+		slog.Log(r.Context(), level, "oauth provider identity unavailable",
 			"error", logtext.Error(err),
 			"provider", provider,
-			"issuer_unreachable", errors.Is(err, oidcverify.ErrIssuerUnavailable),
+			"issuer_unreachable", issuerUnreachable,
 		)
 		http.Redirect(w, r, oauthCallbackErrorRedirectURL(cfg, envelope, oauthIdentityErrorCode(err)), http.StatusSeeOther)
 
