@@ -11,6 +11,8 @@ import (
 
 	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
+	"github.com/YashedP/go-boilerplate/internal/decision"
+	"github.com/YashedP/go-boilerplate/internal/metrics"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/ratelimit"
 	"github.com/YashedP/go-boilerplate/internal/service"
@@ -140,6 +142,8 @@ func authenticateAPIKeyRequest(
 
 	ip := resolver.Resolve(r)
 	if bearerErr != nil {
+		refuseAPIKey(r, decision.New(decision.CredentialRejected, "bearer_malformed"))
+
 		if !recordFailedAuthAttempt(w, r, limiters.FailedIP, limiterFailedIP, "ip:"+ip) {
 			return r, true
 		}
@@ -171,6 +175,8 @@ func authenticateAPIKeyCredential(
 ) (*http.Request, bool) {
 	keyID := service.APIKeyIDFromRaw(rawBearer, apiKeyPrefix)
 	if keyID == "" {
+		refuseAPIKey(r, decision.New(decision.CredentialRejected, "api_key_malformed"))
+
 		if !recordFailedAuthAttempt(w, r, limiters.FailedIP, limiterFailedIP, "ip:"+ip) {
 			return r, true
 		}
@@ -199,6 +205,7 @@ func authenticateAPIKeyCredential(
 	}
 	// Before the rate limits, so a refused request's trace names its caller too.
 	tracePrincipal(r.Context(), principal)
+	metrics.AuthAttempt(r.Context(), metrics.AuthAPIKey, metrics.AuthOK)
 
 	if !enforceAuthenticatedRateLimit(w, r, limiters.PerKey, limiterPerKey, "key:"+key.ID) ||
 		!enforceAuthenticatedRateLimit(w, r, limiters.PerUser, limiterPerUser, "user:"+key.UserID) {
@@ -210,6 +217,8 @@ func authenticateAPIKeyCredential(
 
 func handleAPIKeyAuthenticationError(w http.ResponseWriter, r *http.Request, err error, ip, keyID string, limiters APIKeyRateLimiters) {
 	if isInvalidAPIKeyError(err) {
+		refuseAPIKey(r, apiKeyRefusal(err, keyID, ip))
+
 		if !recordFailedAuthAttempt(w, r, limiters.FailedIP, limiterFailedIP, "ip:"+ip) {
 			return
 		}
@@ -223,7 +232,39 @@ func handleAPIKeyAuthenticationError(w http.ResponseWriter, r *http.Request, err
 		return
 	}
 
+	metrics.AuthAttempt(r.Context(), metrics.AuthAPIKey, metrics.AuthFailed)
 	api.WriteError(w, r, fmt.Errorf("authenticate api key: %w", err))
+}
+
+func refuseAPIKey(r *http.Request, note decision.Note) {
+	decision.Record(r.Context(), note)
+	metrics.AuthAttempt(r.Context(), metrics.AuthAPIKey, metrics.AuthRefused)
+}
+
+// apiKeyRefusal says why a key was not accepted. The answer is invalid_token for
+// every cause. keyID is the public part of the key, which finds its row. A key id
+// nobody has and a wrong secret are one reason on purpose: a line that told them
+// apart would confirm the ids someone guesses. Every cause has the same two facts,
+// so that recording it costs the same.
+func apiKeyRefusal(err error, keyID, address string) decision.Note {
+	facts := []decision.Fact{decision.ID("key_id", keyID), decision.ID("address", address)}
+
+	switch {
+	case errors.Is(err, service.ErrAPIKeyMalformed):
+		return decision.New(decision.CredentialRejected, "api_key_malformed", facts...)
+	case errors.Is(err, service.ErrAPIKeyRevoked):
+		return decision.New(decision.CredentialRejected, "api_key_revoked", facts...)
+	case errors.Is(err, service.ErrAPIKeyExpired):
+		return decision.New(decision.CredentialRejected, "api_key_expired", facts...)
+	case errors.Is(err, service.ErrAPIKeySuspended):
+		return decision.New(decision.CredentialRejected, "api_key_suspended", facts...)
+	case errors.Is(err, service.ErrAPIKeyNotYetValid):
+		return decision.New(decision.CredentialRejected, "api_key_not_yet_valid", facts...)
+	case errors.Is(err, service.ErrAPIKeyIPNotAllowed):
+		return decision.New(decision.CredentialRejected, "api_key_address_not_allowed", facts...)
+	default:
+		return decision.New(decision.CredentialRejected, "api_key_not_recognised", facts...)
+	}
 }
 
 func bearerCredential(r *http.Request) (string, bool, error) {
@@ -302,6 +343,7 @@ func writeRateLimited(w http.ResponseWriter, r *http.Request, limiter string, re
 	writeRateLimitHeaders(w, result)
 	retryAfter := max(1, int(math.Ceil(result.ResetAfter.Seconds())))
 	w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+	recordRateLimited(r.Context(), limiter, retryAfter)
 	api.WriteError(w, r, api.RateLimited("Too many API key requests. Try again later."))
 }
 

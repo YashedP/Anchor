@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/YashedP/go-boilerplate/internal/decision"
 	"github.com/YashedP/go-boilerplate/internal/identity/store"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
@@ -157,6 +158,7 @@ func (s *Service) UpdatePassword(
 	}
 
 	slog.InfoContext(ctx, "password changed; sessions replaced", "user_id", userID, "session_id", session.ID)
+	decision.Record(ctx, decision.New(decision.SessionEnded, "password_changed", sessionFacts(session)...).LoggedElsewhere())
 
 	return s.withAccessToken(&SessionStart{RefreshToken: refreshToken, Session: session})
 }

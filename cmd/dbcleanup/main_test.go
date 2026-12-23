@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -19,6 +21,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 
+	"github.com/YashedP/go-boilerplate/internal/decision/decisiontest"
 	"github.com/YashedP/go-boilerplate/internal/logger/logtest"
 	"github.com/YashedP/go-boilerplate/internal/service"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
@@ -184,5 +187,42 @@ func TestWholeCommandIsOneJob(t *testing.T) {
 				t.Errorf("last success recorded = %t, want %t", recorded, test.success)
 			}
 		})
+	}
+}
+
+// Hypothesis: what a run left for the next one is not on its root span.
+//
+//nolint:paralleltest // Replaces the process-wide tracer provider and logger.
+func TestCleanupSaysWhatItLeft(t *testing.T) {
+	spans := tracetest.NewInMemoryExporter()
+
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSyncer(spans)))
+	t.Cleanup(func() { otel.SetTracerProvider(tracenoop.NewTracerProvider()) })
+
+	lines := logtest.Capture(t)
+	result := service.DatabaseCleanupResult{
+		Sessions: service.DatabaseCleanupResourceResult{Deleted: 10, BatchLimitReached: true},
+		Objects:  service.ObjectCleanupResult{Attempted: 5, Deleted: 2, Failed: 3},
+	}
+
+	ctx, recorded := decisiontest.Record(t.Context())
+
+	err := runJob(ctx, 10, 1, func(context.Context) (cleaner, func() error, error) {
+		return fakeCleaner{result: result}, func() error { return nil }, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	decisiontest.Want(t, recorded.Notes(),
+		"followup_skipped cleanup_limit_reached resource=sessions", "followup_skipped object_deletion_put_off count=3")
+
+	root := spans.GetSpans()[0]
+	if !slices.Contains(root.Attributes, attribute.Int("job.decisions.followup_skipped", 2)) || len(root.Events) != 2 {
+		t.Errorf("attributes = %v, events = %v", root.Attributes, root.Events)
+	}
+
+	if len(lines.With("decision")) != 0 {
+		t.Errorf("a second line says what the run's own line does: %s", lines)
 	}
 }

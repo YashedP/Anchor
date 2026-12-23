@@ -36,6 +36,7 @@ type middlewareOptions struct {
 	patterns, secrets              []string
 	table                          routeTable
 	statements, clientSpans, spare int
+	scopes                         []UnitScope
 }
 
 func newMiddlewareOptions(options []MiddlewareOption) *middlewareOptions {
@@ -146,9 +147,12 @@ func recordRequest(options *middlewareOptions, next http.Handler) http.Handler {
 		ctx, clients := WithClientSpanBudget(ctx, options.clientSpans, options.spare)
 		clients.ofRequest = true
 
+		ctx, closeScopes := openScopes(ctx, span, options.scopes)
+
 		defer func() {
 			recovered := recover()
 
+			closeScopes()
 			record.cleanPath()
 			recordRefused(span, statements, clients)
 

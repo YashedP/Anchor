@@ -14,9 +14,13 @@ import (
 	portalsession "github.com/stripe/stripe-go/v85/billingportal/session"
 	checkoutsession "github.com/stripe/stripe-go/v85/checkout/session"
 	"github.com/stripe/stripe-go/v85/webhook"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/YashedP/go-boilerplate/internal/config"
+	"github.com/YashedP/go-boilerplate/internal/decision"
 	"github.com/YashedP/go-boilerplate/internal/logger/logtext"
+	"github.com/YashedP/go-boilerplate/internal/metrics"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/service"
 	"github.com/YashedP/go-boilerplate/internal/telemetry"
@@ -121,6 +125,17 @@ type stripeSubscriptionPrice struct {
 	} `json:"recurring"`
 }
 
+// What became of a webhook, on its span and in the metric. A line's own outcome
+// uses the same words.
+const (
+	webhookIgnored  = "ignored"
+	webhookFailed   = "failed"
+	webhookRejected = "rejected"
+
+	// unverifiedEvent is the type counted for a webhook that was not accepted.
+	unverifiedEvent = "unverified"
+)
+
 func NewStripeProvider(
 	cfg *config.Config,
 	subscriptionService subscriptionService,
@@ -183,6 +198,9 @@ func (s *StripeProvider) CreateCheckoutURL(ctx context.Context, userID string, p
 
 	if reservation.CheckoutURL != nil && reservation.ProviderSessionID != nil {
 		if reservation.ExpiresAt.After(time.Now()) {
+			decision.Record(ctx, decision.New(decision.RequestRepeated, "checkout_reused",
+				decision.ID("reservation_id", reservation.ID), decision.Seconds("age_s", time.Since(reservation.CreatedAt.Time))))
+
 			return *reservation.CheckoutURL, nil
 		}
 
@@ -267,8 +285,12 @@ func (s *StripeProvider) recoverExpiredCheckout(
 
 	switch sess.Status {
 	case stripe.CheckoutSessionStatusOpen:
+		decision.Record(ctx, decision.New(decision.RequestRepeated, "expired_checkout_still_open", decision.ID("reservation_id", reservation.ID)))
+
 		return *reservation.CheckoutURL, nil
 	case stripe.CheckoutSessionStatusComplete:
+		decision.Record(ctx, decision.New(decision.Blocked, "paid_waiting_for_webhook", decision.ID("reservation_id", reservation.ID)))
+
 		return "", ErrCheckoutPending
 	case stripe.CheckoutSessionStatusExpired:
 		if _, err := s.checkoutService.ConfirmCheckoutExpired(
@@ -296,6 +318,9 @@ func (s *StripeProvider) recoverExpiredCheckout(
 		if err != nil {
 			return "", fmt.Errorf("replace expired checkout: %w", err)
 		}
+
+		decision.Record(ctx, decision.New(decision.RequestRepeated, "expired_checkout_replaced",
+			decision.ID("reservation_id", reservation.ID), decision.ID("new_reservation_id", replacement.ID)))
 
 		return s.createReservedCheckout(ctx, userID, replacement)
 	default:
@@ -346,6 +371,9 @@ func (s *StripeProvider) HandleWebhook(ctx context.Context, payload []byte, head
 		},
 	)
 	if err != nil {
+		decision.Record(ctx, webhookRefusal(err))
+		metrics.WebhookReceived(ctx, s.Name(), unverifiedEvent, webhookRejected)
+
 		refusal := ErrInvalidWebhook
 		if isStripeSignatureError(err) {
 			refusal = ErrWebhookSignature
@@ -354,6 +382,11 @@ func (s *StripeProvider) HandleWebhook(ctx context.Context, payload []byte, head
 		return fmt.Errorf("%w: verify stripe signature: %w", refusal, err)
 	}
 
+	// Signed by Stripe, so its own words from here on.
+	span := trace.SpanFromContext(ctx)
+	span.SetAttributes(attribute.String("payment.event_id", event.ID), attribute.String("payment.event_type", string(event.Type)))
+	ctx = decision.With(ctx, decision.ID("event_id", event.ID), decision.ID("event_type", string(event.Type)))
+
 	eventLogger := stripeWebhookLogger(event)
 	providerCreatedAt := time.Unix(event.Created, 0)
 	eventLogger.InfoContext(ctx, "stripe webhook received",
@@ -361,34 +394,74 @@ func (s *StripeProvider) HandleWebhook(ctx context.Context, payload []byte, head
 		"delivery_delay_ms", time.Since(providerCreatedAt).Milliseconds(),
 	)
 
-	var handleErr error
-
-	switch event.Type {
-	case "checkout.session.completed":
-		handleErr = s.handleCheckoutSessionCompleted(ctx, event)
-	case "checkout.session.expired":
-		handleErr = s.handleCheckoutSessionExpired(ctx, event)
-	case "customer.subscription.created":
-		handleErr = s.handleSubscriptionCreated(ctx, event)
-	case "customer.subscription.updated":
-		handleErr = s.handleSubscriptionUpdated(ctx, event)
-	case "customer.subscription.deleted":
-		handleErr = s.handleSubscriptionDeleted(ctx, event)
-	case "invoice.payment_succeeded":
-		handleErr = s.handleInvoicePaymentSucceeded(ctx, event)
-	case "invoice.payment_failed":
-		handleErr = s.handleInvoicePaymentFailed(ctx, event)
-	default:
-		eventLogger.WarnContext(ctx, "stripe webhook unknown event type", "outcome", "ignored")
-
-		return nil
+	outcome, handled, handleErr := s.handleEvent(ctx, event)
+	if !handled {
+		eventLogger.WarnContext(ctx, "stripe webhook unknown event type", "outcome", webhookIgnored)
+		decision.Record(ctx, decision.New(decision.EventIgnored, "event_type_unknown").LoggedElsewhere())
 	}
 
 	if handleErr != nil {
-		eventLogger.ErrorContext(ctx, "stripe webhook processing failed", "outcome", "failed", "error", logtext.Clean(handleErr))
+		outcome = webhookFailed
+
+		eventLogger.ErrorContext(ctx, "stripe webhook processing failed", "outcome", webhookFailed, "error", logtext.Clean(handleErr))
 	}
 
+	span.SetAttributes(attribute.String("payment.outcome", outcome))
+	metrics.WebhookReceived(ctx, s.Name(), eventTypeLabel(event, handled), outcome)
+
 	return handleErr
+}
+
+// handleEvent applies one verified event and says what became of it. handled is
+// false for a type the app does not know.
+func (s *StripeProvider) handleEvent(ctx context.Context, event stripe.Event) (outcome string, handled bool, err error) {
+	switch event.Type {
+	case "checkout.session.completed":
+		outcome, err = s.handleCheckoutSessionCompleted(ctx, event)
+	case "checkout.session.expired":
+		outcome, err = s.handleCheckoutSessionExpired(ctx, event)
+	case "customer.subscription.created":
+		outcome, err = s.handleSubscriptionCreated(ctx, event)
+	case "customer.subscription.updated":
+		outcome, err = s.handleSubscriptionUpdated(ctx, event)
+	case "customer.subscription.deleted":
+		outcome, err = s.handleSubscriptionDeleted(ctx, event)
+	case "invoice.payment_succeeded":
+		outcome, err = s.handleInvoicePaymentSucceeded(ctx, event)
+	case "invoice.payment_failed":
+		outcome, err = s.handleInvoicePaymentFailed(ctx, event)
+	default:
+		return webhookIgnored, false, nil
+	}
+
+	return outcome, true, err
+}
+
+// eventTypeLabel is the event's type as a metric label: one of those handleEvent
+// knows, else "other".
+func eventTypeLabel(event stripe.Event, handled bool) string {
+	if handled {
+		return string(event.Type)
+	}
+
+	return "other"
+}
+
+// webhookRefusal says why a webhook was not accepted. Its content is not to be
+// believed, so none of it is recorded.
+func webhookRefusal(err error) decision.Note {
+	switch {
+	case errors.Is(err, webhook.ErrNotSigned):
+		return decision.New(decision.EventIgnored, "signature_missing")
+	case errors.Is(err, webhook.ErrInvalidHeader):
+		return decision.New(decision.EventIgnored, "signature_malformed")
+	case errors.Is(err, webhook.ErrTooOld):
+		return decision.New(decision.EventIgnored, "signature_too_old")
+	case errors.Is(err, webhook.ErrNoValidSignature):
+		return decision.New(decision.EventIgnored, "signature_mismatch")
+	default:
+		return decision.New(decision.EventIgnored, "payload_not_an_event")
+	}
 }
 
 // isStripeSignatureError tells a missing, wrong or too old signature from a
@@ -398,7 +471,7 @@ func isStripeSignatureError(err error) bool {
 		errors.Is(err, webhook.ErrNoValidSignature) || errors.Is(err, webhook.ErrTooOld)
 }
 
-func (s *StripeProvider) handleCheckoutSessionCompleted(ctx context.Context, event stripe.Event) error {
+func (s *StripeProvider) handleCheckoutSessionCompleted(ctx context.Context, event stripe.Event) (string, error) {
 	var checkoutSession struct {
 		ID             string            `json:"id"`
 		CustomerID     string            `json:"customer"`
@@ -408,7 +481,7 @@ func (s *StripeProvider) handleCheckoutSessionCompleted(ctx context.Context, eve
 
 	err := json.Unmarshal(event.Data.Raw, &checkoutSession)
 	if err != nil {
-		return fmt.Errorf("%w: parse checkout session: %w", ErrInvalidWebhook, err)
+		return "", fmt.Errorf("%w: parse checkout session: %w", ErrInvalidWebhook, err)
 	}
 
 	userID := checkoutSession.Metadata["user_id"]
@@ -418,7 +491,7 @@ func (s *StripeProvider) handleCheckoutSessionCompleted(ctx context.Context, eve
 	planID := model.SubscriptionPlanID(checkoutSession.Metadata["plan_id"])
 	if reservationID == "" || userID == "" || subscriptionID == "" || planID == "" ||
 		checkoutSession.ID == "" {
-		return fmt.Errorf("%w: checkout metadata is incomplete", ErrInvalidWebhook)
+		return "", fmt.Errorf("%w: checkout metadata is incomplete", ErrInvalidWebhook)
 	}
 
 	applied, err := s.checkoutService.CompleteCheckout(
@@ -437,10 +510,10 @@ func (s *StripeProvider) handleCheckoutSessionCompleted(ctx context.Context, eve
 	)
 	if err != nil {
 		if errors.Is(err, service.ErrInvalidCheckoutReservation) {
-			return fmt.Errorf("%w: checkout reservation metadata does not match", ErrInvalidWebhook)
+			return "", fmt.Errorf("%w: checkout reservation metadata does not match", ErrInvalidWebhook)
 		}
 
-		return fmt.Errorf("persist checkout identifiers: %w", err)
+		return "", fmt.Errorf("persist checkout identifiers: %w", err)
 	}
 
 	stripeWebhookLogger(event).InfoContext(ctx, "stripe checkout completed",
@@ -452,17 +525,17 @@ func (s *StripeProvider) handleCheckoutSessionCompleted(ctx context.Context, eve
 		"outcome", appliedWebhookOutcome(applied),
 	)
 
-	return nil
+	return appliedWebhookOutcome(applied), nil
 }
 
-func (s *StripeProvider) handleCheckoutSessionExpired(ctx context.Context, event stripe.Event) error {
+func (s *StripeProvider) handleCheckoutSessionExpired(ctx context.Context, event stripe.Event) (string, error) {
 	var checkoutSession struct {
 		ID       string            `json:"id"`
 		Metadata map[string]string `json:"metadata"`
 	}
 
 	if err := json.Unmarshal(event.Data.Raw, &checkoutSession); err != nil {
-		return fmt.Errorf("%w: parse expired checkout session: %w", ErrInvalidWebhook, err)
+		return "", fmt.Errorf("%w: parse expired checkout session: %w", ErrInvalidWebhook, err)
 	}
 
 	expiration := service.CheckoutExpiration{
@@ -475,16 +548,16 @@ func (s *StripeProvider) handleCheckoutSessionExpired(ctx context.Context, event
 	if expiration.ReservationID == "" || expiration.UserID == "" ||
 		expiration.SubscriptionID == "" || expiration.PlanID == "" ||
 		expiration.ProviderSessionID == "" {
-		return fmt.Errorf("%w: expired checkout metadata is incomplete", ErrInvalidWebhook)
+		return "", fmt.Errorf("%w: expired checkout metadata is incomplete", ErrInvalidWebhook)
 	}
 
 	applied, err := s.checkoutService.ExpireCheckout(ctx, stripeProviderEvent(event), expiration)
 	if err != nil {
 		if errors.Is(err, service.ErrInvalidCheckoutReservation) {
-			return fmt.Errorf("%w: expired checkout reservation metadata does not match", ErrInvalidWebhook)
+			return "", fmt.Errorf("%w: expired checkout reservation metadata does not match", ErrInvalidWebhook)
 		}
 
-		return fmt.Errorf("expire checkout reservation: %w", err)
+		return "", fmt.Errorf("expire checkout reservation: %w", err)
 	}
 
 	stripeWebhookLogger(event).InfoContext(ctx, "stripe checkout expired",
@@ -495,15 +568,15 @@ func (s *StripeProvider) handleCheckoutSessionExpired(ctx context.Context, event
 		"outcome", appliedWebhookOutcome(applied),
 	)
 
-	return nil
+	return appliedWebhookOutcome(applied), nil
 }
 
-func (s *StripeProvider) handleSubscriptionCreated(ctx context.Context, event stripe.Event) error {
+func (s *StripeProvider) handleSubscriptionCreated(ctx context.Context, event stripe.Event) (string, error) {
 	var subscription stripeSubscriptionPayload
 
 	err := json.Unmarshal(event.Data.Raw, &subscription)
 	if err != nil {
-		return fmt.Errorf("%w: parse subscription: %w", ErrInvalidWebhook, err)
+		return "", fmt.Errorf("%w: parse subscription: %w", ErrInvalidWebhook, err)
 	}
 
 	sub, err := s.resolveSubscription(ctx, subscription.ID, subscription.CustomerID, subscription.Metadata)
@@ -511,23 +584,24 @@ func (s *StripeProvider) handleSubscriptionCreated(ctx context.Context, event st
 		if errors.Is(err, ErrStripeSubscriptionUnresolved) {
 			stripeWebhookLogger(event).WarnContext(ctx, "stripe subscription could not be resolved, skipping creation",
 				"stripe_sub_id", subscription.ID,
-				"outcome", "ignored",
+				"outcome", webhookIgnored,
 			)
+			recordUnknownSubscription(ctx, subscription.ID)
 
-			return nil
+			return webhookIgnored, nil
 		}
 
-		return err
+		return "", err
 	}
 
 	update, err := s.stripeSubscriptionPriceUpdate(subscription.Items.Data)
 	if err != nil {
-		return classifyStripeSubscriptionPriceError(err)
+		return "", classifyStripeSubscriptionPriceError(err)
 	}
 
 	status, err := s.mapStripeStatus(subscription.Status)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrInvalidWebhook, err)
+		return "", fmt.Errorf("%w: %w", ErrInvalidWebhook, err)
 	}
 
 	periodEnd := timestamp.From(time.Unix(subscription.CurrentPeriodEnd, 0))
@@ -547,7 +621,7 @@ func (s *StripeProvider) handleSubscriptionCreated(ctx context.Context, event st
 		update,
 	)
 	if err != nil {
-		return fmt.Errorf("apply stripe subscription creation: %w", err)
+		return "", fmt.Errorf("apply stripe subscription creation: %w", err)
 	}
 
 	stripeWebhookLogger(event).InfoContext(ctx, "stripe subscription created",
@@ -559,15 +633,15 @@ func (s *StripeProvider) handleSubscriptionCreated(ctx context.Context, event st
 		"outcome", appliedWebhookOutcome(applied),
 	)
 
-	return nil
+	return appliedWebhookOutcome(applied), nil
 }
 
-func (s *StripeProvider) handleSubscriptionUpdated(ctx context.Context, event stripe.Event) error {
+func (s *StripeProvider) handleSubscriptionUpdated(ctx context.Context, event stripe.Event) (string, error) {
 	var subscription stripeSubscriptionPayload
 
 	err := json.Unmarshal(event.Data.Raw, &subscription)
 	if err != nil {
-		return fmt.Errorf("%w: parse subscription update: %w", ErrInvalidWebhook, err)
+		return "", fmt.Errorf("%w: parse subscription update: %w", ErrInvalidWebhook, err)
 	}
 
 	sub, err := s.resolveSubscription(ctx, subscription.ID, subscription.CustomerID, subscription.Metadata)
@@ -575,23 +649,24 @@ func (s *StripeProvider) handleSubscriptionUpdated(ctx context.Context, event st
 		if errors.Is(err, ErrStripeSubscriptionUnresolved) {
 			stripeWebhookLogger(event).WarnContext(ctx, "stripe subscription not found, skipping update",
 				"stripe_sub_id", subscription.ID,
-				"outcome", "ignored",
+				"outcome", webhookIgnored,
 			)
+			recordUnknownSubscription(ctx, subscription.ID)
 
-			return nil
+			return webhookIgnored, nil
 		}
 
-		return err
+		return "", err
 	}
 
 	update, err := s.stripeSubscriptionPriceUpdate(subscription.Items.Data)
 	if err != nil {
-		return classifyStripeSubscriptionPriceError(err)
+		return "", classifyStripeSubscriptionPriceError(err)
 	}
 
 	status, err := s.mapStripeStatus(subscription.Status)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrInvalidWebhook, err)
+		return "", fmt.Errorf("%w: %w", ErrInvalidWebhook, err)
 	}
 
 	cancelAtPeriodEnd := subscription.CancelAtPeriodEnd
@@ -610,7 +685,7 @@ func (s *StripeProvider) handleSubscriptionUpdated(ctx context.Context, event st
 		update,
 	)
 	if err != nil {
-		return fmt.Errorf("apply stripe subscription update: %w", err)
+		return "", fmt.Errorf("apply stripe subscription update: %w", err)
 	}
 
 	stripeWebhookLogger(event).InfoContext(ctx, "stripe subscription updated",
@@ -622,10 +697,10 @@ func (s *StripeProvider) handleSubscriptionUpdated(ctx context.Context, event st
 		"outcome", appliedWebhookOutcome(applied),
 	)
 
-	return nil
+	return appliedWebhookOutcome(applied), nil
 }
 
-func (s *StripeProvider) handleSubscriptionDeleted(ctx context.Context, event stripe.Event) error {
+func (s *StripeProvider) handleSubscriptionDeleted(ctx context.Context, event stripe.Event) (string, error) {
 	var subscription struct {
 		ID         string            `json:"id"`
 		CustomerID string            `json:"customer"`
@@ -634,7 +709,7 @@ func (s *StripeProvider) handleSubscriptionDeleted(ctx context.Context, event st
 
 	err := json.Unmarshal(event.Data.Raw, &subscription)
 	if err != nil {
-		return fmt.Errorf("%w: parse subscription deletion: %w", ErrInvalidWebhook, err)
+		return "", fmt.Errorf("%w: parse subscription deletion: %w", ErrInvalidWebhook, err)
 	}
 
 	sub, err := s.resolveSubscription(ctx, subscription.ID, subscription.CustomerID, subscription.Metadata)
@@ -642,13 +717,14 @@ func (s *StripeProvider) handleSubscriptionDeleted(ctx context.Context, event st
 		if errors.Is(err, ErrStripeSubscriptionUnresolved) {
 			stripeWebhookLogger(event).WarnContext(ctx, "stripe subscription not found, ignoring deletion",
 				"stripe_sub_id", subscription.ID,
-				"outcome", "ignored",
+				"outcome", webhookIgnored,
 			)
+			recordUnknownSubscription(ctx, subscription.ID)
 
-			return nil
+			return webhookIgnored, nil
 		}
 
-		return err
+		return "", err
 	}
 
 	applied, err := s.subscriptionService.ApplyProviderEvent(
@@ -659,7 +735,7 @@ func (s *StripeProvider) handleSubscriptionDeleted(ctx context.Context, event st
 		model.ProviderSubscriptionUpdate{ClearProviderData: true},
 	)
 	if err != nil {
-		return fmt.Errorf("apply stripe subscription deletion: %w", err)
+		return "", fmt.Errorf("apply stripe subscription deletion: %w", err)
 	}
 
 	stripeWebhookLogger(event).InfoContext(ctx, "stripe subscription deleted, downgraded to free",
@@ -670,41 +746,43 @@ func (s *StripeProvider) handleSubscriptionDeleted(ctx context.Context, event st
 		"outcome", appliedWebhookOutcome(applied),
 	)
 
-	return nil
+	return appliedWebhookOutcome(applied), nil
 }
 
-func (s *StripeProvider) handleInvoicePaymentSucceeded(ctx context.Context, event stripe.Event) error {
+func (s *StripeProvider) handleInvoicePaymentSucceeded(ctx context.Context, event stripe.Event) (string, error) {
 	var invoice struct {
 		SubscriptionID string `json:"subscription"`
 	}
 
 	err := json.Unmarshal(event.Data.Raw, &invoice)
 	if err != nil {
-		return fmt.Errorf("%w: parse successful invoice: %w", ErrInvalidWebhook, err)
+		return "", fmt.Errorf("%w: parse successful invoice: %w", ErrInvalidWebhook, err)
 	}
 
 	if invoice.SubscriptionID == "" {
 		// One-time payment, not subscription-related
 		stripeWebhookLogger(event).InfoContext(ctx, "stripe invoice ignored",
-			"outcome", "ignored",
+			"outcome", webhookIgnored,
 			"reason", "not_subscription_related",
 		)
+		decision.Record(ctx, decision.New(decision.EventIgnored, "not_about_a_subscription").LoggedElsewhere())
 
-		return nil
+		return webhookIgnored, nil
 	}
 
 	sub, err := s.subscriptionService.ByProviderSubscriptionID(ctx, model.ProviderStripe, invoice.SubscriptionID)
 	if err != nil {
 		if !s.subscriptionService.IsNotFound(err) {
-			return fmt.Errorf("load invoice subscription: %w", err)
+			return "", fmt.Errorf("load invoice subscription: %w", err)
 		}
 
 		stripeWebhookLogger(event).WarnContext(ctx, "stripe invoice has unknown subscription, skipping",
 			"stripe_subscription_id", invoice.SubscriptionID,
-			"outcome", "ignored",
+			"outcome", webhookIgnored,
 		)
+		recordUnknownSubscription(ctx, invoice.SubscriptionID)
 
-		return nil
+		return webhookIgnored, nil
 	}
 
 	status := model.SubscriptionStatusActive
@@ -717,7 +795,7 @@ func (s *StripeProvider) handleInvoicePaymentSucceeded(ctx context.Context, even
 		model.ProviderSubscriptionUpdate{Status: &status},
 	)
 	if err != nil {
-		return fmt.Errorf("apply successful stripe invoice: %w", err)
+		return "", fmt.Errorf("apply successful stripe invoice: %w", err)
 	}
 
 	stripeWebhookLogger(event).InfoContext(ctx, "stripe invoice payment succeeded",
@@ -728,45 +806,47 @@ func (s *StripeProvider) handleInvoicePaymentSucceeded(ctx context.Context, even
 		"outcome", appliedWebhookOutcome(applied),
 	)
 
-	return nil
+	return appliedWebhookOutcome(applied), nil
 }
 
-func (s *StripeProvider) handleInvoicePaymentFailed(ctx context.Context, event stripe.Event) error {
+func (s *StripeProvider) handleInvoicePaymentFailed(ctx context.Context, event stripe.Event) (string, error) {
 	var invoice struct {
 		SubscriptionID string `json:"subscription"`
 	}
 
 	err := json.Unmarshal(event.Data.Raw, &invoice)
 	if err != nil {
-		return fmt.Errorf("%w: parse failed invoice: %w", ErrInvalidWebhook, err)
+		return "", fmt.Errorf("%w: parse failed invoice: %w", ErrInvalidWebhook, err)
 	}
 
 	if invoice.SubscriptionID == "" {
 		stripeWebhookLogger(event).InfoContext(ctx, "stripe invoice ignored",
-			"outcome", "ignored",
+			"outcome", webhookIgnored,
 			"reason", "not_subscription_related",
 		)
+		decision.Record(ctx, decision.New(decision.EventIgnored, "not_about_a_subscription").LoggedElsewhere())
 
-		return nil
+		return webhookIgnored, nil
 	}
 
 	sub, err := s.subscriptionService.ByProviderSubscriptionID(ctx, model.ProviderStripe, invoice.SubscriptionID)
 	if err != nil {
 		if !s.subscriptionService.IsNotFound(err) {
-			return fmt.Errorf("load failed invoice subscription: %w", err)
+			return "", fmt.Errorf("load failed invoice subscription: %w", err)
 		}
 
 		stripeWebhookLogger(event).WarnContext(ctx, "stripe invoice has unknown subscription, skipping",
 			"stripe_subscription_id", invoice.SubscriptionID,
-			"outcome", "ignored",
+			"outcome", webhookIgnored,
 		)
+		recordUnknownSubscription(ctx, invoice.SubscriptionID)
 
-		return nil
+		return webhookIgnored, nil
 	}
 
 	recorded, err := s.subscriptionService.RecordProviderEvent(ctx, stripeProviderEvent(event), sub.ID)
 	if err != nil {
-		return fmt.Errorf("record failed stripe invoice: %w", err)
+		return "", fmt.Errorf("record failed stripe invoice: %w", err)
 	}
 
 	stripeWebhookLogger(event).WarnContext(ctx, "stripe invoice payment failed",
@@ -777,7 +857,7 @@ func (s *StripeProvider) handleInvoicePaymentFailed(ctx context.Context, event s
 		"outcome", recordedWebhookOutcome(recorded),
 	)
 	// Note: Don't automatically cancel - Stripe will retry and eventually send subscription.deleted
-	return nil
+	return recordedWebhookOutcome(recorded), nil
 }
 
 func (s *StripeProvider) resolveSubscription(
@@ -799,6 +879,8 @@ func (s *StripeProvider) resolveSubscription(
 	if providerCustomerID != "" {
 		sub, err := s.subscriptionService.ByProviderCustomerID(ctx, model.ProviderStripe, providerCustomerID)
 		if err == nil {
+			decision.Record(ctx, decision.New(decision.FallbackUsed, "subscription_matched_by_customer", decision.ID("subscription_id", sub.ID)))
+
 			return sub, nil
 		}
 
@@ -823,7 +905,16 @@ func (s *StripeProvider) resolveSubscription(
 		return nil, fmt.Errorf("load subscription by stripe metadata: %w", err)
 	}
 
+	decision.Record(ctx, decision.New(decision.FallbackUsed, "subscription_matched_by_metadata", decision.ID("subscription_id", sub.ID)))
+
 	return sub, nil
+}
+
+// recordUnknownSubscription records that Stripe named a subscription the app does
+// not have. The event's own line says so too.
+func recordUnknownSubscription(ctx context.Context, providerSubscriptionID string) {
+	decision.Record(ctx, decision.New(decision.EventIgnored, "subscription_unknown",
+		decision.ID("stripe_subscription_id", providerSubscriptionID)).LoggedElsewhere())
 }
 
 func stripeProviderEvent(event stripe.Event) model.ProviderEvent {

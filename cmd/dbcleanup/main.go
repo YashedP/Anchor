@@ -15,6 +15,7 @@ import (
 
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/db"
+	"github.com/YashedP/go-boilerplate/internal/decision"
 	"github.com/YashedP/go-boilerplate/internal/identity"
 	"github.com/YashedP/go-boilerplate/internal/identity/store"
 	"github.com/YashedP/go-boilerplate/internal/logger"
@@ -125,6 +126,7 @@ func runJob(ctx context.Context, batchSize, maxBatches int, open func(context.Co
 		result, err := cleanup.Run(ctx, timestamp.Now(), batchSize, maxBatches)
 
 		describeCleanup(job, result)
+		recordCleanup(ctx, result)
 		logCleanup(ctx, result, time.Since(startedAt), err)
 
 		return finish(ctx, err, closePool())
@@ -132,6 +134,7 @@ func runJob(ctx context.Context, batchSize, maxBatches int, open func(context.Co
 		telemetry.WithJobSpanBudget(cleanupSpanBudget),
 		telemetry.WithJobClientSpanBudget(cleanupClientSpanBudget, cleanupClientSpanReserve),
 		telemetry.WithJobLastSuccess(),
+		decision.PerJob("job"),
 	)
 }
 
@@ -204,6 +207,30 @@ func describeCleanup(job *telemetry.Job, result service.DatabaseCleanupResult) {
 
 	if result.AuthGrants.Deleted+result.EmailAuthChallenges.Deleted+result.Sessions.Deleted+result.Objects.Attempted == 0 {
 		job.Idle()
+	}
+}
+
+// recordCleanup notes what the run left for the next one. The run's own line has
+// the same facts, so the notes write none.
+func recordCleanup(ctx context.Context, result service.DatabaseCleanupResult) {
+	for _, resource := range []struct {
+		name    string
+		limited bool
+	}{
+		{"auth_grants", result.AuthGrants.BatchLimitReached},
+		{"email_auth_challenges", result.EmailAuthChallenges.BatchLimitReached},
+		{"sessions", result.Sessions.BatchLimitReached},
+		{"objects", result.Objects.BatchLimitReached},
+	} {
+		if resource.limited {
+			decision.Record(ctx, decision.New(decision.FollowupSkipped, "cleanup_limit_reached",
+				decision.Name("resource", resource.name)).LoggedElsewhere())
+		}
+	}
+
+	if result.Objects.Failed > 0 {
+		decision.Record(ctx, decision.New(decision.FollowupSkipped, "object_deletion_put_off",
+			decision.Int("count", int(result.Objects.Failed))).LoggedElsewhere())
 	}
 }
 

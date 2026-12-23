@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/YashedP/go-boilerplate/internal/decision"
 	"github.com/YashedP/go-boilerplate/internal/identity/store"
 	"github.com/YashedP/go-boilerplate/internal/logger/logtext"
 	"github.com/YashedP/go-boilerplate/internal/model"
@@ -157,6 +158,8 @@ func (s *Service) DisconnectOAuthIdentity(ctx context.Context, userID string, pr
 	identity, err := s.authIdentityRepository.ByUserProvider(ctx, userID, provider)
 	if err != nil {
 		if errors.Is(err, store.ErrAuthIdentityNotFound) {
+			decision.Record(ctx, decision.New(decision.TreatedAsEmpty, "provider_not_connected", decision.Name("provider", string(provider))))
+
 			return nil
 		}
 
@@ -165,6 +168,8 @@ func (s *Service) DisconnectOAuthIdentity(ctx context.Context, userID string, pr
 
 	if err := s.authIdentityRepository.DeleteByUserProvider(ctx, userID, provider); err != nil {
 		if errors.Is(err, store.ErrAuthIdentityNotFound) {
+			decision.Record(ctx, decision.New(decision.TreatedAsEmpty, "provider_not_connected", decision.Name("provider", string(provider))))
+
 			return nil
 		}
 
@@ -218,6 +223,7 @@ func (s *Service) notifyOAuthIdentityConnected(ctx context.Context, userID strin
 
 	if err := s.emailService.SendOAuthIdentityConnectedEmail(ctx, user.Email, string(provider), providerEmail, displayName); err != nil {
 		slog.WarnContext(ctx, "failed to send oauth identity connected notification", "error", logtext.Error(err), "user_id", userID, "provider", provider)
+		decision.Record(ctx, decision.New(decision.FollowupSkipped, "notice_not_sent", decision.Name("notice", "oauth_connected")).LoggedElsewhere())
 	}
 }
 
@@ -229,6 +235,7 @@ func (s *Service) notifyOAuthIdentityDisconnected(ctx context.Context, userID st
 
 	if err := s.emailService.SendOAuthIdentityDisconnectedEmail(ctx, user.Email, string(provider), providerEmail, displayName); err != nil {
 		slog.WarnContext(ctx, "failed to send oauth identity disconnected notification", "error", logtext.Error(err), "user_id", userID, "provider", provider)
+		decision.Record(ctx, decision.New(decision.FollowupSkipped, "notice_not_sent", decision.Name("notice", "oauth_disconnected")).LoggedElsewhere())
 	}
 }
 
@@ -236,6 +243,7 @@ func (s *Service) notificationUser(ctx context.Context, userID string) (*model.U
 	user, err := s.userRepository.ByID(ctx, userID)
 	if err != nil {
 		slog.WarnContext(ctx, "failed to load user for auth notification", "error", err, "user_id", userID)
+		decision.Record(ctx, decision.New(decision.FollowupSkipped, "notice_not_sent", decision.Name("notice", "oauth_identity")).LoggedElsewhere())
 
 		return nil, "", false
 	}

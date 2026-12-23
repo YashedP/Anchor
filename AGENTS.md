@@ -30,7 +30,8 @@
 | Transactional email or newsletters | [`docs/features/email-system.md`](docs/features/email-system.md), [`docs/features/security.md`](docs/features/security.md) |
 | Object storage, avatars, uploads, downloads, or SeaweedFS | [`docs/features/storage.md`](docs/features/storage.md), [`docs/guides/seaweedfs.md`](docs/guides/seaweedfs.md), [`docs/features/security.md`](docs/features/security.md) |
 | Markdown content, documentation APIs, legal content, or SEO | [`docs/features/markdown-content.md`](docs/features/markdown-content.md), [`docs/features/legal-pages.md`](docs/features/legal-pages.md), [`docs/features/seo.md`](docs/features/seo.md) |
-| Logging, observability, Sentry, redaction, or operational PII | [`docs/features/logging.md`](docs/features/logging.md), [`docs/features/security.md`](docs/features/security.md) |
+| Logging, observability, decisions, metrics, Sentry, redaction, or operational PII | [`docs/features/logging.md`](docs/features/logging.md), [`docs/guides/investigating.md`](docs/guides/investigating.md), [`docs/features/security.md`](docs/features/security.md) |
+| Finding out what happened in a running deployment: a refused or slow request, a sign-in, an e-mail, a webhook, the cleanup | [`docs/guides/investigating.md`](docs/guides/investigating.md); start there, not in the code |
 | SQLite, PostgreSQL, repository SQL, or database migrations | [`docs/architecture.md`](docs/architecture.md), [`docs/guides/postgresql.md`](docs/guides/postgresql.md) |
 | Deployment, containers, proxies, cleanup, runtime dependencies, or timezones | [`docs/guides/deployment.md`](docs/guides/deployment.md), [`docs/configuration.md`](docs/configuration.md), [`docs/features/security.md`](docs/features/security.md) |
 | Creating a spin-off or synchronizing boilerplate changes into one | [`docs/guides/updating.md`](docs/guides/updating.md) |
@@ -42,6 +43,7 @@
 - Before schema or API work, define the product glossary, user scenarios, and route access matrix across session, API-key, capability-token, and webhook trust; persist no speculative resources, states, enums, or policy without a concrete product or operational need.
 - Keep routes, Swag annotations, generated OpenAPI documents, Scalar reference pages, and Bruno synchronized.
 - Before every commit or handoff, run `make verify`, review generated diffs, and fix introduced failures.
+- A name that is recorded (span, attribute, decision reason, problem code, metric, wait reason) goes in the tables of `docs/guides/investigating.md` in the same change; a test compares them.
 - Never log or expose raw tokens, secrets, credentials, authorization headers, provider secrets, or arbitrary unsanitized request values.
 
 <!-- ============================================================================ -->
@@ -115,7 +117,8 @@ Use targeted Make targets for fast iteration when useful, but before every commi
 | Routes | `internal/routes/routes.go` |
 | Dependency wiring | `internal/app/app.go` |
 | Config | `internal/config/config.go`, `.env.example` |
-| Logging, tracing, metrics | `internal/logger/`, `internal/telemetry/`, `internal/middleware/logging.go` |
+| Logging, tracing, metrics | `internal/logger/`, `internal/telemetry/`, `internal/metrics/`, `internal/middleware/logging.go` |
+| Decisions, and the tests that hold the guide to the code | `internal/decision/`, `internal/guidetest/` |
 | API helpers | `internal/api/` |
 | Identity (sign-in, sessions, refresh, recent auth) | `internal/identity/`, `internal/identity/store/`, `internal/authtoken/`, `internal/oidcverify/` |
 | Web session (cookies, CSRF, auth handlers) | `internal/httpcookie/`, `internal/middleware/`, `internal/handler/{auth,account,session}.go`, `internal/model/principal.go` |

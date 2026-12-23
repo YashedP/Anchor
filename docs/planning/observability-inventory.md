@@ -4,6 +4,8 @@ Written 2026-12-23 from `origin/main` at `112266e5`. Line numbers are for that c
 
 This is a read of the code. Nothing was run against production, no outside service was called, and no Go code changed. One throwaway test (written, run and deleted, not committed) checked the claims marked **tested**. What could not be verified is listed at the end.
 
+**Built.** Slices 1, 3, 6 and 7 came with part 1 (#9), and slices 2, 4, 5 and 8 with part 2. What is recorded now is in [Investigating](../guides/investigating.md), and this page stays as it was found. Decided differently: e-mail addresses are not masked (owner, 2026-12-22); rows 20, 21, 22 and 34 have no note, because the problem code says it; row 32 is the span attribute `client.address_source`; the number of ended sessions (rows 14, 15) and the event that won (row 35) are not recorded, because both need another statement or a changed one; `sessions.ended` and the queue's metrics were left out, because the `decisions` counter and one SQL query answer them.
+
 This repo is two things: a small deployment (`boilerplate-api`), and the template Anchor, SpotiNotifs, Tesla Charger and Suzu are built from. A gap here is a gap in all of them, and a fix here reaches them by merge.
 
 ## The findings that matter most

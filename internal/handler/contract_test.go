@@ -2370,7 +2370,7 @@ func newContractBlogService() *contractBlogService {
 	return &contractBlogService{}
 }
 
-func (s *contractBlogService) Posts(sortBy string) ([]*model.BlogPost, error) {
+func (s *contractBlogService) Posts(_ context.Context, sortBy string) ([]*model.BlogPost, error) {
 	s.postsSort = sortBy
 
 	return []*model.BlogPost{
@@ -2379,7 +2379,7 @@ func (s *contractBlogService) Posts(sortBy string) ([]*model.BlogPost, error) {
 	}, nil
 }
 
-func (s *contractBlogService) Post(slug string) (*model.BlogPost, error) {
+func (s *contractBlogService) Post(_ context.Context, slug string) (*model.BlogPost, error) {
 	if slug == "missing" {
 		return nil, service.ErrBlogPostNotFound
 	}
@@ -2387,7 +2387,7 @@ func (s *contractBlogService) Post(slug string) (*model.BlogPost, error) {
 	return &model.BlogPost{Title: "One", Slug: slug, Date: contractNow()}, nil
 }
 
-func (s *contractBlogService) PostsByTag(string, string) ([]*model.BlogPost, error) {
+func (s *contractBlogService) PostsByTag(context.Context, string, string) ([]*model.BlogPost, error) {
 	return []*model.BlogPost{{Title: "One", Slug: "one", Date: contractNow()}}, nil
 }
 
@@ -2419,11 +2419,11 @@ func newContractLegalService() *contractLegalService {
 	return &contractLegalService{}
 }
 
-func (contractLegalService) LoadPages() error {
+func (contractLegalService) LoadPages(context.Context) error {
 	return nil
 }
 
-func (contractLegalService) Page(slug string) (*model.LegalPage, error) {
+func (contractLegalService) Page(_ context.Context, slug string) (*model.LegalPage, error) {
 	return &model.LegalPage{Title: "Legal", Slug: slug, Content: "<p>Legal</p>", LastUpdated: "2026-07-04"}, nil
 }
 

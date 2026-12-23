@@ -113,11 +113,11 @@ func TestSignInLimiterIsNamed(t *testing.T) {
 		}
 	})
 
-	if warning := lines["rate limit exceeded"]; warning["limiter"] != "password" || warning["retry_after_s"] != 900.0 {
+	if warning := lines["rate limit exceeded"]; warning["limiter"] != limiterName || warning["retry_after_s"] != 900.0 {
 		t.Errorf("warning = %v", warning)
 	}
 
-	if line := lines["http request"]; line["limiter"] != "password" || line["problem_code"] != "rate_limited" {
+	if line := lines["http request"]; line["limiter"] != limiterName || line["problem_code"] != "rate_limited" {
 		t.Errorf("request line = %v", line)
 	}
 }

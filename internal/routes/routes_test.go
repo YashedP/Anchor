@@ -926,8 +926,8 @@ func TestSetupRoutesAddsRequestAndSecurityHeaders(t *testing.T) {
 	}
 }
 
-func newSecurityRouteTestApp(t *testing.T) *app.App {
-	t.Helper()
+func newSecurityRouteTestApp(tb testing.TB) *app.App {
+	tb.Helper()
 
 	cfg := &config.Config{
 		AppName:            "Test App",
@@ -941,16 +941,16 @@ func newSecurityRouteTestApp(t *testing.T) *app.App {
 
 	resolver, err := clientip.NewResolver(clientip.Options{})
 	if err != nil {
-		t.Fatalf("NewResolver() error = %v", err)
+		tb.Fatalf("NewResolver() error = %v", err)
 	}
 
 	return &app.App{
 		Cfg:              cfg,
 		ClientIPResolver: resolver,
 		AuthCookies:      httpcookie.NewAuthCookies(cfg),
-		BlogService:      service.NewBlogService(t.TempDir()),
-		DocsService:      service.NewDocsService(t.TempDir()),
-		LegalService:     service.NewLegalService(t.TempDir()),
+		BlogService:      service.NewBlogService(tb.TempDir()),
+		DocsService:      service.NewDocsService(tb.TempDir()),
+		LegalService:     service.NewLegalService(tb.TempDir()),
 		SitemapService:   service.NewSitemapService(cfg.AppURL),
 		APIKeyRateLimiters: middleware.APIKeyRateLimiters{
 			PerKey:    routeAllowLimiter{},
@@ -972,6 +972,7 @@ type authenticatedSecurityRouteFixture struct {
 	userRepo     store.UserRepository
 	authService  *identity.Service
 	accessTokens *authtoken.Service
+	apiKeys      *service.APIKeyService
 	database     *sqlx.DB
 	userID       string
 }
@@ -1038,7 +1039,7 @@ func newAuthenticatedSecurityRouteFixtureWithSQLiteOptions(tb testing.TB, sqlite
 		sessionRepo,
 		emailChallengeRepo,
 		service.NewAccountHooks(profileRepo),
-		emailService,
+		routeEmailService{emailService},
 		accessTokens,
 		cfg.SessionExpiry,
 		cfg.EmailTokenExpiry,
@@ -1097,6 +1098,8 @@ func newAuthenticatedSecurityRouteFixtureWithSQLiteOptions(tb testing.TB, sqlite
 		tb.Fatalf("CreateSession() error = %v", err)
 	}
 
+	apiKeys := service.NewAPIKeyService(repository.NewAPIKeyRepository(database), []byte(strings.Repeat("p", 32)), cfg.APIKeyPrefix, time.Hour)
+
 	application := &app.App{
 		Cfg:                 cfg,
 		DB:                  database,
@@ -1114,6 +1117,7 @@ func newAuthenticatedSecurityRouteFixtureWithSQLiteOptions(tb testing.TB, sqlite
 			repository.NewGoalEntryRepository(database),
 			subscriptionService,
 		),
+		APIKeyService: apiKeys,
 		APIKeyRateLimiters: middleware.APIKeyRateLimiters{
 			PerKey:    routeAllowLimiter{},
 			PerUser:   routeAllowLimiter{},
@@ -1134,6 +1138,7 @@ func newAuthenticatedSecurityRouteFixtureWithSQLiteOptions(tb testing.TB, sqlite
 		userRepo:     userRepo,
 		authService:  authService,
 		accessTokens: accessTokens,
+		apiKeys:      apiKeys,
 		database:     database,
 		userID:       user.ID,
 	}
@@ -1189,6 +1194,22 @@ func setRouteUserPassword(t *testing.T, fixture *authenticatedSecurityRouteFixtu
 	if err := fixture.userRepo.Update(context.Background(), user); err != nil {
 		t.Fatalf("Update() error = %v", err)
 	}
+}
+
+// undeliverableAddress has an account in no test but the one that gives it one, and
+// no reset code reaches it.
+const undeliverableAddress = "undeliverable@example.com"
+
+var errUndeliverable = errors.New("mailbox unavailable")
+
+type routeEmailService struct{ *email.DevEmailService }
+
+func (s routeEmailService) SendPasswordResetCodeEmail(ctx context.Context, address, code string, expiry time.Duration) error {
+	if address == undeliverableAddress {
+		return errUndeliverable
+	}
+
+	return s.DevEmailService.SendPasswordResetCodeEmail(ctx, address, code, expiry) //nolint:wrapcheck // The template's own error.
 }
 
 type routeNoopStorage struct{}
@@ -1259,7 +1280,11 @@ func (s *routePortalService) HandleWebhook(context.Context, string, []byte, http
 }
 
 func validRouteRawAPIKeyForTest() string {
-	keyID := "ak000000000000000001"
+	return routeRawAPIKey("ak000000000000000001")
+}
+
+// routeRawAPIKey is a well-formed key with a secret nobody was given.
+func routeRawAPIKey(keyID string) string {
 	secret := strings.Repeat("A", 52)
 	checksumInput := strings.Join([]string{"gbp", keyID, secret}, "_")
 	hash := sha256.Sum256([]byte(checksumInput))
