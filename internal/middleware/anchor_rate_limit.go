@@ -8,6 +8,15 @@ import (
 
 	"github.com/YashedP/Anchor/internal/api"
 	"github.com/YashedP/Anchor/internal/ctxkeys"
+	"github.com/YashedP/Anchor/internal/telemetry"
+)
+
+// The limiters' names on the line and span of a request they refuse.
+const (
+	limiterReminderManagement = "reminder_management"
+	limiterResponseLink       = "response_link"
+	limiterReceiptCallback    = "receipt_callback"
+	limiterOwnerAction        = "owner_action"
 )
 
 // AnchorRateLimiter provides separate abuse boundaries for public capabilities,
@@ -36,6 +45,8 @@ func (l *AnchorRateLimiter) LimitReminderManagement(next api.HandlerFunc) api.Ha
 	return func(w http.ResponseWriter, r *http.Request) error {
 		allowed, _ := l.reminder.Reserve("user:" + ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject)
 		if !allowed {
+			telemetry.RecordLimiter(r.Context(), limiterReminderManagement)
+
 			return api.RateLimited("Too many Reminder changes. Try again later.")
 		}
 
@@ -52,6 +63,8 @@ func (l *AnchorRateLimiter) LimitResponse(next api.HandlerFunc) api.HandlerFunc 
 			"token_hash:"+hex.EncodeToString(tokenHash[:]),
 		)
 		if !allowed {
+			telemetry.RecordLimiter(r.Context(), limiterResponseLink)
+
 			return api.RateLimited("Too many response-link attempts. Try again later.")
 		}
 
@@ -66,6 +79,8 @@ func (l *AnchorRateLimiter) LimitCallback(next api.HandlerFunc) api.HandlerFunc 
 			"delivery:"+r.PathValue("delivery_public_id"),
 		)
 		if !allowed {
+			telemetry.RecordLimiter(r.Context(), limiterReceiptCallback)
+
 			return api.RateLimited("Too many callback attempts. Try again later.")
 		}
 
@@ -81,6 +96,8 @@ func (l *AnchorRateLimiter) LimitOwnerAction(next api.HandlerFunc) api.HandlerFu
 			"path:"+r.URL.Path,
 		)
 		if !allowed {
+			telemetry.RecordLimiter(r.Context(), limiterOwnerAction)
+
 			return api.RateLimited("Too many notification actions. Try again later.")
 		}
 

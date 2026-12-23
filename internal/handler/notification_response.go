@@ -167,6 +167,11 @@ func (h *PushoverCallbackHandler) APIReceipt(w http.ResponseWriter, r *http.Requ
 		if errors.Is(err, service.ErrCallbackInvalid) {
 			return api.Error(http.StatusNotFound, "callback_not_found", "Callback unavailable", "This callback is invalid or unavailable.")
 		}
+		if service.FailureLogged(err) && !errors.Is(err, context.Canceled) {
+			// The pass wrote its line with the receipt's ids, so this answers as for
+			// any unexpected error without writing a second one.
+			return api.Error(http.StatusInternalServerError, "internal_error", "Internal server error", "An unexpected error occurred.")
+		}
 		return err
 	}
 	api.WriteNoContent(w)
