@@ -1072,7 +1072,7 @@ func writeRateLimitExceeded(w http.ResponseWriter, r *http.Request, ip string, e
 
 	telemetry.RecordLimiter(r.Context(), exceeded.limiter)
 	slog.WarnContext(r.Context(), "rate limit exceeded",
-		append(routeAttributes(r), "ip", ip, "limiter", exceeded.limiter, "retry_after_s", retrySeconds)...)
+		append(routeAttributes(r), "remote_addr", ip, "limiter", exceeded.limiter, "retry_after_s", retrySeconds)...)
 	recordRateLimited(r.Context(), exceeded.limiter, retrySeconds)
 
 	w.Header().Set("Retry-After", strconv.Itoa(retrySeconds))

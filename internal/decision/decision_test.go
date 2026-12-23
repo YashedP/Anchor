@@ -429,7 +429,7 @@ func TestConfigureAddsToTheTemplate(t *testing.T) {
 			t.Error("a kind the app took every reason of is still there")
 		}
 
-		if definition.Kind == decision.Blocked && (definition.Meaning == "" || len(definition.Notable) != 4) {
+		if definition.Kind == decision.Blocked && (definition.Meaning == "" || len(definition.Notable) != 7) {
 			t.Errorf("blocked = %+v, want the template's reasons and the app's", definition)
 		}
 	}

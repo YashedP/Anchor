@@ -16,6 +16,7 @@ import (
 const (
 	jobRunsMetric     = "job.runs"
 	jobDurationMetric = "job.duration"
+	jobRunMetric      = "job.last_run"
 	jobSuccessMetric  = "job.last_success"
 
 	// jobKeyLabel is not "job": Prometheus gives every series a job label of
@@ -86,8 +87,7 @@ type jobOptions struct {
 	limitClientSpans           bool
 	clientSpans, clientReserve int
 
-	lastSuccess bool
-	scopes      []UnitScope
+	scopes []UnitScope
 }
 
 // WithJobSpanBudget caps the database spans of one run, as WithSpanBudget
@@ -113,12 +113,10 @@ func WithJobClientSpanBudget(spans, reserve int) JobOption {
 	}
 }
 
-// WithJobLastSuccess also records when the job last ended well, idle runs
-// included, as the gauge job.last_success in Unix seconds, labelled job.name.
-// Use it for a command that is a new process each time: its job.runs counter
-// starts at 1 on every run, so a counter's increase never shows one.
+// WithJobLastSuccess asked for the gauge job.last_success. Every run records it
+// now, so the option changes nothing. It stays for the commands that name it.
 func WithJobLastSuccess() JobOption {
-	return func(options *jobOptions) { options.lastSuccess = true }
+	return func(*jobOptions) {}
 }
 
 // RunJob runs one unit of background work under its own root span, and returns
@@ -136,8 +134,12 @@ func WithJobLastSuccess() JobOption {
 // deadline passed is a failure of kind "timeout".
 //
 // Every run counts in job.runs and job.duration, labelled with job.name and
-// with outcome: ok, error, idle or interrupted. fn must wait for the goroutines
-// it starts; a span that ends after the run is not covered by Idle.
+// with outcome: ok, error, idle or interrupted. Every run also sets the gauge
+// job.last_run, and one that ended ok or idle job.last_success, to its end in
+// Unix seconds, labelled job.name. They are what tells that a command ran that is
+// a new process each time: its job.runs starts at 1 on every run, so the
+// counter's increase never shows one. fn must wait for the goroutines it starts;
+// a span that ends after the run is not covered by Idle.
 func RunJob(ctx context.Context, name string, fn func(ctx context.Context, job *Job) error, options ...JobOption) error {
 	var chosen jobOptions
 	for _, option := range options {
@@ -172,10 +174,7 @@ func RunJob(ctx context.Context, name string, fn func(ctx context.Context, job *
 
 		outcome := job.finish(ctx.Err(), err, returned)
 		recordJobRun(ctx, name, outcome, time.Since(started))
-
-		if chosen.lastSuccess && (outcome == jobOutcomeOK || outcome == jobOutcomeIdle) {
-			recordJobSuccess(ctx, name)
-		}
+		recordJobTimes(ctx, name, outcome == jobOutcomeOK || outcome == jobOutcomeIdle)
 	}()
 
 	err = fn(jobCtx, job)
@@ -255,14 +254,27 @@ func recordJobRun(ctx context.Context, name, outcome string, duration time.Durat
 		Record(ctx, duration.Seconds(), labels)
 }
 
-func recordJobSuccess(ctx context.Context, name string) {
-	gauge, err := Meter().Float64Gauge(jobSuccessMetric,
-		metric.WithDescription("When a background job last ended well, in Unix time"), metric.WithUnit("s"))
-	if err != nil {
-		return // Never for a fixed, valid name; monitoring does not stop the work.
+// recordJobTimes sets when the job last ran and, if it ended well, when it last
+// did so. An error is for a name that is not valid, and these are.
+func recordJobTimes(ctx context.Context, name string, succeeded bool) {
+	now := float64(time.Now().Unix())
+	job := metric.WithAttributes(attribute.String(jobKeyLabel, name))
+
+	lastRun, err := Meter().Float64Gauge(jobRunMetric,
+		metric.WithDescription("When a background job last ended, however it did, in Unix time"), metric.WithUnit("s"))
+	if err == nil {
+		lastRun.Record(ctx, now, job)
 	}
 
-	gauge.Record(ctx, float64(time.Now().Unix()), metric.WithAttributes(attribute.String(jobKeyLabel, name)))
+	if !succeeded {
+		return
+	}
+
+	lastSuccess, err := Meter().Float64Gauge(jobSuccessMetric,
+		metric.WithDescription("When a background job last ended well, in Unix time"), metric.WithUnit("s"))
+	if err == nil {
+		lastSuccess.Record(ctx, now, job)
+	}
 }
 
 // withoutRequestBudgets drops the default budgets of a request that starts a

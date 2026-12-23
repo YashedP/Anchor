@@ -21,15 +21,20 @@ import (
 )
 
 const (
-	// maxPathPrefix is the longest first segment of an unmatched path that is
-	// recorded. Ids, hashes and tokens are longer.
-	maxPathPrefix = 16
 	// maxFact caps a recorded code or name. All of them are fixed words.
 	maxFact = 64
 	// maxPanicFrames is how much of the stack a panic's line shows.
 	maxPanicFrames = 20
 
 	panicKind = "panic"
+)
+
+// Why a request matched no route of the app's own (RouteMatch).
+const (
+	// UnknownPath: no registered pattern has the path under any method.
+	UnknownPath = "unknown_path"
+	// MethodNotAllowed: a registered pattern has the path under another method.
+	MethodNotAllowed = "method_not_allowed"
 )
 
 // requestRecordKey carries a request's record from HTTPMiddleware to everything
@@ -62,8 +67,10 @@ type requestRecord struct {
 	pattern string
 	// expected is the pattern the request would have matched, looked up for one
 	// that was answered before the router.
-	expected  string
-	lookedUp  bool
+	expected string
+	lookedUp bool
+	// unserved is what RouteMatch says, once it was asked.
+	unserved  string
 	requestID string
 	address   string
 	facts     RequestFacts
@@ -160,11 +167,12 @@ func RecordClientAddress(ctx context.Context, address string) {
 //
 // prefix is set only when no route of the app's own matched, that is for
 // "unmatched" and for a catch-all of every path such as /{path...}. The caller
-// of such a request chose its whole path, so prefix is only the first of several
-// segments, and only if it is at most 16 lower-case letters, digits, dots,
-// dashes and underscores: "/v1/" or "/wp-admin/". It is empty when a registered
-// route has a secret parameter in its first segment, or when HTTPMiddleware was
-// not given the registered patterns.
+// of such a request chose its whole path, so prefix is only the leading segments
+// that are the literal start of a registered pattern: "/v1/content/" for
+// /v1/content/typo when there is a /v1/content/docs, and "" for /wp-admin/x. It
+// ends in a slash when the path goes on. It stops where a registered route has a
+// secret parameter, and is empty when HTTPMiddleware was not given the
+// registered patterns.
 func RequestRoute(r *http.Request) (route, prefix string) {
 	record := requestRecordFrom(r.Context())
 	if record == nil {
@@ -193,6 +201,68 @@ func RequestRoute(r *http.Request) (route, prefix string) {
 	}
 
 	return route, prefix
+}
+
+// RouteMatch says why a request matched no route of the app's own: UnknownPath or
+// MethodNotAllowed, and "" for one that did match. A catch-all of every path,
+// such as /{path...}, is no route in this sense. It knows it also of a request a
+// middleware refused, and is "" when HTTPMiddleware was not given the router
+// (WithRoutes). The request's span has it as route.match.
+func RouteMatch(r *http.Request) string {
+	record := requestRecordFrom(r.Context())
+	if record == nil {
+		return ""
+	}
+
+	return record.routeMatch()
+}
+
+func (r *requestRecord) routeMatch() string {
+	if r.options.routes == nil || !isRootCatchAll(patternURLPath(r.matchedOrExpected())) {
+		return ""
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.unserved != "" {
+		return r.unserved
+	}
+
+	r.unserved = UnknownPath
+
+	for _, method := range r.options.table.methods {
+		other := *r.request
+		other.Method = method
+
+		if _, pattern := r.options.routes.Handler(&other); !isRootCatchAll(patternURLPath(pattern)) {
+			r.unserved = MethodNotAllowed
+
+			break
+		}
+	}
+
+	return r.unserved
+}
+
+// describeRoute puts on the span what is known about the request's route once it
+// was answered, and returns the route for the metric's label. The router names
+// the route by itself (RouteMiddleware), so this is about a request that never
+// reached it.
+func (r *requestRecord) describeRoute() string {
+	r.span.SetAttributes(urlPathKey.String(r.options.table.shownPath(r.matchedOrExpected(), r.escapedPath)))
+
+	if match := r.routeMatch(); match != "" {
+		r.span.SetAttributes(attribute.String("route.match", match))
+	}
+
+	route := patternURLPath(r.matchedOrExpected())
+	if route != "" && !r.matched() {
+		r.span.SetName(knownMethod(r.request.Method, "HTTP") + " " + route)
+		r.span.SetAttributes(semconv.HTTPRoute(route))
+	}
+
+	return route
 }
 
 // matchedOrExpected returns the matched pattern, or the one that would have
@@ -227,12 +297,6 @@ func (r *requestRecord) matched() bool {
 	defer r.mu.Unlock()
 
 	return r.pattern != ""
-}
-
-// cleanPath replaces the raw path on the span with what may be shown of it
-// (routeTable.shownPath).
-func (r *requestRecord) cleanPath() {
-	r.span.SetAttributes(urlPathKey.String(r.options.table.shownPath(r.matchedOrExpected(), r.escapedPath)))
 }
 
 // logPanic writes the one line about a handler that panicked. It stands in for

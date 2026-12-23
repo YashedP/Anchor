@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/YashedP/Anchor/internal/telemetry"
@@ -52,7 +54,8 @@ func TestRoutesRecordPatternAndTraceID(t *testing.T) {
 	}
 
 	// The health check bypasses the chain, so the ten-second probe makes no trace.
-	ended := spans.GetSpans()
+	// The request's own steps, such as reading the post, are not counted here.
+	ended := slices.DeleteFunc(spans.GetSpans(), func(span tracetest.SpanStub) bool { return span.SpanKind != trace.SpanKindServer })
 	if len(ended) != 1 {
 		t.Fatalf("exported %d spans, want 1 for the API request and none for /health", len(ended))
 	}

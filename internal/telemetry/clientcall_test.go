@@ -324,20 +324,32 @@ func (m inMemory) metric(t *testing.T, name string) metricdata.Aggregation { //n
 }
 
 // Hypothesis: a failed run counts as a success, or an idle one does not, so the
-// alert on an old success is wrong.
-func TestJobLastSuccess(t *testing.T) {
+// alert on an old success is wrong; or a run leaves no sign that it ran.
+func TestJobLastRunAndSuccess(t *testing.T) {
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+
 	for name, test := range map[string]struct {
+		ctx  context.Context //nolint:containedctx // A test table.
 		run  func(context.Context, *Job) error
 		want bool
 	}{
-		"ok":     {func(context.Context, *Job) error { return nil }, true},
-		"idle":   {func(_ context.Context, job *Job) error { job.Idle(); return nil }, true}, //nolint:nlreturn // One line.
-		"failed": {func(context.Context, *Job) error { return errJobFailed }, false},
+		"ok":          {t.Context(), func(context.Context, *Job) error { return nil }, true},
+		"idle":        {t.Context(), func(_ context.Context, job *Job) error { job.Idle(); return nil }, true}, //nolint:nlreturn // One line.
+		"failed":      {t.Context(), func(context.Context, *Job) error { return errJobFailed }, false},
+		"interrupted": {canceled, func(context.Context, *Job) error { return errJobFailed }, false},
 	} {
 		sdk := installInMemory(t)
 		before := time.Now().Unix()
 
-		_ = RunJob(t.Context(), testJob, test.run, WithJobLastSuccess())
+		_ = RunJob(test.ctx, testJob, test.run)
+
+		lastRun, ran := sdk.metric(t, "job.last_run").(metricdata.Gauge[float64])
+		if !ran || int64(lastRun.DataPoints[0].Value) < before {
+			t.Errorf("%s: last run = %+v", name, lastRun)
+		} else if job, _ := lastRun.DataPoints[0].Attributes.Value(jobKeyLabel); job.AsString() != testJob {
+			t.Errorf("%s: the last run is not named: %v", name, lastRun.DataPoints[0].Attributes)
+		}
 
 		gauge, found := sdk.metric(t, "job.last_success").(metricdata.Gauge[float64])
 		if found != test.want {

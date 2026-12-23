@@ -572,6 +572,9 @@ func (c *Config) Sanitized() *Config {
 
 		EmailFrom: c.EmailFrom,
 
+		// The start of every API key, which tells one from another bearer value.
+		APIKeyPrefix: c.APIKeyPrefix,
+
 		GoogleClientID: c.GoogleClientID,
 		GitHubClientID: c.GitHubClientID,
 	}
