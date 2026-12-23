@@ -11,10 +11,12 @@ import (
 	"github.com/YashedP/Anchor/internal/api"
 	"github.com/YashedP/Anchor/internal/authtoken"
 	"github.com/YashedP/Anchor/internal/ctxkeys"
+	"github.com/YashedP/Anchor/internal/decision"
 	"github.com/YashedP/Anchor/internal/httpcookie"
 	"github.com/YashedP/Anchor/internal/identity"
 	"github.com/YashedP/Anchor/internal/logger/logtext"
 	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/telemetry"
 )
 
 type accessTokenVerifier interface {
@@ -60,6 +62,7 @@ func AuthMiddleware(
 
 			claims, err := verifier.Verify(accessToken)
 			if err != nil {
+				decision.Record(r.Context(), accessTokenRefusal(err))
 				next.ServeHTTP(w, r)
 
 				return
@@ -75,6 +78,19 @@ func AuthMiddleware(
 			ctx := ctxkeys.Set(r.Context(), ctxkeys.Principal, principal)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
+	}
+}
+
+// accessTokenRefusal says why an access token was not accepted. The request goes
+// on as anonymous, and no answer tells the reason.
+func accessTokenRefusal(err error) decision.Note {
+	switch {
+	case errors.Is(err, authtoken.ErrTokenExpired):
+		return decision.New(decision.CredentialRejected, "access_token_expired")
+	case errors.Is(err, authtoken.ErrUnknownKey):
+		return decision.New(decision.CredentialRejected, "access_token_unknown_key")
+	default:
+		return decision.New(decision.CredentialRejected, "access_token_invalid")
 	}
 }
 
@@ -110,6 +126,8 @@ func EndedSessionGuard(sessions currentSessionReader, authCookies *httpcookie.Au
 					"user_id", principal.Subject,
 					"session_id", principal.SessionID,
 				)
+				decision.Record(r.Context(), decision.New(decision.AnswerReclassified, "failed_after_session_ended",
+					decision.Name("error_kind", telemetry.ErrorKind(err))).LoggedElsewhere())
 				authCookies.ClearAuthTokens(w)
 
 				return api.Unauthorized()
@@ -176,6 +194,7 @@ func RequireAPIRecentAuth(authService recentAuthService, authCookies *httpcookie
 		if err := authService.RequireRecentAuth(r.Context(), principal.Subject, principal.SessionID); err != nil {
 			switch {
 			case errors.Is(err, identity.ErrSessionNotActive):
+				decision.Record(r.Context(), decision.New(decision.SessionEnded, "session_row_gone"))
 				authCookies.ClearAuthTokens(w)
 
 				return api.Unauthorized()
@@ -222,6 +241,7 @@ func RequireAPIActiveSession(sessions currentSessionReader, authCookies *httpcoo
 
 		switch {
 		case errors.Is(err, identity.ErrSessionNotActive):
+			decision.Record(r.Context(), decision.New(decision.SessionEnded, "session_row_gone"))
 			authCookies.ClearAuthTokens(w)
 
 			return api.Unauthorized()

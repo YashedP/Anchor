@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -24,6 +25,7 @@ type LegalService struct {
 	contentDir string
 	mu         sync.RWMutex
 	pages      map[string]*model.LegalPage
+	log        contentLog
 }
 
 func NewLegalService(contentDir string) *LegalService {
@@ -33,7 +35,7 @@ func NewLegalService(contentDir string) *LegalService {
 	}
 }
 
-func (s *LegalService) LoadPages() error {
+func (s *LegalService) LoadPages(ctx context.Context) error {
 	pages := make(map[string]*model.LegalPage)
 
 	files, err := os.ReadDir(s.contentDir)
@@ -53,6 +55,8 @@ func (s *LegalService) LoadPages() error {
 		return fmt.Errorf("failed to read legal directory: %w", err)
 	}
 
+	var problems contentProblems
+
 	for _, file := range files {
 		if file.IsDir() || !strings.HasSuffix(file.Name(), ".md") {
 			continue
@@ -60,7 +64,7 @@ func (s *LegalService) LoadPages() error {
 
 		slug := strings.TrimSuffix(file.Name(), ".md")
 
-		page, err := s.loadPage(slug)
+		page, err := s.loadPage(slug, &problems)
 		if err != nil {
 			return fmt.Errorf("failed to load page %s: %w", slug, err)
 		}
@@ -68,14 +72,16 @@ func (s *LegalService) LoadPages() error {
 		pages[slug] = page
 	}
 
+	problems.record(ctx, "legal")
+	s.log.write(ctx, "legal", problems)
 	s.replacePages(pages)
 
 	return nil
 }
 
-func (s *LegalService) Page(slug string) (*model.LegalPage, error) {
+func (s *LegalService) Page(ctx context.Context, slug string) (*model.LegalPage, error) {
 	// Reload to get latest content in development
-	err := s.LoadPages()
+	err := s.LoadPages(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +103,7 @@ func (s *LegalService) replacePages(pages map[string]*model.LegalPage) {
 	s.mu.Unlock()
 }
 
-func (s *LegalService) loadPage(slug string) (*model.LegalPage, error) {
+func (s *LegalService) loadPage(slug string, problems *contentProblems) (*model.LegalPage, error) {
 	filePath := filepath.Join(s.contentDir, slug+".md")
 
 	content, err := os.ReadFile(filePath)
@@ -107,9 +113,15 @@ func (s *LegalService) loadPage(slug string) (*model.LegalPage, error) {
 
 	parser := markdown.NewParser()
 
-	html, meta, err := parser.ParseWithFrontmatter(content)
+	document, err := parser.ParseDocument(content)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse markdown: %w", err)
+	}
+
+	meta := document.Meta
+	if document.MetaErr != nil {
+		problems.frontMatter = append(problems.frontMatter, slug+".md")
+		problems.metaReason = document.MetaErr
 	}
 
 	// Get file info for last updated date
@@ -141,7 +153,7 @@ func (s *LegalService) loadPage(slug string) (*model.LegalPage, error) {
 	return &model.LegalPage{
 		Title:       title,
 		Slug:        slug,
-		Content:     string(html),
+		Content:     string(document.HTML),
 		LastUpdated: lastUpdated,
 	}, nil
 }

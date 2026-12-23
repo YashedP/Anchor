@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 
+	"github.com/YashedP/Anchor/internal/decision"
 	"github.com/YashedP/Anchor/internal/identity/store"
 	"github.com/YashedP/Anchor/internal/logger/logtext"
 	"github.com/YashedP/Anchor/internal/model"
@@ -75,6 +76,7 @@ func (s *Service) RequestEmailChange(ctx context.Context, userID, sessionID, new
 	if err != nil {
 		// Log error but don't fail the request
 		slog.WarnContext(ctx, "failed to send email change notification", "error", logtext.Error(err), "user_id", userID)
+		decision.Record(ctx, decision.New(decision.FollowupSkipped, "notice_not_sent", decision.Name("notice", "email_change")).LoggedElsewhere())
 	}
 
 	return &EmailAuthChallengeStart{ChallengeID: challenge.ID, BrowserSecret: browserSecret, ExpiresAt: expiresAt}, nil
@@ -94,6 +96,8 @@ func (s *Service) CompleteEmailChange(
 		emailAuthMaxAttempts,
 		timestamp.Now(),
 	)
+	recordCodeRefusal(ctx, err, challengeID, model.EmailAuthChallengePurposeEmailChange)
+
 	switch {
 	case err == nil:
 		slog.InfoContext(ctx, "account email changed", "user_id", userID, "email_challenge_id", challengeID)

@@ -6,7 +6,11 @@ import (
 	"net/http"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/YashedP/Anchor/internal/clientip"
+	"github.com/YashedP/Anchor/internal/decision"
 	"github.com/YashedP/Anchor/internal/telemetry"
 )
 
@@ -63,6 +67,7 @@ func RequestLogging(resolver clientIPResolver) func(http.Handler) http.Handler {
 			start := time.Now()
 			address := resolver.Resolve(r)
 			telemetry.RecordClientAddress(r.Context(), address)
+			recordAddressSource(r, resolver)
 
 			rw := &responseWriter{
 				ResponseWriter: w,
@@ -94,8 +99,21 @@ func RequestLogging(resolver clientIPResolver) func(http.Handler) http.Handler {
 				}
 			}
 
+			attributes = append(attributes, decision.RecorderOf(r.Context()).LogAttrs()...)
+
 			slog.InfoContext(r.Context(), "http request", attributes...)
 		})
+	}
+}
+
+// recordAddressSource says on the span where the client's address came from. When
+// it is always "peer" behind a proxy, the proxy is not trusted and every user
+// shares one rate limit.
+func recordAddressSource(r *http.Request, resolver clientIPResolver) {
+	if sourced, ok := resolver.(interface {
+		Source(request *http.Request) string
+	}); ok {
+		trace.SpanFromContext(r.Context()).SetAttributes(attribute.String("client.address_source", sourced.Source(r)))
 	}
 }
 

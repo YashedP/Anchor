@@ -10,6 +10,7 @@ import (
 
 	"github.com/YashedP/Anchor/internal/api"
 	"github.com/YashedP/Anchor/internal/ctxkeys"
+	"github.com/YashedP/Anchor/internal/decision"
 	"github.com/YashedP/Anchor/internal/httpcookie"
 	"github.com/YashedP/Anchor/internal/identity"
 	"github.com/YashedP/Anchor/internal/model"
@@ -346,6 +347,7 @@ func (h *AccountHandler) APIVerifyEmailChangeChallenge(w http.ResponseWriter, r 
 
 	secret, ok := h.authCookies.EmailChangeChallengeSecret(r)
 	if !ok {
+		recordChallengeCookieMissing(r.Context(), path.ID, model.EmailAuthChallengePurposeEmailChange)
 		h.authCookies.ClearEmailChangeChallenge(w)
 
 		return invalidEmailCodeError()
@@ -410,6 +412,7 @@ func (h *AccountHandler) APIChangePassword(w http.ResponseWriter, r *http.Reques
 	start, err := h.authService.UpdatePassword(r.Context(), userID, sessionID, body.CurrentPassword, body.NewPassword)
 	if err != nil {
 		if errors.Is(err, identity.ErrSessionNotActive) {
+			decision.Record(r.Context(), decision.New(decision.SessionEnded, "session_row_gone"))
 			h.authCookies.ClearAuthTokens(w)
 		}
 

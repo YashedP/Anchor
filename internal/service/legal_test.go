@@ -1,6 +1,7 @@
 package service_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"sync"
@@ -24,7 +25,7 @@ func TestLegalServiceConcurrentReloadAndRead(t *testing.T) {
 	}
 
 	svc := service.NewLegalService(contentDir)
-	if err := svc.LoadPages(); err != nil {
+	if err := svc.LoadPages(context.Background()); err != nil {
 		t.Fatalf("LoadPages() error = %v", err)
 	}
 
@@ -32,7 +33,7 @@ func TestLegalServiceConcurrentReloadAndRead(t *testing.T) {
 	for range 32 {
 		wait.Go(func() {
 			for range 25 {
-				page, err := svc.Page("privacy")
+				page, err := svc.Page(context.Background(), "privacy")
 				if err != nil || page == nil || page.Slug != "privacy" {
 					t.Errorf("Page() = %#v, %v", page, err)
 

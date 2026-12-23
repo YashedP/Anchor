@@ -50,11 +50,11 @@ func TestLegalServiceAllowsOnlyPublishedPages(t *testing.T) {
 	}
 	writeTestContent(t, filepath.Join(legal, "privacy.md"), "---\ntitle: Privacy Policy\nlastUpdated: 2026-07-24\n---\nPolicy")
 	legalService := service.NewLegalService(content)
-	page, err := legalService.Page("privacy")
+	page, err := legalService.Page(t.Context(), "privacy")
 	if err != nil || page.Title != "Privacy Policy" || page.LastUpdated != "July 24, 2026" {
 		t.Fatalf("Page(privacy) = %#v, %v", page, err)
 	}
-	if _, err := legalService.Page("../privacy"); !errors.Is(err, service.ErrLegalPageNotFound) {
+	if _, err := legalService.Page(t.Context(), "../privacy"); !errors.Is(err, service.ErrLegalPageNotFound) {
 		t.Fatalf("Page(traversal) error = %v", err)
 	}
 }

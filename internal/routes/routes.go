@@ -5,6 +5,7 @@ import (
 
 	"github.com/YashedP/Anchor/internal/api"
 	"github.com/YashedP/Anchor/internal/app"
+	"github.com/YashedP/Anchor/internal/decision"
 	"github.com/YashedP/Anchor/internal/handler"
 	"github.com/YashedP/Anchor/internal/middleware"
 	"github.com/YashedP/Anchor/internal/model"
@@ -112,6 +113,7 @@ func SetupRoutes(app *app.App) http.Handler {
 			telemetry.WithRoutes(router.appMux, router.Patterns()...),
 			// The last part of a receipt callback is all its caller needs to use it.
 			telemetry.WithSecretPathParameters("delivery_public_id"),
+			decision.PerRequest("request"),
 		),
 		middleware.CORS(app.Cfg),
 		middleware.RequestContext,
