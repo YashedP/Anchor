@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/YashedP/go-boilerplate/internal/config"
+	"github.com/YashedP/go-boilerplate/internal/telemetry"
 )
 
 const (
@@ -41,6 +42,7 @@ func CORS(cfg *config.Config) func(http.Handler) http.Handler {
 			}
 
 			if _, ok := allowedOrigins[origin]; !ok {
+				telemetry.RecordProblem(r.Context(), "cors_origin_not_allowed")
 				http.Error(w, "CORS origin not allowed", http.StatusForbidden)
 
 				return
