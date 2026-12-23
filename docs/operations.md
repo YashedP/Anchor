@@ -233,7 +233,8 @@ credentials are missing or unreadable, Pushover fails for a moment. It is tried
 again exactly as often as before, but it leaves a trace and a line only the
 first time and then once an hour. `repeats` counts the tries in between. An item
 that fails every time has an error trace at each tick, and a line the first
-time and once an hour. A restart starts the hour again.
+time and once an hour for each `error_kind`, so a new reason is said at once. A
+restart starts the hour again.
 
 #### Attributes
 
@@ -321,9 +322,9 @@ line,** written where its ids are known.
 | `Anchor callback verification failed` | `WARN` | |
 | `Anchor callback not checked`, `Anchor response link not checked` | `ERROR` | The database failed; the caller was told the link is invalid. The error's text is left out, because it can quote the credential |
 | `api key refused` | `WARN` | `reason` and `key_id`. None when a limiter refused the request |
-| `Anchor worker item failed` | `ERROR`, or `WARN` when Pushover refused | One rule, notification, delivery, or receipt, with its ids. The first time, then once an hour |
+| `Anchor worker item failed` | `ERROR`, or `WARN` when Pushover refused | One rule, notification, delivery, or receipt, with its ids. The first time, then once an hour for each `error_kind` |
 | `Anchor worker item interrupted` | `INFO` | A stop cut the work off |
-| `Anchor sweeper failed for many notifications` | `ERROR` | More than 10 new failures in one tick; the rest get their line at the next ones |
+| `Anchor sweeper failed for many notifications` | `ERROR` | More than 10 new failures in one tick, or known ones with a new `error_kind`; the rest get their line at the next ones |
 | `Anchor worker iteration failed` | `ERROR` | A loop could not read its work. At most once a minute |
 | `Anchor automation bulk action completed` | `INFO` | Counts |
 | `Anchor automation bulk action failed for one` | `ERROR`, or `WARN` when Pushover did not confirm a cancel | At most 10 for each request |

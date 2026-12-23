@@ -24,7 +24,7 @@ func TestRepeatGateStaysBounded(t *testing.T) {
 
 	for tick := range 3 {
 		for item := range maxRepeats + 500 {
-			if _, ok := gate.allow(strconv.Itoa(item), now.Add(time.Duration(tick)*time.Minute), repeatInterval); ok {
+			if _, ok := gate.allow(strconv.Itoa(item), "timeout", now.Add(time.Duration(tick)*time.Minute), repeatInterval); ok {
 				spoken++
 			}
 		}
@@ -35,8 +35,42 @@ func TestRepeatGateStaysBounded(t *testing.T) {
 	}
 
 	// Items nobody asks about any more make room.
-	if _, ok := gate.allow("later", now.Add(3*time.Hour), repeatInterval); !ok || len(gate.items) != 1 {
+	if _, ok := gate.allow("later", "timeout", now.Add(3*time.Hour), repeatInterval); !ok || len(gate.items) != 1 {
 		t.Errorf("a new item after the outage was not told apart; %d items held", len(gate.items))
+	}
+}
+
+// Hypothesis: an item that starts to fail for another reason says nothing for up
+// to an hour, or one whose reasons take turns writes at every tick.
+func TestRepeatGateSpacesEachKindByItself(t *testing.T) {
+	t.Parallel()
+
+	var gate repeatGate
+
+	now := time.Date(2026, 7, 4, 12, 0, 0, 0, time.UTC)
+	spoken := map[string]int{}
+
+	for tick := range 60 {
+		kind := "sqlite_busy"
+		if tick%2 == 1 {
+			kind = "invalid_schedule"
+		}
+
+		if _, ok := gate.allow("item", kind, now.Add(time.Duration(tick)*time.Second), repeatInterval); ok {
+			spoken[kind]++
+		}
+	}
+
+	if spoken["sqlite_busy"] != 1 || spoken["invalid_schedule"] != 1 {
+		t.Errorf("spoken = %v, want each kind once", spoken)
+	}
+
+	if unsaid, ok := gate.allow("item", "sqlite_busy", now.Add(repeatInterval), repeatInterval); !ok || unsaid != 29 {
+		t.Errorf("after an hour: spoke %t with %d repeats, want 29", ok, unsaid)
+	}
+
+	if since, ok := gate.clear("item"); !ok || !since.Equal(now) || gate.known("item", "sqlite_busy") {
+		t.Errorf("clear() = %v, %t, want the first failure and nothing left", since, ok)
 	}
 }
 

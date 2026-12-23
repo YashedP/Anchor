@@ -541,15 +541,14 @@ func (w *Workers) sweepNotifications(ctx context.Context, notifications []*model
 		if err := ctx.Err(); err != nil {
 			return recorded, errors.Join(append(failures, err)...)
 		}
-		// One that failed before has its own spacing. A new one needs one of the
-		// tick's lines.
-		known := w.repeats.known(workerSweeper + ":" + notification.ID)
-		quiet, err := w.runSweep(ctx, notification, now, known || newFailures < sweepFailureLinesPerRun)
+		// One that failed in the same way before has its own spacing. A new failure
+		// needs one of the tick's lines.
+		quiet, fresh, err := w.runSweep(ctx, notification, now, newFailures < sweepFailureLinesPerRun)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("sweep notification %s: %w", notification.ID, err))
-			if !known {
-				newFailures++
-			}
+		}
+		if fresh {
+			newFailures++
 		}
 		if !quiet {
 			recorded++
@@ -566,9 +565,11 @@ func (w *Workers) sweepNotifications(ctx context.Context, notifications []*model
 	return recorded, errors.Join(failures...)
 }
 
-// runSweep handles one notification in a trace of its own. logFailure is false
-// once a tick has written enough lines; the trace is there all the same.
-func (w *Workers) runSweep(ctx context.Context, notification *model.Notification, now timestamp.Time, logFailure bool) (bool, error) {
+// runSweep handles one notification in a trace of its own. It reports whether
+// the run was quiet, and whether it failed in a way this notification did not
+// before. logNew is false once a tick has written enough lines about new
+// failures; the trace is there all the same.
+func (w *Workers) runSweep(ctx context.Context, notification *model.Notification, now timestamp.Time, logNew bool) (bool, bool, error) {
 	due := notification.NextPromptAt
 	if notification.State == model.NotificationSnoozed {
 		due = notification.SnoozedUntil
@@ -580,18 +581,22 @@ func (w *Workers) runSweep(ctx context.Context, notification *model.Notification
 		promptNumberKey.Int(notification.PromptCount),
 	)
 
-	return runWork(ctx, jobSweeperItem, attributes, func(ctx context.Context) error {
+	fresh := false
+	quiet, err := runWork(ctx, jobSweeperItem, attributes, func(ctx context.Context) error {
 		err := w.sweepNotification(ctx, notification, now)
-		switch {
-		case err == nil:
+		if err == nil {
 			w.itemWorked(workerSweeper, notification.ID)
 			return nil
-		case logFailure:
-			return w.itemFailed(ctx, workerSweeper, notification.ID, err, notificationFields(notification)...)
-		default:
+		}
+		fresh = !w.itemKnown(workerSweeper, notification.ID, err)
+		if fresh && !logNew {
 			return &loggedError{err: err}
 		}
+
+		return w.itemFailed(ctx, workerSweeper, notification.ID, err, notificationFields(notification)...)
 	}, itemOptions()...)
+
+	return quiet, fresh, err
 }
 
 func (w *Workers) sweepNotification(ctx context.Context, notification *model.Notification, now timestamp.Time) error {
@@ -1797,7 +1802,7 @@ func (w *Workers) cancelNotificationReceipts(ctx context.Context, notification *
 		} else {
 			confirmed++
 			// The reconciler clears the receipt from its row, without a second line.
-			w.confirmedCancels.allow(receipt, w.clock.Now(), 0)
+			w.confirmedCancels.allow(receipt, "", w.clock.Now(), 0)
 		}
 	}
 	if failed > 0 && !interrupted(ctx) {

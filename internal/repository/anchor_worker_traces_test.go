@@ -466,6 +466,19 @@ func TestSweeperBoundsItsFailureLines(t *testing.T) {
 	if lines := traced.lines.With("Anchor worker item failed"); len(lines) != failing {
 		t.Errorf("%d lines after two ticks, want one for each notification", len(lines))
 	}
+
+	// They all start to fail for another reason, which is news, but no more lines
+	// a tick than before.
+	mustExec(t, traced.database, "DELETE FROM anchor_settings")
+	for _, want := range []int{failing + 10, 2 * failing, 2 * failing} {
+		if _, err := traced.run(traced.workers.RunSweeper); err == nil {
+			t.Error("RunSweeper() hid the new failures")
+		}
+		lines := traced.lines.With("Anchor worker item failed")
+		if len(lines) != want || lines[len(lines)-1]["error_kind"] != "settings_not_found" {
+			t.Fatalf("%d lines, the last %v, want %d with the new reason", len(lines), lines[len(lines)-1], want)
+		}
+	}
 }
 
 // Hypothesis: a delivery held on a broken connection leaves a trace every minute

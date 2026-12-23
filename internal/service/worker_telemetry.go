@@ -225,13 +225,21 @@ type repeatGate struct {
 }
 
 type repeatedItem struct {
-	first, said, last time.Time
-	unsaid            int
+	first, last time.Time
+	// kinds spaces each kind of trouble by itself, so a new one is said at once
+	// and two that take turns are not said at every tick. They come from
+	// workErrorKind, whose words are few.
+	kinds map[string]*repeatedKind
 }
 
-// allow reports whether to speak now, and how many times it did not since it
-// last did.
-func (g *repeatGate) allow(key string, now time.Time, interval time.Duration) (int, bool) {
+type repeatedKind struct {
+	said   time.Time
+	unsaid int
+}
+
+// allow reports whether to speak now about this kind of trouble, and how many
+// times it did not since it last did.
+func (g *repeatGate) allow(key, kind string, now time.Time, interval time.Duration) (int, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
@@ -253,30 +261,39 @@ func (g *repeatGate) allow(key string, now time.Time, interval time.Duration) (i
 			g.items = map[string]*repeatedItem{}
 		}
 
-		g.items[key] = &repeatedItem{first: now, said: now, last: now}
+		item = &repeatedItem{first: now, kinds: map[string]*repeatedKind{}}
+		g.items[key] = item
+	}
+
+	item.last = now
+
+	trouble := item.kinds[kind]
+	if trouble == nil {
+		item.kinds[kind] = &repeatedKind{said: now}
 
 		return 0, true
 	}
 
-	item.last = now
-	if now.Sub(item.said) < interval {
-		item.unsaid++
+	if now.Sub(trouble.said) < interval {
+		trouble.unsaid++
 
 		return 0, false
 	}
 
-	unsaid := item.unsaid
-	item.said, item.unsaid = now, 0
+	unsaid := trouble.unsaid
+	trouble.said, trouble.unsaid = now, 0
 
 	return unsaid, true
 }
 
-// known reports an item that is in trouble already.
-func (g *repeatGate) known(key string) bool {
+// known reports an item that is in this kind of trouble already.
+func (g *repeatGate) known(key, kind string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	return g.items[key] != nil
+	item := g.items[key]
+
+	return item != nil && item.kinds[kind] != nil
 }
 
 // clear forgets an item that is well again, and returns since when it was not.
@@ -387,7 +404,7 @@ func (w *Workers) loopFailed(ctx context.Context, worker string, err error) erro
 		return err
 	}
 
-	if repeats, ok := w.repeats.allow("loop:"+worker, w.clock.Now(), loopFailureInterval); ok {
+	if repeats, ok := w.repeats.allow("loop:"+worker, "", w.clock.Now(), loopFailureInterval); ok {
 		slog.ErrorContext(ctx, "Anchor worker iteration failed",
 			"worker", worker, "repeats", repeats, "error_kind", workErrorKind(err), "error", logtext.Clean(err))
 	}
@@ -398,7 +415,7 @@ func (w *Workers) loopFailed(ctx context.Context, worker string, err error) erro
 func (w *Workers) loopWorked(worker string) { w.repeats.clear("loop:" + worker) }
 
 // itemFailed writes the line of one item that failed: the first time, then at
-// most once an hour while it goes on failing. It returns the error marked as
+// most once an hour for each kind of error while it goes on failing. It returns the error marked as
 // logged; the trace of the run has it every time.
 func (w *Workers) itemFailed(ctx context.Context, worker, id string, err error, fields ...any) error {
 	if FailureLogged(err) {
@@ -414,7 +431,7 @@ func (w *Workers) itemFailed(ctx context.Context, worker, id string, err error, 
 		return &loggedError{err: err}
 	}
 
-	repeats, ok := w.repeats.allow(worker+":"+id, w.clock.Now(), repeatInterval)
+	repeats, ok := w.repeats.allow(worker+":"+id, workErrorKind(err), w.clock.Now(), repeatInterval)
 	if !ok {
 		return &loggedError{err: err}
 	}
@@ -429,6 +446,12 @@ func (w *Workers) itemFailed(ctx context.Context, worker, id string, err error, 
 	return &loggedError{err: err}
 }
 
+// itemKnown reports whether the item's line for this kind of error is spaced
+// already, so that writing it is not a new line.
+func (w *Workers) itemKnown(worker, id string, err error) bool {
+	return w.repeats.known(worker+":"+id, workErrorKind(err))
+}
+
 func (w *Workers) itemWorked(worker, id string) { w.repeats.clear(worker + ":" + id) }
 
 // hold records that an item is due but has to wait. The first time it leaves a
@@ -441,7 +464,7 @@ func (w *Workers) hold(ctx context.Context, id, reason, message string, level sl
 		return
 	}
 
-	repeats, ok := w.repeats.allow("held:"+id+":"+reason, w.clock.Now(), repeatInterval)
+	repeats, ok := w.repeats.allow("held:"+id+":"+reason, "", w.clock.Now(), repeatInterval)
 	if !ok {
 		quietWork(ctx)
 
