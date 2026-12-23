@@ -8,12 +8,19 @@ import (
 
 	"github.com/jmoiron/sqlx"
 
+	"github.com/YashedP/go-boilerplate/internal/decision"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
 var (
-	ErrCheckoutPending            = errors.New("checkout pending")
+	ErrCheckoutPending = errors.New("checkout pending")
+	// ErrCheckoutOtherPlanPending is an ErrCheckoutPending: one for another plan is
+	// open.
+	ErrCheckoutOtherPlanPending = fmt.Errorf("%w: for another plan", ErrCheckoutPending)
+	// ErrCheckoutAwaitingWebhook is an ErrCheckoutPending: one was paid, and its
+	// webhook has not arrived.
+	ErrCheckoutAwaitingWebhook    = fmt.Errorf("%w: completed, webhook not received", ErrCheckoutPending)
 	ErrCheckoutReservationMissing = errors.New("checkout reservation not found")
 	ErrCheckoutReservationInvalid = errors.New("checkout reservation does not match")
 	ErrSubscriptionBillingActive  = errors.New("subscription has an existing billing relationship")
@@ -105,9 +112,9 @@ func (r *checkoutReservationRepository) Acquire(
 				return existing, nil
 			}
 
-			return nil, ErrCheckoutPending
+			return nil, ErrCheckoutOtherPlanPending
 		case model.CheckoutReservationCompleted:
-			return nil, ErrCheckoutPending
+			return nil, ErrCheckoutAwaitingWebhook
 		case model.CheckoutReservationExpired, model.CheckoutReservationReconciled:
 			if _, err := tx.ExecContext(ctx, `DELETE FROM checkout_reservations WHERE subscription_id = $1`, subscription.ID); err != nil {
 				return nil, fmt.Errorf("replace checkout reservation: %w", err)
@@ -276,6 +283,8 @@ func (r *checkoutReservationRepository) Complete(
 	}
 
 	if !inserted {
+		recordDuplicateEvent(ctx, completion.SubscriptionID)
+
 		return false, nil
 	}
 
@@ -376,6 +385,11 @@ func (r *checkoutReservationRepository) Complete(
 		return false, fmt.Errorf("commit checkout completion: %w", err)
 	}
 
+	if rows == 0 {
+		recordStaleEvent(ctx, completion.SubscriptionID, decision.Bool("reservation_settled", true),
+			decision.ID("reservation_id", completion.ReservationID))
+	}
+
 	return rows == 1, nil
 }
 
@@ -401,6 +415,8 @@ func (r *checkoutReservationRepository) Expire(
 	}
 
 	if !inserted {
+		recordDuplicateEvent(ctx, expiration.SubscriptionID)
+
 		return false, nil
 	}
 
@@ -442,6 +458,11 @@ func (r *checkoutReservationRepository) Expire(
 
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("commit checkout expiration: %w", err)
+	}
+
+	if rows == 0 {
+		decision.Record(ctx, decision.New(decision.EventIgnored, "reservation_already_settled",
+			decision.ID("reservation_id", expiration.ReservationID), decision.Name("status", string(reservation.Status))))
 	}
 
 	return rows == 1, nil

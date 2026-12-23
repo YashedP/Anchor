@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/YashedP/go-boilerplate/internal/decision"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
@@ -186,6 +187,14 @@ func (s *SubscriptionService) ReserveCheckout(
 	case errors.Is(err, repository.ErrSubscriptionBillingActive):
 		return nil, ErrActiveSubscription
 	case errors.Is(err, repository.ErrCheckoutPending):
+		// The answer is checkout_pending for both. The first ends when that checkout
+		// is finished or expires, the second only when the webhook arrives.
+		if errors.Is(err, repository.ErrCheckoutAwaitingWebhook) {
+			decision.Record(ctx, decision.New(decision.Blocked, "paid_waiting_for_webhook"))
+		} else {
+			decision.Record(ctx, decision.New(decision.Blocked, "another_plan_pending", decision.Name("plan_id", string(request.PlanID))))
+		}
+
 		return nil, ErrCheckoutPending
 	case err != nil:
 		return nil, fmt.Errorf("reserve checkout: %w", err)

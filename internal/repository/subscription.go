@@ -8,6 +8,7 @@ import (
 
 	"github.com/jmoiron/sqlx"
 
+	"github.com/YashedP/go-boilerplate/internal/decision"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
@@ -182,6 +183,8 @@ func (r *subscriptionRepository) ReconcileProviderIdentifiers(
 	}
 
 	if !inserted {
+		recordDuplicateEvent(ctx, subscriptionID)
+
 		return false, nil
 	}
 
@@ -222,6 +225,8 @@ func (r *subscriptionRepository) ReconcileProviderIdentifiers(
 			return false, fmt.Errorf("commit stale provider identifier event: %w", err)
 		}
 
+		recordStaleEvent(ctx, subscriptionID)
+
 		return false, nil
 	}
 
@@ -257,6 +262,10 @@ func (r *subscriptionRepository) RecordProviderEvent(
 		return false, fmt.Errorf("commit provider event record: %w", err)
 	}
 
+	if !inserted {
+		recordDuplicateEvent(ctx, subscriptionID)
+	}
+
 	return inserted, nil
 }
 
@@ -284,6 +293,8 @@ func (r *subscriptionRepository) ApplyProviderEvent(
 	}
 
 	if !inserted {
+		recordDuplicateEvent(ctx, subscriptionID)
+
 		return false, nil
 	}
 
@@ -336,6 +347,8 @@ func (r *subscriptionRepository) ApplyProviderEvent(
 			return false, fmt.Errorf("commit concurrently stale provider event: %w", err)
 		}
 
+		recordStaleEvent(ctx, subscriptionID)
+
 		return false, nil
 	}
 
@@ -378,6 +391,18 @@ func (r *subscriptionRepository) ApplyProviderEvent(
 	}
 
 	return true, nil
+}
+
+// recordDuplicateEvent records that this event id was handled before.
+func recordDuplicateEvent(ctx context.Context, subscriptionID string) {
+	decision.Record(ctx, decision.New(decision.EventIgnored, "event_duplicate", decision.ID("subscription_id", subscriptionID)))
+}
+
+// recordStaleEvent records that the subscription already has a newer event. Which
+// one is in subscriptions.latest_provider_event_id.
+func recordStaleEvent(ctx context.Context, subscriptionID string, facts ...decision.Fact) {
+	decision.Record(ctx, decision.New(decision.EventIgnored, "event_stale",
+		append(facts, decision.ID("subscription_id", subscriptionID))...))
 }
 
 func insertProviderEvent(
