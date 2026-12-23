@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -96,13 +97,23 @@ func (s *ResponseTokenService) Respond(
 
 func (s *ResponseTokenService) authorize(ctx context.Context, publicID, rawToken string) (*model.Notification, error) {
 	if rawToken == "" {
-		return nil, ErrResponseTokenInvalid
+		return nil, linkRefused(ctx, "missing", ErrResponseTokenInvalid)
 	}
 
 	notification, err := s.anchor.repo.NotificationByPublicID(ctx, publicID)
-	if err != nil {
-		return nil, ErrResponseTokenInvalid
+	if errors.Is(err, repository.ErrNotificationNotFound) {
+		return nil, linkRefused(ctx, "unknown_notification", ErrResponseTokenInvalid)
 	}
+	if err != nil {
+		if !interrupted(ctx) {
+			// The caller is told the link is invalid, so this is the only record. The
+			// text is left out: a database can quote what it was given.
+			slog.ErrorContext(ctx, "Anchor response link not checked", "error_kind", workErrorKind(err))
+		}
+
+		return nil, linkRefused(ctx, "database_error", ErrResponseTokenInvalid)
+	}
+	noteWork(ctx, notificationAttributes(notification)...)
 
 	tokens, err := s.repo.ResponseTokens(ctx, publicID)
 	if err != nil {
@@ -112,12 +123,21 @@ func (s *ResponseTokenService) authorize(ctx context.Context, publicID, rawToken
 	candidate := hashResponseToken(rawToken)
 	now := s.clock.Now()
 	matchedExpired := false
+	refusal := "unknown_token"
 	for _, token := range tokens {
 		if subtle.ConstantTimeCompare([]byte(candidate), []byte(token.TokenHash)) != 1 {
 			continue
 		}
 		if token.RevokedAt != nil || !token.ExpiresAt.After(now) || notification.Terminal() {
 			matchedExpired = true
+			switch {
+			case notification.Terminal():
+				refusal = reasonNotificationEnded
+			case token.RevokedAt != nil:
+				refusal = "link_revoked"
+			default:
+				refusal = "link_expired"
+			}
 			continue
 		}
 
@@ -125,10 +145,18 @@ func (s *ResponseTokenService) authorize(ctx context.Context, publicID, rawToken
 	}
 
 	if matchedExpired {
-		return nil, ErrResponseTokenExpired
+		return nil, linkRefused(ctx, refusal, ErrResponseTokenExpired)
 	}
 
-	return nil, ErrResponseTokenInvalid
+	return nil, linkRefused(ctx, refusal, ErrResponseTokenInvalid)
+}
+
+// linkRefused puts why a response link was refused on the request's span. The
+// caller only learns that it is invalid or no longer available.
+func linkRefused(ctx context.Context, reason string, err error) error {
+	noteWork(ctx, linkRefusedKey.String(reason))
+
+	return err
 }
 
 func hashResponseToken(token string) string {

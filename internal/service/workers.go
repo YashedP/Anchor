@@ -14,11 +14,14 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/YashedP/Anchor/internal/logger/logtext"
 	"github.com/YashedP/Anchor/internal/model"
 	"github.com/YashedP/Anchor/internal/pushover"
 	"github.com/YashedP/Anchor/internal/repository"
+	"github.com/YashedP/Anchor/internal/telemetry"
 	"github.com/YashedP/Anchor/internal/timestamp"
 )
 
@@ -49,6 +52,11 @@ type Workers struct {
 	urgentClaims atomic.Int32
 	// metrics are the delivery instruments, created once with the workers.
 	metrics deliveryInstruments
+	// repeats spaces out what is written about an item in the same trouble.
+	repeats repeatGate
+	// confirmedCancels holds receipts Pushover confirmed canceled, until the
+	// reconciler clears them from their rows.
+	confirmedCancels repeatGate
 }
 
 const (
@@ -78,10 +86,10 @@ func NewWorkers(
 }
 
 func (w *Workers) Start(ctx context.Context) {
-	w.startLoop(ctx, 30*time.Second, "scheduler", w.RunScheduler)
-	w.startLoop(ctx, time.Second, "dispatcher", w.RunDispatcher)
-	w.startLoop(ctx, 10*time.Second, "notification_sweeper", w.RunSweeper)
-	w.startLoop(ctx, 30*time.Second, "receipt_reconciler", w.RunReceiptReconciler)
+	w.startLoop(ctx, 30*time.Second, workerScheduler, w.RunScheduler)
+	w.startLoop(ctx, time.Second, workerDispatcher, w.RunDispatcher)
+	w.startLoop(ctx, 10*time.Second, workerSweeper, w.RunSweeper)
+	w.startLoop(ctx, 30*time.Second, workerReconciler, w.RunReceiptReconciler)
 }
 
 func (w *Workers) Wait() {
@@ -96,8 +104,11 @@ func (w *Workers) startLoop(ctx context.Context, interval time.Duration, name st
 		defer ticker.Stop()
 
 		for {
-			if err := run(ctx); err != nil && !errors.Is(err, context.Canceled) {
-				slog.Error("Anchor worker iteration failed", "worker", name, "error", err)
+			// A failure is logged inside its trace, with its ids. This is for one
+			// that was not, so none is lost.
+			if err := run(ctx); err != nil && !interrupted(ctx) && !errors.Is(err, context.Canceled) && !FailureLogged(err) {
+				slog.ErrorContext(ctx, "Anchor worker iteration failed",
+					"worker", name, "error_kind", workErrorKind(err), "error", logtext.Clean(err))
 			}
 
 			select {
@@ -110,10 +121,16 @@ func (w *Workers) startLoop(ctx context.Context, interval time.Duration, name st
 }
 
 func (w *Workers) RunScheduler(ctx context.Context) error {
+	_, err := runWork(ctx, jobScheduler, nil, w.runScheduler, telemetry.WithJobSpanBudget(tickSpanBudget))
+
+	return err
+}
+
+func (w *Workers) runScheduler(ctx context.Context) error {
 	now := timestamp.From(w.clock.Now())
 	automations, err := w.repo.DueAutomations(ctx, now, 100)
 	if err != nil {
-		return err
+		return w.loopFailed(ctx, workerScheduler, err)
 	}
 	if len(automations) > 0 {
 		oldestLag := time.Duration(0)
@@ -122,42 +139,112 @@ func (w *Workers) RunScheduler(ctx context.Context) error {
 		}
 		slog.InfoContext(ctx, "Anchor scheduler due-automation summary",
 			"due_automations", len(automations), "scheduler_lag_seconds", int(oldestLag.Seconds()))
+		noteWork(ctx, attribute.Int("anchor.due_automations", len(automations)),
+			lagSecondsKey.Int64(int64(oldestLag.Seconds())))
 	}
 
+	recorded := 0
 	for _, automation := range automations {
-		if err := w.processDueAutomation(ctx, automation, now); err != nil {
-			if errors.Is(err, ErrDeliveryIntegrationRequired) {
-				slog.WarnContext(ctx, "Anchor scheduled delivery deferred because no integration is configured",
-					"automation_id", automation.ID, "user_id", automation.UserID)
-				continue
-			}
+		quiet, err := w.runDueRule(ctx, dueRule{
+			id: automation.ID, kind: ruleKindAutomation, userID: automation.UserID, due: automation.NextDueAt, idField: "automation_id",
+			deferred: "Anchor scheduled delivery deferred because no integration is configured",
+		}, now, func(ctx context.Context) error {
+			return w.processDueAutomation(ctx, automation, now)
+		})
+		if err != nil {
 			return err
+		}
+		if !quiet {
+			recorded++
 		}
 	}
 
 	reminders, err := w.repo.DueReminders(ctx, now, 100)
 	if err != nil {
-		return err
+		return w.loopFailed(ctx, workerScheduler, err)
 	}
+	w.loopWorked(workerScheduler)
+	noteWork(ctx, attribute.Int("anchor.due_reminders", len(reminders)))
 	for _, reminder := range reminders {
-		if err := w.processDueReminder(ctx, reminder, now); errors.Is(err, repository.ErrNotificationConflict) {
-			continue
-		} else if err != nil {
-			if errors.Is(err, ErrDeliveryIntegrationRequired) {
-				slog.WarnContext(ctx, "Anchor scheduled Reminder deferred because no integration is configured",
-					"reminder_id", reminder.ID, "user_id", reminder.UserID)
-				continue
-			}
+		quiet, err := w.runDueRule(ctx, dueRule{
+			id: reminder.ID, kind: string(reminder.Kind), userID: reminder.UserID, due: reminder.ScheduleDueAt, idField: "reminder_id",
+			deferred:       "Anchor scheduled Reminder deferred because no integration is configured",
+			conflictIsFine: true,
+		}, now, func(ctx context.Context) error {
+			return w.processDueReminder(ctx, reminder, now)
+		})
+		if err != nil {
 			return err
 		}
+		if !quiet {
+			recorded++
+		}
+	}
+	if recorded == 0 {
+		quietWork(ctx)
 	}
 
 	return nil
 }
 
+// errNothingToSend says that a due rule cannot make a notification and stays due.
+var errNothingToSend = errors.New("due rule has nothing to send")
+
+// dueRule is what the trace and lines of one due Automation or Reminder say.
+// Its name is never among them.
+type dueRule struct {
+	id, kind, userID string
+	due              *timestamp.Time
+	idField          string
+	// deferred is the line for an owner without an integration.
+	deferred string
+	// conflictIsFine: another write claimed the occurrence first, and the loop
+	// goes on. For an Automation a conflict ends the tick.
+	conflictIsFine bool
+}
+
+// runDueRule handles one due rule in a trace of its own. The error it returns
+// ends the tick.
+func (w *Workers) runDueRule(
+	ctx context.Context,
+	rule dueRule,
+	now timestamp.Time,
+	process func(ctx context.Context) error,
+) (bool, error) {
+	return runWork(ctx, jobSchedulerRule, []attribute.KeyValue{
+		ruleIDKey.String(rule.id),
+		ruleKindKey.String(rule.kind),
+		userIDKey.String(rule.userID),
+		dueAtKey.String(atOrNone(rule.due)),
+		lagSecondsKey.Int64(secondsSince(now, rule.due)),
+	}, func(ctx context.Context) error {
+		fields := []any{rule.idField, rule.id, "rule_id", rule.id, "user_id", rule.userID}
+		err := process(ctx)
+		switch {
+		case err == nil:
+			w.itemWorked(workerScheduler, rule.id)
+			w.released(rule.id)
+			return nil
+		case errors.Is(err, errNothingToSend):
+			noteOutcome(ctx, outcomeNothingToSend, "")
+			w.hold(ctx, rule.id, outcomeNothingToSend, "", slog.LevelInfo)
+			return nil
+		case rule.conflictIsFine && errors.Is(err, repository.ErrNotificationConflict):
+			noteOutcome(ctx, outcomeConflict, "")
+			return nil
+		case errors.Is(err, ErrDeliveryIntegrationRequired):
+			noteOutcome(ctx, outcomeHeld, "")
+			w.hold(ctx, rule.id, reasonNoIntegration, rule.deferred, slog.LevelWarn, fields...)
+			return nil
+		default:
+			return w.itemFailed(ctx, workerScheduler, rule.id, err, fields...)
+		}
+	}, itemOptions()...)
+}
+
 func (w *Workers) processDueReminder(ctx context.Context, reminder *model.Reminder, now timestamp.Time) error {
 	if reminder.ScheduleDueAt == nil {
-		return nil
+		return errNothingToSend
 	}
 	if err := w.anchor.requireDeliveryIntegration(ctx, reminder.UserID); err != nil {
 		return err
@@ -188,6 +275,8 @@ func (w *Workers) processDueReminder(ctx context.Context, reminder *model.Remind
 			return err
 		}
 		if !now.Before(state.CutoffAt.Time) {
+			noteOutcome(ctx, outcomeOccurrencePassed, reasonOccurrenceCutoff)
+			noteWork(ctx, nextDueAtKey.String(atOrNone(nextDue)))
 			return w.repo.UpdateReminderNextDue(ctx, reminder.UserID, reminder.ID, reminder.Kind,
 				expectedDue, reminder.Revision, nextDue, now)
 		}
@@ -198,15 +287,36 @@ func (w *Workers) processDueReminder(ctx context.Context, reminder *model.Remind
 			return stateErr
 		}
 		if !now.Before(state.CutoffAt.Time) {
+			noteOutcome(ctx, outcomeOccurrencePassed, reasonOccurrenceCutoff)
+			noteWork(ctx, nextDueAtKey.String(noTimeLeft))
 			return w.repo.UpdateReminderNextDue(ctx, reminder.UserID, reminder.ID, reminder.Kind,
 				expectedDue, reminder.Revision, nil, now)
 		}
 		notification = newExpirationNotification(reminder, settings, state, now)
 	default:
-		return nil
+		return errNothingToSend
 	}
 
-	return w.repo.CreateScheduledReminderNotification(ctx, reminder, notification, expectedDue, nextDue)
+	if err := w.repo.CreateScheduledReminderNotification(ctx, reminder, notification, expectedDue, nextDue); err != nil {
+		return err
+	}
+	noteCreated(ctx, notification, false)
+	noteWork(ctx, nextDueAtKey.String(atOrNone(nextDue)))
+	notificationCreated(ctx, notification)
+
+	return nil
+}
+
+// noteCreated names what became of a due rule's notification.
+func noteCreated(ctx context.Context, notification *model.Notification, replayed bool) {
+	switch {
+	case replayed:
+		noteOutcome(ctx, outcomeReplayed, "")
+	case notification.State == model.NotificationSuppressed:
+		noteOutcome(ctx, outcomeSuppressed, reasonGlobalPause)
+	default:
+		noteOutcome(ctx, outcomeCreated, "")
+	}
 }
 
 func newOneTimeReminderNotification(reminder *model.Reminder, settings *model.AnchorSettings, now timestamp.Time) *model.Notification {
@@ -340,7 +450,7 @@ func stringPointer(value string) *string { return &value }
 
 func (w *Workers) processDueAutomation(ctx context.Context, automation *model.Automation, now timestamp.Time) error {
 	if automation.NextDueAt == nil || automation.Title == nil || automation.Message == nil {
-		return nil
+		return errNothingToSend
 	}
 
 	settings, err := w.repo.Settings(ctx, automation.UserID)
@@ -354,15 +464,21 @@ func (w *Workers) processDueAutomation(ctx context.Context, automation *model.Au
 		Scheduled:      true,
 		DueAt:          &due,
 	}
-	notification, _, triggerErr := w.anchor.Trigger(ctx, automation.UserID, automation.ID, input)
+	notification, replayed, triggerErr := w.anchor.Trigger(ctx, automation.UserID, automation.ID, input)
 	if triggerErr != nil {
 		return fmt.Errorf("scheduler create notification: %w", triggerErr)
 	}
+	noteCreated(ctx, notification, replayed)
 	catchUpDeadline := due.Add(time.Duration(settings.DefaultCatchUpGraceSeconds) * time.Second)
 	if now.After(catchUpDeadline.Time) {
-		if _, updateErr := w.repo.UpdateNotificationState(ctx, automation.UserID, notification.ID,
-			[]model.NotificationState{model.NotificationQueued}, model.NotificationMissed, now, nil, nil); updateErr != nil {
+		updated, updateErr := w.repo.UpdateNotificationState(ctx, automation.UserID, notification.ID,
+			[]model.NotificationState{model.NotificationQueued}, model.NotificationMissed, now, nil, nil)
+		if updateErr != nil {
 			return fmt.Errorf("mark late scheduled notification missed: %w", updateErr)
+		}
+		if updated.State == model.NotificationMissed {
+			noteOutcome(ctx, outcomeMissedLate, reasonPastCatchUpGrace)
+			noteWork(ctx, notificationStateKey.String(string(updated.State)))
 		}
 	}
 
@@ -375,18 +491,30 @@ func (w *Workers) processDueAutomation(ctx context.Context, automation *model.Au
 	if !next.IsZero() {
 		nextTimestamp = timestamp.Ptr(next)
 	}
+	noteWork(ctx, nextDueAtKey.String(atOrNone(nextTimestamp)))
 
 	return w.repo.UpdateAutomationNextDue(ctx, automation.UserID, automation.ID, nextTimestamp, now)
 }
 
 func (w *Workers) RunSweeper(ctx context.Context) error {
+	_, err := runWork(ctx, jobSweeper, nil, w.runSweeper, telemetry.WithJobSpanBudget(tickSpanBudget))
+
+	return err
+}
+
+func (w *Workers) runSweeper(ctx context.Context) error {
 	now := timestamp.From(w.clock.Now())
 	urgent, err := w.repo.SweepableNotifications(ctx, now, repository.MostUrgentFirst, sweepBatchSize)
 	if err != nil {
-		return err
+		return w.loopFailed(ctx, workerSweeper, err)
 	}
-	sweepErr := w.sweepNotifications(ctx, urgent, now)
+	noteWork(ctx, attribute.Int("anchor.due_notifications", len(urgent)))
+	recorded, sweepErr := w.sweepNotifications(ctx, urgent, now)
 	if len(urgent) < sweepBatchSize {
+		w.loopWorked(workerSweeper)
+		if recorded == 0 {
+			quietWork(ctx)
+		}
 		return sweepErr
 	}
 
@@ -394,38 +522,91 @@ func (w *Workers) RunSweeper(ctx context.Context) error {
 	// notifications cannot keep the others waiting indefinitely.
 	oldest, err := w.repo.SweepableNotifications(ctx, now, repository.OldestFirst, sweepBatchSize)
 	if err != nil {
-		return errors.Join(sweepErr, err)
+		return errors.Join(sweepErr, w.loopFailed(ctx, workerSweeper, err))
 	}
+	w.loopWorked(workerSweeper)
+	noteWork(ctx, attribute.Int("anchor.oldest_batch", len(oldest)))
+	_, oldestErr := w.sweepNotifications(ctx, oldest, now)
 
-	return errors.Join(sweepErr, w.sweepNotifications(ctx, oldest, now))
+	return errors.Join(sweepErr, oldestErr)
 }
 
 // sweepNotifications processes every notification and reports all failures, so
-// one that cannot be processed does not hold back the rest.
-func (w *Workers) sweepNotifications(ctx context.Context, notifications []*model.Notification, now timestamp.Time) error {
+// one that cannot be processed does not hold back the rest. It also returns how
+// many left a trace.
+func (w *Workers) sweepNotifications(ctx context.Context, notifications []*model.Notification, now timestamp.Time) (int, error) {
 	var failures []error
+	recorded, newFailures := 0, 0
 	for _, notification := range notifications {
 		if err := ctx.Err(); err != nil {
-			return errors.Join(append(failures, err)...)
+			return recorded, errors.Join(append(failures, err)...)
 		}
-		if err := w.sweepNotification(ctx, notification, now); err != nil {
+		// One that failed before has its own spacing. A new one needs one of the
+		// tick's lines.
+		known := w.repeats.known(workerSweeper + ":" + notification.ID)
+		quiet, err := w.runSweep(ctx, notification, now, known || newFailures < sweepFailureLinesPerRun)
+		if err != nil {
 			failures = append(failures, fmt.Errorf("sweep notification %s: %w", notification.ID, err))
+			if !known {
+				newFailures++
+			}
+		}
+		if !quiet {
+			recorded++
 		}
 	}
+	if len(failures) > 0 {
+		noteWork(ctx, attribute.Int("anchor.failed", len(failures)))
+	}
+	if unlogged := newFailures - sweepFailureLinesPerRun; unlogged > 0 {
+		slog.ErrorContext(ctx, "Anchor sweeper failed for many notifications",
+			"failed_count", len(failures), "unlogged_count", unlogged)
+	}
 
-	return errors.Join(failures...)
+	return recorded, errors.Join(failures...)
+}
+
+// runSweep handles one notification in a trace of its own. logFailure is false
+// once a tick has written enough lines; the trace is there all the same.
+func (w *Workers) runSweep(ctx context.Context, notification *model.Notification, now timestamp.Time, logFailure bool) (bool, error) {
+	due := notification.NextPromptAt
+	if notification.State == model.NotificationSnoozed {
+		due = notification.SnoozedUntil
+	}
+	attributes := append(notificationAttributes(notification),
+		userIDKey.String(notification.UserID),
+		dueAtKey.String(atOrNone(due)),
+		lagSecondsKey.Int64(secondsSince(now, due)),
+		promptNumberKey.Int(notification.PromptCount),
+	)
+
+	return runWork(ctx, jobSweeperItem, attributes, func(ctx context.Context) error {
+		err := w.sweepNotification(ctx, notification, now)
+		switch {
+		case err == nil:
+			w.itemWorked(workerSweeper, notification.ID)
+			return nil
+		case logFailure:
+			return w.itemFailed(ctx, workerSweeper, notification.ID, err, notificationFields(notification)...)
+		default:
+			return &loggedError{err: err}
+		}
+	}, itemOptions()...)
 }
 
 func (w *Workers) sweepNotification(ctx context.Context, notification *model.Notification, now timestamp.Time) error {
 	if notification.ScheduleState.State != nil {
-		if err := w.processCalendarNotification(ctx, notification, now); err != nil && !errors.Is(err, repository.ErrNotificationConflict) {
-			return err
+		err := w.processCalendarNotification(ctx, notification, now)
+		if errors.Is(err, repository.ErrNotificationConflict) {
+			noteOutcome(ctx, outcomeConflict, "")
+			return nil
 		}
-		return nil
+		return err
 	}
 	snoozedReplay := notification.State == model.NotificationSnoozed &&
 		notification.PromptCount > 0
 	if notification.DeadlineAt != nil && !notification.DeadlineAt.After(now.Time) {
+		noteOutcome(ctx, outcomeMissed, reasonDeadlinePassed)
 		if _, err := w.repo.UpdateNotificationState(ctx, notification.UserID, notification.ID,
 			[]model.NotificationState{model.NotificationQueued, model.NotificationActive, model.NotificationSnoozed},
 			model.NotificationMissed, now, nil, nil); err != nil {
@@ -447,24 +628,30 @@ func (w *Workers) sweepNotification(ctx context.Context, notification *model.Not
 			notification.PromptCount,
 			now,
 		); errors.Is(endErr, repository.ErrNotificationConflict) {
+			noteOutcome(ctx, outcomeConflict, "")
 			return nil
 		} else if endErr != nil {
 			return endErr
 		}
-		slog.InfoContext(ctx, "Anchor automatic reminders ended",
-			"automation_id", notification.AutomationID,
-			"notification_id", notification.ID,
+		noteOutcome(ctx, outcomePromptsEnded, reasonMaximumPromptsUsed)
+		slog.InfoContext(ctx, "Anchor automatic reminders ended", append(notificationFields(notification),
 			"escalation_position", notification.PromptCount,
-			"urgency", notification.CurrentUrgency)
+			"urgency", notification.CurrentUrgency)...)
 		return nil
 	}
 
 	nextPromptNumber := notification.PromptCount + 1
 	urgency := UrgencyForPrompt(notification, nextPromptNumber)
+	promptKind := promptEscalation
 	if snoozedReplay || completionGraceReplay {
 		nextPromptNumber = notification.PromptCount
 		urgency = notification.CurrentUrgency
+		promptKind = promptGrace
+		if snoozedReplay {
+			promptKind = promptSnooze
+		}
 	}
+	noteWork(ctx, promptNumberKey.Int(nextPromptNumber), promptKindKey.String(promptKind), deliveryUrgencyKey.String(string(urgency)))
 
 	if notification.State != model.NotificationSnoozed {
 		settings, settingsErr := w.repo.Settings(ctx, notification.UserID)
@@ -483,9 +670,12 @@ func (w *Workers) sweepNotification(ctx context.Context, notification *model.Not
 				model.NotificationMissed, now, nil, nil); updateErr != nil {
 				return updateErr
 			}
+			noteOutcome(ctx, outcomeMissed, reasonNoAllowedTime)
 			return nil
 		}
 		if allowedAt.After(now.Time) {
+			noteOutcome(ctx, outcomeDeferred, previewDelayReason(&policyNotification, settings, now.Time))
+			noteWork(ctx, nextPromptAtKey.String(timestamp.From(allowedAt).String()))
 			if deferErr := w.repo.DeferNotification(ctx, notification.UserID, notification.ID, timestamp.From(allowedAt), now); deferErr != nil {
 				return deferErr
 			}
@@ -496,10 +686,7 @@ func (w *Workers) sweepNotification(ctx context.Context, notification *model.Not
 	integration, integrationErr := w.repo.DefaultDeliveryIntegration(ctx, notification.UserID, "pushover")
 	if integrationErr != nil {
 		if errors.Is(integrationErr, repository.ErrAnchorSettingsNotFound) {
-			slog.WarnContext(ctx, "Anchor notification delivery deferred because no integration is configured",
-				"automation_id", notification.AutomationID,
-				"notification_id", notification.ID,
-				"user_id", notification.UserID)
+			w.holdUndelivered(ctx, notification)
 			return nil
 		}
 		return integrationErr
@@ -537,19 +724,44 @@ func (w *Workers) sweepNotification(ctx context.Context, notification *model.Not
 		)
 	}
 	if errors.Is(queueErr, repository.ErrNotificationConflict) {
+		noteOutcome(ctx, outcomeConflict, "")
 		return nil
 	} else if queueErr != nil {
 		return queueErr
 	}
-	slog.InfoContext(ctx, "Anchor delivery queued",
-		"automation_id", notification.AutomationID, "notification_id", notification.ID,
-		"delivery_id", delivery.ID, "cycle", delivery.Cycle,
+	w.deliveryQueued(ctx, notification, delivery, &nextPromptAt,
 		"escalation_position", nextPromptNumber,
 		"completion_grace_replay", completionGraceReplay,
 		"snooze_replay", snoozedReplay,
 		"urgency", urgency)
 
 	return nil
+}
+
+// deliveryQueued records that a prompt became a delivery, which the dispatcher
+// takes from here.
+func (w *Workers) deliveryQueued(
+	ctx context.Context,
+	notification *model.Notification,
+	delivery *model.NotificationDelivery,
+	nextPromptAt *timestamp.Time,
+	fields ...any,
+) {
+	w.released(notification.ID)
+	noteOutcome(ctx, outcomeQueued, "")
+	noteWork(ctx, deliveryIDKey.String(delivery.ID), deliveryCycleKey.Int(delivery.Cycle),
+		nextPromptAtKey.String(atOrNone(nextPromptAt)))
+	slog.InfoContext(ctx, "Anchor delivery queued",
+		append(append(deliveryFields(notification, delivery), "next_prompt_at", atOrNone(nextPromptAt)), fields...)...)
+}
+
+// holdUndelivered records a prompt that waits because the owner has no Pushover
+// integration.
+func (w *Workers) holdUndelivered(ctx context.Context, notification *model.Notification) {
+	noteOutcome(ctx, outcomeHeld, "")
+	w.hold(ctx, notification.ID, reasonNoIntegration,
+		"Anchor notification delivery deferred because no integration is configured", slog.LevelWarn,
+		notificationFields(notification)...)
 }
 
 func (w *Workers) processCalendarNotification(ctx context.Context, notification *model.Notification, now timestamp.Time) error {
@@ -559,6 +771,8 @@ func (w *Workers) processCalendarNotification(ctx context.Context, notification 
 			state.Steps[index].Disposition = "expired"
 		}
 		expected := state.NextStep
+		noteOutcome(ctx, outcomeStepExpired, reasonOccurrenceCutoff)
+		noteWork(ctx, attribute.Int("anchor.steps_expired", len(state.Steps)-expected))
 		state.NextStep = len(state.Steps)
 		return w.repo.AdvanceCalendarWithoutDelivery(ctx, notification.UserID, notification.ID, expected, state, nil, now)
 	}
@@ -568,10 +782,20 @@ func (w *Workers) processCalendarNotification(ctx context.Context, notification 
 	urgency := notification.CurrentUrgency
 	if !replay {
 		if expectedStep >= len(state.Steps) || state.Steps[expectedStep].ScheduledAt.After(now.Time) {
+			noteOutcome(ctx, outcomeNotDue, "")
+			w.hold(ctx, notification.ID, outcomeNotDue, "", slog.LevelInfo)
 			return nil
 		}
 		urgency = state.Steps[expectedStep].Urgency
 	}
+	promptKind := promptCalendar
+	if replay {
+		promptKind = promptGrace
+		if notification.State == model.NotificationSnoozed {
+			promptKind = promptSnooze
+		}
+	}
+	noteWork(ctx, promptKindKey.String(promptKind), deliveryUrgencyKey.String(string(urgency)))
 
 	settings, err := w.repo.Settings(ctx, notification.UserID)
 	if err != nil {
@@ -589,9 +813,13 @@ func (w *Workers) processCalendarNotification(ctx context.Context, notification 
 			state.Steps[expectedStep].Disposition = "expired"
 			state.NextStep++
 			next := nextCalendarStepAt(&state)
+			noteOutcome(ctx, outcomeStepExpired, reasonNoAllowedTime)
+			noteWork(ctx, nextPromptAtKey.String(atOrNone(next)))
 			return w.repo.AdvanceCalendarWithoutDelivery(ctx, notification.UserID, notification.ID, expectedStep, state, next, now)
 		}
 		if allowedAt.After(now.Time) {
+			noteOutcome(ctx, outcomeDeferred, previewDelayReason(&policyNotification, settings, now.Time))
+			noteWork(ctx, nextPromptAtKey.String(timestamp.From(allowedAt).String()))
 			return w.repo.DeferNotification(ctx, notification.UserID, notification.ID, timestamp.From(allowedAt), now)
 		}
 	}
@@ -606,12 +834,25 @@ func (w *Workers) processCalendarNotification(ctx context.Context, notification 
 	}
 	next := nextCalendarStepAt(&state)
 	integration, err := w.repo.DefaultDeliveryIntegration(ctx, notification.UserID, "pushover")
+	if errors.Is(err, repository.ErrAnchorSettingsNotFound) {
+		// Nothing was stored, so the prompt stays due, as for any other notification.
+		w.holdUndelivered(ctx, notification)
+		return nil
+	}
 	if err != nil {
 		return err
 	}
 	delivery := newDelivery(notification, integration.ID, 0, urgency, now)
-	_, err = w.repo.QueueCalendarDelivery(ctx, delivery, notification.PromptCount, expectedStep, urgency, state, next, now)
-	return err
+	if _, err := w.repo.QueueCalendarDelivery(ctx, delivery, notification.PromptCount, expectedStep, urgency, state, next, now); err != nil {
+		return err
+	}
+	w.deliveryQueued(ctx, notification, delivery, next,
+		"calendar_step", expectedStep,
+		"completion_grace_replay", promptKind == promptGrace,
+		"snooze_replay", promptKind == promptSnooze,
+		"urgency", urgency)
+
+	return nil
 }
 
 func calendarCompletionGraceReplayPending(notification *model.Notification) bool {
@@ -674,31 +915,56 @@ func providerRetryExpiry(notification *model.Notification, createdAt timestamp.T
 	return &expiresAt
 }
 
+// RunDispatcher takes one due delivery and sends it. The run is one trace, its
+// claim included; a run that finds nothing due leaves none.
 func (w *Workers) RunDispatcher(ctx context.Context) error {
-	now := timestamp.From(w.clock.Now())
-	delivery, err := w.claimDelivery(ctx, now)
-	if errors.Is(err, repository.ErrNotificationNotFound) || errors.Is(err, repository.ErrNotificationConflict) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-
-	// One trace per claimed delivery; the empty polls above make none.
-	ctx, span := startDeliverySpan(ctx, delivery, now.Time)
-	err = w.dispatchClaimedDelivery(ctx, delivery, now)
-	endDeliverySpan(span, err)
+	_, err := runWork(ctx, jobDelivery, nil, w.runDispatcher, itemOptions()...)
 
 	return err
 }
 
-func (w *Workers) dispatchClaimedDelivery(ctx context.Context, delivery *model.NotificationDelivery, now timestamp.Time) error {
-	notification, err := w.repo.Notification(ctx, delivery.UserID, delivery.NotificationID)
-	if err != nil {
-		return err
+func (w *Workers) runDispatcher(ctx context.Context) error {
+	now := timestamp.From(w.clock.Now())
+	delivery, err := w.claimDelivery(ctx, now)
+	if errors.Is(err, repository.ErrNotificationNotFound) || errors.Is(err, repository.ErrNotificationConflict) {
+		w.loopWorked(workerDispatcher)
+		quietWork(ctx)
+		return nil
 	}
-	preparation, err := w.prepareDeliveryDispatch(ctx, delivery, notification, now)
-	if err != nil || preparation == nil {
+	if err != nil {
+		return w.loopFailed(ctx, workerDispatcher, err)
+	}
+	w.loopWorked(workerDispatcher)
+
+	noteDelivery(ctx, delivery, now.Time)
+	if err := w.dispatchClaimedDelivery(ctx, delivery, now); err != nil {
+		return w.itemFailed(ctx, workerDispatcher, delivery.ID, err,
+			"notification_id", delivery.NotificationID, "delivery_id", delivery.ID, "cycle", delivery.Cycle, "user_id", delivery.UserID)
+	}
+	w.itemWorked(workerDispatcher, delivery.ID)
+
+	return nil
+}
+
+func (w *Workers) dispatchClaimedDelivery(ctx context.Context, delivery *model.NotificationDelivery, now timestamp.Time) error {
+	var (
+		notification *model.Notification
+		preparation  *deliveryDispatchPreparation
+	)
+	if err := telemetry.Phase(ctx, phasePrepare, func(ctx context.Context) error {
+		var err error
+		notification, err = w.repo.Notification(ctx, delivery.UserID, delivery.NotificationID)
+		if err != nil {
+			return err
+		}
+		noteWork(ctx, originKey.String(string(notification.Origin)), notificationStateKey.String(string(notification.State)))
+		if notification.RuleID != nil {
+			noteWork(ctx, ruleIDKey.String(*notification.RuleID))
+		}
+		preparation, err = w.prepareDeliveryDispatch(ctx, delivery, notification, now)
+
+		return err
+	}); err != nil || preparation == nil {
 		return err
 	}
 
@@ -712,6 +978,9 @@ func (w *Workers) claimDelivery(ctx context.Context, now timestamp.Time) (*model
 	order := repository.MostUrgentFirst
 	if w.urgentClaims.Load() >= urgentClaimStreak {
 		order = repository.OldestFirst
+		noteWork(ctx, claimOrderKey.String("oldest_first"))
+	} else {
+		noteWork(ctx, claimOrderKey.String("most_urgent_first"))
 	}
 	delivery, err := w.repo.ClaimDelivery(ctx, w.workerID, order, now, now.Add(30*time.Second))
 	if errors.Is(err, repository.ErrNotificationNotFound) {
@@ -742,6 +1011,7 @@ func (w *Workers) prepareDeliveryDispatch(
 	now timestamp.Time,
 ) (*deliveryDispatchPreparation, error) {
 	if notification.Terminal() {
+		noteWork(ctx, reasonKey.String(reasonNotificationEnded))
 		_, err := w.repo.CancelNotificationDeliveries(ctx, notification.UserID, notification.ID, now)
 		return nil, err
 	}
@@ -752,6 +1022,7 @@ func (w *Workers) prepareDeliveryDispatch(
 		delivery.ProviderState.RetryExpiresAt = retryExpiresAt
 	}
 	if notification.DeadlineAt != nil && !notification.DeadlineAt.After(now.Time) {
+		noteWork(ctx, reasonKey.String(reasonDeadlinePassed))
 		if _, err := w.repo.UpdateNotificationState(ctx, notification.UserID, notification.ID,
 			[]model.NotificationState{model.NotificationActive, model.NotificationQueued, model.NotificationSnoozed},
 			model.NotificationMissed, now, nil, nil); err != nil {
@@ -761,6 +1032,7 @@ func (w *Workers) prepareDeliveryDispatch(
 		return nil, w.cleanupNotification(ctx, notification, now)
 	}
 	if delivery.ProviderState.RecoveryActive && retryExpiresAt != nil && !retryExpiresAt.After(now.Time) {
+		noteWork(ctx, reasonKey.String(reasonRecoveryWindowOver))
 		return nil, w.exhaustDeliveryRecovery(ctx, notification, delivery, now)
 	}
 
@@ -769,19 +1041,28 @@ func (w *Workers) prepareDeliveryDispatch(
 		return nil, err
 	}
 	if settings.ConnectionHealth == model.ConnectionUnhealthy {
+		w.hold(ctx, delivery.ID, reasonUnhealthy,
+			"Anchor queued delivery held because the Pushover connection is unhealthy", slog.LevelWarn,
+			append(deliveryFields(notification, delivery), "unhealthy_since", atOrNone(settings.ConnectionLastTestedAt))...)
 		return nil, w.repo.RetryDelivery(ctx, delivery.ID, now.Add(time.Minute), now, delivery.ProviderState)
 	}
 
 	token, userKey, err := w.anchor.PushoverCredentials(ctx, delivery.UserID)
 	if err != nil {
-		if errors.Is(err, ErrDeliveryIntegrationRequired) {
-			slog.WarnContext(ctx, "Anchor queued delivery deferred because no integration is configured",
-				"automation_id", notification.AutomationID,
-				"notification_id", notification.ID,
-				"delivery_id", delivery.ID,
-				"user_id", delivery.UserID)
+		reason, level := credentialTrouble(err)
+		message := "Anchor queued delivery deferred because no integration is configured"
+		fields := deliveryFields(notification, delivery)
+		if reason == reasonCredentials {
+			message = "Anchor queued delivery held because its Pushover credentials cannot be read"
+			fields = append(fields, credentialFields(err)...)
 		}
+		w.hold(ctx, delivery.ID, reason, message, level, fields...)
 		return nil, w.repo.RetryDelivery(ctx, delivery.ID, now.Add(time.Minute), now, delivery.ProviderState)
+	}
+
+	if since, held := w.released(delivery.ID); held {
+		slog.InfoContext(ctx, "Anchor held delivery resumed",
+			append(deliveryFields(notification, delivery), "held_seconds", int64(now.Sub(since).Seconds()))...)
 	}
 
 	return &deliveryDispatchPreparation{
@@ -811,22 +1092,31 @@ func (w *Workers) sendClaimedDelivery(
 	sendRequest := buildPushoverSendRequest(
 		delivery, notification, preparation.token, preparation.userKey, responseURL, callbackURL, expire,
 	)
-	sendCtx, sendSpan := startProviderSendSpan(ctx)
 	sendStarted := time.Now()
-	result, sendErr := w.provider.Send(sendCtx, sendRequest)
-	sendStatus := result.HTTPStatus
-	if status, ok := pushover.HTTPStatus(sendErr); ok {
-		sendStatus = status
-	}
-	sendErrorCode := ""
-	if sendErr != nil {
-		sendErrorCode = deliveryFailureCode(sendErr)
-	}
-	w.metrics.endProviderSendSpan(ctx, sendSpan, sendStarted, sendStatus, sendErrorCode)
+	result, sendErr := w.provider.Send(ctx, sendRequest)
+	w.metrics.recordSend(ctx, sendStarted, sendErr != nil)
 
+	return telemetry.Phase(ctx, phaseStoreResult, func(ctx context.Context) error {
+		return w.storeSendResult(ctx, delivery, notification, preparation, now, result, sendErr, expire)
+	})
+}
+
+func (w *Workers) storeSendResult(
+	ctx context.Context,
+	delivery *model.NotificationDelivery,
+	notification *model.Notification,
+	preparation *deliveryDispatchPreparation,
+	now timestamp.Time,
+	result pushover.SendResult,
+	sendErr error,
+	expire int,
+) error {
 	finished := timestamp.From(w.clock.Now())
 	attemptNumber, countErr := w.repo.DeliveryAttemptCount(ctx, delivery.ID)
 	if countErr != nil {
+		if sendErr == nil {
+			return w.sentButNotRecorded(ctx, delivery, notification, result.Receipt != "", countErr)
+		}
 		return countErr
 	}
 	attemptNumber++
@@ -835,7 +1125,7 @@ func (w *Workers) sendClaimedDelivery(
 		ID: uuid.NewString(), DeliveryID: delivery.ID, UserID: delivery.UserID,
 		AttemptNumber: attemptNumber, StartedAt: now, FinishedAt: &finished,
 	}
-	trace.SpanFromContext(ctx).SetAttributes(deliveryAttemptKey.Int(attemptNumber))
+	noteWork(ctx, deliveryAttemptKey.Int(attemptNumber))
 	if result.RequestID != "" {
 		attempt.ProviderRequestID = &result.RequestID
 	}
@@ -877,7 +1167,7 @@ func (w *Workers) acceptProviderDelivery(
 
 	attempt.Outcome = "accepted"
 	if err := w.repo.RecordAttempt(ctx, attempt); err != nil {
-		return err
+		return w.sentButNotRecorded(ctx, delivery, notification, result.Receipt != "", err)
 	}
 	var requestID, receipt *string
 	if result.RequestID != "" {
@@ -909,18 +1199,44 @@ func (w *Workers) acceptProviderDelivery(
 		expiresAt,
 		nextPromptAt,
 	); err != nil {
-		return err
+		return w.sentButNotRecorded(ctx, delivery, notification, receipt != nil, err)
 	}
-	slog.InfoContext(ctx, "Anchor delivery accepted",
-		"automation_id", notification.AutomationID, "notification_id", notification.ID,
-		"delivery_id", delivery.ID, "cycle", delivery.Cycle)
+	noteWork(ctx, nextPromptAtKey.String(atOrNone(nextPromptAt)))
+	slog.InfoContext(ctx, "Anchor delivery accepted", append(deliveryFields(notification, delivery),
+		"attempt", attempt.AttemptNumber,
+		"urgency", urgencyLabel(delivery.Priority),
+		"queued_seconds", secondsSince(finished, &delivery.CreatedAt),
+		"next_prompt_at", atOrNone(nextPromptAt))...)
 
-	_ = w.repo.MarkConnectionHealth(ctx, delivery.UserID, model.ConnectionHealthy, finished)
+	if err := w.repo.MarkConnectionHealth(ctx, delivery.UserID, model.ConnectionHealthy, finished); err != nil && !interrupted(ctx) {
+		connectionHealthNotSaved(ctx, delivery.UserID, model.ConnectionHealthy, err)
+	}
 	if notification.ResponseRequirement == model.ResponseInform {
 		return w.finishInformDelivery(ctx, notification, delivery, receipt, finished)
 	}
 
 	return nil
+}
+
+// sentButNotRecorded writes the line of the one failure that can repeat a message
+// or leave a phone ringing: Pushover has the message, and Anchor could not save
+// that. A delivery that is still claimed is sent again when its lease ends, and a
+// receipt that was not saved cannot be canceled.
+func (w *Workers) sentButNotRecorded(
+	ctx context.Context,
+	delivery *model.NotificationDelivery,
+	notification *model.Notification,
+	receiptLost bool,
+	err error,
+) error {
+	level := slog.LevelError
+	if interrupted(ctx) {
+		level = slog.LevelWarn
+	}
+	slog.Log(ctx, level, "Anchor delivery sent but not recorded", append(deliveryFields(notification, delivery),
+		"receipt_lost", receiptLost, "error_kind", workErrorKind(err), "error", logtext.Clean(err))...)
+
+	return &loggedError{err: err}
 }
 
 func (w *Workers) handleProviderDeliveryFailure(
@@ -942,7 +1258,9 @@ func (w *Workers) handleProviderDeliveryFailure(
 		delivery.ProviderState.RecoveryActive = true
 	}
 	if errors.Is(sendErr, pushover.ErrInvalidCredentials) {
-		_ = w.repo.MarkConnectionHealth(ctx, delivery.UserID, model.ConnectionUnhealthy, finished)
+		if err := w.repo.MarkConnectionHealth(ctx, delivery.UserID, model.ConnectionUnhealthy, finished); err != nil && !interrupted(ctx) {
+			connectionHealthNotSaved(ctx, delivery.UserID, model.ConnectionUnhealthy, err)
+		}
 	}
 	attempt.SafeErrorCode = &safeCode
 	if err := w.repo.RecordAttempt(ctx, attempt); err != nil {
@@ -950,9 +1268,9 @@ func (w *Workers) handleProviderDeliveryFailure(
 	}
 
 	if errors.Is(sendErr, pushover.ErrInvalidCredentials) {
+		noteWork(ctx, reasonKey.String(reasonRefusedByProvider))
 		slog.WarnContext(ctx, "Anchor delivery suspended for invalid credentials",
-			"automation_id", notification.AutomationID, "notification_id", notification.ID,
-			"delivery_id", delivery.ID, "safe_error", safeCode)
+			append(deliveryFields(notification, delivery), "attempt", attemptNumber, "safe_error", safeCode)...)
 		w.metrics.recordOutcome(ctx, delivery, deliveryOutcomeSuspended, safeCode)
 		return w.repo.RetryDelivery(
 			ctx,
@@ -970,22 +1288,28 @@ func (w *Workers) handleProviderDeliveryFailure(
 		_, err := w.repo.UpdateNotificationState(ctx, notification.UserID, notification.ID,
 			[]model.NotificationState{model.NotificationActive, model.NotificationQueued},
 			model.NotificationDeliveryFailed, finished, nil, nil)
-		slog.WarnContext(ctx, "Anchor delivery failed",
-			"automation_id", notification.AutomationID, "notification_id", notification.ID,
-			"delivery_id", delivery.ID, "attempt", attemptNumber, "safe_error", safeCode)
+		slog.ErrorContext(ctx, "Anchor delivery failed",
+			append(deliveryFields(notification, delivery), "attempt", attemptNumber, "safe_error", safeCode)...)
 		w.metrics.recordOutcome(ctx, delivery, deliveryOutcomeFailed, safeCode)
 		return err
 	}
 
 	retryDelay := failureRetryDelay(sendErr, delivery.ID, attemptNumber)
 	nextAttempt := finished.Add(retryDelay)
+	clipped := false
 	if retryExpiresAt != nil && nextAttempt.After(retryExpiresAt.Time) {
 		nextAttempt = *retryExpiresAt
+		clipped = true
 	}
-	slog.InfoContext(ctx, "Anchor delivery retry scheduled",
-		"automation_id", notification.AutomationID, "notification_id", notification.ID,
-		"delivery_id", delivery.ID, "attempt", attemptNumber,
-		"next_attempt_at", nextAttempt.String(), "safe_error", safeCode)
+	rule := failureRetryRule(sendErr, delivery.ID, attemptNumber)
+	noteWork(ctx, nextAttemptAtKey.String(nextAttempt.String()), retryRuleKey.String(rule), retryClippedKey.Bool(clipped))
+	slog.WarnContext(ctx, "Anchor delivery retry scheduled", append(deliveryFields(notification, delivery),
+		"attempt", attemptNumber,
+		"next_attempt_at", nextAttempt.String(),
+		"retry_rule", rule,
+		"clipped", clipped,
+		"safe_error", safeCode,
+		"error_kind", workErrorKind(sendErr))...)
 	w.metrics.recordOutcome(ctx, delivery, deliveryOutcomeRetry, safeCode)
 
 	return w.repo.RetryDelivery(ctx, delivery.ID, nextAttempt, finished, delivery.ProviderState)
@@ -1007,6 +1331,19 @@ func failureRetryDelay(sendErr error, deliveryID string, attemptNumber int) time
 	}
 
 	return max(providerRetryDelay(deliveryID, attemptNumber), min(retryAfter, providerMaximumRetryDelay))
+}
+
+// failureRetryRule names what set the delay of failureRetryDelay: Anchor's own
+// backoff, the time Pushover asked for, or a used-up quota.
+func failureRetryRule(sendErr error, deliveryID string, attemptNumber int) string {
+	switch {
+	case errors.Is(sendErr, pushover.ErrQuotaExhausted):
+		return "quota"
+	case min(pushover.RetryAfter(sendErr), providerMaximumRetryDelay) > providerRetryDelay(deliveryID, attemptNumber):
+		return "retry_after"
+	default:
+		return "backoff"
+	}
 }
 
 func providerRetryDelay(deliveryID string, attemptNumber int) time.Duration {
@@ -1060,11 +1397,8 @@ func (w *Workers) exhaustDeliveryRecovery(
 		nil,
 		nil,
 	)
-	slog.WarnContext(ctx, "Anchor delivery recovery window exhausted",
-		"automation_id", notification.AutomationID,
-		"notification_id", notification.ID,
-		"delivery_id", delivery.ID,
-		"safe_error", safeCode)
+	slog.ErrorContext(ctx, "Anchor delivery recovery window exhausted",
+		append(deliveryFields(notification, delivery), "safe_error", safeCode)...)
 	w.metrics.recordOutcome(ctx, delivery, deliveryOutcomeFailed, safeCode)
 
 	return err
@@ -1110,9 +1444,7 @@ func (w *Workers) finishInformDelivery(
 		if err := w.repo.RevokeResponseTokens(ctx, notification.UserID, notification.ID, finished); err != nil {
 			return err
 		}
-		slog.InfoContext(ctx, "Anchor emergency receipt retained",
-			"automation_id", notification.AutomationID, "notification_id", notification.ID,
-			"delivery_id", delivery.ID)
+		slog.InfoContext(ctx, "Anchor emergency receipt retained", deliveryFields(notification, delivery)...)
 
 		return nil
 	}
@@ -1138,157 +1470,303 @@ func deliveryFailureCode(err error) string {
 }
 
 func (w *Workers) RunReceiptReconciler(ctx context.Context) error {
+	return w.runReceiptReconciler(ctx, triggerTimer)
+}
+
+// runReceiptReconciler makes one pass over every owner's receipts. Its trace
+// says who started it; a pass of the timer that changed nothing leaves none.
+func (w *Workers) runReceiptReconciler(ctx context.Context, trigger string) error {
+	attributes := []attribute.KeyValue{triggerKey.String(trigger)}
+	if request := trace.SpanContextFromContext(ctx); request.IsValid() {
+		attributes = append(attributes, requestTraceIDKey.String(request.TraceID().String()))
+	}
+
+	_, err := runWork(ctx, jobReconciler, attributes, func(ctx context.Context) error {
+		changed, err := w.reconcileReceipts(ctx, attributes)
+		noteWork(ctx, attribute.Int("anchor.receipts_recorded", changed))
+		if err == nil && changed == 0 && trigger == triggerTimer {
+			quietWork(ctx)
+		}
+
+		return err
+	}, telemetry.WithJobSpanBudget(tickSpanBudget))
+
+	return err
+}
+
+// reconcileReceipts returns how many receipts left a trace of their own.
+func (w *Workers) reconcileReceipts(ctx context.Context, origin []attribute.KeyValue) (int, error) {
+	recorded := 0
+	// item works on one receipt in its own trace. The error ends the pass.
+	item := func(delivery *model.NotificationDelivery, step string, process func(ctx context.Context) error) error {
+		attributes := append([]attribute.KeyValue{
+			notificationIDKey.String(delivery.NotificationID),
+			deliveryIDKey.String(delivery.ID),
+			userIDKey.String(delivery.UserID),
+			attribute.String("anchor.receipt.step", step),
+		}, origin...)
+		quiet, err := runWork(ctx, jobReconcilerItem, attributes, func(ctx context.Context) error {
+			if err := process(ctx); err != nil {
+				return w.itemFailed(ctx, workerReconciler, delivery.ID, err, append(receiptFields(delivery), "step", step)...)
+			}
+			w.itemWorked(workerReconciler, delivery.ID)
+
+			return nil
+		}, itemOptions()...)
+		if !quiet {
+			recorded++
+		}
+
+		return err
+	}
+
 	canceled, err := w.repo.CanceledReceipts(ctx, 100)
 	if err != nil {
-		return err
+		return recorded, w.loopFailed(ctx, workerReconciler, err)
 	}
 	for _, delivery := range canceled {
 		if delivery.ProviderReceipt == nil {
 			continue
 		}
-		token, _, credentialErr := w.anchor.PushoverCredentials(ctx, delivery.UserID)
-		if credentialErr != nil {
-			continue
+		if err := item(delivery, receiptStepCancel, func(ctx context.Context) error {
+			return w.settleCanceledReceipt(ctx, delivery)
+		}); err != nil {
+			return recorded, err
 		}
-		if cancelErr := w.provider.Cancel(ctx, token, *delivery.ProviderReceipt); cancelErr != nil {
-			if errors.Is(cancelErr, pushover.ErrTemporary) {
-				continue
-			}
-			return cancelErr
-		}
-		if markErr := w.repo.MarkProviderCanceled(ctx, delivery.ID, timestamp.From(w.clock.Now())); markErr != nil {
-			return markErr
-		}
-		slog.InfoContext(ctx, "Anchor emergency receipt canceled",
-			"notification_id", delivery.NotificationID, "delivery_id", delivery.ID)
 	}
 
 	reconcileAt := timestamp.From(w.clock.Now())
 	expired, err := w.repo.ExpiredReceipts(ctx, reconcileAt, 100)
 	if err != nil {
-		return err
+		return recorded, w.loopFailed(ctx, workerReconciler, err)
 	}
 	for _, delivery := range expired {
-		if markErr := w.repo.MarkReceiptExpired(ctx, delivery.ID, reconcileAt); markErr != nil {
-			return markErr
+		if err := item(delivery, "expire", func(ctx context.Context) error {
+			if err := w.repo.MarkReceiptExpired(ctx, delivery.ID, reconcileAt); err != nil {
+				return err
+			}
+			w.released(delivery.ID)
+			noteOutcome(ctx, outcomeExpired, "")
+			slog.InfoContext(ctx, "Anchor emergency receipt expired",
+				append(receiptFields(delivery), "decided_by", decidedByAnchor)...)
+
+			return nil
+		}); err != nil {
+			return recorded, err
 		}
-		slog.InfoContext(ctx, "Anchor emergency receipt expired",
-			"notification_id", delivery.NotificationID, "delivery_id", delivery.ID)
 	}
 
 	deliveries, err := w.repo.ActiveReceipts(ctx, reconcileAt, 100)
 	if err != nil {
-		return err
+		return recorded, w.loopFailed(ctx, workerReconciler, err)
 	}
+	w.loopWorked(workerReconciler)
+	noteWork(ctx, attribute.Int("anchor.receipts_canceled", len(canceled)),
+		attribute.Int("anchor.receipts_expired", len(expired)), attribute.Int("anchor.receipts_active", len(deliveries)))
 
 	for _, delivery := range deliveries {
 		if delivery.ProviderReceipt == nil {
 			continue
 		}
-		token, _, credentialErr := w.anchor.PushoverCredentials(ctx, delivery.UserID)
-		if credentialErr != nil {
-			continue
-		}
+		passEnded := false
+		if err := item(delivery, receiptStepCheck, func(ctx context.Context) error {
+			ended, err := w.checkActiveReceipt(ctx, delivery)
+			passEnded = ended
 
-		result, receiptErr := w.provider.Receipt(ctx, token, *delivery.ProviderReceipt)
-		if receiptErr != nil {
-			if errors.Is(receiptErr, pushover.ErrTemporary) {
-				continue
-			}
-			if errors.Is(receiptErr, pushover.ErrReceiptNotFound) {
-				if markErr := w.repo.MarkReceiptExpired(ctx, delivery.ID, timestamp.From(w.clock.Now())); markErr != nil {
-					return markErr
-				}
-				slog.WarnContext(ctx, "Anchor emergency receipt no longer available",
-					"notification_id", delivery.NotificationID, "delivery_id", delivery.ID,
-					"safe_error", "provider_receipt_not_found")
-				continue
-			}
-			return receiptErr
+			return err
+		}); err != nil {
+			return recorded, err
 		}
-		if !result.Acknowledged && !result.Expired {
-			continue
-		}
-
-		now := timestamp.From(w.clock.Now())
-		notification, notificationErr := w.repo.Notification(ctx, delivery.UserID, delivery.NotificationID)
-		if notificationErr != nil {
-			return notificationErr
-		}
-		if result.Acknowledged {
-			if notification.ResponseRequirement == model.ResponseInform {
-				if markErr := w.repo.MarkReceiptAcknowledged(ctx, delivery.ID, now); markErr != nil {
-					return markErr
-				}
-				slog.InfoContext(ctx, "Anchor emergency receipt acknowledged",
-					"notification_id", notification.ID, "delivery_id", delivery.ID)
-				continue
-			}
-			terminal := notification.ResponseRequirement == model.ResponseAcknowledge
-			next := now.Add(time.Duration(notification.CompletionGraceSeconds) * time.Second)
-			updated, updateErr := w.repo.RecordProviderAcknowledgment(ctx, notification.UserID, notification.ID, terminal, now, next)
-			if updateErr != nil {
-				return updateErr
-			}
-			if markErr := w.repo.MarkReceiptAcknowledged(ctx, delivery.ID, now); markErr != nil {
-				return markErr
-			}
-			slog.InfoContext(ctx, "Anchor emergency receipt acknowledged",
-				"notification_id", notification.ID, "delivery_id", delivery.ID)
-			if terminal {
-				return w.cleanupNotification(ctx, updated, now)
-			}
-			if cancelErr := w.cancelNotificationReceipts(ctx, updated, now); cancelErr != nil {
-				return cancelErr
-			}
-		}
-		if result.Expired {
-			if markErr := w.repo.MarkReceiptExpired(ctx, delivery.ID, now); markErr != nil {
-				return markErr
-			}
-			slog.InfoContext(ctx, "Anchor emergency receipt expired",
-				"notification_id", notification.ID, "delivery_id", delivery.ID)
-		}
-		if result.Expired && notification.PromptCount >= notification.MaximumPrompts &&
-			notification.ResponseRequirement != model.ResponseInform {
-			if _, endErr := w.repo.EndAutomaticReminders(
-				ctx,
-				notification.UserID,
-				notification.ID,
-				notification.PromptCount,
-				now,
-			); endErr != nil && !errors.Is(endErr, repository.ErrNotificationConflict) {
-				return endErr
-			}
+		if passEnded {
+			return recorded, nil
 		}
 	}
 
+	return recorded, nil
+}
+
+// settleCanceledReceipt stops Pushover repeating a message whose delivery was
+// canceled, and clears the receipt from the row.
+func (w *Workers) settleCanceledReceipt(ctx context.Context, delivery *model.NotificationDelivery) error {
+	token, _, credentialErr := w.anchor.PushoverCredentials(ctx, delivery.UserID)
+	if credentialErr != nil {
+		w.holdReceipt(ctx, delivery, receiptStepCancel, credentialErr)
+		return nil
+	}
+	if cancelErr := w.provider.Cancel(ctx, token, *delivery.ProviderReceipt); cancelErr != nil {
+		if errors.Is(cancelErr, pushover.ErrTemporary) {
+			w.holdReceipt(ctx, delivery, receiptStepCancel, cancelErr)
+			return nil
+		}
+		return cancelErr
+	}
+	if markErr := w.repo.MarkProviderCanceled(ctx, delivery.ID, timestamp.From(w.clock.Now())); markErr != nil {
+		return markErr
+	}
+	w.released(delivery.ID)
+	noteOutcome(ctx, outcomeCanceled, "")
+	if _, logged := w.confirmedCancels.clear(*delivery.ProviderReceipt); !logged {
+		slog.InfoContext(ctx, "Anchor emergency receipt canceled", receiptFields(delivery)...)
+	}
+
 	return nil
+}
+
+// checkActiveReceipt asks Pushover about one receipt and stores what changed. It
+// reports whether the pass ends here, as it does after an answer that ended the
+// notification.
+func (w *Workers) checkActiveReceipt(ctx context.Context, delivery *model.NotificationDelivery) (bool, error) {
+	token, _, credentialErr := w.anchor.PushoverCredentials(ctx, delivery.UserID)
+	if credentialErr != nil {
+		w.holdReceipt(ctx, delivery, receiptStepCheck, credentialErr)
+		return false, nil
+	}
+
+	result, receiptErr := w.provider.Receipt(ctx, token, *delivery.ProviderReceipt)
+	if receiptErr != nil {
+		if errors.Is(receiptErr, pushover.ErrTemporary) {
+			w.holdReceipt(ctx, delivery, receiptStepCheck, receiptErr)
+			return false, nil
+		}
+		if errors.Is(receiptErr, pushover.ErrReceiptNotFound) {
+			if markErr := w.repo.MarkReceiptExpired(ctx, delivery.ID, timestamp.From(w.clock.Now())); markErr != nil {
+				return false, markErr
+			}
+			w.released(delivery.ID)
+			noteOutcome(ctx, outcomeReceiptNotFound, "")
+			slog.WarnContext(ctx, "Anchor emergency receipt no longer available",
+				append(receiptFields(delivery), "safe_error", "provider_receipt_not_found")...)
+			return false, nil
+		}
+		return false, receiptErr
+	}
+	w.released(delivery.ID)
+	if !result.Acknowledged && !result.Expired {
+		noteOutcome(ctx, outcomeUnchanged, "")
+		quietWork(ctx)
+		return false, nil
+	}
+
+	now := timestamp.From(w.clock.Now())
+	notification, notificationErr := w.repo.Notification(ctx, delivery.UserID, delivery.NotificationID)
+	if notificationErr != nil {
+		return false, notificationErr
+	}
+	if result.Acknowledged {
+		noteOutcome(ctx, outcomeAcknowledged, "")
+		if notification.ResponseRequirement == model.ResponseInform {
+			if markErr := w.repo.MarkReceiptAcknowledged(ctx, delivery.ID, now); markErr != nil {
+				return false, markErr
+			}
+			slog.InfoContext(ctx, "Anchor emergency receipt acknowledged",
+				append(deliveryFields(notification, delivery), "state", notification.State)...)
+			return false, nil
+		}
+		terminal := notification.ResponseRequirement == model.ResponseAcknowledge
+		next := now.Add(time.Duration(notification.CompletionGraceSeconds) * time.Second)
+		updated, updateErr := w.repo.RecordProviderAcknowledgment(ctx, notification.UserID, notification.ID, terminal, now, next)
+		if updateErr != nil {
+			return false, updateErr
+		}
+		if markErr := w.repo.MarkReceiptAcknowledged(ctx, delivery.ID, now); markErr != nil {
+			return false, markErr
+		}
+		noteWork(ctx, notificationStateKey.String(string(updated.State)), nextPromptAtKey.String(atOrNone(updated.NextPromptAt)))
+		slog.InfoContext(ctx, "Anchor emergency receipt acknowledged", append(deliveryFields(notification, delivery),
+			"state", updated.State, "next_prompt_at", atOrNone(updated.NextPromptAt))...)
+		if terminal {
+			return true, w.cleanupNotification(ctx, updated, now)
+		}
+		if cancelErr := w.cancelNotificationReceipts(ctx, updated, now); cancelErr != nil {
+			return false, cancelErr
+		}
+	}
+	if result.Expired {
+		if markErr := w.repo.MarkReceiptExpired(ctx, delivery.ID, now); markErr != nil {
+			return false, markErr
+		}
+		if !result.Acknowledged {
+			noteOutcome(ctx, outcomeExpired, "")
+		}
+		slog.InfoContext(ctx, "Anchor emergency receipt expired",
+			append(deliveryFields(notification, delivery), "decided_by", decidedByPushover)...)
+	}
+	if result.Expired && notification.PromptCount >= notification.MaximumPrompts &&
+		notification.ResponseRequirement != model.ResponseInform {
+		if _, endErr := w.repo.EndAutomaticReminders(
+			ctx,
+			notification.UserID,
+			notification.ID,
+			notification.PromptCount,
+			now,
+		); endErr != nil && !errors.Is(endErr, repository.ErrNotificationConflict) {
+			return false, endErr
+		}
+	}
+
+	return false, nil
+}
+
+// holdReceipt records a receipt that was passed over and is tried again at the
+// next pass. Until then the phone may go on ringing, or an answer stays unseen.
+func (w *Workers) holdReceipt(ctx context.Context, delivery *model.NotificationDelivery, step string, err error) {
+	reason, level := reasonProviderTemporary, slog.LevelWarn
+	if !errors.Is(err, pushover.ErrTemporary) {
+		reason, level = credentialTrouble(err)
+	}
+	noteOutcome(ctx, outcomeHeld, "")
+	w.hold(ctx, delivery.ID, reason, "Anchor emergency receipt left for the next pass", level,
+		append(receiptFields(delivery), "step", step, "error_kind", workErrorKind(err))...)
 }
 
 // ReconcileCallback verifies the unguessable callback credential before using
 // the unsigned callback as a hint. Provider receipt state remains authoritative.
 func (w *Workers) ReconcileCallback(ctx context.Context, publicID string) error {
 	delivery, err := w.repo.DeliveryByPublicID(ctx, publicID)
-	if err != nil || delivery.CallbackCredentialHash == nil {
+	if err != nil {
+		if errors.Is(err, repository.ErrNotificationNotFound) {
+			noteWork(ctx, callbackRefusedKey.String("unknown"))
+			return ErrCallbackInvalid
+		}
+		noteWork(ctx, callbackRefusedKey.String("database_error"))
+		if !interrupted(ctx) {
+			// The sender is told the callback is invalid, so this is the only record.
+			// Its text is left out: a database can quote the credential it was given.
+			slog.ErrorContext(ctx, "Anchor callback not checked", "error_kind", workErrorKind(err))
+		}
+		return ErrCallbackInvalid
+	}
+	noteWork(ctx, deliveryIDKey.String(delivery.ID), notificationIDKey.String(delivery.NotificationID))
+	if delivery.CallbackCredentialHash == nil {
+		noteWork(ctx, callbackRefusedKey.String("no_credential"))
 		return ErrCallbackInvalid
 	}
 	sum := sha256.Sum256([]byte(publicID))
 	candidate := hex.EncodeToString(sum[:])
 	if subtle.ConstantTimeCompare([]byte(candidate), []byte(*delivery.CallbackCredentialHash)) != 1 {
-		slog.WarnContext(ctx, "Anchor callback verification failed", "delivery_id", delivery.ID)
+		noteWork(ctx, callbackRefusedKey.String("credential_mismatch"))
+		slog.WarnContext(ctx, "Anchor callback verification failed", receiptFields(delivery)...)
 		return ErrCallbackInvalid
 	}
-	slog.InfoContext(ctx, "Anchor callback verified", "delivery_id", delivery.ID)
+	slog.InfoContext(ctx, "Anchor callback verified", receiptFields(delivery)...)
 
-	return w.RunReceiptReconciler(ctx)
+	// The pass has traces of its own, because it also works on other owners'
+	// receipts. This span says how long the callback waited for it.
+	return telemetry.Phase(ctx, phaseReconcile, func(ctx context.Context) error {
+		return w.runReceiptReconciler(ctx, triggerCallback)
+	})
 }
 
 func (w *Workers) cleanupNotification(ctx context.Context, notification *model.Notification, now timestamp.Time) error {
 	if err := w.cancelNotificationReceipts(ctx, notification, now); err != nil {
 		return err
 	}
-	_ = w.repo.RevokeResponseTokens(ctx, notification.UserID, notification.ID, now)
+	if err := w.repo.RevokeResponseTokens(ctx, notification.UserID, notification.ID, now); err != nil && !interrupted(ctx) {
+		// The links stay valid until they expire; the notification has ended, so
+		// they can change nothing.
+		slog.WarnContext(ctx, "Anchor response links not revoked",
+			append(notificationFields(notification), "error_kind", workErrorKind(err), "error", logtext.Error(err))...)
+	}
 
 	return nil
 }
@@ -1304,21 +1782,33 @@ func (w *Workers) cancelNotificationReceipts(ctx context.Context, notification *
 
 	token, _, err := w.anchor.PushoverCredentials(ctx, notification.UserID)
 	if err != nil {
-		return nil //nolint:nilerr // Local cancellation is durable; absent credentials only prevent best-effort remote cancellation.
-	}
-	confirmed := 0
-	for _, receipt := range receipts {
-		if cancelErr := w.provider.Cancel(ctx, token, receipt); cancelErr != nil &&
-			!errors.Is(cancelErr, pushover.ErrTemporary) {
-			slog.WarnContext(ctx, "Pushover receipt cancellation failed",
-				"notification_id", notification.ID, "safe_error", "provider_cancel_failed")
-		} else if cancelErr == nil {
-			confirmed++
+		if reason, level := credentialTrouble(err); !interrupted(ctx) {
+			slog.Log(ctx, level, "Pushover receipt cancellation skipped", append(notificationFields(notification),
+				"receipt_count", len(receipts), "reason", reason, "error_kind", workErrorKind(err))...)
 		}
+		return nil // Local cancellation is durable; absent credentials only prevent best-effort remote cancellation.
+	}
+	confirmed, failed := 0, 0
+	var lastErr error
+	for _, receipt := range receipts {
+		if cancelErr := w.provider.Cancel(ctx, token, receipt); cancelErr != nil {
+			failed++
+			lastErr = cancelErr
+		} else {
+			confirmed++
+			// The reconciler clears the receipt from its row, without a second line.
+			w.confirmedCancels.allow(receipt, w.clock.Now(), 0)
+		}
+	}
+	if failed > 0 && !interrupted(ctx) {
+		// The phone may go on ringing until the reconciler's next pass, which has
+		// the delivery's id.
+		slog.WarnContext(ctx, "Pushover receipt cancellation failed", append(notificationFields(notification),
+			"receipt_count", failed, "safe_error", "provider_cancel_failed", "error_kind", workErrorKind(lastErr))...)
 	}
 	if confirmed > 0 {
 		slog.InfoContext(ctx, "Anchor emergency receipt cancellation accepted",
-			"notification_id", notification.ID, "receipt_count", confirmed)
+			append(notificationFields(notification), "receipt_count", confirmed)...)
 	}
 
 	return nil

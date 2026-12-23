@@ -13,6 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/YashedP/Anchor/internal/logger/logtext"
 	"github.com/YashedP/Anchor/internal/model"
 	"github.com/YashedP/Anchor/internal/repository"
 	"github.com/YashedP/Anchor/internal/timestamp"
@@ -246,6 +249,9 @@ func automationStatusRank(automation *model.Automation) int {
 	}
 }
 
+// bulkErrorUnexpected is the code of a bulk item that failed for no known reason.
+const bulkErrorUnexpected = "automation_action_failed"
+
 type BulkAutomationAction string
 
 const (
@@ -269,6 +275,8 @@ func (s *AnchorService) BulkAutomationAction(
 		Results: make([]model.BulkAutomationResult, 0, len(input.AutomationIDs)),
 	}
 
+	logged := 0
+
 	for _, automationID := range input.AutomationIDs {
 		err := s.applyBulkAutomationAction(ctx, userID, automationID, input.Action)
 
@@ -277,6 +285,10 @@ func (s *AnchorService) BulkAutomationAction(
 			result.Status = "failed"
 			result.ErrorCode, result.Message = bulkAutomationError(err)
 			response.FailedCount++
+
+			if logged < bulkFailureLines && bulkItemFailed(ctx, automationID, input.Action, result.ErrorCode, err) {
+				logged++
+			}
 		} else {
 			response.SucceededCount++
 		}
@@ -293,6 +305,36 @@ func (s *AnchorService) BulkAutomationAction(
 	)
 
 	return response
+}
+
+// bulkFailureLines is how many items of one bulk action get a line of their own.
+// The summary counts them all.
+const bulkFailureLines = 10
+
+// bulkItemFailed logs an item that failed for a reason its caller is only told
+// in general words, and reports whether it did. A refusal, such as an ended
+// Automation, is in the answer.
+func bulkItemFailed(ctx context.Context, automationID string, action BulkAutomationAction, code string, err error) bool {
+	level := slog.LevelError
+
+	switch {
+	case interrupted(ctx):
+		return false
+	case errors.Is(err, ErrAutomationProviderCancel):
+		level = slog.LevelWarn
+	case code != bulkErrorUnexpected:
+		return false
+	}
+
+	// The id is the caller's own text until it was found.
+	if uuid.Validate(automationID) != nil {
+		automationID = "invalid"
+	}
+
+	slog.Log(ctx, level, "Anchor automation bulk action failed for one",
+		"automation_id", automationID, "action", action, "error_kind", workErrorKind(err), "error", logtext.Clean(err))
+
+	return true
 }
 
 func (s *AnchorService) applyBulkAutomationAction(
@@ -337,6 +379,6 @@ func bulkAutomationError(err error) (string, string) {
 	case errors.Is(err, ErrAutomationProviderCancel):
 		return "provider_cancellation_failed", "The Automation could not be deleted yet."
 	default:
-		return "automation_action_failed", "The Automation action could not be completed."
+		return bulkErrorUnexpected, "The Automation action could not be completed."
 	}
 }
