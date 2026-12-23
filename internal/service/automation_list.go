@@ -9,16 +9,19 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/YashedP/Anchor/internal/decision"
 	"github.com/YashedP/Anchor/internal/logger/logtext"
 	"github.com/YashedP/Anchor/internal/model"
 	"github.com/YashedP/Anchor/internal/repository"
 	"github.com/YashedP/Anchor/internal/timestamp"
+	"github.com/YashedP/Anchor/internal/vocabulary"
 )
 
 var ErrInvalidAutomationCursor = errors.New("invalid automation cursor")
@@ -277,6 +280,8 @@ func (s *AnchorService) BulkAutomationAction(
 
 	logged := 0
 
+	var refused bulkRefusals
+
 	for _, automationID := range input.AutomationIDs {
 		err := s.applyBulkAutomationAction(ctx, userID, automationID, input.Action)
 
@@ -285,6 +290,8 @@ func (s *AnchorService) BulkAutomationAction(
 			result.Status = "failed"
 			result.ErrorCode, result.Message = bulkAutomationError(err)
 			response.FailedCount++
+
+			refused.add(result.ErrorCode, automationID)
 
 			if logged < bulkFailureLines && bulkItemFailed(ctx, automationID, input.Action, result.ErrorCode, err) {
 				logged++
@@ -296,6 +303,7 @@ func (s *AnchorService) BulkAutomationAction(
 		response.Results = append(response.Results, result)
 	}
 
+	refused.record(ctx, input.Action)
 	slog.InfoContext(ctx, "Anchor automation bulk action completed",
 		"action", input.Action,
 		"requested_count", len(input.AutomationIDs),
@@ -305,6 +313,44 @@ func (s *AnchorService) BulkAutomationAction(
 	)
 
 	return response
+}
+
+// bulkRefusals counts the items of one bulk action that failed, by the code its
+// caller is given. There are six, so a request records at most six choices.
+type bulkRefusals []bulkRefusal
+
+type bulkRefusal struct {
+	code, firstID string
+	count         int
+}
+
+func (r *bulkRefusals) add(code, automationID string) {
+	at := slices.IndexFunc(*r, func(known bulkRefusal) bool { return known.code == code })
+	if at < 0 {
+		*r = append(*r, bulkRefusal{code: code, firstID: automationID, count: 1})
+
+		return
+	}
+
+	(*r)[at].count++
+}
+
+func (r *bulkRefusals) record(ctx context.Context, action BulkAutomationAction) {
+	for _, refusal := range *r {
+		decision.Record(ctx, decision.New(vocabulary.RequestRefused, "bulk_item_refused",
+			decision.Int("count", refusal.count), decision.Name("error_code", refusal.code), decision.Name("action", string(action)),
+			decision.ID("first_automation_id", knownID(refusal.firstID))))
+	}
+}
+
+// knownID is an id a caller sent, or "invalid": it is their own text until a row
+// was found.
+func knownID(id string) string {
+	if uuid.Validate(id) != nil {
+		return "invalid"
+	}
+
+	return id
 }
 
 // bulkFailureLines is how many items of one bulk action get a line of their own.
@@ -326,13 +372,8 @@ func bulkItemFailed(ctx context.Context, automationID string, action BulkAutomat
 		return false
 	}
 
-	// The id is the caller's own text until it was found.
-	if uuid.Validate(automationID) != nil {
-		automationID = "invalid"
-	}
-
 	slog.Log(ctx, level, "Anchor automation bulk action failed for one",
-		"automation_id", automationID, "action", action, "error_kind", workErrorKind(err), "error", logtext.Clean(err))
+		"automation_id", knownID(automationID), "action", action, "error_kind", workErrorKind(err), "error", logtext.Clean(err))
 
 	return true
 }

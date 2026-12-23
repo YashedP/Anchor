@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/YashedP/Anchor/internal/decision"
 	"github.com/YashedP/Anchor/internal/logger/logtext"
 	"github.com/YashedP/Anchor/internal/model"
 	"github.com/YashedP/Anchor/internal/pushover"
@@ -44,6 +45,10 @@ func (s *PushoverConnectionService) Test(ctx context.Context, userID string) err
 		if !interrupted(ctx) {
 			slog.WarnContext(ctx, "Pushover connection test failed",
 				"user_id", userID, "safe_error", deliveryFailureCode(sendErr), "error_kind", workErrorKind(sendErr))
+			if code := shownAsUnavailable(sendErr); code != "" {
+				decision.Record(ctx, decision.New(decision.AnswerReclassified, "shown_as_unavailable",
+					decision.Name("safe_error", code)).LoggedElsewhere())
+			}
 		}
 		switch {
 		case errors.Is(sendErr, pushover.ErrInvalidCredentials):

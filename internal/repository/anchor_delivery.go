@@ -11,6 +11,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/YashedP/Anchor/internal/decision"
 	"github.com/YashedP/Anchor/internal/model"
 	"github.com/YashedP/Anchor/internal/timestamp"
 )
@@ -119,6 +120,7 @@ type AnchorDeliveryRepository interface {
 	CreateResponseToken(ctx context.Context, token *model.NotificationResponseToken) error
 	ResponseTokens(ctx context.Context, publicNotificationID string) ([]*model.NotificationResponseToken, error)
 	RevokeResponseTokens(ctx context.Context, userID, notificationID string, revokedAt timestamp.Time) error
+	Backlog(ctx context.Context, now timestamp.Time) ([]QueueBacklog, error)
 	DeliveryAttempts(ctx context.Context, userID, notificationID string) ([]*model.NotificationDeliveryAttempt, error)
 	DeliveryAttemptCount(ctx context.Context, deliveryID string) (int, error)
 }
@@ -509,6 +511,9 @@ func (r *anchorRepository) ClaimDelivery(ctx context.Context, workerID string, o
 		slog.WarnContext(ctx, "Anchor delivery lease recovered",
 			"notification_id", delivery.NotificationID, "delivery_id", candidate.ID, "cycle", delivery.Cycle,
 			"user_id", delivery.UserID, "previous_worker_present", candidate.LeaseOwner != nil)
+		decision.Record(ctx, decision.New(decision.RequestRepeated, "lease_recovered",
+			decision.ID("notification_id", delivery.NotificationID), decision.ID("delivery_id", delivery.ID),
+			decision.ID("user_id", delivery.UserID), decision.Int("cycle", delivery.Cycle)).LoggedElsewhere())
 	}
 	delivery.HydrateDocuments()
 
