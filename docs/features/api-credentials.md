@@ -21,7 +21,8 @@ The credentials list supports server-side search, effective-availability filteri
 ## Security Model
 
 Keys are stored as hashes, not recoverable secrets. A small public identifier
-helps locate the key record, while the secret material proves possession.
+helps locate the key record, while the secret material proves possession. The
+identifier is no secret and is recorded with refused requests.
 
 An API key authenticates as a principal whose scopes are its actions. Bearer
 headers carry API keys only; access tokens are never accepted there.

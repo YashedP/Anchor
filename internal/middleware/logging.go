@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -61,6 +62,9 @@ func (rw *responseWriter) Unwrap() http.ResponseWriter {
 // (telemetry.RequestRoute). It also puts the client's checked address on the
 // request's span. A request whose handler panicked has telemetry's own line
 // instead.
+//
+// What a refused request came with (presentedCredential) is read from its headers
+// after the answer, the same way whatever the answer was.
 func RequestLogging(resolver clientIPResolver) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -77,6 +81,14 @@ func RequestLogging(resolver clientIPResolver) func(http.Handler) http.Handler {
 
 			next.ServeHTTP(rw, r)
 
+			recordUnserved(r, rw.statusCode)
+
+			var credential, keyID string
+			if rw.statusCode >= http.StatusBadRequest {
+				credential, keyID = presentedCredential(r)
+				recordCredential(r, credential, keyID)
+			}
+
 			facts := telemetry.FactsOf(r.Context())
 			attributes := append([]any{"method", r.Method}, routeAttributes(r)...)
 			attributes = append(attributes,
@@ -88,8 +100,11 @@ func RequestLogging(resolver clientIPResolver) func(http.Handler) http.Handler {
 			// This request's context is from before sign-in, so the caller is
 			// named here and not by the logger.
 			for _, field := range []struct{ key, value string }{
+				{"content_type", mediaType(rw.Header().Get("Content-Type"))},
 				{"problem_code", facts.ProblemCode},
 				{"limiter", facts.Limiter},
+				{"credential", credential},
+				{"key_id", keyID},
 				{"user_id", facts.UserID},
 				{"session_id", facts.SessionID},
 				{"api_key_id", facts.APIKeyID},
@@ -117,13 +132,53 @@ func recordAddressSource(r *http.Request, resolver clientIPResolver) {
 	}
 }
 
-// routeAttributes names the request's route for a log line, with the start of
-// the path when no route of the app's own matched.
-func routeAttributes(r *http.Request) []any {
-	route, prefix := telemetry.RequestRoute(r)
-	if prefix == "" {
-		return []any{"route", route}
+// recordUnserved gives the router's own 404 and 405 a problem code. They are plain
+// text and go through nothing that would record one. An answer that has a code
+// already, or that a catch-all of the app's gave with another status, keeps it.
+func recordUnserved(r *http.Request, status int) {
+	if status != http.StatusNotFound && status != http.StatusMethodNotAllowed || telemetry.FactsOf(r.Context()).ProblemCode != "" {
+		return
 	}
 
-	return []any{"route", route, "path_prefix", prefix}
+	switch telemetry.RouteMatch(r) {
+	case telemetry.UnknownPath:
+		telemetry.RecordProblem(r.Context(), "unknown_path")
+	case telemetry.MethodNotAllowed:
+		telemetry.RecordProblem(r.Context(), "method_not_allowed")
+	}
+}
+
+// mediaType is a Content-Type without its parameters, and "other" for one that is
+// not a plain word: an app may answer with the type somebody uploaded a file as.
+func mediaType(contentType string) string {
+	const longest = 80
+
+	media, _, _ := strings.Cut(contentType, ";")
+	media = strings.TrimSpace(media)
+
+	if len(media) > longest || strings.ContainsFunc(media, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && !strings.ContainsRune("/.+-", r)
+	}) {
+		return "other"
+	}
+
+	return media
+}
+
+// routeAttributes names the request's route for a log line. When no route of the
+// app's own matched it adds why, and the start of the path as far as it is the
+// app's own text.
+func routeAttributes(r *http.Request) []any {
+	route, prefix := telemetry.RequestRoute(r)
+	attributes := []any{"route", route}
+
+	if match := telemetry.RouteMatch(r); match != "" {
+		attributes = append(attributes, "route_match", match)
+	}
+
+	if prefix != "" {
+		attributes = append(attributes, "path_prefix", prefix)
+	}
+
+	return attributes
 }

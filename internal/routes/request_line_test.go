@@ -58,7 +58,7 @@ func TestRequestLineExplainsARefusal(t *testing.T) {
 		},
 		"no such page": {
 			http.MethodGet, "/v1/" + marker, nil, http.StatusNotFound,
-			map[string]any{"route": "/{path...}", "path_prefix": "/v1/", "problem_code": nil},
+			map[string]any{"route": "/{path...}", "path_prefix": "/v1/", "problem_code": "unknown_path"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

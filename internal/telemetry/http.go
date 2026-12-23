@@ -16,8 +16,8 @@ const (
 	// tokenPathParameter is always secret (WithSecretPathParameters).
 	tokenPathParameter = "token"
 	// unmatchedRoute is the http.route metric label of a request that no
-	// route pattern matched, most often one a middleware answered before the
-	// router. One fixed word, so dashboards never show an empty route.
+	// route pattern matches. One fixed word, so dashboards never show an empty
+	// route.
 	unmatchedRoute = "unmatched"
 
 	// What one request may record (docs/features/logging.md, "Span budgets").
@@ -59,8 +59,9 @@ func newMiddlewareOptions(options []MiddlewareOption) *middlewareOptions {
 // on it, host patterns and the catch-all included.
 //
 // From the router, a request that a middleware refuses before the router still
-// names the route it was for (RequestRoute). The router is only asked, and only
-// for such a request.
+// names the route it was for: on its line (RequestRoute), its span and its
+// metric. The router is only asked, and only for such a request and for one no
+// route matched (RouteMatch).
 //
 // From the patterns, HTTPMiddleware knows where in a path a secret can be
 // (WithSecretPathParameters). ServeMux does not list its patterns, so pass them.
@@ -83,8 +84,9 @@ func WithRoutes(mux *http.ServeMux, patterns ...string) MiddlewareOption {
 // ends early, is covered too.
 //
 // What is not: a value sent to another place, such as after a misspelled
-// literal, is ordinary text to this package. Such a path shows at most its first
-// segment under the rules of RequestRoute, unless an ordinary route matches it.
+// literal, is ordinary text to this package. Of such a path only the literal
+// start of registered patterns is shown (RequestRoute), so the value is not,
+// unless an ordinary route matches the path.
 // The app's own log lines, spans and errors are the app's to keep clean. And a
 // route missing from the patterns given to WithRoutes is protected only when it
 // is the one that matched.
@@ -153,7 +155,9 @@ func recordRequest(options *middlewareOptions, next http.Handler) http.Handler {
 			recovered := recover()
 
 			closeScopes()
-			record.cleanPath()
+
+			route := record.describeRoute()
+
 			recordRefused(span, statements, clients)
 
 			if recovered != nil {
@@ -168,10 +172,14 @@ func recordRequest(options *middlewareOptions, next http.Handler) http.Handler {
 				panic(http.ErrAbortHandler)
 			}
 
-			// When the request ends with no matched pattern, its metrics get the
-			// fixed http.route label "unmatched". The span is left without one.
+			// A request the router never saw gets its label here. One that no
+			// pattern matches gets the fixed word, and its span no route.
 			if labeler, found := otelhttp.LabelerFromContext(ctx); found && !record.matched() {
-				labeler.Add(attribute.String("http.route", unmatchedRoute))
+				if route == "" {
+					route = unmatchedRoute
+				}
+
+				labeler.Add(attribute.String("http.route", route))
 			}
 		}()
 
