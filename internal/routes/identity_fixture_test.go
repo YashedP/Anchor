@@ -39,6 +39,7 @@ import (
 // migrated SQLite database with one signed-in, onboarded user, for the
 // session, refresh, and logout route tests synced from the boilerplate.
 type authenticatedSecurityRouteFixture struct {
+	app         *app.App
 	handler     http.Handler
 	authCookies *httpcookie.AuthCookies
 	sessionRepo interface {
@@ -59,6 +60,14 @@ func newAuthenticatedSecurityRouteFixture(t *testing.T) *authenticatedSecurityRo
 	t.Helper()
 
 	return newAuthenticatedSecurityRouteFixtureWithSQLiteOptions(t, "")
+}
+
+// newSecurityRouteTestApp is the fixture's app, for a test that sets up its routes
+// itself, after it replaced a provider or a service.
+func newSecurityRouteTestApp(t *testing.T) *app.App {
+	t.Helper()
+
+	return newAuthenticatedSecurityRouteFixture(t).app
 }
 
 // newAuthenticatedSecurityRouteFixtureWithSQLiteOptions appends SQLite DSN
@@ -195,6 +204,7 @@ func newAuthenticatedSecurityRouteFixtureWithSQLiteOptions(tb testing.TB, sqlite
 	}
 
 	return &authenticatedSecurityRouteFixture{
+		app:          application,
 		handler:      routes.SetupRoutes(application),
 		authCookies:  authCookies,
 		sessionRepo:  sessionRepo,

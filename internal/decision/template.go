@@ -56,7 +56,9 @@ func TemplateKinds() []Definition {
 		{
 			Kind:    Blocked,
 			Meaning: "A limit or a rule refused the work.",
-			Notable: []Reason{"another_plan_pending", "paid_waiting_for_webhook", "rate_limited"},
+			Notable: []Reason{
+				"another_plan_pending", "csrf_cookie_missing", "csrf_token_mismatch", "csrf_token_missing", "paid_waiting_for_webhook", "rate_limited",
+			},
 			Routine: []Reason{"origin_not_allowed"},
 		},
 		{

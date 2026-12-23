@@ -15,6 +15,7 @@ import (
 
 	"github.com/YashedP/Anchor/internal/markdown"
 	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/telemetry"
 )
 
 var ErrLegalPageNotFound = errors.New("legal page not found")
@@ -57,19 +58,27 @@ func (s *LegalService) LoadPages(ctx context.Context) error {
 
 	var problems contentProblems
 
-	for _, file := range files {
-		if file.IsDir() || !strings.HasSuffix(file.Name(), ".md") {
-			continue
+	// Every request reads and renders the files again.
+	err = telemetry.Phase(ctx, "load legal pages", func(context.Context) error {
+		for _, file := range files {
+			if file.IsDir() || !strings.HasSuffix(file.Name(), ".md") {
+				continue
+			}
+
+			slug := strings.TrimSuffix(file.Name(), ".md")
+
+			page, err := s.loadPage(slug, &problems)
+			if err != nil {
+				return fmt.Errorf("failed to load page %s: %w", slug, err)
+			}
+
+			pages[slug] = page
 		}
 
-		slug := strings.TrimSuffix(file.Name(), ".md")
-
-		page, err := s.loadPage(slug, &problems)
-		if err != nil {
-			return fmt.Errorf("failed to load page %s: %w", slug, err)
-		}
-
-		pages[slug] = page
+		return nil
+	})
+	if err != nil {
+		return err //nolint:wrapcheck // The step's own error.
 	}
 
 	problems.record(ctx, "legal")

@@ -66,7 +66,8 @@ Post-deploy smoke:
 `internal/telemetry` is the shared setup from the boilerplate, built on
 OpenTelemetry. Monitoring never breaks Anchor: a bad endpoint or a collector
 that is down is logged as a warning and the telemetry is dropped, while
-requests and deliveries carry on.
+requests and deliveries carry on. Failed exports log `telemetry dropped` at most
+once a minute; a lost connection is tried once more before it counts as one.
 
 ### Processes and names
 
@@ -80,6 +81,9 @@ its output goes to whatever ran it, not to the container's log file, so the
 collector does not read it. To tell its lines apart there, run it as
 `OTEL_SERVICE_NAME=anchor-dbcleanup /app/dbcleanup ...`. The cleanup sends its
 trace and metrics too, and two processes should not share one name in them.
+Its last line has the `outcome`: `ok`, `idle`, `error` or `interrupted`. To have
+its lines in Loki too, send them to the container's own log:
+`sh -c '/app/dbcleanup ... > /proc/1/fd/1 2>&1'`. The exit code stays the same.
 
 ### Log line
 
@@ -121,18 +125,23 @@ Each request ends with one `http request` line at `INFO`:
 | --- | --- | --- |
 | `method`, `status`, `duration_ms` | The request and its answer | Always |
 | `route` | The matched pattern without its method, such as `/v1/notifications/{notification_id}` | Always; `unmatched` when there is none |
-| `path_prefix` | The start of the path | Only when no route of the app's own matched |
+| `route_match` | `unknown_path`, or `method_not_allowed` for a path that has a route under another method | Only when no route of the app's own matched |
+| `path_prefix` | The start of the path, as far as it is the app's own text | Only then, and when there is such a start |
 | `remote_addr` | The client's address as `internal/clientip` checked it | Always |
 | `problem_code` | The `code` of the Problem the request was answered with, such as `delivery_integration_required` | Refused and failed requests |
+| `content_type` | The answer's media type | When it has one |
 | `limiter` | The rate limiter that refused it, such as `password` or `api_key_per_user` | `429` answers |
+| `credential`, `key_id` | What it came with: `api_key` with the key's public id, `bearer_other`, `session_cookie`, or `none` | A status of 400 or more |
 | `user_id`, `session_id`, `api_key_id` | Who made the request | When known |
 | `decisions`, `decisions_dropped`, `routine` | How many [decisions](#decisions) the request made: notable ones by kind, routine ones by reason | When it made any |
 
 - **The raw path is never logged**, and neither is the query string: a path can hold a credential, such as the last part of a provider's callback. Do not log `r.URL.Path` anywhere. A line about a request names its route with `telemetry.RequestRoute(r)`, as the rate-limit and CSRF lines do.
+- `credential` is read from the request's headers by shape alone (`internal/middleware/credential.go`). It never says whether the credential was good, and takes the same steps for a real key and a made-up one.
 - A request a middleware refused before the router still names the route it was for, because `telemetry.HTTPMiddleware` is given the router and its patterns with `telemetry.WithRoutes(router.appMux, router.Patterns()...)`.
-- A path nobody serves is text its sender chose. `route` is then the catch-all's pattern, `/{path...}`, or `unmatched`, and `path_prefix` holds only the first of several segments, and only if it is at most 16 lower-case letters, digits, dots, dashes, and underscores: `/v1/`, `/wp-admin/`. That is enough to tell a frontend's mistake from a scan, and too little for most tokens. An encoded slash does not end a segment. There is no `path_prefix` when a registered route has a [secret parameter](#secret-path-parameters) in its first segment, because a short token would pass.
+- A path nobody serves is text its sender chose. `route` is then the catch-all's pattern, `/{path...}`, or `unmatched`, and `path_prefix` holds only the leading segments that are the literal start of a registered pattern: `/webhooks/` for `/webhooks/typo`, and nothing for `/wp-admin/x`. It ends in a slash when the path goes on after it. It stops where a registered route has a [secret parameter](#secret-path-parameters), even at another route's literal.
+- The router's own `404` and `405` get the `problem_code` `unknown_path` or `method_not_allowed` from `middleware.RequestLogging`. When another check refused the request first, its code stays and `route_match` says what the router would have found.
 - `api.WriteError` records the problem's code, once, for every refusal. Next to an answer that does not go through it, call `telemetry.RecordProblem(ctx, "code")`.
-- A request whose origin CORS refuses has a span with its `problem.code`, but no line.
+- A request whose origin CORS refuses gets the same line, because `middleware.CORS` is given the client IP resolver; without it, only a span. A stranger can write such lines at will, but no more of them than by asking for a path nobody serves: one short line of fixed words for each request. The preflight of an allowed origin has a span and no line.
 
 A handler that panics gets one `request panicked` line at `ERROR` in place of
 its request line. It has the same fields without `status`, and also
@@ -274,6 +283,17 @@ the same name in `.env`:
 An empty endpoint keeps export off: log lines still carry trace ids and nothing
 is sent. A value that is not an `http` or `https` URL with a host also keeps
 export off and logs one `telemetry export disabled` warning.
+
+A connection to the collector is kept for 30 seconds without use. It must be
+less than the collector's own limit, 60 seconds by default: metrics leave every
+60 seconds, so a connection that is kept longer is used at the very moment the
+collector closes it, and the export is lost with `connection reset by peer`,
+`broken pipe`, `EOF`, or `use of closed network connection`. An export that
+loses its connection all the same is sent once more, on a new one. That holds
+for the final flush of a short command too, within its five seconds. With one
+of OpenTelemetry's certificate variables set, the exporter keeps its own client
+and does neither.
+
 `stop_grace_period: 30s` gives a stopping container time for open requests (10 s)
 and the last traces, metrics (5 s) and errors (2 s). The loops stop at once.
 `compose.development.yaml` keeps local runs self-contained: it turns
@@ -287,7 +307,13 @@ outcome, line, decision, metric and error kind means**, and how to answer a
 question with them. Its tables are compared with the code by a test, so a new name
 goes there in the same change. This page has the rules for recording.
 
-Every request except `GET /health` gets a server span named by its route pattern.
+Every request except `GET /health` gets a server span named by its route pattern,
+also one a middleware answered before the router. The metric
+`http.server.request.duration` has the same `http.route`; `unmatched` is only for
+a request no pattern matches, and the fallback `/{path...}` leaves none.
+`route.match` on the span is `route_match` on the line. `client.address` is the
+address on the line, and empty for a request without one, such as an allowed
+preflight.
 Each tick of the four loops is a job made by [`telemetry.RunJob`](#background-jobs),
 and so is each rule, notification, delivery and receipt it works on.
 
@@ -337,9 +363,11 @@ is not in the list, and its secrets are not protected when another route or none
 matched. With no list at all no part of a raw path is recorded: `url.path` is the
 pattern or `REDACTED`, and there is no `path_prefix`.
 
-**Not covered:** a value sent to another place, such as after a misspelled
-literal; at most the first segment of such a path is shown, unless an ordinary
-route matches it. Nor are the app's own log lines, spans, and errors.
+**A path nobody serves** shows only literal starts of registered patterns, so a
+value anywhere in it is not recorded either.
+
+**Not covered:** a value sent where an ordinary route takes an ordinary
+parameter, and the app's own log lines, spans, and errors.
 
 ### Tracing Your Own Work
 
@@ -373,6 +401,7 @@ The server span names the caller, so traces can be searched by user
 | `api_key.id` | The key's id | An API key did, rate-limited requests included |
 | `request.id` | The `X-Request-ID` of the response | Always |
 | `problem.code` | The code of the Problem it was answered with | Refused and failed requests |
+| `credential.kind`, `api_key.key_id` | `credential` and `key_id` of the line | Refused and failed requests |
 | `rate_limit.limiter` | The rate limiter that refused it | `429` answers |
 
 An e-mail address, a token or a key is never recorded. A session id ends or
@@ -459,7 +488,7 @@ err := telemetry.RunJob(ctx, "link check", func(ctx context.Context, job *teleme
 - An unfinished run holds at most 128 finished spans in memory. A run that passes 128 before calling `Idle` has done real work, so its trace is exported from then on and stays. A shorter run is exported when it ends, so a process that is killed mid-run loses that trace.
 - `telemetry.WithJobSpanBudget(n)` records at most `n` database spans; later statements run untraced and are counted in `db.spans_refused` on the job's span. The run reads the same count with `job.SpanBudget().Refused()`. `telemetry.WithSpanBudget` does the same for any context.
 - `telemetry.WithJobClientSpanBudget(n, reserve)` does it for outside calls and waits; see [Span budgets](#span-budgets).
-- `telemetry.WithJobLastSuccess()` adds the gauge `job.last_success`: when the run last ended `ok` or `idle`, in Unix seconds, labelled `job.name`. Use it for a command that is a new process each time. Its `job.runs` starts at 1 on every run, so `increase()` never sees one; ask instead for `time() - max(last_over_time(job_last_success_seconds{job_name="database cleanup"}[3d]))`.
+- Every run sets the gauge `job.last_run`, and one that ended `ok` or `idle` also `job.last_success`: when it ended, in Unix seconds, labelled `job.name`. They are for a command that is a new process each time. Its `job.runs` starts at 1 on every run, so `increase()` never sees one; ask instead for `time() - max(last_over_time(job_last_success_seconds{job_name="database cleanup"}[3d]))`. `telemetry.WithJobLastSuccess()` asked for the second gauge and does nothing any more.
 - `telemetry.WithoutStatementSpans(ctx)` keeps the app's own bookkeeping, such as a counter written after every request, out of the trace: its statements record no span and take nothing from the budget. `SpanBudget.Bookkeeping` counts them, and a job with a budget shows the count in `db.bookkeeping_calls`.
 - A failed run has the error status and `error.type`: `telemetry.ErrorKind`'s word (`timeout`, `canceled`, `dns`, `connection_refused`, `sqlstate_40001`), else the word an `ErrorType() string` method gives, else the Go type. The error's text is never on the span and `RunJob` logs nothing, so log the error inside the function, where the line gets the trace's id. A panic marks the span failed and carries on.
 - An error returned after the caller's context was cancelled, as at shutdown, is not a failure: outcome `interrupted`, `job.interrupted` on the span, no error status. An error returned after the context's deadline passed is a failure of kind `timeout`.

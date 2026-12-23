@@ -33,6 +33,12 @@ const (
 	cleanupJobName = "database cleanup"
 	// cleanupSpanBudget keeps the trace readable; the batches have no fixed bound.
 	cleanupSpanBudget = 200
+
+	// How a run ended, on its last line: the words of the metric job.runs.
+	outcomeOK          = "ok"
+	outcomeIdle        = "idle"
+	outcomeError       = "error"
+	outcomeInterrupted = "interrupted"
 )
 
 func main() {
@@ -127,7 +133,6 @@ func runJob(ctx context.Context, batchSize, maxBatches int, open func(context.Co
 		return finish(ctx, err, closePool())
 	},
 		telemetry.WithJobSpanBudget(cleanupSpanBudget),
-		telemetry.WithJobLastSuccess(),
 		decision.PerJob("job"),
 	)
 }
@@ -148,12 +153,12 @@ func openCleanup(ctx context.Context, cfg *config.Config) (*service.DatabaseClea
 // logNotRun logs why the cleanup could not start.
 func logNotRun(ctx context.Context, err error) {
 	if errors.Is(ctx.Err(), context.Canceled) {
-		slog.InfoContext(ctx, "database cleanup interrupted", "error", logtext.Error(err))
+		slog.InfoContext(ctx, "database cleanup interrupted", "outcome", outcomeInterrupted, "error", logtext.Error(err))
 
 		return
 	}
 
-	slog.ErrorContext(ctx, "database cleanup did not run", "error_kind", telemetry.ErrorKind(err), "error", logtext.Clean(err))
+	slog.ErrorContext(ctx, "database cleanup did not run", "outcome", outcomeError, "error_kind", telemetry.ErrorKind(err), "error", logtext.Clean(err))
 }
 
 // finish is the run's error once the pool was closed. The cleanup's own was
@@ -163,7 +168,7 @@ func finish(ctx context.Context, cleanupErr, closeErr error) error {
 		return cleanupErr
 	}
 
-	slog.ErrorContext(ctx, "database pool not closed after a cleanup", "error_kind", telemetry.ErrorKind(closeErr), "error", logtext.Clean(closeErr))
+	slog.ErrorContext(ctx, "database pool not closed after a cleanup", "outcome", outcomeError, "error_kind", telemetry.ErrorKind(closeErr), "error", logtext.Clean(closeErr))
 
 	return errors.Join(cleanupErr, fmt.Errorf("close database: %w", closeErr))
 }
@@ -180,9 +185,13 @@ func describeCleanup(job *telemetry.Job, result service.DatabaseCleanupResult) {
 		attribute.Bool("cleanup.sessions_limit_reached", result.Sessions.BatchLimitReached),
 	)
 
-	if result.AuthGrants.Deleted+result.EmailAuthChallenges.Deleted+result.Sessions.Deleted == 0 {
+	if foundNothing(result) {
 		job.Idle()
 	}
+}
+
+func foundNothing(result service.DatabaseCleanupResult) bool {
+	return result.AuthGrants.Deleted+result.EmailAuthChallenges.Deleted+result.Sessions.Deleted == 0
 }
 
 // recordCleanup notes what the run left for the next one. The run's own line has
@@ -203,9 +212,9 @@ func recordCleanup(ctx context.Context, result service.DatabaseCleanupResult) {
 	}
 }
 
-// logCleanup logs the run's one line, inside its trace: what was deleted, and
-// for a run that failed or was stopped, which may have deleted something first,
-// why it ended.
+// logCleanup logs the run's one line, inside its trace: how the run ended, what
+// was deleted, and for a run that failed or was stopped, which may have deleted
+// something first, why it ended.
 func logCleanup(ctx context.Context, result service.DatabaseCleanupResult, elapsed time.Duration, err error) {
 	attrs := []any{
 		"duration_ms", elapsed.Milliseconds(),
@@ -218,12 +227,14 @@ func logCleanup(ctx context.Context, result service.DatabaseCleanupResult, elaps
 	}
 
 	switch {
+	case err == nil && foundNothing(result):
+		slog.InfoContext(ctx, "database cleanup run finished", append(attrs, "outcome", outcomeIdle)...)
 	case err == nil:
-		slog.InfoContext(ctx, "database cleanup run finished", attrs...)
+		slog.InfoContext(ctx, "database cleanup run finished", append(attrs, "outcome", outcomeOK)...)
 	case errors.Is(ctx.Err(), context.Canceled):
 		// The next run does the rest.
-		slog.InfoContext(ctx, "database cleanup interrupted", append(attrs, "error", logtext.Error(err))...)
+		slog.InfoContext(ctx, "database cleanup interrupted", append(attrs, "outcome", outcomeInterrupted, "error", logtext.Error(err))...)
 	default:
-		slog.ErrorContext(ctx, "database cleanup failed", append(attrs, "error_kind", telemetry.ErrorKind(err), "error", logtext.Clean(err))...)
+		slog.ErrorContext(ctx, "database cleanup failed", append(attrs, "outcome", outcomeError, "error_kind", telemetry.ErrorKind(err), "error", logtext.Clean(err))...)
 	}
 }

@@ -120,7 +120,7 @@ func (r *requestTracer) addDelivery(id, publicID string) string {
 
 // Hypothesis: the id in a receipt callback's path, which is all a caller needs to
 // use the callback, reaches a log line or a span: when it is served, refused, or
-// never reaches its handler.
+// never reaches its handler; or when it is somewhere in an address nobody serves.
 func TestCallbackCredentialIsRecordedNowhere(t *testing.T) {
 	const marker = "CALLBACK-MARKER-51d0"
 
@@ -142,6 +142,14 @@ func TestCallbackCredentialIsRecordedNowhere(t *testing.T) {
 		"encoded":       {http.MethodPost, path + "%43ALLBACK-MARKER-51d0", http.StatusNoContent, nil},
 		"double slash":  {http.MethodPost, "/webhooks/pushover//receipts/" + marker, http.StatusTemporaryRedirect, nil},
 		"options probe": {http.MethodOptions, path + marker, http.StatusMethodNotAllowed, nil},
+		"put":           {http.MethodPut, path + marker, http.StatusMethodNotAllowed, nil},
+		// The id where no route has one.
+		"first segment":  {http.MethodGet, "/" + marker + "/receipts", http.StatusNotFound, nil},
+		"whole address":  {http.MethodGet, "/" + marker, http.StatusNotFound, nil},
+		"no such hook":   {http.MethodPost, "/webhooks/" + marker, http.StatusNotFound, nil},
+		"no provider":    {http.MethodPost, "/webhooks/" + marker + "/receipts/" + marker, http.StatusNotFound, nil},
+		"misspelled":     {http.MethodPost, "/webhooks/pushover/reciepts/" + marker, http.StatusNotFound, nil},
+		"refused before": {http.MethodPost, "/" + marker, http.StatusForbidden, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tracer.t = t

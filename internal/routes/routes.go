@@ -115,7 +115,7 @@ func SetupRoutes(app *app.App) http.Handler {
 			telemetry.WithSecretPathParameters("delivery_public_id"),
 			decision.PerRequest("request"),
 		),
-		middleware.CORS(app.Cfg),
+		middleware.CORS(app.Cfg, app.ClientIPResolver),
 		middleware.RequestContext,
 		middleware.Config(app.Cfg), // Config must precede middleware that reads app configuration.
 		middleware.NonceMiddleware,

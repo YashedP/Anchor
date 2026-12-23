@@ -53,7 +53,7 @@ func logRoute(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 
 		route, prefix := RequestRoute(r)
-		slog.DebugContext(r.Context(), "http request", "route", route, "path_prefix", prefix)
+		slog.DebugContext(r.Context(), "http request", "route", route, "path_prefix", prefix, "route_match", RouteMatch(r))
 	})
 }
 
@@ -84,7 +84,7 @@ func TestSecretPathParameterIsNeverRecorded(t *testing.T) {
 		urlPath    string
 	}{
 		"served":                  {http.MethodPost, []MiddlewareOption{secret, withRoutes}, passOn, pattern, "", pattern},
-		"wrong method":            {http.MethodGet, []MiddlewareOption{secret, withRoutes}, passOn, "/{path...}", "/webhooks/", "/webhooks/REDACTED"},
+		"wrong method":            {http.MethodGet, []MiddlewareOption{secret, withRoutes}, passOn, "/{path...}", "/webhooks/receipts/", "/webhooks/receipts/REDACTED"},
 		"refused, routes known":   {http.MethodPost, []MiddlewareOption{secret, withRoutes}, refuse, pattern, "", pattern},
 		"refused, routes unknown": {http.MethodPost, []MiddlewareOption{secret}, refuse, unmatchedRoute, "", redactedValue},
 	} {
@@ -257,7 +257,7 @@ func TestOrdinaryPathIsStillRecorded(t *testing.T) {
 		"/docs/":          "/docs/",
 		"/":               "/",
 		"/nothing":        redactedValue,
-		"/wp-admin/a%2Fb": "/wp-admin/REDACTED",
+		"/wp-admin/a%2Fb": redactedValue,
 	} {
 		sdk := newInMemory(t)
 		serve(sdk.middlewareWith(WithRoutes(mux, patterns...))(RouteMiddleware(mux)), http.MethodGet, target, nil)
@@ -286,45 +286,181 @@ func checkMarkerNowhere(t *testing.T, spans tracetest.SpanStubs, logged string) 
 
 // Hypothesis: the start of a path nobody serves lets its sender's text, or a
 // credential, into the log.
-func TestPathPrefixIsShortAndPlain(t *testing.T) {
+func TestPathPrefixIsOnlyTheAppsOwnText(t *testing.T) {
+	table := newRouteTable([]string{
+		"GET /v1/content/docs", "GET /v1/goals/{id}", "POST /webhooks/payment/{provider}", "other.example/partner/{token}",
+		"GET /partner/list", "GET /files/{path...}", "/admin/", "GET /{$}", "/{path...}",
+	}, []string{tokenPathParameter})
+
 	for raw, want := range map[string]string{
-		"/v1/goals/8f2c":       "/v1/",
-		"/.git/config":         "/.git/",
-		"/wp-admin/setup.php":  "/wp-admin/",
-		"/":                    "",
-		"":                     "",
-		"/robots":              "",
-		"/abc123%2Fdef":        "",
-		"/abc123%2Fdef/x":      "",
-		"/eyJhbGciOi/x":        "",
-		"/0123456789abcdef0/x": "",
-		"/a\nlevel=ERROR/x":    "",
-		"//evil.example/x":     "",
-		"/550e8400-e29b-41d4-a716-446655440000/x": "",
+		"/v1/goals/8f2c":             "/v1/goals/",
+		"/v1/content/docs":           "/v1/content/docs",
+		"/v1/content/docs/":          "/v1/content/docs/",
+		"/v1/content/" + plainMarker: "/v1/content/",
+		"/v1/content":                "/v1/content",
+		"/v1//content":               "/v1/",
+		"/v1/%63ontent":              "/v1/",
+		"/v1%2Fcontent":              "",
+		"/V1/content":                "",
+		"/webhooks/stripe":           "/webhooks/",
+		"/partner/list":              "/partner/", // {token} is registered there.
+		"/partner/" + plainMarker:    "/partner/",
+		"/files/a":                   "/files/",
+		"/admin/x":                   "/admin/",
+		"/" + plainMarker:            "",
+		"/" + plainMarker + "/x":     "",
+		"/" + plainMarker + "/v1":    "",
+		"/wp-admin/setup.php":        "",
+		"/":                          "",
+		"":                           "",
+		"*":                          "",
+		"/a\nlevel=ERROR/x":          "",
+		"//v1/content":               "",
+		"/../v1/content":             "",
 	} {
-		if got := pathPrefix(raw); got != want {
-			t.Errorf("pathPrefix(%q) = %q, want %q", raw, got, want)
+		if got := table.prefix(raw); got != want {
+			t.Errorf("prefix(%q) = %q, want %q", raw, got, want)
+		}
+	}
+
+	if got := newRouteTable(nil, nil).prefix("/v1/content"); got != "" {
+		t.Errorf("prefix without patterns = %q", got)
+	}
+}
+
+// Hypothesis: a credential someone puts in an address nobody serves is recorded,
+// because it is short and looks like a word: as the only segment, the first of
+// several, or after a start the app does serve; under some method, or when a
+// middleware refused the request.
+func TestSecretInAnUnknownPathIsNeverRecorded(t *testing.T) {
+	const catchAll = "/{path...}"
+
+	patterns := []string{"GET /v1/content/docs", "GET /v1/goals/{id}", catchAll}
+	mux := http.NewServeMux()
+
+	for _, pattern := range patterns {
+		mux.HandleFunc(pattern, http.NotFound)
+	}
+
+	for target, want := range map[string]struct{ prefix, path string }{
+		"/" + plainMarker:                                     {"", redactedValue},
+		"/" + plainMarker + "/":                               {"", redactedValue},
+		"/" + plainMarker + "/setup/x":                        {"", redactedValue},
+		"/v1/" + plainMarker:                                  {"/v1/", "/v1/" + redactedValue},
+		"/v1/content/" + plainMarker + "/x":                   {"/v1/content/", "/v1/content/" + redactedValue},
+		"/v1/content/docs/" + plainMarker:                     {"/v1/content/docs/", "/v1/content/docs/" + redactedValue},
+		"/v1/content/%2F" + plainMarker + "?a=" + plainMarker: {"/v1/content/", "/v1/content/" + redactedValue},
+	} {
+		for _, method := range []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT", "PURGE"} {
+			for way, between := range map[string]func(http.Handler) http.Handler{"reached the router": passOn, "refused": refuse} {
+				lines := captureAllLines(t)
+				sdk := newInMemory(t)
+
+				serve(sdk.middlewareWith(WithRoutes(mux, patterns...))(logRoute(copyRequest(between(RouteMiddleware(mux))))), method, target, nil)
+
+				spans := sdk.endedSpans(t)
+
+				if line := logLine(t, lines); line["path_prefix"] != want.prefix || line["route"] != catchAll {
+					t.Errorf("%s %s, %s: logged %v", method, target, way, line)
+				}
+
+				if shown, _ := spanAttribute(spans[0], "url.path"); shown != want.path {
+					t.Errorf("%s %s, %s: url.path = %q, want %q", method, target, way, shown, want.path)
+				}
+
+				checkMarkerNowhere(t, spans, lines.String())
+
+				for _, set := range sdk.requestDurationAttributes(t) {
+					if strings.Contains(fmt.Sprint(set.ToSlice()), markerStart) {
+						t.Errorf("%s %s, %s: a label holds the marker", method, target, way)
+					}
+				}
+			}
 		}
 	}
 }
 
-// Hypothesis: a request a middleware refused does not say which route it was for,
-// or the lookup changes the route label its metric had.
+// Hypothesis: a request a middleware refused has its route on the line alone, not
+// on its span or its metric.
 func TestRefusedRequestNamesTheRouteItWasFor(t *testing.T) {
-	lines := captureAllLines(t)
-	sdk := newInMemory(t)
-	mux := testMux()
-	handler := sdk.middlewareWith(WithRoutes(mux))(logRoute(refuse(RouteMiddleware(mux))))
+	for name, test := range map[string]struct {
+		method, target     string
+		span, route, match string
+	}{
+		"a route":      {http.MethodGet, "/v1/goals/42", "GET /v1/goals/{id}", "/v1/goals/{id}", ""},
+		"a secret one": {http.MethodPost, "/v1/reset/" + plainMarker, "POST /v1/reset/{token}", "/v1/reset/{token}", ""},
+		"wrong method": {http.MethodDelete, "/v1/goals/42", "DELETE /{path...}", "/{path...}", MethodNotAllowed},
+		"unknown path": {http.MethodPost, "/nope", "POST /{path...}", "/{path...}", UnknownPath},
+		"unheard of":   {"PURGE", "/nope", "HTTP /{path...}", "/{path...}", UnknownPath},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lines := captureAllLines(t)
+			sdk := newInMemory(t)
+			mux := testMux()
+			handler := sdk.middlewareWith(WithRoutes(mux, "GET /v1/goals/{id}", "POST /v1/reset/{token}", "/{path...}"))(
+				logRoute(copyRequest(refuse(RouteMiddleware(mux)))))
 
-	serve(handler, http.MethodGet, "/v1/goals/42", nil)
+			serve(handler, test.method, test.target, nil)
 
-	if line := logLine(t, lines); line["route"] != "/v1/goals/{id}" {
-		t.Errorf("logged route = %v", line["route"])
+			if line := logLine(t, lines); line["route"] != test.route || line["route_match"] != test.match {
+				t.Errorf("logged route = %v, match = %v", line["route"], line["route_match"])
+			}
+
+			sets := sdk.requestDurationAttributes(t)
+			if route, _ := sets[0].Value("http.route"); len(sets) != 1 || route.AsString() != test.route {
+				t.Errorf("metric route = %q, want %q", route.AsString(), test.route)
+			}
+
+			span := sdk.endedSpans(t)[0]
+			if route, _ := spanAttribute(span, "http.route"); route != test.route || span.Name != test.span {
+				t.Errorf("span %q has route %q, want %q and %q", span.Name, route, test.span, test.route)
+			}
+
+			if match, _ := spanAttribute(span, "route.match"); match != test.match {
+				t.Errorf("route.match = %q, want %q", match, test.match)
+			}
+
+			checkMarkerNowhere(t, tracetest.SpanStubs{span}, lines.String())
+		})
+	}
+}
+
+// Hypothesis: a wrong method on a path that is served looks like a path that is
+// not, whichever way the router answers it, or a route's own answer gets a reason.
+func TestRouteMatchTellsAWrongMethodFromAnUnknownPath(t *testing.T) {
+	patterns := []string{"GET /v1/goals/{id}", "POST /v1/goals", "PURGE /cache", "GET /{$}"}
+
+	for name, all := range map[string][]string{"with a catch-all": append([]string{"/{path...}"}, patterns...), "without": patterns} {
+		mux := http.NewServeMux()
+		for _, pattern := range all {
+			mux.HandleFunc(pattern, http.NotFound)
+		}
+
+		for request, want := range map[string]string{
+			"GET /v1/goals/42":    "",
+			"HEAD /v1/goals/42":   "",
+			"GET /":               "",
+			"GET //v1/goals/42":   "", // The router redirects it to the route.
+			"DELETE /v1/goals/42": MethodNotAllowed,
+			"GET /v1/goals":       MethodNotAllowed,
+			"GET /cache":          MethodNotAllowed,
+			"POST /":              MethodNotAllowed,
+			"GET /v1/typo":        UnknownPath,
+			"POST /v1/goals/4/x":  UnknownPath,
+		} {
+			sdk := newInMemory(t)
+			method, target, _ := strings.Cut(request, " ")
+
+			serve(sdk.middlewareWith(WithRoutes(mux, all...))(RouteMiddleware(mux)), method, target, nil)
+
+			if match, _ := spanAttribute(sdk.endedSpans(t)[0], "route.match"); match != want {
+				t.Errorf("%s, %s: route.match = %q, want %q", request, name, match, want)
+			}
+		}
 	}
 
-	sets := sdk.requestDurationAttributes(t)
-	if route, _ := sets[0].Value("http.route"); len(sets) != 1 || route.AsString() != unmatchedRoute {
-		t.Errorf("metric route = %q, want %q", route.AsString(), unmatchedRoute)
+	if match := RouteMatch(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/nope", nil)); match != "" {
+		t.Errorf("without the middleware: %q", match)
 	}
 }
 

@@ -30,16 +30,44 @@ type routeTable struct {
 	known map[string]bool
 	// secretRoutes are the known ones with a secret parameter.
 	secretRoutes [][]patternSegment
+	// literals are the starts of the known patterns up to their first parameter,
+	// each as "/v1/content": the only text of an unmatched path that is recorded.
+	literals map[string]bool
+	// methods are those a wrong method is told apart from an unknown path with.
+	methods []string
 }
 
 func newRouteTable(patterns, secrets []string) routeTable {
-	table := routeTable{secrets: secrets, known: make(map[string]bool, len(patterns))}
+	table := routeTable{
+		secrets:  secrets,
+		known:    make(map[string]bool, len(patterns)),
+		literals: map[string]bool{},
+		methods: []string{
+			http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions,
+		},
+	}
 
 	for _, pattern := range patterns {
 		table.known[pattern] = true
 
-		if segments := table.parse(pattern); hasSecret(segments) {
+		if method, _, found := strings.Cut(pattern, " "); found && !slices.Contains(table.methods, method) {
+			table.methods = append(table.methods, method)
+		}
+
+		segments := table.parse(pattern)
+		if hasSecret(segments) {
 			table.secretRoutes = append(table.secretRoutes, segments)
+		}
+
+		var start strings.Builder
+
+		for _, segment := range segments {
+			if segment.parameter || segment.text == "" {
+				break
+			}
+
+			start.WriteString("/" + segment.text)
+			table.literals[start.String()] = true
 		}
 	}
 
@@ -92,15 +120,43 @@ func (t routeTable) trusted(method, pattern string) string {
 	return pattern
 }
 
-// prefix returns the start of a path that no route of the app's own matched, as
-// pathPrefix allows it, and "" if the first segment could be a secret.
+// prefix returns the start of a path that no route of the app's own matched: its
+// leading segments for as long as they are the literal start of a registered
+// pattern, and nothing of what the caller made up. It ends in a slash when the
+// path goes on after it. A segment is left out, and all after it, where a
+// registered route has a secret parameter, even if it is a literal of another.
 func (t routeTable) prefix(escapedPath string) string {
-	secretFirst := func(route []patternSegment) bool { return route[0].secret }
-	if len(t.known) == 0 || slices.ContainsFunc(t.secretRoutes, secretFirst) {
-		return ""
+	segments := strings.Split(strings.TrimPrefix(escapedPath, "/"), "/")
+	shown := ""
+
+	for i, segment := range segments {
+		next := shown + "/" + segment
+		if !t.literals[next] || t.secretAt(segments[:i]) {
+			break
+		}
+
+		shown = next
 	}
 
-	return pathPrefix(escapedPath)
+	if shown != "" && shown != escapedPath {
+		shown += "/"
+	}
+
+	return shown
+}
+
+// secretAt reports whether a registered route has a secret parameter right after
+// these segments.
+func (t routeTable) secretAt(before []string) bool {
+	return slices.ContainsFunc(t.secretRoutes, func(route []patternSegment) bool {
+		for i, value := range before {
+			if i >= len(route) || !route[i].parameter && route[i].text != value {
+				return false
+			}
+		}
+
+		return len(route) > len(before) && route[len(before)].secret
+	})
 }
 
 // shownPath returns what url.path may say about a request: the path itself, the
@@ -191,22 +247,4 @@ func isCatchAll(route string) bool {
 // "/" or "/{path...}".
 func isRootCatchAll(route string) bool {
 	return isCatchAll(route) && strings.Count(route, "/") <= 1
-}
-
-// pathPrefix returns the first of several segments of a path no route matched,
-// if it is too short and plain to be a credential, and "" if not. An encoded
-// slash does not end a segment.
-func pathPrefix(escapedPath string) string {
-	first, _, several := strings.Cut(strings.TrimPrefix(escapedPath, "/"), "/")
-	if !several || first == "" || len(first) > maxPathPrefix {
-		return ""
-	}
-
-	for _, char := range first {
-		if (char < 'a' || char > 'z') && (char < '0' || char > '9') && !strings.ContainsRune(".-_", char) {
-			return ""
-		}
-	}
-
-	return "/" + first + "/"
 }
