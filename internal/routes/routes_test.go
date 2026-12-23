@@ -926,8 +926,8 @@ func TestSetupRoutesAddsRequestAndSecurityHeaders(t *testing.T) {
 	}
 }
 
-func newSecurityRouteTestApp(t testing.TB) *app.App {
-	t.Helper()
+func newSecurityRouteTestApp(tb testing.TB) *app.App {
+	tb.Helper()
 
 	cfg := &config.Config{
 		AppName:            "Test App",
@@ -941,16 +941,16 @@ func newSecurityRouteTestApp(t testing.TB) *app.App {
 
 	resolver, err := clientip.NewResolver(clientip.Options{})
 	if err != nil {
-		t.Fatalf("NewResolver() error = %v", err)
+		tb.Fatalf("NewResolver() error = %v", err)
 	}
 
 	return &app.App{
 		Cfg:              cfg,
 		ClientIPResolver: resolver,
 		AuthCookies:      httpcookie.NewAuthCookies(cfg),
-		BlogService:      service.NewBlogService(t.TempDir()),
-		DocsService:      service.NewDocsService(t.TempDir()),
-		LegalService:     service.NewLegalService(t.TempDir()),
+		BlogService:      service.NewBlogService(tb.TempDir()),
+		DocsService:      service.NewDocsService(tb.TempDir()),
+		LegalService:     service.NewLegalService(tb.TempDir()),
 		SitemapService:   service.NewSitemapService(cfg.AppURL),
 		APIKeyRateLimiters: middleware.APIKeyRateLimiters{
 			PerKey:    routeAllowLimiter{},
@@ -1209,7 +1209,7 @@ func (s routeEmailService) SendPasswordResetCodeEmail(ctx context.Context, addre
 		return errUndeliverable
 	}
 
-	return s.DevEmailService.SendPasswordResetCodeEmail(ctx, address, code, expiry)
+	return s.DevEmailService.SendPasswordResetCodeEmail(ctx, address, code, expiry) //nolint:wrapcheck // The template's own error.
 }
 
 type routeNoopStorage struct{}

@@ -81,7 +81,7 @@ var nonce = regexp.MustCompile(`'nonce-[^']+'`)
 
 func answerOf(response *httptest.ResponseRecorder) answered {
 	header := response.Header().Clone()
-	header.Del("X-Request-Id")
+	header.Del("X-Request-ID")
 
 	if policy := header.Get("Content-Security-Policy"); policy != "" {
 		header.Set("Content-Security-Policy", nonce.ReplaceAllString(policy, "'nonce'"))
@@ -118,7 +118,7 @@ func TestRefusedAPIKeysAreAnsweredAlike(t *testing.T) {
 	keys["bad checksum"] = unknown[:len(unknown)-1] + checksum
 	keys["garbage"] = "not-a-key"
 
-	reasons := map[string]string{
+	reasons := map[string]string{ //nolint:gosec // Names of causes, no credentials.
 		"wrong secret": "api_key_not_recognised", "no such key": "api_key_not_recognised",
 		"bad checksum": "api_key_malformed", "garbage": "api_key_malformed",
 	}

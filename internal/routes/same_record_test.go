@@ -155,6 +155,7 @@ func TestPasswordResetRecordsTheSameForEveryAccount(t *testing.T) {
 	setRouteUserPassword(t, fixture, "right-password")
 
 	sent := answer("route@example.com")
+
 	if len(recorder.lines.With("password reset code sent")) != 1 {
 		t.Error("no code was sent to the account that has a password")
 	}
@@ -162,6 +163,7 @@ func TestPasswordResetRecordsTheSameForEveryAccount(t *testing.T) {
 	fixture.mustExec(t, "UPDATE users SET email = '"+undeliverableAddress+"' WHERE id = 'route-user'")
 
 	undelivered := answer(undeliverableAddress)
+
 	if len(recorder.lines.With("password reset code delivery failed")) != 1 {
 		t.Error("the delivery did not fail")
 	}
