@@ -37,7 +37,8 @@ type fakeIssuer struct {
 	jwksHangs      atomic.Bool
 }
 
-func newFakeIssuer(t *testing.T) *fakeIssuer {
+// newFakeIssuer starts an issuer that shows each request to the observers first.
+func newFakeIssuer(t *testing.T, observers ...func(*http.Request)) *fakeIssuer {
 	t.Helper()
 
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -83,7 +84,13 @@ func newFakeIssuer(t *testing.T) *fakeIssuer {
 			{Key: &key.PublicKey, KeyID: testKeyID, Algorithm: string(jose.RS256), Use: "sig"},
 		}})
 	})
-	issuer.server = httptest.NewServer(mux)
+	issuer.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, observe := range observers {
+			observe(r)
+		}
+
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(issuer.server.Close)
 
 	return issuer

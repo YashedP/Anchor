@@ -2,6 +2,7 @@
 package email
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/YashedP/Anchor/internal/logger/logtest"
 	"github.com/YashedP/Anchor/internal/telemetry"
+	"github.com/YashedP/Anchor/internal/telemetry/telemetrytest"
 )
 
 // Hypothesis: an e-mail cannot be followed into Resend because its id is thrown
@@ -102,5 +104,34 @@ func TestSentEmailIsNamedByKindAndID(t *testing.T) {
 
 	if fmt.Sprint(kinds) != "[sign_in_code oauth_identity_connected account_deleted]" {
 		t.Errorf("kinds = %v", kinds)
+	}
+}
+
+// Hypothesis: Resend receives Anchor's trace ids, because its client was given
+// the transport for our own services.
+func TestResendReceivesNoTraceHeader(t *testing.T) {
+	requests := telemetrytest.SentUntraced(t, func(ctx context.Context, record func(*http.Request)) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			record(r)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"id":"resend-1"}`)
+		}))
+		defer server.Close()
+
+		base, err := url.Parse(server.URL + "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		service := NewEmailService("key", "from@example.com", "Acme")
+		service.client.BaseURL = base
+
+		if err := service.SendSignInCodeEmail(ctx, "someone@example.com", "MARK-CODE", time.Minute); err != nil {
+			t.Errorf("SendSignInCodeEmail() error = %v", err)
+		}
+	})
+
+	if len(requests) != 1 || requests[0].Path != "/emails" {
+		t.Errorf("requests = %+v, want one e-mail", requests)
 	}
 }
