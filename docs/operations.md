@@ -78,7 +78,8 @@ requests and deliveries carry on.
 `dbcleanup` run with `docker exec` inherits the container's `anchor-api`, and
 its output goes to whatever ran it, not to the container's log file, so the
 collector does not read it. To tell its lines apart there, run it as
-`OTEL_SERVICE_NAME=anchor-dbcleanup /app/dbcleanup ...`.
+`OTEL_SERVICE_NAME=anchor-dbcleanup /app/dbcleanup ...`. The cleanup sends its
+trace and metrics too, and two processes should not share one name in them.
 
 ### Log line
 
@@ -91,8 +92,21 @@ network: the host's collector reads Docker's log files.
 | `time`, `level`, `msg` | `slog` | Always |
 | `service` | `OTEL_SERVICE_NAME`, else `APP_NAME` in lower-kebab-case | Always |
 | `env` | `APP_ENV` | Always |
-| `trace_id`, `span_id` | The span in the log call's context | Inside a request or a delivery dispatch |
+| `trace_id`, `span_id` | The span in the log call's context | Inside a request or a background job |
 | `request_id`, `user_id`, `session_id`, `api_key_id` | Request context | When known |
+
+Lines about delivery work also have these. A Reminder's name is often a
+person's name, so no line holds a rule's name, or a notification's title or
+message.
+
+| Field | Value |
+| --- | --- |
+| `notification_id`, `delivery_id`, `user_id` | Whose work it was. The same ids are on the traces |
+| `origin`, `rule_id` | Where the notification came from (`automation`, `reminder`, `api`), and the id of its Automation or Reminder. `automation_id` or `reminder_id` repeats it where one is known |
+| `worker` | The loop: `scheduler`, `dispatcher`, `notification_sweeper`, `receipt_reconciler` |
+| `error_kind` | The word `error.type` has on the trace, such as `timeout`, `notification_conflict`, `sqlite_busy` |
+| `safe_error` | What Pushover's answer meant: `invalid_credentials`, `invalid_content`, `provider_temporary`, `provider_missing_receipt`, `provider_rate_limited`, `provider_quota_exhausted` |
+| `repeats` | How many times the same trouble came up since its last line |
 
 Keep `msg` a fixed phrase and put changing values in fields. Do not pass
 `service`, `env`, `trace_id` or `span_id` as log fields; `slog` would print the
@@ -188,54 +202,155 @@ the same name in `.env`:
 An empty endpoint keeps export off: log lines still carry trace ids and nothing
 is sent. A value that is not an `http` or `https` URL with a host also keeps
 export off and logs one `telemetry export disabled` warning.
+`stop_grace_period: 30s` gives a stopping container time for open requests (10 s)
+and the last traces, metrics (5 s) and errors (2 s). The loops stop at once.
 `compose.development.yaml` keeps local runs self-contained: it turns
 `dokploy-network` into a private network of the same name and takes the
 endpoint from `.env`, so export is off unless `.env` sets it.
 
 ### What is traced
 
-- Every request except `GET /health` gets a server span named by its route
-  pattern, such as `POST /v1/notifications`, and the
-  `http.server.request.duration` metric labelled with method, status code and
-  route pattern only. Queries inside a request are child spans holding the SQL
-  text with placeholders, never argument values.
-- Each dispatch of a claimed delivery is one trace named `anchor.delivery`. It
-  holds the dispatcher's queries and a `pushover.send` span around the provider
-  call, and carries `anchor.notification_id`, `anchor.delivery_id`, `urgency`,
-  `outcome`, the attempt number, how long the delivery waited in the queue, and
-  the safe error code as `error.type` when the send failed. A retried delivery
-  makes one trace per attempt.
-- The request that creates a notification gets `anchor.notification_id` on its
-  span. Searching traces for that attribute finds the creating request and
-  every delivery attempt; searching logs for `notification_id` finds the same
-  lines with their `trace_id`.
-- The scheduler, sweeper and reconciler loops make no traces of their own, and
-  neither does a dispatcher poll that claims nothing, so idle loops do not fill
-  the trace store. Their log lines carry `notification_id` and `delivery_id`.
-- The Pushover client is not instrumented at the HTTP layer: Pushover gets no
-  `traceparent` header, and no provider URL, credential, message text or
-  response link is put on a span. A receipt callback's span records the route
-  pattern as its path, because the raw path holds the callback id.
+Every request except `GET /health` gets a server span named by its route
+pattern. Background work has these traces, each made by
+[`telemetry.RunJob`](#background-jobs):
+
+| Trace | One for each | Left out when |
+| --- | --- | --- |
+| `anchor.scheduler` | Tick of the scheduler, 30 s | Nothing was due |
+| `anchor.scheduler.rule` | Due Automation or Reminder | It is held as at the last tick |
+| `anchor.sweeper` | Tick of the sweeper, 10 s | Nothing was due |
+| `anchor.sweeper.notification` | Notification whose prompt is due | It is held as at the last tick |
+| `anchor.delivery` | Claimed delivery, its claim included | No delivery was due, or it is held as a minute ago |
+| `anchor.reconciler` | Pass over the receipts: 30 s, and each callback | A timer's pass changed nothing |
+| `anchor.reconciler.receipt` | Receipt that was canceled, expired, acknowledged, or failed | Pushover said nothing new |
+| `database cleanup` | Run of `/app/dbcleanup` | Nothing had expired |
+
+A run that is left out still counts in `job.runs` with outcome `idle`, which is
+the proof that a quiet loop is alive.
+
+**A held item** is due but cannot be worked on: the connection is unhealthy, the
+credentials are missing or unreadable, Pushover fails for a moment. It is tried
+again exactly as often as before, but it leaves a trace and a line only the
+first time and then once an hour. `repeats` counts the tries in between. An item
+that fails every time has an error trace at each tick, and a line the first
+time and once an hour. A restart starts the hour again.
+
+#### Attributes
+
+| Attribute | On | Value |
+| --- | --- | --- |
+| `anchor.notification_id` | Every trace about a notification, and requests that create, replay, read or answer one | The one id to search for |
+| `anchor.delivery_id`, `anchor.delivery.cycle` | Deliveries, receipts, callbacks, queued prompts | |
+| `user.id` | Jobs: whose work it is. Requests: who called | |
+| `anchor.rule_id`, `anchor.rule_kind` | Jobs | The Automation or Reminder; kind is `automation`, `one_time`, `birthday`, or `expiration` |
+| `anchor.origin`, `anchor.notification.state`, `urgency` | Notifications | |
+| `outcome` | Jobs | See below. `job.outcome` only says whether the run ended with an error |
+| `anchor.reason` | Jobs | Why the outcome is what it is |
+| `anchor.due_at`, `anchor.lag_seconds` | Scheduler and sweeper | When the work was due and how late it began |
+| `anchor.next_due_at`, `anchor.next_prompt_at` | Rules; prompts | What comes next, or `none` |
+| `anchor.prompt.number`, `anchor.prompt.kind` | Sweeper | Kind is `escalation`, `calendar_step`, `snooze_replay`, or `completion_grace_replay` |
+| `anchor.delivery.queued_seconds`, `anchor.delivery.attempt_lag_seconds` | Deliveries | Since the delivery was made; since this attempt was due |
+| `anchor.delivery.attempt`, `.claim_order`, `.lease_recovered`, `.provider` | Deliveries | `lease_recovered` means the earlier send may have arrived too |
+| `anchor.delivery.next_attempt_at`, `.retry_rule`, `.retry_clipped` | Deliveries that will be retried | Rule is `backoff`, `retry_after`, or `quota`; clipped means cut to the end of the recovery window |
+| `anchor.trigger`, `anchor.request_trace_id` | Reconciler | `timer` or `callback`, and the callback's own trace |
+| `anchor.receipt.step` | Receipts | `cancel`, `expire`, or `check` |
+| `anchor.notification.replay` | Requests | The idempotency key was seen before: nothing new is sent |
+| `anchor.action` | Requests | `acknowledge`, `complete`, `snooze`, `skip`, or `cancel` |
+| `api_key.refused_reason`, `api_key.key_id` | Refused requests | `malformed_header`, `malformed`, `invalid` (unknown, or a wrong secret), `revoked`, `expired`, `suspended`, `not_yet_valid`, `ip_not_allowed`. The id is the key's public part |
+| `anchor.response_link.refused_reason` | Refused response links | `missing`, `unknown_notification`, `unknown_token`, `link_expired`, `link_revoked`, `notification_ended`, `database_error` |
+| `anchor.callback.refused_reason` | Refused callbacks | `unknown`, `no_credential`, `credential_mismatch`, `database_error` |
+| `anchor.result_count` | `GET /v1/notifications` | |
+| `anchor.due_automations`, `.due_reminders`, `.due_notifications`, `.oldest_batch`, `.failed`, `.receipts_canceled`, `.receipts_expired`, `.receipts_active`, `.receipts_recorded`, `.steps_expired` | Ticks and calendar prompts | Counts |
+
+The caller of a refused request is told no more than before: the reasons are on
+the span and in the log only.
+
+#### Outcomes and reasons
+
+| Trace | `outcome` | `anchor.reason` |
+| --- | --- | --- |
+| Rule | `created`, `replayed` (the occurrence existed), `suppressed`, `missed_late`, `occurrence_passed`, `conflict` (another write was first), `held`, `nothing_to_send` | `global_pause`, `past_catch_up_grace`, `cutoff_passed`, `no_integration` |
+| Notification | `queued`, `deferred`, `missed`, `prompts_ended`, `step_expired`, `not_due`, `conflict`, `held` | `quiet_hours`, `delivery_window`, `quiet_hours_and_delivery_window`, `deadline_passed`, `no_allowed_time`, `maximum_prompts_used`, `cutoff_passed`, `no_integration` |
+| Delivery | `accepted`, `retry_scheduled`, `suspended`, `failed`, `not_sent` | `notification_ended`, `deadline_passed`, `recovery_window_over`, `connection_unhealthy`, `no_integration`, `credentials_unreadable`, `refused_by_pushover` |
+| Receipt | `canceled`, `receipt_expired`, `receipt_not_found`, `acknowledged`, `held` | `provider_temporary`, `no_integration`, `credentials_unreadable` |
+
+#### Spans inside
+
+| Span | Where | Says |
+| --- | --- | --- |
+| `prepare`, `store result` | `anchor.delivery` | The two steps around the send |
+| `pushover.send`, `pushover.receipt`, `pushover.cancel` | Wherever Pushover is called, the connection test included | Host, method, `http.response.status_code`, `error.type`, and `pushover.accepted`, `.request_id`, `.acknowledged`, `.expired`, `.confirmed`, or `.unreadable_answer` |
+| `wait provider_slot` | Before one of those | The wait for one of the two calls Anchor makes at once, from 50 ms up |
+| `reconcile receipts` | A receipt callback's request | How long it waited for its pass, whose work has traces of its own because it covers every owner |
+| `SELECT notifications` and the like | Everywhere | One statement, see [Database span names](#database-span-names) |
+
+- **Pushover gets no `traceparent` and sees no difference.** Its spans are made by hand in `internal/pushover`, with [`telemetry.StartClientCall`](#calls-with-a-secret-address): the application token is in the query string of a receipt check, and the receipt id is in two paths. Never wrap that client's transport.
+- No title, message, rule name, provider credential, response link, or callback id is on a span.
+- A tick records at most 40 statements, an item 100 statements and 20 calls (5 held back for failed or slow ones).
+
+### What is logged
+
+Beside the request line, delivery work writes these. **One failure has one
+line,** written where its ids are known.
+
+| Line | Level | Meaning |
+| --- | --- | --- |
+| `Anchor notification created` | `INFO` | `state` is `queued`, or `suppressed` with `reason` `global_pause`: nothing will be sent |
+| `Anchor notification answered` | `INFO` | `action` and the resulting `state`. `already_ended`: it changed nothing |
+| `Anchor scheduler due-automation summary` | `INFO` | Once a tick with due Automations |
+| `Anchor delivery queued` | `INFO` | A prompt became a delivery, with `next_prompt_at` |
+| `Anchor delivery accepted` | `INFO` | Pushover took it, after `queued_seconds` |
+| `Anchor delivery retry scheduled` | `WARN` | Pushover failed; `next_attempt_at`, `retry_rule`, `error_kind` |
+| `Anchor delivery suspended for invalid credentials` | `WARN` | Every delivery of this owner now waits |
+| `Anchor delivery failed`, `Anchor delivery recovery window exhausted` | `ERROR` | The message is lost for good |
+| `Anchor delivery sent but not recorded` | `ERROR` | Pushover has the message and saving that failed. It may be sent again; with `receipt_lost` the phone rings until the receipt expires |
+| `Anchor delivery lease recovered` | `WARN` | An earlier try was cut off, so the message may arrive twice |
+| `Anchor queued delivery held because the Pushover connection is unhealthy` | `WARN` | Once an hour for each delivery |
+| `Anchor queued delivery held because its Pushover credentials cannot be read` | `ERROR` | Once an hour for each; often a wrong `ANCHOR_DATA_ENCRYPTION_KEY` |
+| `Anchor ... deferred because no integration is configured` (three lines) | `WARN` | Once an hour for each |
+| `Anchor held delivery resumed` | `INFO` | After `held_seconds` |
+| `Anchor automatic reminders ended` | `INFO` | All prompts were used |
+| `Anchor emergency receipt acknowledged`, `... expired`, `... canceled`, `... retained` | `INFO` | `decided_by` on `expired` says whether Pushover or Anchor's clock did |
+| `Anchor emergency receipt no longer available` | `WARN` | Pushover answered 404 |
+| `Anchor emergency receipt left for the next pass` | `WARN`, or `ERROR` for unreadable credentials | `step` is `cancel` (the phone may go on ringing) or `check` (an answer is not seen yet). Once an hour |
+| `Anchor emergency receipt cancellation accepted` | `INFO` | The reconciler does not report the same receipt again |
+| `Pushover receipt cancellation failed`, `... skipped` | `WARN`, or `ERROR` for unreadable credentials | The reconciler tries again |
+| `Pushover connection test passed`, `... failed` | `INFO`, `WARN` | |
+| `Pushover connection health not saved`, `Anchor response links not revoked` | `WARN` | The work went on |
+| `Anchor callback verified` | `INFO` | |
+| `Anchor callback verification failed` | `WARN` | |
+| `Anchor callback not checked`, `Anchor response link not checked` | `ERROR` | The database failed; the caller was told the link is invalid. The error's text is left out, because it can quote the credential |
+| `api key refused` | `WARN` | `reason` and `key_id`. None when a limiter refused the request |
+| `Anchor worker item failed` | `ERROR`, or `WARN` when Pushover refused | One rule, notification, delivery, or receipt, with its ids. The first time, then once an hour |
+| `Anchor worker item interrupted` | `INFO` | A stop cut the work off |
+| `Anchor sweeper failed for many notifications` | `ERROR` | More than 10 new failures in one tick; the rest get their line at the next ones |
+| `Anchor worker iteration failed` | `ERROR` | A loop could not read its work. At most once a minute |
+| `Anchor automation bulk action completed` | `INFO` | Counts |
+| `Anchor automation bulk action failed for one` | `ERROR`, or `WARN` when Pushover did not confirm a cancel | At most 10 for each request |
 
 ### Delivery metrics
 
 | Metric | Type | Labels |
 | --- | --- | --- |
 | `anchor.delivery.results` | Counter of dispatches | `outcome` (`accepted`, `retry_scheduled`, `suspended`, `failed`), `urgency` (`routine`, `important`, `emergency`), `error.type` (a safe error code, on failures) |
-| `anchor.delivery.send.duration` | Histogram, seconds, of one Pushover send call | `outcome` (`accepted`, `error`) |
+| `anchor.delivery.send.duration` | Histogram, seconds, of one Pushover send call, the wait for a slot included | `outcome` (`accepted`, `error`) |
 | `anchor.delivery.time_to_accept` | Histogram, seconds, from a delivery being queued to Pushover accepting it, retries included | `urgency` |
 
 Prometheus shows them as `anchor_delivery_results_total`,
 `anchor_delivery_send_duration_seconds` and
-`anchor_delivery_time_to_accept_seconds`. A label value must come from a short
+`anchor_delivery_time_to_accept_seconds`. `job.runs` and `job.duration`, labelled
+`job.name` with the trace names above, say whether each loop runs, and
+`wait_seconds_total{reason="provider_slot"}` how long calls to Pushover waited
+for each other. A label value must come from a short
 fixed list written in the code. Never use an id, an email address, a URL or an
 error message as a label; ids belong in logs and traces.
 
 ### Finding a slow or failed delivery
 
 1. In Tempo, search `{ resource.service.name = "anchor-api" && name = "anchor.delivery" && span.outcome != "accepted" }` for failures, or add `duration > 2s` for slow ones.
-2. Open the trace: the `pushover.send` span shows the provider time and HTTP status, and the query spans show database time.
-3. Copy `anchor.notification_id` and search `{ span.anchor.notification_id = "<id>" }` for the creating request and the other attempts, or search Loki for the same id.
+2. Open the trace: `outcome` and `anchor.reason` say what happened, `pushover.send` the provider's time and HTTP status, and the statements the database's.
+3. Copy `anchor.notification_id` and search `{ span.anchor.notification_id = "<id>" }`: the creating request or `anchor.scheduler.rule`, each prompt (`anchor.sweeper.notification`), each attempt, each receipt, and the answer. The same id in Loki gives the lines.
+4. If it was late, compare `anchor.lag_seconds` on the rule and the prompts, a `deferred` prompt's `anchor.reason`, and `anchor.delivery.queued_seconds`.
 
 ### Secret Path Parameters
 
@@ -548,7 +663,8 @@ existing credentials unreadable.
 ### Stuck delivery and lease recovery
 
 Inspect structured logs by `notification_id` or `delivery_id`, not message text.
-Each dispatch is also one `anchor.delivery` trace carrying both ids; see
+Each dispatch is also one `anchor.delivery` trace carrying both ids, and
+`anchor.delivery.lease_recovered` when it took over a claim; see
 [Finding a slow or failed delivery](#finding-a-slow-or-failed-delivery).
 Expired leases are reclaimed automatically. Confirm connection health and
 Pushover availability before restarting a worker. Do not edit attempt history;
