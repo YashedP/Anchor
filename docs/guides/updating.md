@@ -41,12 +41,28 @@ When a merge brings in `internal/telemetry`:
 - Spans hold an error's kind and never its text. Remove the product's own `span.RecordError` calls and status descriptions, and log the text inside the job. See [Tracing your own work](../features/logging.md#tracing-your-own-work).
 - Log an error from an outbound call through `internal/logger/logtext`, and check the product's log lines against the [levels](../features/logging.md#levels).
 - `cmd/dbcleanup` sends metrics and traces: prefix its scheduled command with `OTEL_SERVICE_NAME=<product>-cleanup`.
+- The request line has `route`, not `path`. Change dashboards, alerts, and saved searches that read `path` on `http request`, `rate limit exceeded`, or `csrf validation failed`.
+- On the `failed to delete file from storage` line the field `path` is now `storage_path`. Change saved searches that read it.
+- Pass the product's router to `telemetry.HTTPMiddleware(telemetry.WithRoutes(mux, patterns...))`, with every pattern registered on it (`router.Patterns()`). A product whose router registers on the mux in methods of its own sends those through `handleApp` too. Without the patterns nothing of a raw path is recorded, and one left out is not protected. Name every path parameter whose value is a credential in `telemetry.WithSecretPathParameters` (see [Secret path parameters](../features/logging.md#secret-path-parameters)), and remove any log line of the product's own that prints `r.URL.Path`.
+- A client whose path or query holds a credential or a personal identifier uses a plain transport and `telemetry.StartClientCall`.
+- Requests have span budgets by default: 200 statements, 50 outside calls. A request therefore stops recording statement spans after its first 200; the rest still run and are counted in `db.spans_refused` on its span. A goroutine that outlives its request, when it keeps the request's context values, takes from the same budgets, and what it is refused after the request ended is counted nowhere: run such work through `telemetry.RunJob`. A product with larger requests sets `telemetry.WithRequestSpanBudgets`.
+- Replace the product's own wait spans and client-span budget with `telemetry.StartWait` and `telemetry.WithClientSpanBudget`; keep its reasons as `telemetry.WaitReason` constants.
+- Every binary calls `logger.Flush()` last, before `os.Exit` too.
+- Object keys are recorded on storage spans. A product whose keys hold more than internal ids removes `storage.key` in `internal/storage/trace.go`.
 - `compose.yaml` now sets `OTEL_SERVICE_NAME: boilerplate-api`, the endpoint, `dokploy-network`, and a `logging` block. In the Compose file the product deploys, on every service:
   - set `OTEL_SERVICE_NAME` to the process's own name, `<product>-api`, `<product>-worker`, and so on; never keep `boilerplate-api` and never share one name between two processes;
   - set `OTEL_EXPORTER_OTLP_ENDPOINT: http://otelcol-agent:4318`, the full OTLP/HTTP URL; without it only the log fields change;
   - list both `default` and the external `dokploy-network` under `networks`;
   - add `logging` with `driver: json-file` and options `labels: "com.docker.compose.project,com.docker.compose.service"`, `max-size: "20m"`, `max-file: "3"`.
 - A product that deploys a different Compose file applies the same four settings there and resolves the `compose.yaml` conflict in favour of its own services. [Deployment](deployment.md#monitoring) explains each setting.
+
+When a merge brings in the build version (`APP_VERSION`, `internal/telemetry/version.go`), check the product's `Dockerfile` and `.dockerignore` together, also when both merged without a conflict:
+
+- **Its own build lines.** `.dockerignore` now lets `.git/HEAD` and the refs into the build and nothing else of `.git`, and on such a `.git` a plain `go build` fails with `error obtaining VCS status`. `ENV GOFLAGS=-buildvcs=false` in the build stage covers every build line below it. Every stage that builds needs it, and a product that sets `GOFLAGS` itself adds the flag to its own value.
+- **The version in its own binaries.** A product's extra command says `unknown` unless its build line is in the same `RUN` as the template's and has `-ldflags "$flags"`. The flag's path starts with `$(go list -m)`, the product's own module; never write a module path there, because the linker ignores a wrong one silently. Build the image and read `version` on the `server starting` line.
+- **Its own `.dockerignore`.** A product that keeps `.git` out completely still builds, and its version is `unknown` unless it passes `APP_VERSION`. Never let in `.git/config`, which can hold a token.
+- **A product with its own version step keeps it.** One that reads the version with `git rev-parse` on a bind mount of the repository, as Suzu does, needs the objects of `.git` there: it keeps its own `.dockerignore` and its own version step, and takes neither from the template.
+- `APP_VERSION` may hold letters, digits and `. _ + : / @ ~ -`. Anything else, such as a space, builds as `unknown`.
 
 ## Repair A Legacy Copied Repository
 

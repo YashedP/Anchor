@@ -16,6 +16,7 @@ import (
 const (
 	jobRunsMetric     = "job.runs"
 	jobDurationMetric = "job.duration"
+	jobSuccessMetric  = "job.last_success"
 
 	// jobKeyLabel is not "job": Prometheus gives every series a job label of
 	// its own, the service, and it would replace this one.
@@ -26,8 +27,6 @@ const (
 	jobOutcomeIdle        = "idle"
 	jobOutcomeInterrupted = "interrupted"
 
-	// jobPanic is the error.type of a run that never returned.
-	jobPanic = "panic"
 	// jobTimeout is the error.type of a run that its context's deadline ended.
 	jobTimeout = "timeout"
 )
@@ -40,6 +39,8 @@ type Job struct {
 	span trace.Span
 	// budget is WithJobSpanBudget's, or an unused one.
 	budget *SpanBudget
+	// clientBudget is WithJobClientSpanBudget's, or an unused one.
+	clientBudget *ClientSpanBudget
 	// idle is set by Idle: record nothing more.
 	idle atomic.Bool
 	// discard is set just before the root span ends: the run was idle and
@@ -69,12 +70,23 @@ func (j *Job) SpanBudget() *SpanBudget {
 	return j.budget
 }
 
+// ClientSpanBudget is SpanBudget for outside calls and waits, set with
+// WithJobClientSpanBudget.
+func (j *Job) ClientSpanBudget() *ClientSpanBudget {
+	return j.clientBudget
+}
+
 // JobOption changes how RunJob records a run.
 type JobOption func(*jobOptions)
 
 type jobOptions struct {
 	limitSpans bool
 	spans      int
+
+	limitClientSpans           bool
+	clientSpans, clientReserve int
+
+	lastSuccess bool
 }
 
 // WithJobSpanBudget caps the database spans of one run, as WithSpanBudget
@@ -86,6 +98,26 @@ func WithJobSpanBudget(spans int) JobOption {
 		options.limitSpans = true
 		options.spans = spans
 	}
+}
+
+// WithJobClientSpanBudget caps the spans of one run's outside calls and waits,
+// as WithClientSpanBudget does: at most spans, the last reserve of them only for
+// calls that failed or were slow. The root span's client.spans_refused says how
+// many were left out.
+func WithJobClientSpanBudget(spans, reserve int) JobOption {
+	return func(options *jobOptions) {
+		options.limitClientSpans = true
+		options.clientSpans = spans
+		options.clientReserve = reserve
+	}
+}
+
+// WithJobLastSuccess also records when the job last ended well, idle runs
+// included, as the gauge job.last_success in Unix seconds, labelled job.name.
+// Use it for a command that is a new process each time: its job.runs counter
+// starts at 1 on every run, so a counter's increase never shows one.
+func WithJobLastSuccess() JobOption {
+	return func(options *jobOptions) { options.lastSuccess = true }
 }
 
 // RunJob runs one unit of background work under its own root span, and returns
@@ -111,12 +143,17 @@ func RunJob(ctx context.Context, name string, fn func(ctx context.Context, job *
 		option(&chosen)
 	}
 
-	job := &Job{budget: &SpanBudget{}}
+	job := &Job{budget: &SpanBudget{}, clientBudget: &ClientSpanBudget{}}
+	ctx = withoutRequestBudgets(ctx)
 	jobCtx, span := Tracer().Start(context.WithValue(ctx, jobContextKey{}, job), name, trace.WithNewRoot())
 	job.span = span
 
 	if chosen.limitSpans {
 		jobCtx, job.budget = WithSpanBudget(jobCtx, chosen.spans)
+	}
+
+	if chosen.limitClientSpans {
+		jobCtx, job.clientBudget = WithClientSpanBudget(jobCtx, chosen.clientSpans, chosen.clientReserve)
 	}
 
 	var (
@@ -130,6 +167,10 @@ func RunJob(ctx context.Context, name string, fn func(ctx context.Context, job *
 	defer func() {
 		outcome := job.finish(ctx.Err(), err, returned)
 		recordJobRun(ctx, name, outcome, time.Since(started))
+
+		if chosen.lastSuccess && (outcome == jobOutcomeOK || outcome == jobOutcomeIdle) {
+			recordJobSuccess(ctx, name)
+		}
 	}()
 
 	err = fn(jobCtx, job)
@@ -147,7 +188,7 @@ func (j *Job) finish(ended, err error, returned bool) string {
 	case !returned:
 		outcome = jobOutcomeError
 
-		j.fail(jobPanic)
+		j.fail(panicKind)
 	case err != nil && errors.Is(ended, context.Canceled):
 		outcome = jobOutcomeInterrupted
 
@@ -169,9 +210,7 @@ func (j *Job) finish(ended, err error, returned bool) string {
 
 	j.span.SetAttributes(attribute.String("job.outcome", outcome))
 
-	if refused := j.budget.Refused(); refused > 0 {
-		j.span.SetAttributes(attribute.Int64("db.spans_refused", refused))
-	}
+	recordRefused(j.span, j.budget, j.clientBudget)
 
 	if calls := j.budget.Bookkeeping(); calls > 0 {
 		j.span.SetAttributes(attribute.Int64("db.bookkeeping_calls", calls))
@@ -209,6 +248,30 @@ func recordJobRun(ctx context.Context, name, outcome string, duration time.Durat
 	Counter(jobRunsMetric, "Background job runs finished").Add(ctx, 1, labels)
 	Histogram(jobDurationMetric, "Duration of background job runs", "s", jobDurationBuckets()...).
 		Record(ctx, duration.Seconds(), labels)
+}
+
+func recordJobSuccess(ctx context.Context, name string) {
+	gauge, err := Meter().Float64Gauge(jobSuccessMetric,
+		metric.WithDescription("When a background job last ended well, in Unix time"), metric.WithUnit("s"))
+	if err != nil {
+		return // Never for a fixed, valid name; monitoring does not stop the work.
+	}
+
+	gauge.Record(ctx, float64(time.Now().Unix()), metric.WithAttributes(attribute.String(jobKeyLabel, name)))
+}
+
+// withoutRequestBudgets drops the default budgets of a request that starts a
+// job: they belong to the request's trace, and the job has its own.
+func withoutRequestBudgets(ctx context.Context) context.Context {
+	if budget := spanBudgetFrom(ctx); budget != nil && budget.ofRequest {
+		ctx = context.WithValue(ctx, spanBudgetKey{}, (*SpanBudget)(nil))
+	}
+
+	if budget := clientSpanBudgetFrom(ctx); budget != nil && budget.ofRequest {
+		ctx = context.WithValue(ctx, clientSpanBudgetKey{}, (*ClientSpanBudget)(nil))
+	}
+
+	return ctx
 }
 
 // jobDurationBuckets runs from an idle check to an hour, in seconds.

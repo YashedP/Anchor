@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"go.opentelemetry.io/otel/attribute"
 
 	cfg "github.com/YashedP/go-boilerplate/internal/config"
 )
@@ -25,6 +27,7 @@ const (
 type S3Storage struct {
 	client s3ObjectClient
 	bucket string
+	host   string // Named on spans.
 }
 
 type s3ObjectClient interface {
@@ -99,6 +102,7 @@ func newS3Storage(ctx context.Context, cfg S3Config) (*S3Storage, error) {
 	storage := &S3Storage{
 		client: client,
 		bucket: cfg.Bucket,
+		host:   storageHost(cfg),
 	}
 
 	return storage, nil
@@ -121,7 +125,15 @@ func (s *S3Storage) PutObject(ctx context.Context, key string, body io.Reader, o
 		input.CacheControl = aws.String(opts.CacheControl)
 	}
 
-	_, err := s.client.PutObject(ctx, input)
+	call := s.startCall(ctx, "storage.put", http.MethodPut, key)
+	output, err := s.client.PutObject(ctx, input)
+
+	if output != nil {
+		call.answered(output.ResultMetadata)
+	}
+
+	call.done(err)
+
 	if err != nil {
 		return fmt.Errorf("failed to upload to S3: %w", err)
 	}
@@ -129,11 +141,25 @@ func (s *S3Storage) PutObject(ctx context.Context, key string, body io.Reader, o
 	return nil
 }
 
+// GetObject opens an object. Its span ends when the store has answered; reading
+// the body goes at the speed of whoever receives it.
 func (s *S3Storage) GetObject(ctx context.Context, key string) (*Object, error) {
+	call := s.startCall(ctx, "storage.get", http.MethodGet, key)
+
 	output, err := s.client.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String(s.bucket),
 		Key:    aws.String(key),
 	})
+	if output != nil && output.ContentLength != nil {
+		call.SetAttributes(attribute.Int64("storage.bytes", *output.ContentLength))
+	}
+
+	if output != nil {
+		call.answered(output.ResultMetadata)
+	}
+
+	call.done(err)
+
 	if err != nil {
 		return nil, fmt.Errorf("failed to get S3 object: %w", err)
 	}
@@ -165,10 +191,18 @@ func (s *S3Storage) DeleteObject(ctx context.Context, key string) error {
 	ctx, cancel := context.WithTimeout(ctx, objectActionTimeout)
 	defer cancel()
 
-	_, err := s.client.DeleteObject(ctx, &s3.DeleteObjectInput{
+	call := s.startCall(ctx, "storage.delete", http.MethodDelete, key)
+	output, err := s.client.DeleteObject(ctx, &s3.DeleteObjectInput{
 		Bucket: aws.String(s.bucket),
 		Key:    aws.String(key),
 	})
+
+	if output != nil {
+		call.answered(output.ResultMetadata)
+	}
+
+	call.done(err)
+
 	if err != nil {
 		return fmt.Errorf("failed to delete from S3: %w", err)
 	}

@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"strings"
 	"time"
@@ -133,6 +134,8 @@ func (s *APIKeyService) Create(ctx context.Context, input APIKeyCreateInput) (*A
 		return nil, fmt.Errorf("create api key: %w", err)
 	}
 
+	slog.InfoContext(ctx, "api key created", "user_id", apiKey.UserID, "target_api_key_id", apiKey.ID)
+
 	apiKey.Availability = apiKey.EffectiveAvailability(now)
 
 	return &APIKeyCreateResult{APIKey: apiKey, Secret: rawKey}, nil
@@ -178,6 +181,8 @@ func (s *APIKeyService) Update(ctx context.Context, input APIKeyUpdateInput) (*m
 		return nil, fmt.Errorf("update api key: %w", err)
 	}
 
+	slog.InfoContext(ctx, "api key updated", "user_id", input.UserID, "target_api_key_id", input.ID)
+
 	updated.Availability = updated.EffectiveAvailability(timestamp.Now())
 
 	return updated, nil
@@ -191,6 +196,8 @@ func (s *APIKeyService) Revoke(ctx context.Context, userID, id, reason string) e
 	if err := s.repo.Revoke(ctx, userID, id, reason, timestamp.Now()); err != nil {
 		return fmt.Errorf("revoke api key: %w", err)
 	}
+
+	slog.InfoContext(ctx, "api key revoked", "user_id", userID, "target_api_key_id", id)
 
 	return nil
 }

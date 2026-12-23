@@ -12,6 +12,7 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
 	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/telemetry"
 )
 
 const (
@@ -65,10 +66,7 @@ func CSRFProtection(resolver clientIPResolver, authCookies *httpcookie.AuthCooki
 			// Validate token using constant-time comparison
 			if !validCSRFToken(token, submittedToken) {
 				slog.WarnContext(r.Context(), "csrf validation failed",
-					"path", sanitizeRequestPath(r),
-					"method", r.Method,
-					"ip", resolver.Resolve(r),
-				)
+					append(routeAttributes(r), "method", r.Method, "ip", resolver.Resolve(r))...)
 
 				if IsAPIRequest(r) {
 					api.WriteError(
@@ -83,6 +81,7 @@ func CSRFProtection(resolver clientIPResolver, authCookies *httpcookie.AuthCooki
 					return
 				}
 
+				telemetry.RecordProblem(r.Context(), "invalid_csrf_token")
 				http.Error(w, "Invalid CSRF token", http.StatusForbidden)
 
 				return

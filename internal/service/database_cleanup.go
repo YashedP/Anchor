@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/YashedP/go-boilerplate/internal/identity"
+	"github.com/YashedP/go-boilerplate/internal/telemetry"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
@@ -58,7 +59,15 @@ func (s *DatabaseCleanupService) Run(
 		return result, ErrInvalidDatabaseCleanupLimit
 	}
 
-	identityResult, err := s.identityCleanup.DeleteExpired(ctx, expiredAt, batchSize, maxBatches)
+	var identityResult identity.CleanupResult
+
+	err := telemetry.Phase(ctx, "delete expired sign-in data", func(ctx context.Context) error {
+		var err error
+
+		identityResult, err = s.identityCleanup.DeleteExpired(ctx, expiredAt, batchSize, maxBatches)
+
+		return err //nolint:wrapcheck // Identity names the expired resource that failed.
+	})
 	result.AuthGrants = identityResult.AuthGrants
 	result.EmailAuthChallenges = identityResult.EmailAuthChallenges
 	result.Sessions = identityResult.Sessions
@@ -67,9 +76,13 @@ func (s *DatabaseCleanupService) Run(
 		return result, err //nolint:wrapcheck // Identity names the expired resource that failed.
 	}
 
-	objectResult, err := s.objectCleanup.RunReady(ctx, expiredAt, batchSize, maxBatches)
-	result.Objects = objectResult
+	err = telemetry.Phase(ctx, "delete queued objects", func(ctx context.Context) error {
+		var err error
 
+		result.Objects, err = s.objectCleanup.RunReady(ctx, expiredAt, batchSize, maxBatches)
+
+		return err //nolint:wrapcheck // Wrapped below.
+	})
 	if err != nil {
 		return result, fmt.Errorf("clean queued objects: %w", err)
 	}

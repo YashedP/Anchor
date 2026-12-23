@@ -384,8 +384,8 @@ func TestPanickingJobEndsItsSpanAndStillPanics(t *testing.T) {
 		t.Fatalf("exported spans = %+v, want the failed job", spans)
 	}
 
-	if kind, _ := spanAttribute(spans[0], "error.type"); kind != jobPanic {
-		t.Errorf("error.type = %q, want %q", kind, jobPanic)
+	if kind, _ := spanAttribute(spans[0], "error.type"); kind != panicKind {
+		t.Errorf("error.type = %q, want %q", kind, panicKind)
 	}
 
 	if got := sdk.jobOutcomes(t); got[jobOutcomeError] != 1 {

@@ -88,7 +88,9 @@ A command run inside a running container, such as the scheduled cleanup run
 with `docker exec`, inherits that container's `OTEL_SERVICE_NAME`. Its output
 goes to whatever ran the command, not to the container's log file, so the
 collector does not read it. The cleanup command sends its own metrics, and a
-trace when it deleted something, so prefix it with its own name, such as
+trace when it deleted something or failed, also when it failed before it could
+start; `job_last_success_seconds` says when it last succeeded. Prefix the
+command with its own name, such as
 `OTEL_SERVICE_NAME=<product>-cleanup`; under the container's name its metrics
 would mix with the API's.
 
@@ -99,6 +101,11 @@ from `.env`, so export is off unless `.env` sets it.
 Undo by deleting the two `OTEL_` lines from `compose.yaml` and deploying: export
 stops and only the log fields remain. See
 [Configuration](../configuration.md#monitoring) for the variables.
+
+The image names its build with the commit, read from `.git` in the build
+context, or with the `APP_VERSION` build argument when one is given. It is on
+the `server starting` line and in `service.version`. `.dockerignore` lets only
+the files that name the commit into the build, never `.git/config`.
 
 ## Operational Expectations
 

@@ -92,7 +92,10 @@ Every authenticated request carries one principal. Product code reads only its s
 ## Error Behavior
 
 - Return stable, safe client codes and generic bad-request messages; keep parser details and wrapped errors internal.
-- Never log tokens, signing keys, secrets, credentials, authorization headers, provider secrets, or unsanitized request values. The same holds for span attributes and metric labels: spans drop query strings and record `{token}` paths as their pattern, and metric labels take values only from short fixed lists, never ids or email addresses.
+- Never log tokens, signing keys, secrets, credentials, authorization headers, provider secrets, or unsanitized request values. The same holds for span attributes and metric labels: log lines name a request's route pattern and never its raw path, spans drop query strings and record the pattern for a route with a secret path parameter (`{token}`, or one named in `telemetry.WithSecretPathParameters`), and metric labels take values only from short fixed lists, never ids or email addresses.
+- A route whose path holds a credential must name that parameter in `telemetry.WithSecretPathParameters`. An outside call whose path or query holds a credential or a personal identifier is recorded with `telemetry.StartClientCall`, never through a wrapped transport. See [Logging](logging.md#calls-with-a-secret-address).
+- A panic's text is logged once, cleaned and bounded, and never put on a span; the client sees only a cut connection.
+- Reasons for a refusal that the answer keeps vague on purpose go on the log line and span only, never in the body, status, headers, or timing.
 - Normalized account and recipient emails are the only intentional PII logging exception, so production access and retention must account for them.
 - Keep intentional development-only workflow logs out of production and log internal IDs only for diagnostics or audit.
 

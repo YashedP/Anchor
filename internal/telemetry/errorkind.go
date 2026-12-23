@@ -13,7 +13,7 @@ import (
 
 // ErrorKind names why an outbound call or a statement got no usable answer, as
 // a short word for error.type: "timeout", "dns", "connection_refused", or
-// "sqlstate_40001" for PostgreSQL. It never returns the error's text, which can
+// "sqlstate_40001" for PostgreSQL, or "sqlite_busy" for SQLite. It never returns the error's text, which can
 // quote the whole URL with its query string, or a stored value. An error
 // it does not know is named by the Go type of its innermost cause.
 func ErrorKind(err error) string {
@@ -22,6 +22,10 @@ func ErrorKind(err error) string {
 	}
 
 	if kind := SQLStateKind(err); kind != "" {
+		return kind
+	}
+
+	if kind := SQLiteKind(err); kind != "" {
 		return kind
 	}
 

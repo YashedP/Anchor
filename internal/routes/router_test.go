@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -94,6 +95,26 @@ func TestRouterHandleAPIAppliesWrappers(t *testing.T) {
 
 	if router.AllowsBearer(http.MethodGet, "/v1/session") {
 		t.Fatal("HandleAPI route is API-key-capable")
+	}
+}
+
+// Hypothesis: one way to register a route leaves it out of the list telemetry
+// finds secret path parameters with.
+func TestRouterListsEveryPattern(t *testing.T) {
+	t.Parallel()
+
+	router := routes.NewRouter()
+	apiHandler := func(http.ResponseWriter, *http.Request) error { return nil }
+
+	router.Handle("GET /handle", http.NotFoundHandler())
+	router.HandleFunc("GET /func", http.NotFound)
+	router.HandleAPI("GET /api/{id}", apiHandler)
+	router.HandleBearer("GET /bearer/{id}", model.APIActionGoalsRead, apiHandler)
+	router.HandleFallback("/{path...}", http.NotFound)
+
+	want := []string{"GET /handle", "GET /func", "GET /api/{id}", "GET /bearer/{id}", "/{path...}"}
+	if got := router.Patterns(); !slices.Equal(got, want) {
+		t.Errorf("Patterns() = %v, want %v", got, want)
 	}
 }
 

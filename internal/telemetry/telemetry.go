@@ -163,6 +163,7 @@ func newResource(ctx context.Context, cfg Config) *resource.Resource {
 		resource.WithTelemetrySDK(),
 		resource.WithAttributes(
 			attribute.String("service.name", cfg.ServiceName),
+			attribute.String("service.version", Version()),
 			attribute.String("deployment.environment.name", cfg.Environment),
 		),
 	)

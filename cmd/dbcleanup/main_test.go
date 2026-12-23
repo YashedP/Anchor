@@ -4,12 +4,24 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
+	metricnoop "go.opentelemetry.io/otel/metric/noop"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	tracenoop "go.opentelemetry.io/otel/trace/noop"
+
+	"github.com/YashedP/go-boilerplate/internal/logger/logtest"
 	"github.com/YashedP/go-boilerplate/internal/service"
+	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
 
 var (
@@ -39,10 +51,7 @@ func TestEveryFailureIsLoggedOnce(t *testing.T) {
 			slog.SetDefault(slog.New(slog.NewJSONHandler(&lines, nil)))
 			t.Cleanup(func() { slog.SetDefault(previous) })
 
-			err := finish(test.cleanup, test.closing)
-			if err != nil {
-				logFailure(err)
-			}
+			err := finish(t.Context(), test.cleanup, test.closing)
 
 			for _, want := range []error{test.cleanup, test.closing} {
 				if want != nil && !errors.Is(err, want) {
@@ -92,6 +101,87 @@ func TestCleanupLineSaysHowTheRunEnded(t *testing.T) {
 
 			if logged := lines.String(); strings.Count(logged, "\n") != 1 || !strings.Contains(logged, test.want) {
 				t.Errorf("logged %s, want one line with %s", logged, test.want)
+			}
+		})
+	}
+}
+
+var errOpen = errors.New("open https://db.example/?password=marker-value")
+
+type fakeCleaner struct {
+	result service.DatabaseCleanupResult
+	err    error
+}
+
+func (c fakeCleaner) Run(context.Context, timestamp.Time, int, int) (service.DatabaseCleanupResult, error) {
+	return c.result, c.err
+}
+
+// Hypothesis: a cleanup that cannot start, for want of its configuration, its
+// database or its storage, leaves no trace and no metric; or an idle one leaves a
+// trace.
+//
+//nolint:paralleltest // Replaces the process-wide providers and logger.
+func TestWholeCommandIsOneJob(t *testing.T) {
+	busy := service.DatabaseCleanupResult{Objects: service.ObjectCleanupResult{Attempted: 3, Deleted: 2, Failed: 1, BatchLimitReached: true}}
+
+	for name, test := range map[string]struct {
+		open    error
+		batch   int
+		cleaner fakeCleaner
+		line    string
+		level   string
+		failed  bool
+		success bool
+	}{
+		"not started":  {errOpen, 1, fakeCleaner{}, "database cleanup did not run", "ERROR", true, false},
+		"wrong limits": {nil, 0, fakeCleaner{}, "database cleanup did not run", "ERROR", true, false},
+		"failed":       {nil, 1, fakeCleaner{busy, errStatement}, "database cleanup failed", "ERROR", true, false},
+		"worked":       {nil, 1, fakeCleaner{busy, nil}, "database cleanup run finished", "INFO", false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spans := tracetest.NewInMemoryExporter()
+			reader := sdkmetric.NewManualReader()
+
+			otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSyncer(spans)))
+			otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
+			t.Cleanup(func() {
+				otel.SetTracerProvider(tracenoop.NewTracerProvider())
+				otel.SetMeterProvider(metricnoop.NewMeterProvider())
+			})
+
+			lines := logtest.Capture(t)
+
+			err := runJob(t.Context(), test.batch, 7, func(context.Context) (cleaner, func() error, error) {
+				return test.cleaner, func() error { return nil }, test.open
+			})
+			if (err != nil) != test.failed {
+				t.Errorf("runJob() error = %v", err)
+			}
+
+			ended := spans.GetSpans()
+			if len(ended) != 1 || (ended[0].Status.Code == codes.Error) != test.failed {
+				t.Fatalf("spans = %v", ended)
+			}
+
+			lines.Expect(test.line, map[string]any{"level": test.level, "trace_id": ended[0].SpanContext.TraceID().String()})
+
+			if strings.Count(lines.String(), "\n") != 1 || strings.Contains(lines.String()+fmt.Sprint(ended[0].Attributes), "marker-value") {
+				t.Errorf("logged:\n%s", lines)
+			}
+
+			if text := fmt.Sprint(ended[0].Attributes); test.success &&
+				(!strings.Contains(text, "cleanup.max_batches") || !strings.Contains(text, "cleanup.objects_limit_reached")) {
+				t.Errorf("attributes = %s", text)
+			}
+
+			var collected metricdata.ResourceMetrics
+			if err := reader.Collect(context.Background(), &collected); err != nil {
+				t.Fatalf("Collect() error = %v", err)
+			}
+
+			if recorded := strings.Contains(fmt.Sprintf("%+v", collected), "job.last_success"); recorded != test.success {
+				t.Errorf("last success recorded = %t, want %t", recorded, test.success)
 			}
 		})
 	}

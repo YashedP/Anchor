@@ -19,8 +19,9 @@ func (h contextHandler) Handle(ctx context.Context, record slog.Record) error {
 	principal := ctxkeys.Get(ctx, ctxkeys.Principal)
 	userID := principal.Subject
 	sessionID := principal.SessionID
+	apiKeyID := principal.CredentialID
 
-	if requestID == "" && userID == "" && sessionID == "" {
+	if requestID == "" && userID == "" && sessionID == "" && apiKeyID == "" {
 		return h.handle(ctx, record)
 	}
 
@@ -38,6 +39,10 @@ func (h contextHandler) Handle(ctx context.Context, record slog.Record) error {
 
 	if sessionID != "" && !present["session_id"] {
 		attrs = append(attrs, slog.String("session_id", sessionID))
+	}
+
+	if apiKeyID != "" && !present["api_key_id"] {
+		attrs = append(attrs, slog.String("api_key_id", apiKeyID))
 	}
 
 	if len(attrs) > 0 {

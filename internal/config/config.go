@@ -289,6 +289,18 @@ func Load() (*Config, error) {
 	return cfg, nil
 }
 
+// Monitoring returns only what logs, traces and metrics need, read from the same
+// variables as Load. It is for a command that must still report a Load that
+// failed. Nothing in it is checked.
+func Monitoring() *Config {
+	return &Config{
+		AppEnv:       envString("APP_ENV", appEnvProduction),
+		SentryDSN:    envString("SENTRY_DSN", ""),
+		ServiceName:  envString("OTEL_SERVICE_NAME", serviceNameFromAppName(envString("APP_NAME", "Acme"))),
+		OTLPEndpoint: envString("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
+	}
+}
+
 type missingConfig []string
 
 func (m *missingConfig) Err() error {

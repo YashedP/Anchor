@@ -30,14 +30,15 @@ const (
 // it would send them our trace ids. ExternalHTTPTransport is for those.
 //
 // A nil base means http.DefaultTransport. The span records what
-// ExternalHTTPTransport's does.
+// ExternalHTTPTransport's does, under the same budget (WithClientSpanBudget). A
+// call past the budget still sends traceparent, with its parent's id.
 func HTTPTransport(base http.RoundTripper) http.RoundTripper {
 	base = baseTransport(base)
 
 	return idleClosingTransport{
 		RoundTripper: otelhttp.NewTransport(
 			spanURLTransport{base: base},
-			otelhttp.WithTracerProvider(kindOnlyProvider{otel.GetTracerProvider()}),
+			otelhttp.WithTracerProvider(kindOnlyProvider{budgetProvider{otel.GetTracerProvider()}}),
 			otelhttp.WithSpanNameFormatter(func(_ string, r *http.Request) string { return clientSpanName(r) }),
 		),
 		base: base,
@@ -55,7 +56,8 @@ func HTTPTransport(base http.RoundTripper) http.RoundTripper {
 // is recorded, because the hosts are not a fixed list.
 //
 // The path is recorded, so do not wrap a client whose URLs carry a credential
-// in the path, as chat webhook URLs do. A nil base means http.DefaultTransport.
+// or a personal identifier in the path, as chat webhook URLs do: record those
+// calls with StartClientCall. A nil base means http.DefaultTransport.
 func ExternalHTTPTransport(base http.RoundTripper) http.RoundTripper {
 	base = baseTransport(base)
 
@@ -108,7 +110,7 @@ type externalTransport struct {
 }
 
 func (t externalTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	_, span := Tracer().Start(request.Context(), clientSpanName(request), trace.WithSpanKind(trace.SpanKindClient))
+	_, span := StartClientSpan(request.Context(), clientSpanName(request))
 	if !span.IsRecording() {
 		span.End()
 

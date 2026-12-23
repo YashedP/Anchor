@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -61,6 +62,7 @@ Sitemap: /sitemap.xml`)
 func (h *SEOHandler) Sitemap(w http.ResponseWriter, r *http.Request) {
 	sitemap, err := h.sitemapService.GenerateSitemap()
 	if err != nil {
+		slog.ErrorContext(r.Context(), "sitemap not generated", "error", err)
 		http.Error(w, "Failed to generate sitemap", http.StatusInternalServerError)
 
 		return

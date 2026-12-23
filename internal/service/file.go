@@ -113,8 +113,9 @@ func (s *FileService) ReplaceAvatar(
 
 	previous, err := s.fileRepo.ReplaceAvatar(ctx, replacement)
 	if err != nil {
+		// Nothing tries again, here and below: the object is lost track of.
 		if deleteErr := s.storage.DeleteObject(ctx, replacement.StoragePath); deleteErr != nil {
-			slog.WarnContext(ctx, "failed to clean up uncommitted avatar", "storage_path", replacement.StoragePath, "error", logtext.Error(deleteErr))
+			slog.ErrorContext(ctx, "failed to clean up uncommitted avatar", "storage_path", replacement.StoragePath, "error", logtext.Clean(deleteErr))
 		}
 
 		return nil, fmt.Errorf("replace avatar record: %w", err)
@@ -122,7 +123,7 @@ func (s *FileService) ReplaceAvatar(
 
 	if previous != nil && previous.StoragePath != replacement.StoragePath {
 		if deleteErr := s.storage.DeleteObject(ctx, previous.StoragePath); deleteErr != nil {
-			slog.WarnContext(ctx, "failed to delete replaced avatar", "storage_path", previous.StoragePath, "error", logtext.Error(deleteErr))
+			slog.ErrorContext(ctx, "failed to delete replaced avatar", "storage_path", previous.StoragePath, "error", logtext.Clean(deleteErr))
 		}
 	}
 
@@ -188,7 +189,7 @@ func (s *FileService) Delete(ctx context.Context, userID, fileID string) error {
 	// Delete from storage (best effort)
 	delErr := s.storage.DeleteObject(ctx, file.StoragePath)
 	if delErr != nil {
-		slog.ErrorContext(ctx, "failed to delete file from storage", "error", logtext.Clean(delErr), "path", file.StoragePath)
+		slog.ErrorContext(ctx, "failed to delete file from storage", "storage_path", file.StoragePath, "error", logtext.Clean(delErr))
 	}
 
 	// Delete from database

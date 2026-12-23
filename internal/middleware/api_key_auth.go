@@ -14,9 +14,18 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/ratelimit"
 	"github.com/YashedP/go-boilerplate/internal/service"
+	"github.com/YashedP/go-boilerplate/internal/telemetry"
 )
 
 const bearerScheme = "Bearer"
+
+// The API-key rate limiters' names on the line and span of a request they refuse.
+const (
+	limiterPerKey    = "api_key_per_key"
+	limiterPerUser   = "api_key_per_user"
+	limiterFailedIP  = "api_key_failed_ip"
+	limiterFailedKey = "api_key_failed_key"
+)
 
 var (
 	errDuplicateAuthorization = errors.New("duplicate authorization headers")
@@ -131,7 +140,7 @@ func authenticateAPIKeyRequest(
 
 	ip := resolver.Resolve(r)
 	if bearerErr != nil {
-		if !recordFailedAuthAttempt(w, r, limiters.FailedIP, "ip:"+ip) {
+		if !recordFailedAuthAttempt(w, r, limiters.FailedIP, limiterFailedIP, "ip:"+ip) {
 			return r, true
 		}
 
@@ -162,7 +171,7 @@ func authenticateAPIKeyCredential(
 ) (*http.Request, bool) {
 	keyID := service.APIKeyIDFromRaw(rawBearer, apiKeyPrefix)
 	if keyID == "" {
-		if !recordFailedAuthAttempt(w, r, limiters.FailedIP, "ip:"+ip) {
+		if !recordFailedAuthAttempt(w, r, limiters.FailedIP, limiterFailedIP, "ip:"+ip) {
 			return r, true
 		}
 
@@ -191,8 +200,8 @@ func authenticateAPIKeyCredential(
 	// Before the rate limits, so a refused request's trace names its caller too.
 	tracePrincipal(r.Context(), principal)
 
-	if !enforceAuthenticatedRateLimit(w, r, limiters.PerKey, "key:"+key.ID) ||
-		!enforceAuthenticatedRateLimit(w, r, limiters.PerUser, "user:"+key.UserID) {
+	if !enforceAuthenticatedRateLimit(w, r, limiters.PerKey, limiterPerKey, "key:"+key.ID) ||
+		!enforceAuthenticatedRateLimit(w, r, limiters.PerUser, limiterPerUser, "user:"+key.UserID) {
 		return r, true
 	}
 
@@ -201,11 +210,11 @@ func authenticateAPIKeyCredential(
 
 func handleAPIKeyAuthenticationError(w http.ResponseWriter, r *http.Request, err error, ip, keyID string, limiters APIKeyRateLimiters) {
 	if isInvalidAPIKeyError(err) {
-		if !recordFailedAuthAttempt(w, r, limiters.FailedIP, "ip:"+ip) {
+		if !recordFailedAuthAttempt(w, r, limiters.FailedIP, limiterFailedIP, "ip:"+ip) {
 			return
 		}
 
-		if keyID != "" && !recordFailedAuthAttempt(w, r, limiters.FailedKey, "key:"+keyID) {
+		if keyID != "" && !recordFailedAuthAttempt(w, r, limiters.FailedKey, limiterFailedKey, "key:"+keyID) {
 			return
 		}
 
@@ -264,18 +273,18 @@ func isInvalidAPIKeyError(err error) bool {
 		errors.Is(err, service.ErrAPIKeyIPNotAllowed)
 }
 
-func recordFailedAuthAttempt(w http.ResponseWriter, r *http.Request, limiter ratelimit.Limiter, key string) bool {
+func recordFailedAuthAttempt(w http.ResponseWriter, r *http.Request, limiter ratelimit.Limiter, name, key string) bool {
 	result := limiter.Allow(r.Context(), key)
 	if result.Allowed {
 		return true
 	}
 
-	writeRateLimited(w, r, result)
+	writeRateLimited(w, r, name, result)
 
 	return false
 }
 
-func enforceAuthenticatedRateLimit(w http.ResponseWriter, r *http.Request, limiter ratelimit.Limiter, key string) bool {
+func enforceAuthenticatedRateLimit(w http.ResponseWriter, r *http.Request, limiter ratelimit.Limiter, name, key string) bool {
 	result := limiter.Allow(r.Context(), key)
 	writeRateLimitHeaders(w, result)
 
@@ -283,12 +292,13 @@ func enforceAuthenticatedRateLimit(w http.ResponseWriter, r *http.Request, limit
 		return true
 	}
 
-	writeRateLimited(w, r, result)
+	writeRateLimited(w, r, name, result)
 
 	return false
 }
 
-func writeRateLimited(w http.ResponseWriter, r *http.Request, result ratelimit.Result) {
+func writeRateLimited(w http.ResponseWriter, r *http.Request, limiter string, result ratelimit.Result) {
+	telemetry.RecordLimiter(r.Context(), limiter)
 	writeRateLimitHeaders(w, result)
 	retryAfter := max(1, int(math.Ceil(result.ResetAfter.Seconds())))
 	w.Header().Set("Retry-After", strconv.Itoa(retryAfter))

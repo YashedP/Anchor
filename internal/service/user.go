@@ -84,6 +84,8 @@ func (s *UserService) DeleteAccount(ctx context.Context, userID string) error {
 		return err //nolint:wrapcheck // Identity wraps it as the user deletion failure.
 	}
 
+	slog.InfoContext(ctx, "account deleted", "user_id", userID, "objects_queued", len(deletion.CleanupJobs))
+
 	_, err = s.objectCleanup.Process(ctx, deletion.CleanupJobs, timestamp.Now())
 	if err != nil {
 		slog.WarnContext(ctx, "account object cleanup deferred", "user_id", userID, "error", logtext.Error(err))

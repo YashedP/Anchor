@@ -3,6 +3,7 @@ package payment
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/YashedP/go-boilerplate/internal/model"
@@ -11,8 +12,11 @@ import (
 var (
 	ErrCustomerPortalUnavailable = errors.New("customer portal unavailable")
 	ErrInvalidWebhook            = errors.New("invalid payment webhook")
-	ErrActiveSubscription        = errors.New("active subscription")
-	ErrCheckoutPending           = errors.New("checkout pending")
+	// ErrWebhookSignature is the ErrInvalidWebhook of an event nobody proved to
+	// have sent.
+	ErrWebhookSignature   = fmt.Errorf("%w signature", ErrInvalidWebhook)
+	ErrActiveSubscription = errors.New("active subscription")
+	ErrCheckoutPending    = errors.New("checkout pending")
 )
 
 // Provider defines the interface that all payment providers must implement.
