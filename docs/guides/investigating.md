@@ -294,9 +294,9 @@ statements.
 
 ## What Is Recorded
 
-A test compares each table below with the code
-(`internal/guidetest/investigating_test.go`). An entry with `<...>` in it stands
-for many.
+A test compares each table below with the places in the code that record its
+names (`internal/guidetest/investigating_test.go`). An entry with `<...>` in it
+stands for many.
 
 ### Trace Roots
 
@@ -563,6 +563,6 @@ This file comes from the boilerplate. Add to it, so that a merge stays small:
    ```
 
    A kind the template has too gets a second row, with only the app's reasons.
-4. **The test.** `internal/guidetest/investigating_test.go` compares the tables with the code. Call `decision.Configure` with the app's vocabulary at its start. Name the app's own helpers in `ProblemCalls` and `SpanCalls` when they are given a problem code or a span's name. If the app keeps its tables in another file, add it to `Files` and `Guides`.
+4. **The test.** `internal/guidetest/investigating_test.go` compares the tables with the code. Call `decision.Configure` with the app's vocabulary at its start. Name the app's own helpers in `ProblemCalls`, `SpanCalls`, and `AttributeCalls` when they are given a problem code, a span's name, or an attribute's key. If the app keeps its tables in another file, add it to `Files` and `Guides`.
 5. **Removed parts.** Take out the rows of what the app removed, and list the reasons nothing gives any more in `decision.Config.Without`.
 6. **What is left out.** Add what the app does not record, and why, such as an address that holds a personal id.

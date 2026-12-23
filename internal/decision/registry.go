@@ -183,6 +183,16 @@ func (r *registry) labelValue(value string) string {
 	return otherLabel
 }
 
+// Metric is the name of the counter and its labels.
+func Metric() (name string, labels []string) {
+	known := current()
+	if known.label == "" {
+		return known.metric, []string{"kind"}
+	}
+
+	return known.metric, []string{"kind", known.label}
+}
+
 // Definitions are the registered kinds and their reasons, in the order totals
 // are shown.
 func Definitions() []Definition {

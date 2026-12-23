@@ -2,7 +2,6 @@ package guidetest
 
 import (
 	"go/ast"
-	"go/token"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -36,9 +35,14 @@ type Guide struct {
 	Dirs []string
 	// Files are the Markdown files with the marked tables.
 	Files []string
-	// ProblemCalls and SpanCalls are functions of the app's own that take a
-	// problem's code, or a span's name, and the position of that argument, from 0.
-	ProblemCalls, SpanCalls map[string]int
+	// ProblemCalls, SpanCalls and AttributeCalls are functions of the app's own that
+	// take a problem's code, a span's name or a span attribute's key, and the
+	// position of that argument, from 0.
+	ProblemCalls, SpanCalls, AttributeCalls map[string]int
+	// Elsewhere are names, by table, that are recorded in a way Check cannot see,
+	// such as one put together from parts. For these alone it is enough that the
+	// code has the name as a text of its own. Say why beside each.
+	Elsewhere map[string][]string
 	// RequestLineFile writes the request line. The default is
 	// internal/middleware/logging.go.
 	RequestLineFile string
@@ -49,15 +53,38 @@ type code struct {
 	roots, spans, attributes, line, problems, waits, errorKinds map[string]bool
 	// metrics are the labels of each metric.
 	metrics map[string]map[string]bool
-	// literals are all string literals and constants, to look an entry up in that no
-	// call names directly.
+	// conventions are the attributes recorded through the semconv package, by the
+	// name they have there (conventionName).
+	conventions map[string]bool
+	// literals are all string literals, for Guide.Elsewhere alone.
 	literals map[string]bool
 }
 
 // Check fails the test when a marked table of the guide and the code disagree, in
-// either direction: a span, attribute, problem code, request-line field, wait
-// reason, metric, label or error kind that is recorded and not in its table, or in
-// its table and nowhere in the code.
+// either direction: a name that is recorded and not in its table, or in its table
+// and not recorded. A name counts as recorded only in the place its table is
+// about, never because the same text is somewhere else in the code:
+//
+//   - trace-roots: the name given to telemetry.RunJob.
+//   - spans: the name given to Phase, StartClientCall, StartClientSpan, a tracer's
+//     Start, or one of SpanCalls.
+//   - span-attributes: the key given to attribute.String and the like, to
+//     attribute.Key, or to one of AttributeCalls, and the attributes of semconv, in
+//     a function that writes no metric.
+//   - request-line: the keys that reach the call with the message "http request" in
+//     RequestLineFile, and those a log handler adds to every line. The three of
+//     log/slog itself are not looked for.
+//   - problem-codes: the code given to RecordProblem, api.NewProblem, api.Error,
+//     api.Forbidden or one of ProblemCalls, or written as the Code of a Problem.
+//   - wait-reasons: the constants of type WaitReason.
+//   - metrics: the name given to Counter, Histogram and the like, with the attribute
+//     keys of the same function as labels, and the metric of decisions as
+//     decision.Configure named it.
+//   - error-kinds: what the functions behind telemetry.ErrorKind return, and a
+//     fixed word set as error.type.
+//
+// The reasons of decisions have a check of their own, against the registry
+// (decisiontest.CheckVocabulary).
 //
 // The first cell of a row names the entry in backquotes. An entry with a
 // placeholder, such as `<METHOD> <route>`, is not checked, and neither is a row
@@ -88,11 +115,21 @@ func Check(tb testing.TB, guide Guide) {
 		{TableWaits, found.waits},
 		{TableErrorKinds, found.errorKinds},
 	} {
-		rows := Tables(tb, guide.Root, guide.Files, table.name)
-		compare(tb, table.name, entries(rows), table.code, found.literals)
+		documented := entries(Tables(tb, guide.Root, guide.Files, table.name))
+
+		switch table.name {
+		case TableAttributes:
+			found.checkConventions(tb, documented)
+		case TableLine:
+			for _, field := range slogFields() {
+				delete(documented, field)
+			}
+		}
+
+		found.compare(tb, guide, table.name, documented, table.code)
 	}
 
-	checkMetrics(tb, Tables(tb, guide.Root, guide.Files, TableMetrics), found)
+	checkMetrics(tb, guide, Tables(tb, guide.Root, guide.Files, TableMetrics), found)
 }
 
 // entries are the names of a table, and whether the code must hold each.
@@ -108,7 +145,7 @@ func entries(rows []Row) map[string]bool {
 	return names
 }
 
-func compare(tb testing.TB, table string, documented, recorded, literals map[string]bool) {
+func (c *code) compare(tb testing.TB, guide Guide, table string, documented, recorded map[string]bool) {
 	tb.Helper()
 
 	for _, name := range slices.Sorted(maps.Keys(recorded)) {
@@ -118,13 +155,42 @@ func compare(tb testing.TB, table string, documented, recorded, literals map[str
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(documented)) {
-		if documented[name] && !recorded[name] && !literals[name] {
-			tb.Errorf("the table %s has %q, which is nowhere in the code", table, name)
+		if !documented[name] || recorded[name] || slices.Contains(guide.Elsewhere[table], name) && c.literals[name] {
+			continue
+		}
+
+		tb.Errorf("the table %s has %q, which nothing records", table, name)
+	}
+}
+
+// checkConventions reports the attributes of semconv that are not documented, and
+// takes the documented ones as recorded.
+func (c *code) checkConventions(tb testing.TB, documented map[string]bool) {
+	tb.Helper()
+
+	known := map[string]bool{}
+
+	for name := range documented {
+		if plain := conventionName(name); c.conventions[plain] {
+			known[plain] = true
+			c.attributes[name] = true
+		}
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(c.conventions)) {
+		if !known[name] {
+			tb.Errorf("the attribute of semconv %q is recorded and not in the table %s", name, TableAttributes)
 		}
 	}
 }
 
-func checkMetrics(tb testing.TB, rows []Row, found *code) {
+// conventionName is an attribute's name as one word, which is the same for
+// "http.request.method" and semconv.HTTPRequestMethodKey.
+func conventionName(name string) string {
+	return strings.ToLower(strings.NewReplacer(".", "", "_", "").Replace(strings.TrimSuffix(name, "Key")))
+}
+
+func checkMetrics(tb testing.TB, guide Guide, rows []Row, found *code) {
 	tb.Helper()
 
 	const labelsColumn = 2
@@ -134,7 +200,7 @@ func checkMetrics(tb testing.TB, rows []Row, found *code) {
 		recorded[name] = true
 	}
 
-	compare(tb, TableMetrics, entries(rows), recorded, found.literals)
+	found.compare(tb, guide, TableMetrics, entries(rows), recorded)
 
 	for _, row := range rows {
 		for _, name := range row.Words(0) {
@@ -159,17 +225,28 @@ func scan(tb testing.TB, guide Guide) *code {
 	found := &code{
 		roots: map[string]bool{}, spans: map[string]bool{}, attributes: map[string]bool{}, line: map[string]bool{},
 		problems: map[string]bool{}, waits: map[string]bool{}, errorKinds: map[string]bool{},
-		metrics: map[string]map[string]bool{}, literals: map[string]bool{},
+		metrics: map[string]map[string]bool{}, conventions: map[string]bool{}, literals: map[string]bool{},
 	}
 
 	// Build tools and test helpers record nothing.
-	for _, file := range Parse(tb, guide.Root, guide.Dirs, "internal/tools", "internal/guidetest", "decisiontest", "logtest", "cmd/openapicontract", "cmd/consumeriface") {
+	files := Parse(tb, guide.Root, guide.Dirs, "internal/tools", "internal/guidetest", "decisiontest", "logtest", "cmd/openapicontract", "cmd/consumeriface")
+	for _, file := range files {
 		found.calls(file, guide)
-		found.declarations(file)
+		found.declarations(file, guide)
 
-		if filepath.ToSlash(file.Path) == filepath.ToSlash(filepath.Join(guide.Root, guide.RequestLineFile)) {
-			found.requestLine(file)
+		// The one metric whose name and labels are the app's configuration.
+		if file.Syntax.Name.Name == "decision" {
+			name, labels := decision.Metric()
+
+			found.metrics[name] = map[string]bool{}
+			for _, label := range labels {
+				found.metrics[name][label] = true
+			}
 		}
+	}
+
+	if !requestLine(files, filepath.Join(guide.Root, guide.RequestLineFile), found.line) {
+		tb.Errorf("no call in %s writes the line %q", guide.RequestLineFile, requestLineMessage)
 	}
 
 	return found
@@ -211,11 +288,9 @@ func (c *code) calls(file *File, guide Guide) {
 
 // declarations takes what single functions and constants say: attributes and
 // metrics, wait reasons, error kinds, and the code of a problem written out.
-func (c *code) declarations(file *File) {
-	for _, declaration := range file.Syntax.Decls {
-		if function, ok := declaration.(*ast.FuncDecl); ok {
-			c.function(file, function)
-		}
+func (c *code) declarations(file *File, guide Guide) {
+	for _, function := range file.functions() {
+		c.function(file, function, guide)
 	}
 
 	ast.Inspect(file.Syntax, func(node ast.Node) bool {
@@ -236,6 +311,15 @@ func (c *code) declarations(file *File) {
 			if typeName(value.Type) == "Problem" {
 				c.problemLiteral(file, value)
 			}
+		case *ast.CallExpr:
+			c.fixedErrorKind(file, value)
+
+			// A key kept in a variable: attribute.Key("url.path").
+			if key, ok := value.Fun.(*ast.SelectorExpr); ok && isPackage(key.X, "attribute") && key.Sel.Name == "Key" && len(value.Args) == 1 {
+				if text, ok := file.Text(value.Args[0]); ok {
+					c.attributes[text] = true
+				}
+			}
 		}
 
 		return true
@@ -254,12 +338,29 @@ func (c *code) problemLiteral(file *File, problem *ast.CompositeLit) {
 	}
 }
 
+// fixedErrorKind takes a kind that is set as error.type by name.
+func (c *code) fixedErrorKind(file *File, call *ast.CallExpr) {
+	if set, ok := call.Fun.(*ast.SelectorExpr); ok && set.Sel.Name == "String" && len(call.Args) == 1 && typeName(set.X) == "ErrorTypeKey" {
+		if text, ok := file.Text(call.Args[0]); ok {
+			c.errorKinds[text] = true
+		}
+	}
+}
+
+func isPackage(expr ast.Expr, name string) bool {
+	qualifier, ok := expr.(*ast.Ident)
+
+	return ok && qualifier.Name == name
+}
+
 // function takes a function's attributes: labels if it writes to a metric, span
 // attributes if not. So a function that does both is split in two.
-func (c *code) function(file *File, function *ast.FuncDecl) {
+func (c *code) function(file *File, function *ast.FuncDecl, guide Guide) {
 	keys, metricNames, writesMetric := map[string]bool{}, []string{}, false
 
 	callsIn(function, func(call *ast.CallExpr, qualifier, name string) {
+		at, attributeCall := guide.AttributeCalls[name]
+
 		switch {
 		case slices.Contains([]string{
 			"Counter", "Histogram", "Int64Counter", "Float64Counter", "Int64Gauge", "Float64Gauge", "Float64Histogram", "Int64Histogram",
@@ -270,8 +371,14 @@ func (c *code) function(file *File, function *ast.FuncDecl) {
 			if text, ok := file.Text(call.Args[0]); ok {
 				metricNames = append(metricNames, text)
 			}
-		case qualifier == "attribute" && len(call.Args) > 1:
-			if text, ok := file.Text(call.Args[0]); ok {
+		case qualifier == "attribute" && slices.Contains([]string{
+			"String", "Int", "Int64", "Bool", "Float64", "Stringer", "StringSlice", "IntSlice", "Int64Slice", "BoolSlice", "Float64Slice",
+		}, name) && len(call.Args) > 1:
+			for _, text := range file.texts(function, call.Args[0]) {
+				keys[text] = true
+			}
+		case attributeCall && at < len(call.Args):
+			for _, text := range file.texts(function, call.Args[at]) {
 				keys[text] = true
 			}
 		}
@@ -279,6 +386,7 @@ func (c *code) function(file *File, function *ast.FuncDecl) {
 
 	if !writesMetric {
 		maps.Copy(c.attributes, keys)
+		c.semconv(function)
 	}
 
 	for _, name := range metricNames {
@@ -289,9 +397,18 @@ func (c *code) function(file *File, function *ast.FuncDecl) {
 		maps.Copy(c.metrics[name], keys)
 	}
 
-	if function.Body != nil {
-		c.errorKind(function)
-	}
+	c.errorKind(function)
+}
+
+// semconv takes the attributes a function names through the package semconv.
+func (c *code) semconv(function *ast.FuncDecl) {
+	ast.Inspect(function, func(node ast.Node) bool {
+		if name, ok := node.(*ast.SelectorExpr); ok && isPackage(name.X, "semconv") && name.Sel.Name != "SchemaURL" {
+			c.conventions[conventionName(name.Sel.Name)] = true
+		}
+
+		return true
+	})
 }
 
 // errorKind takes the words telemetry.ErrorKind can return. They are the returns
@@ -310,33 +427,11 @@ func (c *code) errorKind(function *ast.FuncDecl) {
 		if result, ok := node.(*ast.ReturnStmt); ok && len(result.Results) == 1 {
 			if text, ok := Literal(result.Results[0]); ok && text != "" {
 				c.errorKinds[prefix+text] = true
-				c.literals[prefix+text] = true
 			}
 		}
 
 		return true
 	})
-}
-
-// requestLine takes the fields of the request line: the lower_snake_case words in
-// the functions that build it.
-func (c *code) requestLine(file *File) {
-	for _, declaration := range file.Syntax.Decls {
-		function, ok := declaration.(*ast.FuncDecl)
-		if !ok || function.Name.Name != "RequestLogging" && function.Name.Name != "routeAttributes" {
-			continue
-		}
-
-		ast.Inspect(function, func(node ast.Node) bool {
-			if value, ok := node.(*ast.BasicLit); ok && value.Kind == token.STRING {
-				if text, _ := Literal(value); decision.ValidName(text) {
-					c.line[text] = true
-				}
-			}
-
-			return true
-		})
-	}
 }
 
 func typeName(expr ast.Expr) string {

@@ -95,7 +95,7 @@ Decisions:
 The guide:
 
 18. Extend [Investigating](investigating.md#extending-this-guide-in-an-app): the process names, the app's questions with queries that were run, and its rows in tables with the same marks.
-19. Keep `internal/guidetest/investigating_test.go`, with `decision.Configure` at its start and the app's helpers in `ProblemCalls` and `SpanCalls`. It fails until the tables and the code agree.
+19. Keep `internal/guidetest/investigating_test.go`, with `decision.Configure` at its start and the app's helpers in `ProblemCalls`, `SpanCalls`, and `AttributeCalls`. It fails until the tables and the code agree. A documented name passes only when it is recorded in the place its table is about (listed at `guidetest.Check`); the same word elsewhere in the code does not count. `Check` is called as before. If it reports a name the app does record, name the helper that records it, or put a name built from parts in `Elsewhere` with the reason beside it.
 20. Link the guide from the app's `AGENTS.md`.
 
 Then run `make verify`, and after the deploy ask the guide's questions once about

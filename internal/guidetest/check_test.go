@@ -46,9 +46,7 @@ func connectionErrorKind() string { return "dns" }
 
 // guide is a guide that agrees with soundCode.
 func guide() string {
-	var text strings.Builder
-
-	for name, rows := range map[string]string{
+	return guideOf(map[string]string{
 		guidetest.TableRoots:      "| `sync feeds` | x |\n| `<METHOD> <route>` | x |",
 		guidetest.TableSpans:      "| `fetch feeds` | x |",
 		guidetest.TableAttributes: "| `feed.count` | x | app |\n| `http.x` | x | library |",
@@ -57,11 +55,44 @@ func guide() string {
 		guidetest.TableWaits:      "| `retry` | x |",
 		guidetest.TableMetrics:    "| `feeds.read` | x | `outcome` |",
 		guidetest.TableErrorKinds: "| `dns` | x |",
-	} {
+	})
+}
+
+func guideOf(tables map[string]string) string {
+	var text strings.Builder
+
+	for name, rows := range tables {
 		fmt.Fprintf(&text, "<!-- table: %s -->\n\n| a | b |\n| --- | --- |\n%s\n\nText.\n\n", name, rows)
 	}
 
 	return text.String()
+}
+
+// check runs Check on an app of two files and returns what it reported.
+func check(t *testing.T, code, logging, guide string, with guidetest.Guide) string {
+	t.Helper()
+
+	with.Root, with.Dirs, with.Files = t.TempDir(), []string{"internal"}, []string{"guide.md"}
+
+	for file, text := range map[string]string{
+		"internal/app/run.go":            code,
+		"internal/middleware/logging.go": logging,
+		"guide.md":                       guide,
+	} {
+		path := filepath.Join(with.Root, file)
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	found := &failures{TB: t}
+	guidetest.Check(found, with)
+
+	return strings.Join(found.reported, "\n")
 }
 
 // Hypothesis: the check an app relies on passes when its guide and code disagree,
@@ -86,28 +117,9 @@ func TestCheckFindsEveryDisagreement(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			root := t.TempDir()
-			for file, text := range map[string]string{
-				"internal/app/run.go":            strings.NewReplacer(test.old, test.changed).Replace(soundCode),
-				"internal/middleware/logging.go": strings.NewReplacer(test.old, test.changed).Replace(logging),
-				"guide.md":                       guide(),
-			} {
-				path := filepath.Join(root, file)
-				if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-					t.Fatal(err)
-				}
+			change := strings.NewReplacer(test.old, test.changed)
+			all := check(t, change.Replace(soundCode), change.Replace(logging), guide(), guidetest.Guide{ProblemCalls: map[string]int{"tell": 1}})
 
-				if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-
-			found := &failures{TB: t}
-			guidetest.Check(found, guidetest.Guide{
-				Root: root, Dirs: []string{"internal"}, Files: []string{"guide.md"}, ProblemCalls: map[string]int{"tell": 1},
-			})
-
-			all := strings.Join(found.reported, "\n")
 			if test.want == "" && all != "" || !strings.Contains(all, test.want) {
 				t.Errorf("reported %q, want %q", all, test.want)
 			}
