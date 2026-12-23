@@ -17,6 +17,7 @@ import (
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 
+	"github.com/YashedP/go-boilerplate/internal/logger/logtext"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/repository"
 	"github.com/YashedP/go-boilerplate/internal/storage"
@@ -113,7 +114,7 @@ func (s *FileService) ReplaceAvatar(
 	previous, err := s.fileRepo.ReplaceAvatar(ctx, replacement)
 	if err != nil {
 		if deleteErr := s.storage.DeleteObject(ctx, replacement.StoragePath); deleteErr != nil {
-			slog.WarnContext(ctx, "failed to clean up uncommitted avatar", "storage_path", replacement.StoragePath, "error", deleteErr)
+			slog.WarnContext(ctx, "failed to clean up uncommitted avatar", "storage_path", replacement.StoragePath, "error", logtext.Error(deleteErr))
 		}
 
 		return nil, fmt.Errorf("replace avatar record: %w", err)
@@ -121,7 +122,7 @@ func (s *FileService) ReplaceAvatar(
 
 	if previous != nil && previous.StoragePath != replacement.StoragePath {
 		if deleteErr := s.storage.DeleteObject(ctx, previous.StoragePath); deleteErr != nil {
-			slog.WarnContext(ctx, "failed to delete replaced avatar", "storage_path", previous.StoragePath, "error", deleteErr)
+			slog.WarnContext(ctx, "failed to delete replaced avatar", "storage_path", previous.StoragePath, "error", logtext.Error(deleteErr))
 		}
 	}
 
@@ -187,7 +188,7 @@ func (s *FileService) Delete(ctx context.Context, userID, fileID string) error {
 	// Delete from storage (best effort)
 	delErr := s.storage.DeleteObject(ctx, file.StoragePath)
 	if delErr != nil {
-		slog.ErrorContext(ctx, "failed to delete file from storage", "error", delErr, "path", file.StoragePath)
+		slog.ErrorContext(ctx, "failed to delete file from storage", "error", logtext.Clean(delErr), "path", file.StoragePath)
 	}
 
 	// Delete from database

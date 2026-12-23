@@ -67,8 +67,6 @@ func (s *Service) StartEmailSignIn(ctx context.Context, email string) (*EmailAut
 	}
 
 	if err := s.emailService.SendSignInCodeEmail(ctx, email, formatEmailAuthCode(code), s.emailTokenExpiry); err != nil {
-		slog.ErrorContext(ctx, "failed to send sign-in code email", "error", err, "email", email)
-
 		return nil, fmt.Errorf("send sign-in code email: %w", err)
 	}
 

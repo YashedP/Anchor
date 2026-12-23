@@ -268,7 +268,7 @@ func (h *BillingHandler) Webhook(w http.ResponseWriter, r *http.Request) {
 	defer func(ctx context.Context) {
 		closeErr := r.Body.Close()
 		if closeErr != nil {
-			slog.ErrorContext(ctx, "failed to close request body", "error", closeErr)
+			slog.WarnContext(ctx, "failed to close request body", "error", closeErr)
 		}
 	}(r.Context())
 
@@ -280,7 +280,7 @@ func (h *BillingHandler) Webhook(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		slog.ErrorContext(r.Context(), "failed to read webhook payload", "error", err)
+		slog.WarnContext(r.Context(), "failed to read webhook payload", "error", err)
 		http.Error(w, "Failed to read payload", http.StatusBadRequest)
 
 		return
@@ -301,7 +301,7 @@ func (h *BillingHandler) Webhook(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		slog.ErrorContext(r.Context(), "failed to handle webhook", "error", err, "provider", providerName)
+		// The provider logged it, with the event it was about.
 		http.Error(w, "Failed to process webhook", http.StatusInternalServerError)
 
 		return

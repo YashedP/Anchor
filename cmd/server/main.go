@@ -14,6 +14,7 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/app"
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/logger"
+	"github.com/YashedP/go-boilerplate/internal/logger/logtext"
 	"github.com/YashedP/go-boilerplate/internal/routes"
 	"github.com/YashedP/go-boilerplate/internal/telemetry"
 )
@@ -44,7 +45,7 @@ const (
 
 func main() {
 	if err := runMain(); err != nil {
-		slog.Error("server stopped with error", "error", err)
+		slog.Error("server stopped with error", "error", logtext.Clean(err))
 		os.Exit(1)
 	}
 }
@@ -61,7 +62,7 @@ func runMain() error {
 	logger.Init(cfg.IsDevelopment(), cfg.SentryDSN, cfg.ServiceName, cfg.AppEnv)
 
 	if !cfg.EnvFileLoaded {
-		slog.Info("no .env file found, using environment variables")
+		slog.InfoContext(ctx, "no .env file found, using environment variables")
 	}
 
 	// The deferred flush runs after the server and database have stopped, so
@@ -84,7 +85,7 @@ func runMain() error {
 
 	handler := routes.SetupRoutes(application)
 
-	slog.Info("server starting", "port", cfg.Port, "url", "http://localhost:"+cfg.Port)
+	slog.InfoContext(ctx, "server starting", "port", cfg.Port, "url", "http://localhost:"+cfg.Port)
 
 	server := &http.Server{
 		Addr:              ":" + cfg.Port,

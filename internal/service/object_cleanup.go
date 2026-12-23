@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"time"
 
 	"github.com/YashedP/go-boilerplate/internal/model"
@@ -125,13 +124,8 @@ func (s *ObjectCleanupService) process(
 				return result, errors.Join(append(errs, err, recordErr)...), true
 			}
 
-			slog.WarnContext(ctx, "object cleanup deferred",
-				"object_cleanup_job_id", job.ID,
-				"storage_path", job.StoragePath,
-				"attempt_count", job.AttemptCount+1,
-				"error", err,
-			)
-			errs = append(errs, fmt.Errorf("delete queued object %s: %w", job.ID, err))
+			// The caller logs the failures as one line.
+			errs = append(errs, fmt.Errorf("delete queued object %s, attempt %d: %w", job.ID, job.AttemptCount+1, err))
 
 			continue
 		}

@@ -2,7 +2,7 @@ package telemetry
 
 import (
 	"context"
-	"strings"
+	"errors"
 	"sync/atomic"
 	"time"
 
@@ -17,16 +17,19 @@ const (
 	jobRunsMetric     = "job.runs"
 	jobDurationMetric = "job.duration"
 
-	jobKeyLabel     = "job"
-	jobOutcomeLabel = "outcome"
-	jobOutcomeOK    = "ok"
-	jobOutcomeError = "error"
-	jobOutcomeIdle  = "idle"
+	// jobKeyLabel is not "job": Prometheus gives every series a job label of
+	// its own, the service, and it would replace this one.
+	jobKeyLabel           = "job.name"
+	jobOutcomeLabel       = "outcome"
+	jobOutcomeOK          = "ok"
+	jobOutcomeError       = "error"
+	jobOutcomeIdle        = "idle"
+	jobOutcomeInterrupted = "interrupted"
 
 	// jobPanic is the error.type of a run that never returned.
 	jobPanic = "panic"
-	// maxErrorText caps the error text kept on a failed run's span.
-	maxErrorText = 1024
+	// jobTimeout is the error.type of a run that its context's deadline ended.
+	jobTimeout = "timeout"
 )
 
 type jobContextKey struct{}
@@ -35,6 +38,8 @@ type jobContextKey struct{}
 // methods are safe for concurrent use.
 type Job struct {
 	span trace.Span
+	// budget is WithJobSpanBudget's, or an unused one.
+	budget *SpanBudget
 	// idle is set by Idle: record nothing more.
 	idle atomic.Bool
 	// discard is set just before the root span ends: the run was idle and
@@ -57,6 +62,13 @@ func (j *Job) Idle() {
 	j.idle.Store(true)
 }
 
+// SpanBudget returns the budget set with WithJobSpanBudget, so the run can read
+// what its trace left out. Without that option its counts stay zero. It is
+// never nil.
+func (j *Job) SpanBudget() *SpanBudget {
+	return j.budget
+}
+
 // JobOption changes how RunJob records a run.
 type JobOption func(*jobOptions)
 
@@ -66,7 +78,8 @@ type jobOptions struct {
 }
 
 // WithJobSpanBudget caps the database spans of one run, as WithSpanBudget
-// does. The root span's db.spans_refused says how many were left out. Use it
+// does. The root span's db.spans_refused says how many were left out, and
+// db.bookkeeping_calls how many calls ran under WithoutStatementSpans. Use it
 // for a job whose statement count has no fixed bound.
 func WithJobSpanBudget(spans int) JobOption {
 	return func(options *jobOptions) {
@@ -83,22 +96,27 @@ func WithJobSpanBudget(spans int) JobOption {
 // the code, such as "database cleanup", never one holding an id. Ids go on
 // Job.SetAttributes.
 //
-// Every run counts in job.runs and job.duration, labelled with job and with
-// outcome: ok, error or idle. fn must wait for the goroutines it starts; a
-// span that ends after the run is not covered by Idle.
+// A failed run's span holds the error's kind (ErrorKind), never its text, and
+// RunJob logs nothing: log the error inside fn, so the line has the trace's id.
+// An error returned after ctx was cancelled, as when the process stops, is no
+// failure: the run is recorded as interrupted. One returned after ctx's
+// deadline passed is a failure of kind "timeout".
+//
+// Every run counts in job.runs and job.duration, labelled with job.name and
+// with outcome: ok, error, idle or interrupted. fn must wait for the goroutines
+// it starts; a span that ends after the run is not covered by Idle.
 func RunJob(ctx context.Context, name string, fn func(ctx context.Context, job *Job) error, options ...JobOption) error {
 	var chosen jobOptions
 	for _, option := range options {
 		option(&chosen)
 	}
 
-	job := &Job{}
+	job := &Job{budget: &SpanBudget{}}
 	jobCtx, span := Tracer().Start(context.WithValue(ctx, jobContextKey{}, job), name, trace.WithNewRoot())
 	job.span = span
 
-	var budget *SpanBudget
 	if chosen.limitSpans {
-		jobCtx, budget = WithSpanBudget(jobCtx, chosen.spans)
+		jobCtx, job.budget = WithSpanBudget(jobCtx, chosen.spans)
 	}
 
 	var (
@@ -110,7 +128,7 @@ func RunJob(ctx context.Context, name string, fn func(ctx context.Context, job *
 	// No recover: the panic keeps its own value and stack, and a run ended by
 	// runtime.Goexit is closed as well.
 	defer func() {
-		outcome := job.finish(err, returned, budget)
+		outcome := job.finish(ctx.Err(), err, returned)
 		recordJobRun(ctx, name, outcome, time.Since(started))
 	}()
 
@@ -120,20 +138,29 @@ func RunJob(ctx context.Context, name string, fn func(ctx context.Context, job *
 	return err
 }
 
-// finish closes the root span and returns the run's outcome.
-func (j *Job) finish(err error, returned bool, budget *SpanBudget) string {
+// finish closes the root span and returns the run's outcome. ended is the error
+// of the caller's context: why the run was cut off, if it was.
+func (j *Job) finish(ended, err error, returned bool) string {
 	outcome := jobOutcomeOK
 
 	switch {
 	case !returned:
 		outcome = jobOutcomeError
 
-		j.span.SetAttributes(semconv.ErrorTypeKey.String(jobPanic))
-		j.span.SetStatus(codes.Error, jobPanic)
+		j.fail(jobPanic)
+	case err != nil && errors.Is(ended, context.Canceled):
+		outcome = jobOutcomeInterrupted
+
+		j.span.SetAttributes(attribute.Bool("job.interrupted", true))
+	case err != nil && ended != nil:
+		outcome = jobOutcomeError
+
+		// Whatever the run was waiting for, its time limit ended it.
+		j.fail(jobTimeout)
 	case err != nil:
 		outcome = jobOutcomeError
 
-		j.recordError(err)
+		j.fail(jobErrorKind(err))
 	case j.idle.Load():
 		outcome = jobOutcomeIdle
 
@@ -142,8 +169,12 @@ func (j *Job) finish(err error, returned bool, budget *SpanBudget) string {
 
 	j.span.SetAttributes(attribute.String("job.outcome", outcome))
 
-	if budget != nil && budget.Refused() > 0 {
-		j.span.SetAttributes(attribute.Int64("db.spans_refused", budget.Refused()))
+	if refused := j.budget.Refused(); refused > 0 {
+		j.span.SetAttributes(attribute.Int64("db.spans_refused", refused))
+	}
+
+	if calls := j.budget.Bookkeeping(); calls > 0 {
+		j.span.SetAttributes(attribute.Int64("db.bookkeeping_calls", calls))
 	}
 
 	j.span.End()
@@ -151,19 +182,20 @@ func (j *Job) finish(err error, returned bool, budget *SpanBudget) string {
 	return outcome
 }
 
-// recordError writes the exception event itself instead of through
-// span.RecordError, which would keep the query string of any URL in the text;
-// http.Client quotes the whole URL in its errors.
-func (j *Job) recordError(err error) {
-	text := capText(cutURLQueries(err.Error()), maxErrorText)
-	kind := semconv.ErrorType(err)
+func (j *Job) fail(kind string) {
+	j.span.SetAttributes(semconv.ErrorTypeKey.String(kind))
+	j.span.SetStatus(codes.Error, "")
+}
 
-	j.span.SetAttributes(kind)
-	j.span.AddEvent("exception", trace.WithAttributes(
-		attribute.String("exception.type", kind.Value.AsString()),
-		attribute.String("exception.message", text),
-	))
-	j.span.SetStatus(codes.Error, text)
+// jobErrorKind is ErrorKind, except that an error may name its own kind with an
+// ErrorType method, as OpenTelemetry's semconv.ErrorType allows.
+func jobErrorKind(err error) string {
+	var named interface{ ErrorType() string }
+	if errors.As(err, &named) && named.ErrorType() != "" {
+		return named.ErrorType()
+	}
+
+	return ErrorKind(err)
 }
 
 // recordJobRun uses the caller's context, not the run's, so no metric exemplar
@@ -189,39 +221,4 @@ func insideIdleJob(ctx context.Context) bool {
 	job, ok := ctx.Value(jobContextKey{}).(*Job)
 
 	return ok && job.idle.Load()
-}
-
-// cutURLQueries removes the query string and fragment of every URL in text.
-func cutURLQueries(text string) string {
-	const schemeEnd = "://"
-
-	if !strings.Contains(text, schemeEnd) {
-		return text
-	}
-
-	var cut strings.Builder
-
-	for {
-		start := strings.Index(text, schemeEnd)
-		if start < 0 {
-			cut.WriteString(text)
-
-			return cut.String()
-		}
-
-		end := len(text)
-		if length := strings.IndexAny(text[start:], " \t\r\n\"'`<>"); length >= 0 {
-			end = start + length
-		}
-
-		link := text[start:end]
-		if query := strings.IndexAny(link, "?#"); query >= 0 {
-			link = link[:query]
-		}
-
-		cut.WriteString(text[:start])
-		cut.WriteString(link)
-
-		text = text[end:]
-	}
 }

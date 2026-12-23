@@ -28,6 +28,7 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
 	"github.com/YashedP/go-boilerplate/internal/identity"
+	"github.com/YashedP/go-boilerplate/internal/logger/logtext"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/oidcverify"
 	"github.com/YashedP/go-boilerplate/internal/service"
@@ -565,7 +566,7 @@ func (h *authHandler) oauthCallback(
 
 	token, err := h.exchangeOAuthCode(providerCtx, oauthConfig, callback.Code, envelope.PKCEVerifier)
 	if err != nil {
-		slog.ErrorContext(r.Context(), "oauth token exchange failed", "error", err, "provider", provider)
+		slog.WarnContext(r.Context(), "oauth token exchange failed", "error", logtext.Error(err), "provider", provider)
 		http.Redirect(w, r, oauthCallbackErrorRedirectURL(cfg, envelope, authredirect.ErrorOAuthExchangeFailed), http.StatusSeeOther)
 
 		return
@@ -577,13 +578,11 @@ func (h *authHandler) oauthCallback(
 	cancel()
 
 	if err != nil {
-		level := slog.LevelWarn
-		if errors.Is(err, oidcverify.ErrIssuerUnavailable) {
-			// Operational, not user error: the issuer's discovery or keys are unreachable.
-			level = slog.LevelError
-		}
-
-		slog.Log(r.Context(), level, "oauth provider identity unavailable", "error", err, "provider", provider)
+		slog.WarnContext(r.Context(), "oauth provider identity unavailable",
+			"error", logtext.Error(err),
+			"provider", provider,
+			"issuer_unreachable", errors.Is(err, oidcverify.ErrIssuerUnavailable),
+		)
 		http.Redirect(w, r, oauthCallbackErrorRedirectURL(cfg, envelope, oauthIdentityErrorCode(err)), http.StatusSeeOther)
 
 		return
@@ -733,7 +732,7 @@ func (h *authHandler) completeOAuthSignIn(w http.ResponseWriter, r *http.Request
 
 	user, err := h.authService.AuthenticateOAuth(r.Context(), input)
 	if err != nil {
-		slog.WarnContext(r.Context(), "oauth authentication failed", "error", err, "provider", input.Provider)
+		slog.Log(r.Context(), oauthFailureLevel(r.Context(), err), "oauth authentication failed", "error", err, "provider", input.Provider)
 		http.Redirect(w, r, authErrorRedirectURL(cfg, oauthErrorCode(err)), http.StatusSeeOther)
 
 		return
@@ -752,7 +751,7 @@ func (h *authHandler) completeOAuthSignIn(w http.ResponseWriter, r *http.Request
 func (h *authHandler) completeOAuthConnect(w http.ResponseWriter, r *http.Request, envelope oauthStateEnvelope, input identity.OAuthIdentityInput) {
 	cfg := ctxkeys.Get(r.Context(), ctxkeys.Config)
 	if err := h.authService.ConnectOAuthIdentity(r.Context(), envelope.UserID, envelope.SessionID, input); err != nil {
-		slog.WarnContext(r.Context(), "oauth connect failed", "error", err, "user_id", envelope.UserID, "provider", input.Provider)
+		slog.Log(r.Context(), oauthFailureLevel(r.Context(), err), "oauth connect failed", "error", err, "user_id", envelope.UserID, "provider", input.Provider)
 		http.Redirect(w, r, authErrorRedirectURL(cfg, oauthErrorCode(err)), http.StatusSeeOther)
 
 		return
@@ -767,7 +766,7 @@ func (h *authHandler) completeOAuthRecentAuth(w http.ResponseWriter, r *http.Req
 
 	accessToken, err := h.authService.CompleteRecentAuthOAuth(r.Context(), envelope.UserID, envelope.SessionID, input)
 	if err != nil {
-		slog.WarnContext(r.Context(), "oauth recent auth failed", "error", err, "user_id", envelope.UserID, "provider", input.Provider)
+		slog.Log(r.Context(), oauthFailureLevel(r.Context(), err), "oauth recent auth failed", "error", err, "user_id", envelope.UserID, "provider", input.Provider)
 		http.Redirect(w, r, recentAuthErrorRedirectURL(cfg, oauthErrorCode(err)), http.StatusSeeOther)
 
 		return
@@ -816,6 +815,27 @@ func oauthErrorCode(err error) authredirect.ErrorCode {
 		return authredirect.ErrorEmailNotVerified
 	default:
 		return authredirect.ErrorOAuthFailed
+	}
+}
+
+// oauthFailureLevel is error for a failure of ours, warn for a refusal the
+// browser is told the reason of, and info when the caller went away.
+func oauthFailureLevel(ctx context.Context, err error) slog.Level {
+	switch {
+	case errors.Is(ctx.Err(), context.Canceled):
+		return slog.LevelInfo
+	case oauthErrorCode(err) == authredirect.ErrorOAuthFailed:
+		return slog.LevelError
+	default:
+		return slog.LevelWarn
+	}
+}
+
+// logRefusal logs why a request was refused, when answer is what the caller is
+// told. Any other error is unexpected and api.WriteError logs it, once.
+func logRefusal(ctx context.Context, answer error, message string, attributes ...any) {
+	if _, ok := errors.AsType[*api.ProblemError](answer); ok {
+		slog.WarnContext(ctx, message, attributes...)
 	}
 }
 
@@ -902,7 +922,7 @@ func fetchGitHubSubject(ctx context.Context, client *http.Client) (string, error
 
 	defer func() {
 		if closeErr := resp.Body.Close(); closeErr != nil {
-			slog.ErrorContext(ctx, "failed to close github user response body", "error", closeErr)
+			slog.WarnContext(ctx, "failed to close github user response body", "error", closeErr)
 		}
 	}()
 
@@ -938,7 +958,7 @@ func fetchGitHubPrimaryEmail(ctx context.Context, client *http.Client) (string, 
 	defer func() {
 		closeErr := emailResp.Body.Close()
 		if closeErr != nil {
-			slog.ErrorContext(ctx, "failed to close email response body", "error", closeErr)
+			slog.WarnContext(ctx, "failed to close email response body", "error", closeErr)
 		}
 	}()
 
@@ -1269,8 +1289,6 @@ func (h *authHandler) APIStartEmailChallenge(w http.ResponseWriter, r *http.Requ
 
 	start, err := h.authService.StartEmailSignIn(r.Context(), body.Email)
 	if err != nil {
-		slog.WarnContext(r.Context(), "api email challenge send failed", "error", err, "email", body.Email)
-
 		return fmt.Errorf("start email challenge: %w", err)
 	}
 
@@ -1371,15 +1389,14 @@ func (h *authHandler) APIPasswordAuth(w http.ResponseWriter, r *http.Request) er
 
 	user, err := h.authService.Login(r.Context(), body.Email, body.Password)
 	if err != nil {
-		slog.WarnContext(r.Context(), "api password login failed", "error", err, "email", body.Email)
+		answer := mapPasswordLoginError(err)
+		logRefusal(r.Context(), answer, "api password login failed", "error", err, "email", body.Email)
 
-		return mapPasswordLoginError(err)
+		return answer
 	}
 
 	sessionStart, err := h.authService.CreateSession(r.Context(), user.ID, h.sessionRequestInfo(r))
 	if err != nil {
-		slog.ErrorContext(r.Context(), "api session create failed", "error", err, "user_id", user.ID)
-
 		return fmt.Errorf("create password login session: %w", err)
 	}
 
@@ -1554,7 +1571,7 @@ func (h *authHandler) APIStartPasswordResetChallenge(w http.ResponseWriter, r *h
 	}
 
 	if err != nil {
-		slog.WarnContext(r.Context(), "password reset code delivery failed", "error", err)
+		slog.WarnContext(r.Context(), "password reset code delivery failed", "error", logtext.Error(err))
 	}
 
 	h.authCookies.SetPasswordResetChallenge(w, start.BrowserSecret, start.ExpiresAt.Time)

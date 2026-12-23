@@ -32,13 +32,47 @@ network: a collector reads them from Docker's log files.
 | `time`, `level`, `msg` | `slog` | Always |
 | `service` | `OTEL_SERVICE_NAME`, else `APP_NAME` in lower-kebab-case | Always |
 | `env` | `APP_ENV` | Always |
-| `trace_id`, `span_id` | The span in the log call's context | Inside a request |
+| `trace_id`, `span_id` | The span in the log call's context | Inside a request or a background job |
 | `request_id`, `user_id`, `session_id` | Request context | When known |
 
 - Keep `msg` a fixed phrase and put changing values in fields.
-- Use the context forms (`slog.InfoContext`) so request lines carry the trace.
+- Use the context forms (`slog.InfoContext`) so lines carry the trace. The plain forms are for code no context reaches.
 - Do not pass `service`, `env`, `trace_id`, or `span_id` as log fields; `slog` would print the key twice.
-- Every binary calls `logger.Init(isDev, sentryDSN, service, env)` once after loading configuration. Only a start that fails before that, such as a configuration error, prints plain text; a normal start prints none, so `config.Load` logs nothing and each binary reports a missing `.env` file after `logger.Init`.
+- Every binary calls `logger.Init(isDev, sentryDSN, service, env)` once after loading configuration. What happens before that prints plain text: a start that fails there, and a `config invalid ..., using default` warning for each setting that cannot be read, which names the setting and not its value. A normal start prints none, so each binary reports a missing `.env` file after `logger.Init`.
+
+### Levels
+
+One rule for every process:
+
+| Level | Meaning | Examples |
+| --- | --- | --- |
+| `ERROR` | The app is broken or lost work, and someone should look | A request failed for a reason the app did not expect, a job failed, a webhook could not be applied |
+| `WARN` | The outside world misbehaved, or work was degraded, and the app handled it | A provider refused a sign-in code, a notification e-mail was not sent, a wrong password |
+| `INFO` | A unit of work finished, or a state changed | A cleanup finished, a user signed in, the server started |
+| `DEBUG` | Detail for a person debugging; not printed in production | An answer could not be written to a closed connection |
+
+- Work a shutdown cut off is `INFO`, and so is a request its client cancelled. Work that ran into its own time limit failed.
+- One failure is one line, written by whoever knows its subject and what happens next. The layers below return the error. A handler that returns an unexpected error does not log it: `api.WriteError` does. A payment provider logs its own webhook failures, with the event.
+- A line inside a loop is one summary with a count, or is limited in time.
+
+### Errors In Lines
+
+`internal/logger/logtext` cleans an error's text. Use it when the error came
+from an outbound call or can quote a URL, because `net/http` puts the whole URL,
+query string included, in its errors. Other errors are logged as they are.
+
+- `logtext.Error(err)` is the text, for a line below `ERROR`. `logtext.Clean(err)` is for a line at `ERROR`: it stays an error value, which Sentry needs to record an exception. `logtext.Text(text)` cleans stored text.
+- `error_kind`, where a line has it, is `telemetry.ErrorKind(err)`, the word `error.type` has on the trace. Search and group by it.
+- At most the first 16 KiB are read, and the result is one line of at most 1,000 characters. It cuts exactly this:
+  - The user info of a URL of any scheme (`postgres://user:pw@host/db` becomes `postgres://host/db`).
+  - The query string and fragment of a URL or path, and the query string of a quoted relative URL (`"callback?code=abc"`).
+  - The value after these names, in any case, written `name: value`, `name=value`, `name="value"` or as JSON, also inside a quoted string: `token`, `api_key`, `apikey`, `secret`, `password`, `passwd`, `authorization`, `cookie` and `signature`, also at the end of a longer name (`access_token`, `X-Api-Key`); and `key`, `session`, `sig` and `code` only as a whole word. The value becomes `[redacted]`. After `=`, the same goes for `auth`, `csrf` and `session_id`.
+  - Not a `code` of one to four digits or in the shape of a SQLSTATE (`code: 503`, `code=22P02`).
+  - What follows `bearer` or `basic`.
+  - E-mail addresses, percent-encoded ones included, which become `[email]`.
+
+A secret under another name, or with no name, is not recognised: do not put one
+in an error.
 
 ## Traces And Metrics
 
@@ -52,8 +86,36 @@ trace-context propagator, and returns the shutdown function the caller defers.
 - A request that ends with no matched pattern gets the fixed `http.route` label `unmatched` on its metrics: one a middleware answered before the router, such as a refused CORS preflight, or one the mux answered by itself. Its span has no `http.route`. A path no route serves still matches the fallback pattern `/{path...}`.
 - `GET /health` bypasses the application chain, so health probes make no spans or metrics.
 - `db.Init` opens the pool through `telemetry.OpenDB`; a pool built from a driver connector uses `telemetry.OpenDBConnector`. Queries inside a request or a traced job become child spans holding the SQL text with its placeholders, never argument values; work with no span in its context, such as migrations, is not traced. Connection-pool metrics are always registered.
+- A failed statement's span has the error status and `error.type`: `sqlstate_22P02`, or `telemetry.ErrorKind`'s word for an error that is not PostgreSQL's. The error's text is never on the span, because PostgreSQL quotes the value it refused. `sql.ErrNoRows` and `driver.ErrSkip` are not failures.
 - An incoming `traceparent` continues the caller's trace. Every trace is kept; a caller's sampled flag is ignored. Baggage is not propagated.
 - Spans never hold the query string (`url.query` is `REDACTED`, and it is cut from outbound `url.full`, along with credentials and the fragment), and a path matched by a `{token}` pattern is recorded as the pattern. Headers, cookies, and bodies are never recorded.
+
+### Tracing Your Own Work
+
+The method, for a new app or a new feature:
+
+1. **Wrap the chokepoints.** Incoming requests, the database, and outbound clients are each wrapped once, and everything behind them is covered: `telemetry.HTTPMiddleware`, `telemetry.OpenDB`, and the [two transports](#outbound-http).
+2. **Give every background job a root span** with [`telemetry.RunJob`](#background-jobs), and call `Idle()` when it found nothing to do.
+3. **Name a few real phases** inside long work with `telemetry.Tracer().Start(ctx, "fetch feeds")`, and end them. Not one span per function.
+4. **Record ids on spans and logs, never in metric labels.** A label comes from a [fixed list](#app-metrics).
+5. **Never put an error's text on a span.** It can quote a URL, a stored value or what a provider answered. Set the error status with no description and `error.type` from `telemetry.ErrorKind(err)`; the text goes, [cleaned](#errors-in-lines), on the log line with the same `trace_id`. Do not call `span.RecordError`.
+6. **Cap anything unbounded.** Work whose statement count has no fixed bound gets a [span budget](#background-jobs), and says on its span what was left out.
+
+### Who Made The Request
+
+The server span names the caller, so traces can be searched by user
+(`internal/middleware/trace.go`):
+
+| Attribute | Value | Present |
+| --- | --- | --- |
+| `user.id` | The user's id | A session or API key authenticated the request |
+| `session.id` | The session row's id | A session did |
+| `api_key.id` | The key's id | An API key did, rate-limited requests included |
+| `request.id` | The `X-Request-ID` of the response | Always |
+
+An e-mail address, a token or a key is never recorded. A session id ends or
+opens nothing by itself ([Security](security.md)); the refresh token and its
+stored hash are other values and are not recorded.
 
 ### Database Span Names
 
@@ -96,9 +158,11 @@ err := telemetry.RunJob(ctx, "link check", func(ctx context.Context, job *teleme
 - Use the context the function receives. Statements, outbound calls, and log lines made with it join the job's trace.
 - `job.Idle()` says the run found nothing to do. Its whole trace is dropped, earlier database spans included, and only the metrics count it. A run that fails after `Idle` is recorded as an error.
 - An unfinished run holds at most 128 finished spans in memory. A run that passes 128 before calling `Idle` has done real work, so its trace is exported from then on and stays. A shorter run is exported when it ends, so a process that is killed mid-run loses that trace.
-- `telemetry.WithJobSpanBudget(n)` records at most `n` database spans; later statements run untraced and are counted in `db.spans_refused` on the job's span. `telemetry.WithSpanBudget` does the same for any context.
-- An error is recorded on the span with the query strings of its URLs cut out. A panic marks the span failed and carries on.
-- Each run counts in `job.runs` and `job.duration`, labelled `job` and `outcome` (`ok`, `error`, or `idle`).
+- `telemetry.WithJobSpanBudget(n)` records at most `n` database spans; later statements run untraced and are counted in `db.spans_refused` on the job's span. The run reads the same count with `job.SpanBudget().Refused()`. `telemetry.WithSpanBudget` does the same for any context.
+- `telemetry.WithoutStatementSpans(ctx)` keeps the app's own bookkeeping, such as a counter written after every request, out of the trace: its statements record no span and take nothing from the budget. `SpanBudget.Bookkeeping` counts them, and a job with a budget shows the count in `db.bookkeeping_calls`.
+- A failed run has the error status and `error.type`: `telemetry.ErrorKind`'s word (`timeout`, `canceled`, `dns`, `connection_refused`, `sqlstate_40001`), else the word an `ErrorType() string` method gives, else the Go type. The error's text is never on the span and `RunJob` logs nothing, so log the error inside the function, where the line gets the trace's id. A panic marks the span failed and carries on.
+- An error returned after the caller's context was cancelled, as at shutdown, is not a failure: outcome `interrupted`, `job.interrupted` on the span, no error status. An error returned after the context's deadline passed is a failure of kind `timeout`.
+- Each run counts in `job.runs` and `job.duration`, labelled `job.name` and `outcome` (`ok`, `error`, `idle`, or `interrupted`). Prometheus shows the first as `job_name`.
 - Wait for goroutines the function starts before it returns.
 
 `cmd/dbcleanup` is the working example.
@@ -113,7 +177,7 @@ is who runs the server:
 | Ours | `telemetry.HTTPTransport(base)` | Yes, so the trace continues there |
 | Anyone else's | `telemetry.ExternalHTTPTransport(base)` | No; the request is sent byte for byte as without the wrapper |
 
-- Both record a client span named `GET host` with the method, host, path, status code, and error type. Neither records query strings, headers, cookies, or bodies.
+- Both record a client span named `GET host` with the method, host, path, status code, and error type. Neither records query strings, headers, cookies, bodies, or an error's text.
 - The path is recorded. Do not wrap a client whose URLs hold a credential in the path, such as a chat webhook.
 - The span ends when the response body is read to its end or closed.
 - Connection reuse, timeouts, and redirects stay as the base transport and client define them. Each redirect hop has its own span.
@@ -138,3 +202,8 @@ Label rule: a label value must come from a short fixed list written in the
 code, such as a status or a platform. Never use an id, an email address, a URL,
 a raw path, or an error message as a label: every distinct value becomes a new
 time series. Ids belong in logs and traces.
+
+Reserved names: never call a label `job` or `instance`. Prometheus sets both on
+every series, and its value replaces the app's, so every job would read
+`job="<service>"`. Say what the label names, as in `job.name`. Leave out `le`,
+`quantile`, and names that begin with `__` too.

@@ -37,6 +37,9 @@ When a merge brings in `internal/telemetry`:
 - Remove `service`, `env`, `trace_id`, and `span_id` from the product's own log calls; they are added to every line.
 - A product-owned HTTP client that calls another of our services wraps its transport in `telemetry.HTTPTransport`; one that calls anyone else's site uses `telemetry.ExternalHTTPTransport`.
 - Background work runs through `telemetry.RunJob`, or its database statements are not traced. See [Logging](../features/logging.md#background-jobs).
+- `job.runs` and `job.duration` are labelled `job.name` (`job_name` in Prometheus), no longer `job`, and `outcome` gained `interrupted`. Change dashboards and alerts that read the old label.
+- Spans hold an error's kind and never its text. Remove the product's own `span.RecordError` calls and status descriptions, and log the text inside the job. See [Tracing your own work](../features/logging.md#tracing-your-own-work).
+- Log an error from an outbound call through `internal/logger/logtext`, and check the product's log lines against the [levels](../features/logging.md#levels).
 - `cmd/dbcleanup` sends metrics and traces: prefix its scheduled command with `OTEL_SERVICE_NAME=<product>-cleanup`.
 - `compose.yaml` now sets `OTEL_SERVICE_NAME: boilerplate-api`, the endpoint, `dokploy-network`, and a `logging` block. In the Compose file the product deploys, on every service:
   - set `OTEL_SERVICE_NAME` to the process's own name, `<product>-api`, `<product>-worker`, and so on; never keep `boilerplate-api` and never share one name between two processes;
