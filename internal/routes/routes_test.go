@@ -926,7 +926,7 @@ func TestSetupRoutesAddsRequestAndSecurityHeaders(t *testing.T) {
 	}
 }
 
-func newSecurityRouteTestApp(t *testing.T) *app.App {
+func newSecurityRouteTestApp(t testing.TB) *app.App {
 	t.Helper()
 
 	cfg := &config.Config{

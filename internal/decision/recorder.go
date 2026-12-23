@@ -3,7 +3,6 @@ package decision
 import (
 	"context"
 	"log/slog"
-	"maps"
 	"slices"
 	"sync"
 
@@ -42,12 +41,52 @@ func WithRepeatLimit(notes int) RecorderOption {
 type Recorder struct {
 	limit, repeatLimit int
 
-	mu      sync.Mutex
-	totals  map[Kind]int
-	routine map[Reason]int
-	written map[repeatKey]int
-	lines   int
-	dropped int
+	mu sync.Mutex
+	// counted is made by the first note: most units of work decide nothing.
+	counted *counts
+}
+
+type counts struct {
+	// kinds and routine are the totals in the order they are shown: the kinds as
+	// registered, the routine reasons by name. Both are kept in the same form and
+	// in order, so that what is read at the end of a request costs the same
+	// whichever of the two a note was counted in (docs/features/security.md,
+	// "Error Behavior").
+	kinds, routine []total
+	written        map[repeatKey]int
+	lines, dropped int
+}
+
+type total struct {
+	name        string
+	rank, count int
+}
+
+// addTo counts one more of name in totals and returns how many there are now.
+func addTo(totals *[]total, name string, rank int) int {
+	at := slices.IndexFunc(*totals, func(t total) bool { return t.name == name })
+	if at < 0 {
+		at = slices.IndexFunc(*totals, func(t total) bool { return t.rank > rank || t.rank == rank && t.name > name })
+		if at < 0 {
+			at = len(*totals)
+		}
+
+		*totals = slices.Insert(*totals, at, total{name: name, rank: rank})
+	}
+
+	(*totals)[at].count++
+
+	return (*totals)[at].count
+}
+
+func totalOf(totals []total, name string) int {
+	for _, counted := range totals {
+		if counted.name == name {
+			return counted.count
+		}
+	}
+
+	return 0
 }
 
 type repeatKey struct {
@@ -100,7 +139,9 @@ func PerJob(prefix string, options ...RecorderOption) telemetry.JobOption {
 // PerRequest is an option of telemetry.HTTPMiddleware: each request gets its own
 // recorder, and the totals go on its span under prefix, such as "request". The
 // request line takes RecorderOf(ctx).LogAttrs(). A request in which nothing is
-// decided costs one small allocation and gets no attribute.
+// decided gets no attribute. The recorder costs it 5 allocations and about 170
+// bytes, of the 124 and 17,460 that BenchmarkRequestThatDecidesNothing measures
+// for the whole request in internal/routes.
 func PerRequest(prefix string, options ...RecorderOption) telemetry.MiddlewareOption {
 	return telemetry.WithRequestScope(unitScope(prefix, options))
 }
@@ -174,7 +215,7 @@ func (s scope) record(ctx context.Context, known *registry, note Note) {
 	countNote(ctx, known, note, attributes)
 
 	routine := known.isRoutine(note)
-	if s.recorder != nil && !s.recorder.count(note, routine) {
+	if s.recorder != nil && !s.recorder.count(note, routine, known.rank(note.Kind)) {
 		return
 	}
 
@@ -237,39 +278,24 @@ func (s scope) attributes(note Note) []attribute.KeyValue {
 // Total is how many notes of one kind were recorded, written or not. Routine
 // ones are not in it.
 func (r *Recorder) Total(kind Kind) int {
-	if r == nil {
-		return 0
-	}
+	kinds, _, _ := r.snapshot()
 
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	return r.totals[kind]
+	return totalOf(kinds, string(kind))
 }
 
 // RoutineTotal is how many routine notes with this reason were recorded.
 func (r *Recorder) RoutineTotal(reason Reason) int {
-	if r == nil {
-		return 0
-	}
+	_, routine, _ := r.snapshot()
 
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	return r.routine[reason]
+	return totalOf(routine, string(reason))
 }
 
 // Dropped is how many notable notes were counted and not written, because the
 // limit was reached or the same choice had been written often enough.
 func (r *Recorder) Dropped() int {
-	if r == nil {
-		return 0
-	}
+	_, _, dropped := r.snapshot()
 
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	return r.dropped
+	return dropped
 }
 
 // LogAttrs are the totals for the summary line of the work: a group "decisions"
@@ -327,14 +353,8 @@ func (r *Recorder) SpanAttributes(prefix string) []attribute.KeyValue {
 	return attributes
 }
 
-type total struct {
-	name  string
-	count int
-}
-
-// snapshot is everything counted so far: the kinds in registered order, the
-// routine reasons by name.
-func (r *Recorder) snapshot() (kinds, reasons []total, dropped int) {
+// snapshot is everything counted so far.
+func (r *Recorder) snapshot() (kinds, routine []total, dropped int) {
 	if r == nil {
 		return nil, nil, 0
 	}
@@ -342,50 +362,43 @@ func (r *Recorder) snapshot() (kinds, reasons []total, dropped int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if len(r.totals) > 0 {
-		for _, kind := range append(Kinds(), UnregisteredKind) {
-			if count := r.totals[kind]; count > 0 {
-				kinds = append(kinds, total{string(kind), count})
-			}
-		}
+	if r.counted == nil {
+		return nil, nil, 0
 	}
 
-	for _, reason := range slices.Sorted(maps.Keys(r.routine)) {
-		reasons = append(reasons, total{string(reason), r.routine[reason]})
-	}
-
-	return kinds, reasons, r.dropped
+	return slices.Clone(r.counted.kinds), slices.Clone(r.counted.routine), r.counted.dropped
 }
 
 // count adds a note to the totals and reports whether it is still written. A
 // routine note leaves the limit alone; its own repeats are bounded all the same,
 // because a span keeps a fixed number of events and drops the oldest.
-func (r *Recorder) count(note Note, routine bool) bool {
+func (r *Recorder) count(note Note, routine bool, rank int) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if r.totals == nil {
-		// Only now: most units of work decide nothing.
-		r.totals, r.routine, r.written = map[Kind]int{}, map[Reason]int{}, map[repeatKey]int{}
+	if r.counted == nil {
+		r.counted = &counts{}
 	}
 
 	if routine {
-		r.routine[note.Reason]++
-
-		return r.routine[note.Reason] <= r.repeatLimit
+		return addTo(&r.counted.routine, string(note.Reason), 0) <= r.repeatLimit
 	}
 
-	r.totals[note.Kind]++
+	addTo(&r.counted.kinds, string(note.Kind), rank)
 
 	key := repeatKey{kind: note.Kind, reason: note.Reason}
-	if r.lines >= r.limit || r.written[key] >= r.repeatLimit {
-		r.dropped++
+	if r.counted.lines >= r.limit || r.counted.written[key] >= r.repeatLimit {
+		r.counted.dropped++
 
 		return false
 	}
 
-	r.written[key]++
-	r.lines++
+	if r.counted.written == nil {
+		r.counted.written = map[repeatKey]int{}
+	}
+
+	r.counted.written[key]++
+	r.counted.lines++
 
 	return true
 }

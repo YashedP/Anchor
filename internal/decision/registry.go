@@ -171,6 +171,16 @@ func (r *registry) resolve(note Note) Note {
 	return note
 }
 
+// rank is a kind's place among the totals. An unregistered one is last.
+func (r *registry) rank(kind Kind) int {
+	at := slices.IndexFunc(r.definitions, func(d Definition) bool { return d.Kind == kind })
+	if at < 0 {
+		return len(r.definitions)
+	}
+
+	return at
+}
+
 func (r *registry) isRoutine(note Note) bool {
 	return r.routine[note.Kind][note.Reason]
 }

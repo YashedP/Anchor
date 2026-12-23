@@ -434,3 +434,32 @@ func TestConfigureAddsToTheTemplate(t *testing.T) {
 		}
 	}
 }
+
+// Hypothesis: work that decides nothing pays for totals it does not have, or
+// reading them costs more for a notable note than for a routine one, which would
+// tell the two apart after a deliberate delay (docs/features/security.md).
+func TestReadingTheTotalsCostsTheSameForEveryNote(t *testing.T) {
+	const runs = 100
+
+	read := func(notes ...decision.Note) float64 {
+		ctx, recorder := decision.WithRecorder(t.Context())
+		decision.Record(ctx, notes...)
+
+		return testing.AllocsPerRun(runs, func() {
+			_ = recorder.LogAttrs()
+			_ = recorder.SpanAttributes("request")
+		})
+	}
+
+	record(t)
+	logtest.Capture(t)
+
+	if nothing := read(); nothing != 0 {
+		t.Errorf("no note: %v allocations, want none", nothing)
+	}
+
+	notable, routine := read(decision.New(decision.CredentialRejected, "access_token_invalid")), read(decision.New(decision.CredentialRejected, "access_token_expired"))
+	if notable != routine {
+		t.Errorf("a notable note: %v allocations, a routine one: %v", notable, routine)
+	}
+}
