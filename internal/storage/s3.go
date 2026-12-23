@@ -51,7 +51,7 @@ var _ Storage = (*S3Storage)(nil)
 //
 //nolint:ireturn // The app owns storage through this interface so local/dev backends can swap cleanly.
 func NewS3Storage(ctx context.Context, c *cfg.Config) (Storage, error) {
-	slog.Info("initializing S3 storage",
+	slog.InfoContext(ctx, "initializing S3 storage",
 		"bucket", c.S3Bucket,
 		"region", c.S3Region,
 		"endpoint", c.S3Endpoint,

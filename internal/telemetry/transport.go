@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	semconv "go.opentelemetry.io/otel/semconv/v1.40.0"
@@ -36,6 +37,7 @@ func HTTPTransport(base http.RoundTripper) http.RoundTripper {
 	return idleClosingTransport{
 		RoundTripper: otelhttp.NewTransport(
 			spanURLTransport{base: base},
+			otelhttp.WithTracerProvider(kindOnlyProvider{otel.GetTracerProvider()}),
 			otelhttp.WithSpanNameFormatter(func(_ string, r *http.Request) string { return clientSpanName(r) }),
 		),
 		base: base,
@@ -58,6 +60,12 @@ func ExternalHTTPTransport(base http.RoundTripper) http.RoundTripper {
 	base = baseTransport(base)
 
 	return idleClosingTransport{RoundTripper: externalTransport{base: base}, base: base}
+}
+
+// SetStatus leaves the description out: otelhttp puts the error's text there.
+// It names the kind itself, in error.type.
+func (s kindOnlySpan) SetStatus(code codes.Code, _ string) {
+	s.Span.SetStatus(code, "")
 }
 
 func baseTransport(base http.RoundTripper) http.RoundTripper {

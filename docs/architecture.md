@@ -66,7 +66,7 @@ Deliberate couplings, the map for extracting an auth service:
 - Keep SQL and migrations compatible with SQLite and PostgreSQL unless support is explicitly narrowed.
 - Propagate request `context.Context` through handlers, services, repositories, providers, storage, database calls, and logs; never replace it with `context.Background()`.
 - `internal/app/app.go` is the composition root for concrete dependencies and environment-specific implementations.
-- `internal/telemetry` owns all OpenTelemetry setup. Other packages reach it only through `telemetry.Setup`, the HTTP middleware, `telemetry.OpenDB` or `telemetry.OpenDBConnector` (inside `db.Init`), `telemetry.HTTPTransport` for our own services and `telemetry.ExternalHTTPTransport` for everyone else's, `telemetry.RunJob` and the span budget for background work, and the metric helpers; none import the OpenTelemetry SDK directly.
+- `internal/telemetry` owns all OpenTelemetry setup. Other packages reach it only through `telemetry.Setup`, the HTTP middleware, `telemetry.OpenDB` or `telemetry.OpenDBConnector` (inside `db.Init`), `telemetry.HTTPTransport` for our own services and `telemetry.ExternalHTTPTransport` for everyone else's, `telemetry.RunJob` and the span budget for background work, `telemetry.ErrorKind` for naming a failure, and the metric helpers; none import the OpenTelemetry SDK directly.
 - Production wires real providers and required configuration; development wires explicit development or disabled implementations without leaking infrastructure into service APIs.
 
 ## Dependency Interfaces

@@ -52,7 +52,7 @@ func Init(ctx context.Context, driver, connection string) (*sqlx.DB, error) {
 	db.SetMaxIdleConns(maxIdleConns)
 	db.SetConnMaxLifetime(connMaxLifetime)
 
-	slog.Info("database connected", "driver", driver)
+	slog.InfoContext(ctx, "database connected", "driver", driver)
 
 	err = db.PingContext(ctx)
 	if err != nil {

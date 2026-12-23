@@ -16,6 +16,7 @@ import (
 	"github.com/stripe/stripe-go/v85/webhook"
 
 	"github.com/YashedP/go-boilerplate/internal/config"
+	"github.com/YashedP/go-boilerplate/internal/logger/logtext"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/service"
 	"github.com/YashedP/go-boilerplate/internal/telemetry"
@@ -373,7 +374,7 @@ func (s *StripeProvider) HandleWebhook(ctx context.Context, payload []byte, head
 	}
 
 	if handleErr != nil {
-		eventLogger.ErrorContext(ctx, "stripe webhook processing failed", "outcome", "failed", "error", handleErr)
+		eventLogger.ErrorContext(ctx, "stripe webhook processing failed", "outcome", "failed", "error", logtext.Clean(handleErr))
 	}
 
 	return handleErr

@@ -17,14 +17,17 @@ const meterName = "app"
 // a URL, a raw path or an error message: every distinct value becomes a new
 // time series, and Prometheus runs out of memory. Ids belong in logs and traces.
 //
+// Never name an attribute job or instance: Prometheus sets both on every
+// series, and its value replaces the app's.
+//
 //nolint:ireturn // The OpenTelemetry API hands out meters and instruments as interfaces.
 func Meter() metric.Meter {
 	return otel.Meter(meterName)
 }
 
 // Counter returns a counter for app-defined events, for example
-// Counter("suzu.scans", "Scheduled scans finished"). Prometheus shows it as
-// suzu_scans_total. Labels follow the rule on Meter.
+// Counter("goals.completed", "Goals completed"). Prometheus shows it as
+// goals_completed_total. Labels follow the rule on Meter.
 //
 //nolint:ireturn // The OpenTelemetry API hands out meters and instruments as interfaces.
 func Counter(name, description string) metric.Int64Counter {

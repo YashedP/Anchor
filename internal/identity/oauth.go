@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/YashedP/go-boilerplate/internal/identity/store"
+	"github.com/YashedP/go-boilerplate/internal/logger/logtext"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
@@ -216,7 +217,7 @@ func (s *Service) notifyOAuthIdentityConnected(ctx context.Context, userID strin
 	}
 
 	if err := s.emailService.SendOAuthIdentityConnectedEmail(ctx, user.Email, string(provider), providerEmail, displayName); err != nil {
-		slog.WarnContext(ctx, "failed to send oauth identity connected notification", "error", err, "user_id", userID, "provider", provider)
+		slog.WarnContext(ctx, "failed to send oauth identity connected notification", "error", logtext.Error(err), "user_id", userID, "provider", provider)
 	}
 }
 
@@ -227,7 +228,7 @@ func (s *Service) notifyOAuthIdentityDisconnected(ctx context.Context, userID st
 	}
 
 	if err := s.emailService.SendOAuthIdentityDisconnectedEmail(ctx, user.Email, string(provider), providerEmail, displayName); err != nil {
-		slog.WarnContext(ctx, "failed to send oauth identity disconnected notification", "error", err, "user_id", userID, "provider", provider)
+		slog.WarnContext(ctx, "failed to send oauth identity disconnected notification", "error", logtext.Error(err), "user_id", userID, "provider", provider)
 	}
 }
 

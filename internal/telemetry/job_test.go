@@ -5,12 +5,15 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -87,7 +90,8 @@ func (m inMemory) jobOutcomes(t *testing.T) map[string]int64 {
 		name, _ := labels.Value(jobKeyLabel)
 		value, _ := labels.Value(jobOutcomeLabel)
 
-		if name.AsString() != testJob || labels.Len() != 2 {
+		// Prometheus overwrites a label called job with the service's name.
+		if labels.HasValue("job") || name.AsString() != testJob || labels.Len() != 2 {
 			t.Errorf("job metric labels = %v", labels.ToSlice())
 		}
 
@@ -249,27 +253,116 @@ func TestFailedJobIsRecordedEvenAfterIdle(t *testing.T) {
 	}
 
 	root := spans[1]
-	if root.Status.Code != codes.Error || !strings.Contains(root.Status.Description, "https://example.com/feed") {
-		t.Errorf("status = %+v, want the error with its URL", root.Status)
+	if root.Status.Code != codes.Error {
+		t.Errorf("status = %+v, want an error", root.Status)
 	}
 
-	if len(root.Events) != 1 || root.Events[0].Name != "exception" {
-		t.Fatalf("events = %v, want one exception", root.Events)
-	}
-
-	recorded := make([]string, 0, 1+len(root.Events[0].Attributes))
-	recorded = append(recorded, root.Status.Description)
-
-	for _, attr := range root.Events[0].Attributes {
-		recorded = append(recorded, attr.Value.String())
-	}
-
-	if strings.Contains(strings.Join(recorded, " "), "secret-value") {
-		t.Errorf("the span keeps the URL's query string: %q", recorded)
-	}
+	checkNoErrorText(t, root, "example.com", "secret-value", errJobFailed.Error())
 
 	if got := sdk.jobOutcomes(t); len(got) != 1 || got[jobOutcomeError] != 1 {
 		t.Errorf("outcomes = %v, want one error", got)
+	}
+}
+
+// checkNoErrorText fails when any part of the span quotes one of the texts.
+func checkNoErrorText(t *testing.T, span tracetest.SpanStub, texts ...string) {
+	t.Helper()
+
+	recorded := fmt.Sprintf("%v %v %v", span.Attributes, span.Events, span.Status)
+	for _, text := range texts {
+		if strings.Contains(recorded, text) {
+			t.Errorf("span %q quotes the error's %q: %s", span.Name, text, recorded)
+		}
+	}
+}
+
+type namedError struct{ kind string }
+
+func (e namedError) Error() string     { return "secret-value" }
+func (e namedError) ErrorType() string { return e.kind }
+
+func TestFailedJobNamesItsErrorByKind(t *testing.T) {
+	sdk := installInMemory(t)
+
+	for want, err := range map[string]error{
+		"sqlstate_22P02":       fmt.Errorf("store: %w", &pgconn.PgError{Code: "22P02", Message: `invalid json: "secret-value"`}),
+		"timeout":              fmt.Errorf("secret-value: %w", context.DeadlineExceeded),
+		"canceled":             fmt.Errorf("secret-value: %w", context.Canceled), // Not the caller's context.
+		"rate_limited":         fmt.Errorf("ask: %w", namedError{kind: "rate_limited"}),
+		"telemetry.namedError": namedError{},
+		"*errors.errorString":  errors.New("secret-value"), //nolint:err113 // An error of no known kind.
+	} {
+		sdk.spans.Reset()
+
+		if got := RunJob(context.Background(), testJob, func(context.Context, *Job) error { return err }); !errors.Is(got, err) {
+			t.Errorf("RunJob() error = %v, want the function's own", got)
+		}
+
+		root := sdk.endedSpans(t)[0]
+		if kind, _ := spanAttribute(root, "error.type"); kind != want || root.Status.Code != codes.Error || root.Status.Description != "" {
+			t.Errorf("error.type = %q with status %+v, want %q and no description", kind, root.Status, want)
+		}
+
+		checkNoErrorText(t, root, "secret-value")
+	}
+}
+
+// Hypothesis: a run past its own time limit is recorded like one the stopping
+// process cut off, or the other way round when a run has both.
+func TestJobTellsATimeLimitFromAStop(t *testing.T) {
+	for name, test := range map[string]struct {
+		limit       time.Duration
+		stop        bool
+		err         error
+		interrupted string
+		status      codes.Code
+		outcome     string
+		errorType   string
+	}{
+		"time limit":                 {time.Millisecond, false, errJobFailed, "", codes.Error, jobOutcomeError, jobTimeout},
+		"stopped before the limit":   {time.Hour, true, errJobFailed, "true", codes.Unset, jobOutcomeInterrupted, ""},
+		"limit before a later stop":  {-time.Second, true, errJobFailed, "", codes.Error, jobOutcomeError, jobTimeout},
+		"failed with time remaining": {time.Hour, false, errJobFailed, "", codes.Error, jobOutcomeError, "*errors.errorString"},
+		"finished despite the stop":  {time.Hour, true, nil, "", codes.Unset, jobOutcomeOK, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sdk := installInMemory(t)
+
+			worker, stop := context.WithCancel(context.Background())
+			defer stop()
+
+			limited, cancel := context.WithTimeout(worker, test.limit)
+			defer cancel()
+
+			err := RunJob(limited, testJob, func(ctx context.Context, _ *Job) error {
+				if test.stop {
+					stop()
+				}
+
+				if test.stop || test.limit < time.Hour {
+					<-ctx.Done()
+				}
+
+				// What the work was doing hides why it ended.
+				return test.err
+			})
+			if !errors.Is(err, test.err) {
+				t.Fatalf("RunJob() error = %v, want the function's own", err)
+			}
+
+			root := sdk.endedSpans(t)[0]
+			interrupted, _ := spanAttribute(root, "job.interrupted")
+			outcome, _ := spanAttribute(root, "job.outcome")
+			errorType, _ := spanAttribute(root, "error.type")
+
+			if root.Status.Code != test.status || interrupted != test.interrupted || outcome != test.outcome || errorType != test.errorType {
+				t.Errorf("root = %v %v", root.Status, root.Attributes)
+			}
+
+			if got := sdk.jobOutcomes(t); len(got) != 1 || got[test.outcome] != 1 {
+				t.Errorf("outcomes = %v, want one %s", got, test.outcome)
+			}
+		})
 	}
 }
 
@@ -334,8 +427,13 @@ func TestJobSpanBudget(t *testing.T) {
 		queries = 10
 	)
 
-	err := RunJob(context.Background(), testJob, func(ctx context.Context, _ *Job) error {
+	err := RunJob(context.Background(), testJob, func(ctx context.Context, job *Job) error {
+		runQueries(WithoutStatementSpans(ctx), t, database, 2)
 		runQueries(ctx, t, database, queries)
+
+		if got := job.SpanBudget(); got.Refused() != queries-budget || got.Bookkeeping() != 2 {
+			t.Errorf("inside the run: refused %d, bookkeeping %d", got.Refused(), got.Bookkeeping())
+		}
 
 		return nil
 	}, WithJobSpanBudget(budget))
@@ -350,6 +448,10 @@ func TestJobSpanBudget(t *testing.T) {
 
 	if refused, _ := spanAttribute(spans[budget], "db.spans_refused"); refused != "7" {
 		t.Errorf("db.spans_refused = %q, want 7", refused)
+	}
+
+	if calls, _ := spanAttribute(spans[budget], "db.bookkeeping_calls"); calls != "2" {
+		t.Errorf("db.bookkeeping_calls = %q, want 2", calls)
 	}
 }
 

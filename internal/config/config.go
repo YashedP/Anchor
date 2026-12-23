@@ -535,7 +535,7 @@ func envDuration(key string, def time.Duration) time.Duration {
 
 	d, err := time.ParseDuration(v)
 	if err != nil {
-		slog.Warn("config invalid duration, using default", "key", key, "value", v, "default", def)
+		slog.Warn("config invalid duration, using default", "key", key, "default", def.String())
 
 		return def
 	}
@@ -568,7 +568,7 @@ func envBool(key string, def bool) bool {
 	case "false", "0", "no", "n", "off":
 		return false
 	default:
-		slog.Warn("config invalid boolean, using default", "key", key, "value", value, "default", def)
+		slog.Warn("config invalid boolean, using default", "key", key, "default", def)
 
 		return def
 	}

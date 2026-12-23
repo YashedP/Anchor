@@ -182,19 +182,21 @@ func authenticateAPIKeyCredential(
 		return r, true
 	}
 
+	principal := model.Principal{
+		Subject:      key.UserID,
+		Kind:         model.CredentialKindAPIKey,
+		CredentialID: key.ID,
+		Scopes:       key.Actions,
+	}
+	// Before the rate limits, so a refused request's trace names its caller too.
+	tracePrincipal(r.Context(), principal)
+
 	if !enforceAuthenticatedRateLimit(w, r, limiters.PerKey, "key:"+key.ID) ||
 		!enforceAuthenticatedRateLimit(w, r, limiters.PerUser, "user:"+key.UserID) {
 		return r, true
 	}
 
-	ctx := ctxkeys.Set(r.Context(), ctxkeys.Principal, model.Principal{
-		Subject:      key.UserID,
-		Kind:         model.CredentialKindAPIKey,
-		CredentialID: key.ID,
-		Scopes:       key.Actions,
-	})
-
-	return r.WithContext(ctx), false
+	return r.WithContext(ctxkeys.Set(r.Context(), ctxkeys.Principal, principal)), false
 }
 
 func handleAPIKeyAuthenticationError(w http.ResponseWriter, r *http.Request, err error, ip, keyID string, limiters APIKeyRateLimiters) {

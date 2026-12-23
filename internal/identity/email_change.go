@@ -10,6 +10,7 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"github.com/YashedP/go-boilerplate/internal/identity/store"
+	"github.com/YashedP/go-boilerplate/internal/logger/logtext"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
 )
@@ -73,7 +74,7 @@ func (s *Service) RequestEmailChange(ctx context.Context, userID, sessionID, new
 	err = s.emailService.SendEmailChangeNotification(ctx, oldEmail, newEmail, displayName)
 	if err != nil {
 		// Log error but don't fail the request
-		slog.WarnContext(ctx, "failed to send email change notification", "error", err, "user_id", userID)
+		slog.WarnContext(ctx, "failed to send email change notification", "error", logtext.Error(err), "user_id", userID)
 	}
 
 	return &EmailAuthChallengeStart{ChallengeID: challenge.ID, BrowserSecret: browserSecret, ExpiresAt: expiresAt}, nil

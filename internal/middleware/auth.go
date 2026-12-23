@@ -13,6 +13,7 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
 	"github.com/YashedP/go-boilerplate/internal/identity"
+	"github.com/YashedP/go-boilerplate/internal/logger/logtext"
 	"github.com/YashedP/go-boilerplate/internal/model"
 )
 
@@ -64,11 +65,14 @@ func AuthMiddleware(
 				return
 			}
 
-			ctx := ctxkeys.Set(r.Context(), ctxkeys.Principal, model.Principal{
+			principal := model.Principal{
 				Subject:   claims.Subject,
 				Kind:      model.CredentialKindSession,
 				SessionID: claims.SessionID,
-			})
+			}
+			tracePrincipal(r.Context(), principal)
+
+			ctx := ctxkeys.Set(r.Context(), ctxkeys.Principal, principal)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
@@ -101,7 +105,7 @@ func EndedSessionGuard(sessions currentSessionReader, authCookies *httpcookie.Au
 				// a real fault rather than the ended session. Only internal IDs
 				// are logged, never the token or a cookie.
 				slog.WarnContext(r.Context(), "request failed after its session ended; answering 401",
-					"error", err,
+					"error", logtext.Error(err),
 					"request_id", ctxkeys.Get(r.Context(), ctxkeys.RequestID),
 					"user_id", principal.Subject,
 					"session_id", principal.SessionID,

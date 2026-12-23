@@ -268,39 +268,43 @@ func checkNoSecret(t *testing.T, span tracetest.SpanStub) {
 	}
 }
 
-func TestExternalFailureKeepsOnlyTheErrorType(t *testing.T) {
-	sdk := installInMemory(t)
+func TestFailureKeepsOnlyTheErrorType(t *testing.T) {
+	bothTransports(t, func(t *testing.T, wrap func(http.RoundTripper) http.RoundTripper) {
+		t.Helper()
 
-	transport := ExternalHTTPTransport(roundTripFunc(func(*http.Request) (*http.Response, error) {
-		return nil, errDial
-	}))
+		sdk := installInMemory(t)
 
-	request := httptest.NewRequestWithContext(context.Background(), "BREW", "https://Example.com/pot", nil)
+		transport := wrap(roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, errDial
+		}))
 
-	response, err := transport.RoundTrip(request)
-	if response != nil {
-		_ = response.Body.Close()
-	}
+		request := httptest.NewRequestWithContext(context.Background(), "BREW", "https://Example.com/pot", nil)
 
-	if !errors.Is(err, errDial) {
-		t.Fatalf("RoundTrip() error = %v, want the base's own", err)
-	}
+		response, err := transport.RoundTrip(request)
+		if response != nil {
+			_ = response.Body.Close()
+		}
 
-	spans := sdk.endedSpans(t)
-	if len(spans) != 1 {
-		t.Fatalf("exported %d spans, want 1", len(spans))
-	}
+		if !errors.Is(err, errDial) {
+			t.Fatalf("RoundTrip() error = %v, want the base's own", err)
+		}
 
-	span := spans[0]
-	if span.Name != "HTTP example.com" || span.Status.Code != codes.Error || span.Status.Description != "" || len(span.Events) != 0 {
-		t.Errorf("span = %q, %+v, %v, want an error with no text", span.Name, span.Status, span.Events)
-	}
+		spans := sdk.endedSpans(t)
+		if len(spans) != 1 {
+			t.Fatalf("exported %d spans, want 1", len(spans))
+		}
 
-	if kind, ok := spanAttribute(span, "error.type"); !ok || kind == "" {
-		t.Error("span has no error.type")
-	}
+		span := spans[0]
+		if span.Name != "HTTP example.com" || span.Status.Code != codes.Error || span.Status.Description != "" || len(span.Events) != 0 {
+			t.Errorf("span = %q, %+v, %v, want an error with no text", span.Name, span.Status, span.Events)
+		}
 
-	checkNoSecret(t, span)
+		if kind, ok := spanAttribute(span, "error.type"); !ok || kind == "" {
+			t.Error("span has no error.type")
+		}
+
+		checkNoSecret(t, span)
+	})
 }
 
 func TestWrappedTransportReusesConnections(t *testing.T) {

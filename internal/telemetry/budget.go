@@ -25,6 +25,8 @@ type spanBudgetKey struct{}
 type SpanBudget struct {
 	left    atomic.Int64
 	refused atomic.Int64
+	// bookkeeping counts calls kept out of the trace (WithoutStatementSpans).
+	bookkeeping atomic.Int64
 }
 
 // WithSpanBudget returns a context under which at most spans database spans
