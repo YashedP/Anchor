@@ -15,6 +15,7 @@ import (
 	"github.com/YashedP/Anchor/internal/config"
 	"github.com/YashedP/Anchor/internal/logger"
 	"github.com/YashedP/Anchor/internal/routes"
+	"github.com/YashedP/Anchor/internal/telemetry"
 )
 
 const (
@@ -57,7 +58,20 @@ func runMain() error {
 		return fmt.Errorf("load configuration: %w", err)
 	}
 
-	logger.Init(cfg.IsDevelopment(), cfg.SentryDSN)
+	logger.Init(cfg.IsDevelopment(), cfg.SentryDSN, cfg.ServiceName, cfg.AppEnv)
+
+	if !cfg.EnvFileLoaded {
+		slog.Info("no .env file found, using environment variables")
+	}
+
+	// The deferred flush runs after the server and database have stopped, so
+	// spans from the final requests are sent.
+	shutdownTelemetry := telemetry.Setup(ctx, telemetry.Config{
+		ServiceName: cfg.ServiceName,
+		Environment: cfg.AppEnv,
+		Endpoint:    cfg.OTLPEndpoint,
+	})
+	defer shutdownTelemetry()
 
 	application, err := app.New(ctx, cfg)
 	if err != nil {
@@ -71,7 +85,7 @@ func runMain() error {
 	handler := routes.SetupRoutes(application)
 	application.StartBackground(ctx)
 
-	slog.Info("server starting", "port", cfg.Port, "env", cfg.AppEnv, "url", cfg.AppURL)
+	slog.Info("server starting", "port", cfg.Port, "url", cfg.AppURL)
 
 	server := &http.Server{
 		Addr:              ":" + cfg.Port,

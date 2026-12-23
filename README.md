@@ -51,6 +51,14 @@ incident procedures are documented in [docs/operations.md](docs/operations.md).
 Backend startup applies any pending embedded Goose migrations before serving
 traffic.
 
+## Monitoring
+
+Every process logs JSON lines with `service`, `env` and trace ids, and the
+server sends OpenTelemetry traces and metrics to the collector named by
+`OTEL_EXPORTER_OTLP_ENDPOINT`. Leave it empty, the local default, to keep
+export off. Each delivery dispatch is one trace. See
+[Logs, traces and metrics](docs/operations.md#logs-traces-and-metrics).
+
 ## Scheduled authentication cleanup
 
 Expired authentication grants, email challenges, and sessions are removed by a

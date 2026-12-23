@@ -13,6 +13,8 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/jmoiron/sqlx"
 	_ "modernc.org/sqlite"
+
+	"github.com/YashedP/Anchor/internal/telemetry"
 )
 
 const (
@@ -37,10 +39,13 @@ func Init(ctx context.Context, driver, connection string) (*sqlx.DB, error) {
 
 	connection = normalizeConnection(driver, connection)
 
-	db, err := sqlx.Connect(driver, connection)
+	// The pool is opened through telemetry so queries inside a request are traced.
+	pool, err := telemetry.OpenDB(driver, connection)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect: %w", err)
 	}
+
+	db := sqlx.NewDb(pool, driver)
 
 	// Connection pool configuration (good defaults for all drivers)
 	db.SetMaxOpenConns(maxOpenConns)
@@ -51,6 +56,8 @@ func Init(ctx context.Context, driver, connection string) (*sqlx.DB, error) {
 
 	err = db.PingContext(ctx)
 	if err != nil {
+		_ = db.Close()
+
 		return nil, fmt.Errorf("failed to ping database: %w", err)
 	}
 

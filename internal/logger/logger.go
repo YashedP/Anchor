@@ -7,6 +7,8 @@ import (
 	"github.com/getsentry/sentry-go"
 	slogmulti "github.com/samber/slog-multi"
 	slogsentry "github.com/samber/slog-sentry/v2"
+
+	"github.com/YashedP/Anchor/internal/telemetry"
 )
 
 // Log is the global logger instance
@@ -18,7 +20,10 @@ var Log *slog.Logger
 // Development: Text format with Debug level
 // Production: JSON format with Info level
 // Optionally sends errors to Sentry for error tracking
-func Init(isDev bool, sentryDSN string) {
+//
+// Every stdout line carries service and env, plus trace_id and span_id when the
+// log call's context holds a span (docs/features/logging.md).
+func Init(isDev bool, sentryDSN, service, env string) {
 	var (
 		level    slog.Level
 		handlers []slog.Handler
@@ -37,6 +42,8 @@ func Init(isDev bool, sentryDSN string) {
 			Level: level,
 		}))
 	}
+
+	handlers[0] = telemetry.NewLogHandler(handlers[0], service, env)
 
 	// Optional Sentry handler (sends errors only)
 	if sentryDSN != "" {

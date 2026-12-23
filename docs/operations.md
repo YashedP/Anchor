@@ -61,6 +61,109 @@ Post-deploy smoke:
 4. trigger one Routine automation and complete its expected response;
 5. restart the backend and confirm active work resumes without duplication.
 
+## Logs, traces and metrics
+
+`internal/telemetry` is the shared setup from the boilerplate, built on
+OpenTelemetry. Monitoring never breaks Anchor: a bad endpoint or a collector
+that is down is logged as a warning and the telemetry is dropped, while
+requests and deliveries carry on.
+
+### Processes and names
+
+| Process | `service` | Runs |
+| --- | --- | --- |
+| `/app/server` | `anchor-api` | The API and, in the same process, the scheduler, dispatcher, notification sweeper and receipt reconciler |
+| `/app/dbcleanup` | The value of `OTEL_SERVICE_NAME` where it is run | The hourly authentication cleanup; logs only, no traces or metrics |
+
+`dbcleanup` run with `docker exec` inherits the container's `anchor-api`, and
+its output goes to whatever ran it, not to the container's log file, so the
+collector does not read it. To tell its lines apart there, run it as
+`OTEL_SERVICE_NAME=anchor-dbcleanup /app/dbcleanup ...`.
+
+### Log line
+
+Production prints one JSON object per line on stdout with `slog`'s default
+keys; development prints the same fields as text. Logs are never sent over the
+network: the host's collector reads Docker's log files.
+
+| Field | Source | Present |
+| --- | --- | --- |
+| `time`, `level`, `msg` | `slog` | Always |
+| `service` | `OTEL_SERVICE_NAME`, else `APP_NAME` in lower-kebab-case | Always |
+| `env` | `APP_ENV` | Always |
+| `trace_id`, `span_id` | The span in the log call's context | Inside a request or a delivery dispatch |
+| `request_id`, `user_id`, `session_id` | Request context | When known |
+
+Keep `msg` a fixed phrase and put changing values in fields. Do not pass
+`service`, `env`, `trace_id` or `span_id` as log fields; `slog` would print the
+key twice. Only a start that fails before the logger is set up, such as a
+configuration error, prints plain text.
+
+### Settings
+
+`compose.yaml` turns monitoring on for the deployment. The settings live in the
+Compose file, not in Dokploy's environment editor, and `environment` wins over
+the same name in `.env`:
+
+| Setting | Value in `compose.yaml` | Purpose |
+| --- | --- | --- |
+| `OTEL_SERVICE_NAME` | `anchor-api` | Names the process in the `service` log field, traces and metrics |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://otelcol-agent:4318` | The host's collector, OTLP over HTTP. The gRPC port, 4317, does not work |
+| `networks` | `dokploy-network`, external | The network the collector and Traefik share with the app |
+| `logging` | `json-file` with `labels: "com.docker.compose.project,com.docker.compose.service"`, `max-size: "20m"`, `max-file: "3"` | Docker copies the labels into each log line, so a line printed before the logger starts still has a name; at most 60 MB of logs per container |
+
+An empty endpoint keeps export off: log lines still carry trace ids and nothing
+is sent. A value that is not an `http` or `https` URL with a host also keeps
+export off and logs one `telemetry export disabled` warning.
+`compose.development.yaml` keeps local runs self-contained: it turns
+`dokploy-network` into a private network of the same name and takes the
+endpoint from `.env`, so export is off unless `.env` sets it.
+
+### What is traced
+
+- Every request except `GET /health` gets a server span named by its route
+  pattern, such as `POST /v1/notifications`, and the
+  `http.server.request.duration` metric labelled with method, status code and
+  route pattern only. Queries inside a request are child spans holding the SQL
+  text with placeholders, never argument values.
+- Each dispatch of a claimed delivery is one trace named `anchor.delivery`. It
+  holds the dispatcher's queries and a `pushover.send` span around the provider
+  call, and carries `anchor.notification_id`, `anchor.delivery_id`, `urgency`,
+  `outcome`, the attempt number, how long the delivery waited in the queue, and
+  the safe error code as `error.type` when the send failed. A retried delivery
+  makes one trace per attempt.
+- The request that creates a notification gets `anchor.notification_id` on its
+  span. Searching traces for that attribute finds the creating request and
+  every delivery attempt; searching logs for `notification_id` finds the same
+  lines with their `trace_id`.
+- The scheduler, sweeper and reconciler loops make no traces of their own, and
+  neither does a dispatcher poll that claims nothing, so idle loops do not fill
+  the trace store. Their log lines carry `notification_id` and `delivery_id`.
+- The Pushover client is not instrumented at the HTTP layer: Pushover gets no
+  `traceparent` header, and no provider URL, credential, message text or
+  response link is put on a span. A receipt callback's span records the route
+  pattern as its path, because the raw path holds the callback id.
+
+### Delivery metrics
+
+| Metric | Type | Labels |
+| --- | --- | --- |
+| `anchor.delivery.results` | Counter of dispatches | `outcome` (`accepted`, `retry_scheduled`, `suspended`, `failed`), `urgency` (`routine`, `important`, `emergency`), `error.type` (a safe error code, on failures) |
+| `anchor.delivery.send.duration` | Histogram, seconds, of one Pushover send call | `outcome` (`accepted`, `error`) |
+| `anchor.delivery.time_to_accept` | Histogram, seconds, from a delivery being queued to Pushover accepting it, retries included | `urgency` |
+
+Prometheus shows them as `anchor_delivery_results_total`,
+`anchor_delivery_send_duration_seconds` and
+`anchor_delivery_time_to_accept_seconds`. A label value must come from a short
+fixed list written in the code. Never use an id, an email address, a URL or an
+error message as a label; ids belong in logs and traces.
+
+### Finding a slow or failed delivery
+
+1. In Tempo, search `{ resource.service.name = "anchor-api" && name = "anchor.delivery" && span.outcome != "accepted" }` for failures, or add `duration > 2s` for slow ones.
+2. Open the trace: the `pushover.send` span shows the provider time and HTTP status, and the query spans show database time.
+3. Copy `anchor.notification_id` and search `{ span.anchor.notification_id = "<id>" }` for the creating request and the other attempts, or search Loki for the same id.
+
 ## Scheduled authentication cleanup
 
 Run `/app/dbcleanup -batch-size=500 -max-batches=10` hourly using the deployment
@@ -184,6 +287,8 @@ existing credentials unreadable.
 ### Stuck delivery and lease recovery
 
 Inspect structured logs by `notification_id` or `delivery_id`, not message text.
+Each dispatch is also one `anchor.delivery` trace carrying both ids; see
+[Finding a slow or failed delivery](#finding-a-slow-or-failed-delivery).
 Expired leases are reclaimed automatically. Confirm connection health and
 Pushover availability before restarting a worker. Do not edit attempt history;
 at-least-once submission means an ambiguous timeout can create a duplicate.

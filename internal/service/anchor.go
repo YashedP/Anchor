@@ -978,6 +978,7 @@ func (s *AnchorService) Trigger(ctx context.Context, userID, automationID string
 
 		return nil, false, fmt.Errorf("persist triggered notification: %w", err)
 	}
+	markNotificationCreated(ctx, notification)
 
 	return notification, false, nil
 }
@@ -1139,6 +1140,7 @@ func (s *AnchorService) CreateDirectNotification(
 
 		return nil, false, fmt.Errorf("persist direct notification: %w", err)
 	}
+	markNotificationCreated(ctx, notification)
 
 	return notification, false, nil
 }

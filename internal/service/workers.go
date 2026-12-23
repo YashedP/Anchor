@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/YashedP/Anchor/internal/model"
 	"github.com/YashedP/Anchor/internal/pushover"
@@ -46,6 +47,8 @@ type Workers struct {
 	waitGroup   sync.WaitGroup
 	// urgentClaims counts consecutive claims above Routine urgency.
 	urgentClaims atomic.Int32
+	// metrics are the delivery instruments, created once with the workers.
+	metrics deliveryInstruments
 }
 
 const (
@@ -70,6 +73,7 @@ func NewWorkers(
 	return &Workers{
 		repo: repo, anchor: anchor, tokens: tokens, provider: provider, clock: clock,
 		frontendURL: frontendURL, backendURL: backendURL, workerID: uuid.NewString(),
+		metrics: newDeliveryInstruments(),
 	}
 }
 
@@ -679,6 +683,16 @@ func (w *Workers) RunDispatcher(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+
+	// One trace per claimed delivery; the empty polls above make none.
+	ctx, span := startDeliverySpan(ctx, delivery, now.Time)
+	err = w.dispatchClaimedDelivery(ctx, delivery, now)
+	endDeliverySpan(span, err)
+
+	return err
+}
+
+func (w *Workers) dispatchClaimedDelivery(ctx context.Context, delivery *model.NotificationDelivery, now timestamp.Time) error {
 	notification, err := w.repo.Notification(ctx, delivery.UserID, delivery.NotificationID)
 	if err != nil {
 		return err
@@ -797,7 +811,19 @@ func (w *Workers) sendClaimedDelivery(
 	sendRequest := buildPushoverSendRequest(
 		delivery, notification, preparation.token, preparation.userKey, responseURL, callbackURL, expire,
 	)
-	result, sendErr := w.provider.Send(ctx, sendRequest)
+	sendCtx, sendSpan := startProviderSendSpan(ctx)
+	sendStarted := time.Now()
+	result, sendErr := w.provider.Send(sendCtx, sendRequest)
+	sendStatus := result.HTTPStatus
+	if status, ok := pushover.HTTPStatus(sendErr); ok {
+		sendStatus = status
+	}
+	sendErrorCode := ""
+	if sendErr != nil {
+		sendErrorCode = deliveryFailureCode(sendErr)
+	}
+	w.metrics.endProviderSendSpan(ctx, sendSpan, sendStarted, sendStatus, sendErrorCode)
+
 	finished := timestamp.From(w.clock.Now())
 	attemptNumber, countErr := w.repo.DeliveryAttemptCount(ctx, delivery.ID)
 	if countErr != nil {
@@ -809,6 +835,7 @@ func (w *Workers) sendClaimedDelivery(
 		ID: uuid.NewString(), DeliveryID: delivery.ID, UserID: delivery.UserID,
 		AttemptNumber: attemptNumber, StartedAt: now, FinishedAt: &finished,
 	}
+	trace.SpanFromContext(ctx).SetAttributes(deliveryAttemptKey.Int(attemptNumber))
 	if result.RequestID != "" {
 		attempt.ProviderRequestID = &result.RequestID
 	}
@@ -844,6 +871,10 @@ func (w *Workers) acceptProviderDelivery(
 	finished timestamp.Time,
 	expire int,
 ) error {
+	// The provider has the message whatever happens to the bookkeeping below.
+	w.metrics.recordOutcome(ctx, delivery, deliveryOutcomeAccepted, "")
+	w.metrics.recordAccepted(ctx, delivery, finished.Time)
+
 	attempt.Outcome = "accepted"
 	if err := w.repo.RecordAttempt(ctx, attempt); err != nil {
 		return err
@@ -922,6 +953,7 @@ func (w *Workers) handleProviderDeliveryFailure(
 		slog.WarnContext(ctx, "Anchor delivery suspended for invalid credentials",
 			"automation_id", notification.AutomationID, "notification_id", notification.ID,
 			"delivery_id", delivery.ID, "safe_error", safeCode)
+		w.metrics.recordOutcome(ctx, delivery, deliveryOutcomeSuspended, safeCode)
 		return w.repo.RetryDelivery(
 			ctx,
 			delivery.ID,
@@ -941,6 +973,7 @@ func (w *Workers) handleProviderDeliveryFailure(
 		slog.WarnContext(ctx, "Anchor delivery failed",
 			"automation_id", notification.AutomationID, "notification_id", notification.ID,
 			"delivery_id", delivery.ID, "attempt", attemptNumber, "safe_error", safeCode)
+		w.metrics.recordOutcome(ctx, delivery, deliveryOutcomeFailed, safeCode)
 		return err
 	}
 
@@ -953,6 +986,7 @@ func (w *Workers) handleProviderDeliveryFailure(
 		"automation_id", notification.AutomationID, "notification_id", notification.ID,
 		"delivery_id", delivery.ID, "attempt", attemptNumber,
 		"next_attempt_at", nextAttempt.String(), "safe_error", safeCode)
+	w.metrics.recordOutcome(ctx, delivery, deliveryOutcomeRetry, safeCode)
 
 	return w.repo.RetryDelivery(ctx, delivery.ID, nextAttempt, finished, delivery.ProviderState)
 }
@@ -1030,7 +1064,8 @@ func (w *Workers) exhaustDeliveryRecovery(
 		"automation_id", notification.AutomationID,
 		"notification_id", notification.ID,
 		"delivery_id", delivery.ID,
-		"safe_error", "provider_temporary_exhausted")
+		"safe_error", safeCode)
+	w.metrics.recordOutcome(ctx, delivery, deliveryOutcomeFailed, safeCode)
 
 	return err
 }

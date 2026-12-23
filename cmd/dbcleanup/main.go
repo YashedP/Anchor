@@ -16,6 +16,7 @@ import (
 	"github.com/YashedP/Anchor/internal/db"
 	"github.com/YashedP/Anchor/internal/identity"
 	"github.com/YashedP/Anchor/internal/identity/store"
+	"github.com/YashedP/Anchor/internal/logger"
 	"github.com/YashedP/Anchor/internal/service"
 	"github.com/YashedP/Anchor/internal/timestamp"
 )
@@ -47,6 +48,13 @@ func runMain() error {
 	if err != nil {
 		return fmt.Errorf("load configuration: %w", err)
 	}
+
+	logger.Init(cfg.IsDevelopment(), cfg.SentryDSN, cfg.ServiceName, cfg.AppEnv)
+
+	if !cfg.EnvFileLoaded {
+		slog.Info("no .env file found, using environment variables")
+	}
+
 	database, err := db.Init(ctx, cfg.DBDriver, cfg.DBConnection)
 	if err != nil {
 		return fmt.Errorf("initialize database: %w", err)

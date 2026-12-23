@@ -175,6 +175,10 @@ func newAuthenticatedSecurityRouteFixtureWithSQLiteOptions(tb testing.TB, sqlite
 		PushoverConnectionService: service.NewPushoverConnectionService(
 			anchorRepo, anchor, routeAcceptingPushover{}, service.SystemClock{},
 		),
+		// Never started, and no route here sends: only the receipt callback uses it.
+		Workers: service.NewWorkers(
+			anchorRepo, anchor, nil, nil, service.SystemClock{}, cfg.FrontendURL, cfg.AppURL,
+		),
 		APIKeyService: apiKeys,
 		APIKeyRateLimiters: middleware.APIKeyRateLimiters{
 			PerKey:    routeAllowLimiter{},
