@@ -196,9 +196,27 @@ func shownAsUnavailable(err error) string {
 
 // idempotencyKeyReused names the notification a refused request's key belongs to.
 func idempotencyKeyReused(ctx context.Context, existing *model.Notification) {
+	recordKeyReused(ctx, existing, keyReusedNote(existing))
+}
+
+// triggerKeyReused is idempotencyKeyReused for a trigger. The scheduler is refused
+// again at every tick, and its rule's failure has a line, spaced, so this has none.
+func triggerKeyReused(ctx context.Context, existing *model.Notification, scheduled bool) {
+	note := keyReusedNote(existing)
+	if scheduled {
+		note = note.LoggedElsewhere()
+	}
+
+	recordKeyReused(ctx, existing, note)
+}
+
+func keyReusedNote(existing *model.Notification) decision.Note {
+	return decision.New(vocabulary.RequestRefused, "idempotency_key_reused", decision.Time("created_at", existing.CreatedAt.Time))
+}
+
+func recordKeyReused(ctx context.Context, existing *model.Notification, note decision.Note) {
 	noteWork(ctx, notificationAttributes(existing)...)
-	decided(ctx, existing, decision.New(vocabulary.RequestRefused, "idempotency_key_reused",
-		decision.Time("created_at", existing.CreatedAt.Time)))
+	decided(ctx, existing, note)
 }
 
 // reminderKeySeen records that a Reminder was asked for again with the same key:

@@ -970,7 +970,7 @@ func (s *AnchorService) Trigger(ctx context.Context, userID, automationID string
 		switch {
 		case lookupErr == nil:
 			if existing.CanonicalRequestHash == nil || *existing.CanonicalRequestHash != hash {
-				idempotencyKeyReused(ctx, existing)
+				triggerKeyReused(ctx, existing, input.Scheduled)
 
 				return nil, false, repository.ErrIdempotencyConflict
 			}

@@ -348,6 +348,46 @@ func TestATickEndedByOneBadRuleSaysWhatWaits(t *testing.T) {
 	}
 }
 
+// Hypothesis: a caller's key that is the scheduler's own for an occurrence makes the
+// rule fail at every tick, and each tick writes a line that names the notification.
+func TestAKeyTheSchedulerCannotUseIsNotSaidAtEveryTick(t *testing.T) {
+	traced := newTracedWorkers(t)
+	rule := createScheduledAutomationFor(t, traced.anchor)
+	traced.exec("UPDATE notification_rules SET next_due_at='2026-07-04T11:59:00Z' WHERE id=$1", rule.ID)
+
+	trigger := func(isTest bool) func(context.Context) error {
+		return func(ctx context.Context) error {
+			_, _, err := traced.anchor.Trigger(ctx, tracedOwner, rule.ID, service.TriggerInput{
+				IdempotencyKey: "schedule:2026-07-04T11:59:00Z", IsTest: isTest,
+			})
+
+			return err
+		}
+	}
+	traced.want(trigger(false))
+
+	for range 5 {
+		notes, err := traced.decide(traced.workers.RunScheduler)
+		if !errors.Is(err, repository.ErrIdempotencyConflict) {
+			t.Fatalf("RunScheduler() error = %v", err)
+		}
+		decisiontest.WantOne(t, notes, "request_refused idempotency_key_reused rule_id="+rule.ID)
+		traced.wait(30 * time.Second)
+	}
+	if lines := traced.decisionLines("idempotency_key_reused"); lines != 0 || len(traced.lines.With("Anchor worker item failed")) != 1 {
+		t.Errorf("%d lines beside the rule's own:\n%s", lines, traced.lines)
+	}
+
+	// A caller is told apart by its own line, for both.
+	if _, err := traced.decide(trigger(true)); !errors.Is(err, repository.ErrIdempotencyConflict) {
+		t.Fatalf("Trigger() error = %v", err)
+	}
+	traced.want(trigger(false), "duplicate_ignored idempotency_key_seen rule_id="+rule.ID)
+	if traced.decisionLines("idempotency_key_reused") != 1 || traced.decisionLines("idempotency_key_seen") != 1 {
+		t.Errorf("a caller's repeat has no line:\n%s", traced.lines)
+	}
+}
+
 // Hypothesis: a rule or a prompt that waits for credentials says so at every tick,
 // or is not counted after its first line.
 func TestAHeldRuleIsCountedAndSaidOnceAnHour(t *testing.T) {
