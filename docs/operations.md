@@ -141,7 +141,8 @@ endpoint from `.env`, so export is off unless `.env` sets it.
   the trace store. Their log lines carry `notification_id` and `delivery_id`.
 - The Pushover client is not instrumented at the HTTP layer: Pushover gets no
   `traceparent` header, and no provider URL, credential, message text or
-  response link is put on a span.
+  response link is put on a span. A receipt callback's span records the route
+  pattern as its path, because the raw path holds the callback id.
 
 ### Delivery metrics
 

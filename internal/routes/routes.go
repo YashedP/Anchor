@@ -94,7 +94,7 @@ func SetupRoutes(app *app.App) http.Handler {
 	router.HandleAPI("POST /v1/notification-responses/{notification_public_id}/complete", notificationResponse.APIComplete, anchorRateLimiter.LimitResponse)
 	router.HandleAPI("POST /v1/notification-responses/{notification_public_id}/snooze", notificationResponse.APISnooze, anchorRateLimiter.LimitResponse)
 	router.HandleAPI("POST /v1/notification-responses/{notification_public_id}/skip", notificationResponse.APISkip, anchorRateLimiter.LimitResponse)
-	router.HandleAPI("POST /webhooks/pushover/receipts/{delivery_public_id}", pushoverCallback.APIReceipt, anchorRateLimiter.LimitCallback)
+	router.HandleAPI("POST /webhooks/pushover/receipts/{delivery_public_id}", pushoverCallback.APIReceipt, anchorRateLimiter.LimitCallback, middleware.HideSpanPath)
 	router.HandleBearer("GET /v1/me", model.APIActionAccountRead, me.APIGet, middleware.RequireAPIAuth)
 
 	// ============================================================================
