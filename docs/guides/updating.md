@@ -41,6 +41,13 @@ When a merge brings in `internal/telemetry`:
 - Spans hold an error's kind and never its text. Remove the product's own `span.RecordError` calls and status descriptions, and log the text inside the job. See [Tracing your own work](../features/logging.md#tracing-your-own-work).
 - Log an error from an outbound call through `internal/logger/logtext`, and check the product's log lines against the [levels](../features/logging.md#levels).
 - `cmd/dbcleanup` sends metrics and traces: prefix its scheduled command with `OTEL_SERVICE_NAME=<product>-cleanup`.
+- The request line has `route`, not `path`. Change dashboards, alerts, and saved searches that read `path` on `http request`, `rate limit exceeded`, or `csrf validation failed`.
+- Pass the product's router to `telemetry.HTTPMiddleware(telemetry.WithRoutes(mux))`. Name every path parameter whose value is a credential in `telemetry.WithSecretPathParameters`, and remove any log line of the product's own that prints `r.URL.Path`.
+- A client whose path or query holds a credential or a personal identifier uses a plain transport and `telemetry.StartClientCall`.
+- Requests have span budgets by default: 200 statements, 50 outside calls. A product with larger requests sets `telemetry.WithRequestSpanBudgets`.
+- Replace the product's own wait spans and client-span budget with `telemetry.StartWait` and `telemetry.WithClientSpanBudget`; keep its reasons as `telemetry.WaitReason` constants.
+- Every binary calls `logger.Flush()` last, before `os.Exit` too.
+- Object keys are recorded on storage spans. A product whose keys hold more than internal ids removes `storage.key` in `internal/storage/trace.go`.
 - `compose.yaml` now sets `OTEL_SERVICE_NAME: boilerplate-api`, the endpoint, `dokploy-network`, and a `logging` block. In the Compose file the product deploys, on every service:
   - set `OTEL_SERVICE_NAME` to the process's own name, `<product>-api`, `<product>-worker`, and so on; never keep `boilerplate-api` and never share one name between two processes;
   - set `OTEL_EXPORTER_OTLP_ENDPOINT: http://otelcol-agent:4318`, the full OTLP/HTTP URL; without it only the log fields change;
