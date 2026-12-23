@@ -43,9 +43,9 @@ func NewAnchorRateLimiter(resolver clientIPResolver) *AnchorRateLimiter {
 
 func (l *AnchorRateLimiter) LimitReminderManagement(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		allowed, _ := l.reminder.Reserve("user:" + ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject)
+		allowed, retryAfter := l.reminder.Reserve("user:" + ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject)
 		if !allowed {
-			telemetry.RecordLimiter(r.Context(), limiterReminderManagement)
+			refuseLimited(r, limiterReminderManagement, retryAfter)
 
 			return api.RateLimited("Too many Reminder changes. Try again later.")
 		}
@@ -57,13 +57,13 @@ func (l *AnchorRateLimiter) LimitReminderManagement(next api.HandlerFunc) api.Ha
 func (l *AnchorRateLimiter) LimitResponse(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
 		tokenHash := sha256.Sum256([]byte(r.Header.Get("X-Anchor-Response-Token")))
-		allowed, _ := l.response.Reserve(
+		allowed, retryAfter := l.response.Reserve(
 			"ip:"+l.resolver.Resolve(r),
 			"notification:"+r.PathValue("notification_public_id"),
 			"token_hash:"+hex.EncodeToString(tokenHash[:]),
 		)
 		if !allowed {
-			telemetry.RecordLimiter(r.Context(), limiterResponseLink)
+			refuseLimited(r, limiterResponseLink, retryAfter)
 
 			return api.RateLimited("Too many response-link attempts. Try again later.")
 		}
@@ -74,12 +74,12 @@ func (l *AnchorRateLimiter) LimitResponse(next api.HandlerFunc) api.HandlerFunc 
 
 func (l *AnchorRateLimiter) LimitCallback(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		allowed, _ := l.callback.Reserve(
+		allowed, retryAfter := l.callback.Reserve(
 			"ip:"+l.resolver.Resolve(r),
 			"delivery:"+r.PathValue("delivery_public_id"),
 		)
 		if !allowed {
-			telemetry.RecordLimiter(r.Context(), limiterReceiptCallback)
+			refuseLimited(r, limiterReceiptCallback, retryAfter)
 
 			return api.RateLimited("Too many callback attempts. Try again later.")
 		}
@@ -90,17 +90,24 @@ func (l *AnchorRateLimiter) LimitCallback(next api.HandlerFunc) api.HandlerFunc 
 
 func (l *AnchorRateLimiter) LimitOwnerAction(next api.HandlerFunc) api.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		allowed, _ := l.owner.Reserve(
+		allowed, retryAfter := l.owner.Reserve(
 			"ip:"+l.resolver.Resolve(r),
 			"user:"+ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject,
 			"path:"+r.URL.Path,
 		)
 		if !allowed {
-			telemetry.RecordLimiter(r.Context(), limiterOwnerAction)
+			refuseLimited(r, limiterOwnerAction, retryAfter)
 
 			return api.RateLimited("Too many notification actions. Try again later.")
 		}
 
 		return next(w, r)
 	}
+}
+
+// refuseLimited puts the limiter's name on the request's line and span, and counts
+// the refusal. retryAfter is not in the answer: it was not before.
+func refuseLimited(r *http.Request, limiter string, retryAfter time.Duration) {
+	telemetry.RecordLimiter(r.Context(), limiter)
+	recordRateLimited(r.Context(), limiter, max(1, int(retryAfter.Seconds())))
 }

@@ -14,9 +14,12 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/YashedP/Anchor/internal/decision"
+	"github.com/YashedP/Anchor/internal/metrics"
 	"github.com/YashedP/Anchor/internal/model"
 	"github.com/YashedP/Anchor/internal/repository"
 	"github.com/YashedP/Anchor/internal/timestamp"
+	"github.com/YashedP/Anchor/internal/vocabulary"
 )
 
 var (
@@ -167,13 +170,7 @@ func (s *AnchorService) UpdateSettings(ctx context.Context, userID string, input
 	}
 
 	if previousTimezone != "" && previousTimezone != updated.HomeTimezone {
-		if err := s.recomputeScheduledAutomations(ctx, userID, updated.HomeTimezone, now); err != nil {
-			return nil, err
-		}
-		if err := s.recomputeBirthdayReminders(ctx, userID, updated.HomeTimezone, now); err != nil {
-			return nil, err
-		}
-		if err := s.recomputeExpirationReminders(ctx, userID, updated.HomeTimezone, now); err != nil {
+		if err := s.moveToTimezone(ctx, userID, updated.HomeTimezone, now); err != nil {
 			return nil, err
 		}
 	}
@@ -188,9 +185,36 @@ func (s *AnchorService) UpdateSettings(ctx context.Context, userID string, input
 				return nil, fmt.Errorf("cancel paused notification deliveries: %w", cancelErr)
 			}
 		}
+		if len(notificationIDs) > 0 {
+			decision.Record(ctx, decision.New(vocabulary.NotificationSuppressed, "pause_started",
+				decision.Int("count", len(notificationIDs)), decision.Time("paused_until", updated.GlobalPauseUntil.Time),
+				decision.ID("first_notification_id", notificationIDs[0])))
+			metrics.NotificationsEnded(ctx, string(model.NotificationSuppressed), metrics.EndedGlobalPause, len(notificationIDs))
+		}
 	}
 
 	return updated, nil
+}
+
+// moveToTimezone computes every rule's next run again. The new zone is saved by
+// then, so the choice is recorded also when a rule stops it half-way. Which zones is
+// left out: they say where a person lives.
+func (s *AnchorService) moveToTimezone(ctx context.Context, userID, timezone string, now timestamp.Time) error {
+	automations, err := s.recomputeScheduledAutomations(ctx, userID, timezone, now)
+
+	birthdays, expirations := 0, 0
+	if err == nil {
+		birthdays, err = s.recomputeBirthdayReminders(ctx, userID, timezone, now)
+	}
+	if err == nil {
+		expirations, err = s.recomputeExpirationReminders(ctx, userID, timezone, now)
+	}
+
+	decision.Record(ctx, decision.New(vocabulary.PromptDeferred, "timezone_changed",
+		decision.Int("count", automations+birthdays+expirations), decision.Int("automations", automations),
+		decision.Int("birthdays", birthdays), decision.Int("expirations", expirations), decision.Bool("finished", err == nil)))
+
+	return err
 }
 
 func valueOrCurrent(value *int, current int) int {
@@ -270,13 +294,25 @@ func (s *AnchorService) prepareDeliveryIntegrationUpdate(
 		}
 	}
 	if (input.ClearPushoverCredentials || supplied) && settings.HasPushoverCredentials {
-		if err := s.cancelOwnerReceiptsForCredentialChange(ctx, userID, now); err != nil {
+		notifications, receipts, err := s.cancelOwnerReceiptsForCredentialChange(ctx, userID, now)
+		if err != nil {
 			return deliveryIntegrationUpdate{}, err
+		}
+		if receipts > 0 {
+			decision.Record(ctx, decision.New(vocabulary.GaveUp, "credentials_changed",
+				decision.Int("receipts_canceled", receipts), decision.Int("notifications", notifications),
+				decision.Bool("cleared", input.ClearPushoverCredentials)))
 		}
 	}
 	if input.ClearPushoverCredentials {
-		if _, err := s.repo.CancelActiveNotifications(ctx, userID, now); err != nil {
+		canceled, err := s.repo.CancelActiveNotifications(ctx, userID, now)
+		if err != nil {
 			return deliveryIntegrationUpdate{}, err
+		}
+		if len(canceled) > 0 {
+			decision.Record(ctx, decision.New(vocabulary.GaveUp, "credentials_cleared",
+				decision.Int("count", len(canceled)), decision.ID("first_notification_id", canceled[0])))
+			metrics.NotificationsEnded(ctx, string(model.NotificationCanceled), metrics.EndedCredentialsCleared, len(canceled))
 		}
 		settings.ConnectionHealth = model.ConnectionUntested
 		settings.ConnectionLastTestedAt = nil
@@ -364,25 +400,28 @@ func (s *AnchorService) encryptDeliveryIntegration(
 	return integration, nil
 }
 
+// cancelOwnerReceiptsForCredentialChange returns how many notifications had a
+// receipt, and how many receipts Pushover confirmed canceled.
 func (s *AnchorService) cancelOwnerReceiptsForCredentialChange(
 	ctx context.Context,
 	userID string,
 	now timestamp.Time,
-) error {
+) (int, int, error) {
 	deliveries, err := s.repo.UserActiveReceipts(ctx, userID)
 	if err != nil {
-		return fmt.Errorf("list receipts before credential change: %w", err)
+		return 0, 0, fmt.Errorf("list receipts before credential change: %w", err)
 	}
 	if len(deliveries) == 0 {
-		return nil
+		return 0, 0, nil
 	}
 	if s.provider == nil {
-		return ErrPushoverUnavailable
+		return 0, 0, ErrPushoverUnavailable
 	}
 	token, _, err := s.PushoverCredentials(ctx, userID)
 	if err != nil {
-		return fmt.Errorf("load prior credentials for receipt cancellation: %w", err)
+		return 0, 0, fmt.Errorf("load prior credentials for receipt cancellation: %w", err)
 	}
+	canceled := 0
 	notifications := make(map[string]struct{}, len(deliveries))
 	for _, delivery := range deliveries {
 		if _, seen := notifications[delivery.NotificationID]; seen {
@@ -391,43 +430,47 @@ func (s *AnchorService) cancelOwnerReceiptsForCredentialChange(
 		notifications[delivery.NotificationID] = struct{}{}
 		receipts, cancelErr := s.repo.CancelNotificationDeliveries(ctx, userID, delivery.NotificationID, now)
 		if cancelErr != nil {
-			return fmt.Errorf("durably cancel receipt before credential change: %w", cancelErr)
+			return 0, 0, fmt.Errorf("durably cancel receipt before credential change: %w", cancelErr)
 		}
 		for _, receipt := range receipts {
 			if cancelErr := s.provider.Cancel(ctx, token, receipt); cancelErr != nil {
-				return fmt.Errorf("cancel provider receipt before credential change: %w", cancelErr)
+				return 0, 0, fmt.Errorf("cancel provider receipt before credential change: %w", cancelErr)
 			}
+			canceled++
 		}
 	}
 
-	return nil
+	return len(notifications), canceled, nil
 }
 
+// recomputeScheduledAutomations returns how many next runs moved.
 func (s *AnchorService) recomputeScheduledAutomations(
 	ctx context.Context,
 	userID, timezone string,
 	now timestamp.Time,
-) error {
+) (int, error) {
+	moved := 0
 	for offset := 0; ; offset += 100 {
 		automations, err := s.repo.AutomationsForRecompute(ctx, userID, 100, offset)
 		if err != nil {
-			return fmt.Errorf("list reminders for timezone change: %w", err)
+			return moved, fmt.Errorf("list reminders for timezone change: %w", err)
 		}
 		for _, automation := range automations {
 			next, nextErr := NextScheduleInstant(automation.Schedule, timezone, now.Time)
 			if nextErr != nil {
-				return fmt.Errorf("recompute reminder: %w", nextErr)
+				return moved, fmt.Errorf("recompute reminder: %w", nextErr)
 			}
 			var nextTimestamp *timestamp.Time
 			if !next.IsZero() {
 				nextTimestamp = timestamp.Ptr(next)
 			}
 			if updateErr := s.repo.UpdateAutomationNextDue(ctx, userID, automation.ID, nextTimestamp, now); updateErr != nil {
-				return fmt.Errorf("save recomputed reminder: %w", updateErr)
+				return moved, fmt.Errorf("save recomputed reminder: %w", updateErr)
 			}
+			moved += movedBy(automation.NextDueAt, nextTimestamp)
 		}
 		if len(automations) < 100 {
-			return nil
+			return moved, nil
 		}
 	}
 }
@@ -741,6 +784,10 @@ func (s *AnchorService) DeleteAutomation(ctx context.Context, userID, automation
 	if err := s.repo.DeleteAutomation(ctx, userID, automationID); err != nil {
 		return fmt.Errorf("delete automation: %w", err)
 	}
+	// Its notifications, deliveries and attempts go with the row, so this is all
+	// that says where they went.
+	decision.Record(ctx, decision.New(vocabulary.GaveUp, "automation_deleted",
+		decision.ID("rule_id", automationID), decision.Int("receipts_canceled", len(deliveries))))
 
 	return nil
 }
@@ -771,6 +818,7 @@ func (s *AnchorService) PrepareAccountDeletion(ctx context.Context, userID strin
 			return fmt.Errorf("cancel account receipt before deletion: %w", err)
 		}
 	}
+	decision.Record(ctx, decision.New(vocabulary.GaveUp, "account_deleted", decision.Int("receipts_canceled", len(deliveries))))
 
 	return nil
 }
@@ -886,7 +934,7 @@ func (s *AnchorService) CompleteNextAutomation(
 		return nil, false, fmt.Errorf("complete automation next run: %w", err)
 	}
 
-	notificationCreated(ctx, notification)
+	notificationCreated(ctx, notification, settings.GlobalPauseUntil)
 
 	return &model.CompleteNextAutomationResponse{
 		Notification: notification,
@@ -922,11 +970,11 @@ func (s *AnchorService) Trigger(ctx context.Context, userID, automationID string
 		switch {
 		case lookupErr == nil:
 			if existing.CanonicalRequestHash == nil || *existing.CanonicalRequestHash != hash {
-				noteWork(ctx, notificationAttributes(existing)...)
+				triggerKeyReused(ctx, existing, input.Scheduled)
 
 				return nil, false, repository.ErrIdempotencyConflict
 			}
-			notificationReplayed(ctx, existing)
+			triggerReplayed(ctx, existing, input.Scheduled)
 
 			return existing, true, nil
 		case !errors.Is(lookupErr, repository.ErrNotificationNotFound):
@@ -943,6 +991,7 @@ func (s *AnchorService) Trigger(ctx context.Context, userID, automationID string
 	}
 
 	now := timestamp.From(s.clock.Now())
+	var superseded *model.Notification
 	if input.Scheduled && !automation.OverlapEnabled {
 		previous, previousErr := s.repo.LatestNotificationForAutomation(
 			ctx,
@@ -951,13 +1000,17 @@ func (s *AnchorService) Trigger(ctx context.Context, userID, automationID string
 			input.IdempotencyKey,
 		)
 		if previousErr == nil && !previous.Terminal() {
-			if _, updateErr := s.repo.UpdateNotificationState(ctx, userID, previous.ID,
+			updated, updateErr := s.repo.UpdateNotificationState(ctx, userID, previous.ID,
 				[]model.NotificationState{model.NotificationQueued, model.NotificationActive, model.NotificationSnoozed},
-				model.NotificationMissed, now, nil, nil); updateErr != nil {
+				model.NotificationMissed, now, nil, nil)
+			if updateErr != nil {
 				return nil, false, fmt.Errorf("supersede prior notification: %w", updateErr)
 			}
 			if _, cancelErr := s.repo.CancelNotificationDeliveries(ctx, userID, previous.ID, now); cancelErr != nil {
 				return nil, false, fmt.Errorf("cancel superseded notification deliveries: %w", cancelErr)
+			}
+			if notificationEnded(ctx, updated, model.NotificationMissed, metrics.EndedSuperseded) {
+				superseded = previous
 			}
 		} else if previousErr != nil && !errors.Is(previousErr, repository.ErrNotificationNotFound) {
 			return nil, false, fmt.Errorf("load prior notification for supersession: %w", previousErr)
@@ -970,6 +1023,11 @@ func (s *AnchorService) Trigger(ctx context.Context, userID, automationID string
 	}
 
 	notification := newAutomationNotification(automation, settings, input, hash, now, state)
+	if superseded != nil {
+		decided(ctx, superseded, decision.New(vocabulary.NotificationMissed, "superseded_by_next_run",
+			decision.ID("next_notification_id", notification.ID), decision.Int("prompts_sent", superseded.PromptCount),
+			decision.Name("state_before", string(superseded.State))))
+	}
 
 	if state == model.NotificationSuppressed {
 		notification.SuppressedAt = &now
@@ -981,7 +1039,7 @@ func (s *AnchorService) Trigger(ctx context.Context, userID, automationID string
 		if input.IdempotencyKey != "" {
 			existing, lookupErr := s.repo.AutomationNotificationByIdempotency(ctx, userID, automationID, input.IdempotencyKey)
 			if lookupErr == nil && existing.CanonicalRequestHash != nil && *existing.CanonicalRequestHash == hash {
-				notificationReplayed(ctx, existing)
+				triggerReplayed(ctx, existing, input.Scheduled)
 
 				return existing, true, nil
 			}
@@ -989,7 +1047,7 @@ func (s *AnchorService) Trigger(ctx context.Context, userID, automationID string
 
 		return nil, false, fmt.Errorf("persist triggered notification: %w", err)
 	}
-	notificationCreated(ctx, notification)
+	notificationCreated(ctx, notification, settings.GlobalPauseUntil)
 
 	return notification, false, nil
 }
@@ -1084,7 +1142,7 @@ func (s *AnchorService) CreateDirectNotification(
 	switch {
 	case lookupErr == nil:
 		if existing.CanonicalRequestHash == nil || *existing.CanonicalRequestHash != hash {
-			noteWork(ctx, notificationAttributes(existing)...)
+			idempotencyKeyReused(ctx, existing)
 
 			return nil, false, repository.ErrIdempotencyConflict
 		}
@@ -1156,7 +1214,7 @@ func (s *AnchorService) CreateDirectNotification(
 
 		return nil, false, fmt.Errorf("persist direct notification: %w", err)
 	}
-	notificationCreated(ctx, notification)
+	notificationCreated(ctx, notification, settings.GlobalPauseUntil)
 
 	return notification, false, nil
 }
@@ -1312,6 +1370,7 @@ func (s *AnchorService) Respond(ctx context.Context, userID, notificationID, act
 				return nil, fmt.Errorf("cancel acknowledged delivery cycle: %w", cancelErr)
 			}
 			notificationAnswered(ctx, notification, updated, action)
+			acknowledged(ctx, updated, nextPrompt)
 
 			return updated, nil
 		} else {

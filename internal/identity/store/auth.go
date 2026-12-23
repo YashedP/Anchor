@@ -16,9 +16,12 @@ var (
 	ErrAuthGrantNotFound          = errors.New("auth grant not found")
 	ErrEmailAuthChallengeNotFound = errors.New("email auth challenge not found")
 	ErrEmailAuthCodeInvalid       = errors.New("email auth code invalid")
-	ErrPasswordStateChanged       = errors.New("password changed concurrently")
-	ErrPendingEmailMissing        = errors.New("pending email missing")
-	ErrPendingEmailMismatch       = errors.New("pending email does not match challenge")
+	// ErrEmailAuthAttemptsUsed is an ErrEmailAuthChallengeNotFound: this wrong code
+	// was the last one the challenge allowed. Only the log tells them apart.
+	ErrEmailAuthAttemptsUsed = fmt.Errorf("%w: last attempt used", ErrEmailAuthChallengeNotFound)
+	ErrPasswordStateChanged  = errors.New("password changed concurrently")
+	ErrPendingEmailMissing   = errors.New("pending email missing")
+	ErrPendingEmailMismatch  = errors.New("pending email does not match challenge")
 )
 
 // AuthRepository owns transactions spanning authentication-related tables.
@@ -47,7 +50,20 @@ const (
 	emailAuthChallengeVerified emailAuthChallengeVerification = iota
 	emailAuthChallengeRetryableFailure
 	emailAuthChallengeTerminalFailure
+	emailAuthChallengeAttemptsUsed
 )
+
+// refusal is the error for a code that was not accepted.
+func (v emailAuthChallengeVerification) refusal() error {
+	switch v {
+	case emailAuthChallengeRetryableFailure:
+		return ErrEmailAuthCodeInvalid
+	case emailAuthChallengeAttemptsUsed:
+		return ErrEmailAuthAttemptsUsed
+	default:
+		return ErrEmailAuthChallengeNotFound
+	}
+}
 
 const emailAuthChallengeColumns = "id, user_id, session_id, email, purpose, browser_secret_hash, code_hash, failed_attempts, expires_at, created_at"
 
@@ -165,11 +181,7 @@ func (r *authRepository) CompleteEmailChange(
 			return nil, fmt.Errorf("commit failed email change code attempt: %w", err)
 		}
 
-		if verification == emailAuthChallengeRetryableFailure {
-			return nil, ErrEmailAuthCodeInvalid
-		}
-
-		return nil, ErrEmailAuthChallengeNotFound
+		return nil, verification.refusal()
 	}
 
 	if user.PendingEmail == nil || *user.PendingEmail == "" {
@@ -320,11 +332,7 @@ func (r *authRepository) CompletePasswordResetChallenge(
 			return fmt.Errorf("commit failed password reset code attempt: %w", err)
 		}
 
-		if verification == emailAuthChallengeRetryableFailure {
-			return ErrEmailAuthCodeInvalid
-		}
-
-		return ErrEmailAuthChallengeNotFound
+		return verification.refusal()
 	}
 
 	grant.UserID = *challenge.UserID
@@ -418,11 +426,7 @@ func (r *authRepository) CompleteEmailSignIn(
 			return nil, fmt.Errorf("commit failed email-code attempt: %w", err)
 		}
 
-		if verification == emailAuthChallengeRetryableFailure {
-			return nil, ErrEmailAuthCodeInvalid
-		}
-
-		return nil, ErrEmailAuthChallengeNotFound
+		return nil, verification.refusal()
 	}
 
 	var authenticated model.User
@@ -499,11 +503,7 @@ func (r *authRepository) CompleteRecentEmailAuth(
 			return nil, fmt.Errorf("commit failed recent email-code attempt: %w", err)
 		}
 
-		if verification == emailAuthChallengeRetryableFailure {
-			return nil, ErrEmailAuthCodeInvalid
-		}
-
-		return nil, ErrEmailAuthChallengeNotFound
+		return nil, verification.refusal()
 	}
 
 	session := &model.Session{}
@@ -581,7 +581,7 @@ func consumeEmailAuthChallenge(
 	case err != nil:
 		return nil, emailAuthChallengeTerminalFailure, fmt.Errorf("record failed email auth challenge: %w", err)
 	case failedAttempts >= maxAttempts:
-		return nil, emailAuthChallengeTerminalFailure, nil
+		return nil, emailAuthChallengeAttemptsUsed, nil
 	default:
 		return nil, emailAuthChallengeRetryableFailure, nil
 	}

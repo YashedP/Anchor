@@ -3,6 +3,9 @@ package routes_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -93,7 +96,7 @@ func newAuthenticatedSecurityRouteFixtureWithSQLiteOptions(tb testing.TB, sqlite
 	userRepo := store.NewUserRepository(database)
 	sessionRepo := store.NewSessionRepository(database)
 	profileRepo := repository.NewProfileRepository(database)
-	emailService := email.NewDevEmailService(cfg.EmailFrom, cfg.AppName)
+	emailService := routeEmailService{email.NewDevEmailService(cfg.EmailFrom, cfg.AppName)}
 	accessTokens := newRouteAccessTokens(tb, cfg.AppURL)
 	authService := identity.NewService(
 		authRepo,
@@ -263,6 +266,36 @@ func (routeAllowLimiter) Allow(context.Context, string) ratelimit.Result {
 		Remaining:  9,
 		ResetAfter: time.Minute,
 	}
+}
+
+// undeliverableAddress has an account in no test but the one that gives it one, and
+// no reset code reaches it.
+const undeliverableAddress = "undeliverable@example.com"
+
+var errUndeliverable = errors.New("mailbox unavailable")
+
+type routeEmailService struct{ *email.DevEmailService }
+
+func (s routeEmailService) SendPasswordResetCodeEmail(ctx context.Context, address, code string, expiry time.Duration) error {
+	if address == undeliverableAddress {
+		return errUndeliverable
+	}
+
+	return s.DevEmailService.SendPasswordResetCodeEmail(ctx, address, code, expiry) //nolint:wrapcheck // The template's own error.
+}
+
+func validRouteRawAPIKeyForTest() string {
+	return routeRawAPIKey("ak000000000000000001")
+}
+
+// routeRawAPIKey is a well-formed key with a secret nobody was given.
+func routeRawAPIKey(keyID string) string {
+	const prefix = "anchor"
+
+	secret := strings.Repeat("A", 52)
+	hash := sha256.Sum256([]byte(strings.Join([]string{prefix, keyID, secret}, "_")))
+
+	return strings.Join([]string{prefix, keyID, secret, hex.EncodeToString(hash[:4])}, "_")
 }
 
 func setRouteUserPassword(t *testing.T, fixture *authenticatedSecurityRouteFixture, password string) {

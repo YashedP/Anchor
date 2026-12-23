@@ -79,6 +79,25 @@ func (r *Resolver) Resolve(request *http.Request) string {
 	return peer.String()
 }
 
+// Source says where Resolve takes the request's address from: "provider_header",
+// "forwarded_header", "peer" (the connection itself), or "none".
+func (r *Resolver) Source(request *http.Request) string {
+	peer, ok := parseRemoteAddr(request.RemoteAddr)
+
+	switch {
+	case !ok:
+		return "none"
+	case !r.isTrusted(peer):
+		return "peer"
+	case r.providerHeader(request).IsValid():
+		return "provider_header"
+	case r.genericHeader(request).IsValid():
+		return "forwarded_header"
+	default:
+		return "peer"
+	}
+}
+
 func parseHeaderStrategy(value string) (HeaderStrategy, error) {
 	strategy := HeaderStrategy(strings.ToLower(strings.TrimSpace(value)))
 	if strategy == "" {

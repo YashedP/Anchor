@@ -15,6 +15,8 @@ import (
 
 	"github.com/YashedP/Anchor/internal/api"
 	"github.com/YashedP/Anchor/internal/ctxkeys"
+	"github.com/YashedP/Anchor/internal/decision"
+	"github.com/YashedP/Anchor/internal/metrics"
 	"github.com/YashedP/Anchor/internal/model"
 	"github.com/YashedP/Anchor/internal/ratelimit"
 	"github.com/YashedP/Anchor/internal/service"
@@ -144,7 +146,7 @@ func authenticateAPIKeyRequest(
 
 	ip := resolver.Resolve(r)
 	if bearerErr != nil {
-		noteKeyRefused(r, keyRefusedHeader, "")
+		refuseAPIKey(r, decision.New(decision.CredentialRejected, "bearer_malformed"), keyRefusedHeader, "")
 
 		if !recordFailedAuthAttempt(w, r, limiters.FailedIP, limiterFailedIP, "ip:"+ip) {
 			return r, true
@@ -178,7 +180,7 @@ func authenticateAPIKeyCredential(
 ) (*http.Request, bool) {
 	keyID := service.APIKeyIDFromRaw(rawBearer, apiKeyPrefix)
 	if keyID == "" {
-		noteKeyRefused(r, keyRefusedMalformed, "")
+		refuseAPIKey(r, decision.New(decision.CredentialRejected, "api_key_malformed"), keyRefusedMalformed, "")
 
 		if !recordFailedAuthAttempt(w, r, limiters.FailedIP, limiterFailedIP, "ip:"+ip) {
 			return r, true
@@ -209,6 +211,7 @@ func authenticateAPIKeyCredential(
 	}
 	// Before the rate limits, so a refused request's trace names its caller too.
 	tracePrincipal(r.Context(), principal)
+	metrics.AuthAttempt(r.Context(), metrics.AuthAPIKey, metrics.AuthOK)
 
 	if !enforceAuthenticatedRateLimit(w, r, limiters.PerKey, limiterPerKey, "key:"+key.ID) ||
 		!enforceAuthenticatedRateLimit(w, r, limiters.PerUser, limiterPerUser, "user:"+key.UserID) {
@@ -220,8 +223,8 @@ func authenticateAPIKeyCredential(
 
 func handleAPIKeyAuthenticationError(w http.ResponseWriter, r *http.Request, err error, ip, keyID string, limiters APIKeyRateLimiters) {
 	if isInvalidAPIKeyError(err) {
-		reason := apiKeyRefusal(err)
-		noteKeyRefused(r, reason, keyID)
+		reason, note := apiKeyRefusal(err, keyID, ip)
+		refuseAPIKey(r, note, reason, keyID)
 
 		if !recordFailedAuthAttempt(w, r, limiters.FailedIP, limiterFailedIP, "ip:"+ip) {
 			return
@@ -237,6 +240,7 @@ func handleAPIKeyAuthenticationError(w http.ResponseWriter, r *http.Request, err
 		return
 	}
 
+	metrics.AuthAttempt(r.Context(), metrics.AuthAPIKey, metrics.AuthFailed)
 	api.WriteError(w, r, fmt.Errorf("authenticate api key: %w", err))
 }
 
@@ -287,43 +291,52 @@ func isInvalidAPIKeyError(err error) bool {
 		errors.Is(err, service.ErrAPIKeyIPNotAllowed)
 }
 
-// Why a key was refused. The caller is told invalid_token for each of them.
+// Why a key was refused, on the line and in api_key.refused_reason. The caller is
+// told invalid_token for each of them. The decision has the template's words.
 const (
 	keyRefusedHeader    = "malformed_header"
 	keyRefusedMalformed = "malformed"
 )
 
-// apiKeyRefusal is the reason of an error isInvalidAPIKeyError accepts.
-// "invalid" is a key nobody has, or one with a wrong secret.
-func apiKeyRefusal(err error) string {
+// apiKeyRefusal is the reason of an error isInvalidAPIKeyError accepts, and its
+// decision. A key nobody has and a wrong secret are one reason on purpose: a line
+// that told them apart would confirm the ids someone guesses. Every cause has the
+// same two facts, so that recording it costs the same. keyID is the public part.
+func apiKeyRefusal(err error, keyID, address string) (string, decision.Note) {
+	facts := []decision.Fact{decision.ID("key_id", keyID), decision.ID("address", address)}
+
 	switch {
 	case errors.Is(err, service.ErrAPIKeyMalformed):
-		return keyRefusedMalformed
+		return keyRefusedMalformed, decision.New(decision.CredentialRejected, "api_key_malformed", facts...)
 	case errors.Is(err, service.ErrAPIKeyRevoked):
-		return "revoked"
+		return "revoked", decision.New(decision.CredentialRejected, "api_key_revoked", facts...)
 	case errors.Is(err, service.ErrAPIKeyExpired):
-		return "expired"
+		return "expired", decision.New(decision.CredentialRejected, "api_key_expired", facts...)
 	case errors.Is(err, service.ErrAPIKeySuspended):
-		return "suspended"
+		return "suspended", decision.New(decision.CredentialRejected, "api_key_suspended", facts...)
 	case errors.Is(err, service.ErrAPIKeyNotYetValid):
-		return "not_yet_valid"
+		return "not_yet_valid", decision.New(decision.CredentialRejected, "api_key_not_yet_valid", facts...)
 	case errors.Is(err, service.ErrAPIKeyIPNotAllowed):
-		return "ip_not_allowed"
+		return "ip_not_allowed", decision.New(decision.CredentialRejected, "api_key_address_not_allowed", facts...)
 	default:
-		return "invalid"
+		return "invalid", decision.New(decision.CredentialRejected, "api_key_not_recognised", facts...)
 	}
 }
 
-// noteKeyRefused puts the reason on the request's span. keyID is the public part
-// of the key, which its owner sees beside its name; it is empty when the key has
-// none in the right shape.
-func noteKeyRefused(r *http.Request, reason, keyID string) {
+// refuseAPIKey records the refusal, and puts the reason on the request's span.
+// keyID is the public part of the key, which its owner sees beside its name; it is
+// empty when the key has none in the right shape. The decision writes no line,
+// because logKeyRefused does.
+func refuseAPIKey(r *http.Request, note decision.Note, reason, keyID string) {
 	span := trace.SpanFromContext(r.Context())
 	span.SetAttributes(attribute.String("api_key.refused_reason", reason))
 
 	if keyID != "" {
 		span.SetAttributes(attribute.String("api_key.key_id", keyID))
 	}
+
+	decision.Record(r.Context(), note.LoggedElsewhere())
+	metrics.AuthAttempt(r.Context(), metrics.AuthAPIKey, metrics.AuthRefused)
 }
 
 // logKeyRefused writes the line that says why another service's calls fail. One
@@ -369,6 +382,7 @@ func writeRateLimited(w http.ResponseWriter, r *http.Request, limiter string, re
 	writeRateLimitHeaders(w, result)
 	retryAfter := max(1, int(math.Ceil(result.ResetAfter.Seconds())))
 	w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+	recordRateLimited(r.Context(), limiter, retryAfter)
 	api.WriteError(w, r, api.RateLimited("Too many API key requests. Try again later."))
 }
 

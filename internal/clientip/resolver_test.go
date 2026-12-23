@@ -3,6 +3,7 @@ package clientip_test
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/YashedP/Anchor/internal/clientip"
@@ -217,4 +218,31 @@ func newRequest(remoteAddr string) *http.Request {
 	request.RemoteAddr = remoteAddr
 
 	return request
+}
+
+// Hypothesis: the source named for an address is not the one it came from, or an
+// untrusted peer's header counts.
+func TestSourceSaysWhereTheAddressCameFrom(t *testing.T) {
+	t.Parallel()
+
+	resolver, err := clientip.NewResolver(clientip.Options{TrustedProxyCIDRs: "10.0.0.0/8", HeaderStrategy: "cloudflare"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, test := range map[string]struct{ peer, header, value, want, address string }{
+		"provider":  {"10.0.0.1:1", "Cf-Connecting-Ip", "203.0.113.9", "provider_header", "203.0.113.9"},
+		"forwarded": {"10.0.0.1:1", "X-Forwarded-For", "203.0.113.9", "forwarded_header", "203.0.113.9"},
+		"untrusted": {"198.51.100.1:1", "X-Forwarded-For", "203.0.113.9", "peer", "198.51.100.1"},
+		"no header": {"10.0.0.1:1", "X-Other", "x", "peer", "10.0.0.1"},
+		"no peer":   {"", "X-Other", "x", "none", ""},
+	} {
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+		request.RemoteAddr = test.peer
+		request.Header.Set(test.header, test.value)
+
+		if source, address := resolver.Source(request), resolver.Resolve(request); source != test.want || address != test.address {
+			t.Errorf("%s: %q from %q, want %q from %q", name, address, source, test.address, test.want)
+		}
+	}
 }

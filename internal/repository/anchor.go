@@ -11,8 +11,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 
+	"github.com/YashedP/Anchor/internal/decision"
 	"github.com/YashedP/Anchor/internal/model"
 	"github.com/YashedP/Anchor/internal/timestamp"
+	"github.com/YashedP/Anchor/internal/vocabulary"
 )
 
 var (
@@ -785,6 +787,8 @@ func (r *anchorRepository) UpdateNotificationState(
 		}
 
 		if existing.State == to || existing.Terminal() {
+			alreadyEnded(ctx, existing, to)
+
 			return existing, nil
 		}
 
@@ -940,7 +944,12 @@ func (r *anchorRepository) RecordProviderAcknowledgment(
 		model.NotificationActive, model.NotificationQueued)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		return r.Notification(ctx, userID, notificationID)
+		existing, lookupErr := r.Notification(ctx, userID, notificationID)
+		if lookupErr == nil {
+			alreadyEnded(ctx, existing, state)
+		}
+
+		return existing, lookupErr
 	case err != nil:
 		return nil, fmt.Errorf("record provider acknowledgment: %w", err)
 	}
@@ -1519,6 +1528,13 @@ func (r *anchorRepository) hydrateNotifications(ctx context.Context, notificatio
 	}
 
 	return nil
+}
+
+// alreadyEnded records that a change came after the notification had ended, or had
+// been made before: the call succeeds and changes nothing.
+func alreadyEnded(ctx context.Context, existing *model.Notification, wanted model.NotificationState) {
+	decision.Record(ctx, decision.New(vocabulary.DuplicateIgnored, "already_ended",
+		decision.ID("notification_id", existing.ID), decision.Name("state", string(existing.State)), decision.Name("wanted", string(wanted))))
 }
 
 func insertNotificationEvent(

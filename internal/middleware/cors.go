@@ -2,9 +2,11 @@ package middleware
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/YashedP/Anchor/internal/config"
+	"github.com/YashedP/Anchor/internal/decision"
 	"github.com/YashedP/Anchor/internal/telemetry"
 )
 
@@ -43,6 +45,7 @@ func CORS(cfg *config.Config) func(http.Handler) http.Handler {
 
 			if _, ok := allowedOrigins[origin]; !ok {
 				telemetry.RecordProblem(r.Context(), "cors_origin_not_allowed")
+				decision.Record(r.Context(), decision.New(decision.Blocked, "origin_not_allowed", decision.ID("origin_host", originHost(origin))))
 				http.Error(w, "CORS origin not allowed", http.StatusForbidden)
 
 				return
@@ -66,6 +69,16 @@ func CORS(cfg *config.Config) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// originHost is the host an Origin header names, or "" when it names none.
+func originHost(origin string) string {
+	parsed, err := url.Parse(origin)
+	if err != nil {
+		return ""
+	}
+
+	return parsed.Hostname()
 }
 
 // servePublicCORS serves the public /.well-known/ discovery documents to every

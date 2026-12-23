@@ -33,6 +33,7 @@ import (
 	"github.com/YashedP/Anchor/internal/repository"
 	"github.com/YashedP/Anchor/internal/service"
 	"github.com/YashedP/Anchor/internal/telemetry"
+	"github.com/YashedP/Anchor/internal/vocabulary"
 )
 
 const (
@@ -92,6 +93,8 @@ func (f *fakePushover) answer(status int, body string) {
 
 const pushoverAccepts = `{"status":1,"request":"request-1","receipt":"` + markerReceipt + `"}`
 
+const pushoverAcknowledged = `{"status":1,"acknowledged":1}`
+
 type tracedWorkers struct {
 	t        *testing.T
 	database *sqlx.DB
@@ -106,6 +109,7 @@ type tracedWorkers struct {
 
 func newTracedWorkers(t *testing.T) *tracedWorkers {
 	t.Helper()
+	vocabulary.Configure()
 
 	database, err := dbpkg.Init(context.Background(), "sqlite", filepath.Join(t.TempDir(), "traced.db")+"?_pragma=foreign_keys(1)")
 	if err != nil {
@@ -366,7 +370,7 @@ func TestSchedulerTracesReminders(t *testing.T) {
 // id, or the change to its logging lets the tick go on past it.
 func TestFailingRuleIsNamedOnceAnHour(t *testing.T) {
 	traced := newTracedWorkers(t)
-	automation := createScheduledAutomationFor(t, traced.anchor, tracedOwner)
+	automation := createScheduledAutomationFor(t, traced.anchor)
 	mustExec(t, traced.database, "UPDATE anchor_settings SET home_timezone='Not/AZone' WHERE user_id=$1", tracedOwner)
 	mustExec(t, traced.database, "UPDATE notification_rules SET next_due_at=$1 WHERE id=$2", "2026-07-04T11:59:00Z", automation.ID)
 
@@ -398,10 +402,10 @@ func TestFailingRuleIsNamedOnceAnHour(t *testing.T) {
 	}
 }
 
-func createScheduledAutomationFor(t *testing.T, anchor *service.AnchorService, owner string) *model.Automation {
+func createScheduledAutomationFor(t *testing.T, anchor *service.AnchorService) *model.Automation {
 	t.Helper()
 	title, message := markerTitle, markerMessage
-	automation, err := anchor.CreateAutomation(context.Background(), owner, &model.Automation{
+	automation, err := anchor.CreateAutomation(context.Background(), tracedOwner, &model.Automation{
 		Name: markerName, State: model.AutomationStateActive, ResponseRequirement: model.ResponseAcknowledge,
 		InitialUrgency: model.UrgencyRoutine, MaximumUrgency: model.UrgencyRoutine, RepeatSeconds: 60,
 		CompletionGraceSeconds: 60, MaximumPrompts: 3, Title: &title, Message: &message,
@@ -632,7 +636,7 @@ func TestReconcilerTracesOnlyChangedReceipts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	traced.pushover.receipt = `{"status":1,"acknowledged":1}`
+	traced.pushover.receipt = pushoverAcknowledged
 	requestTrace := ""
 	spans := traced.mustRun(func(ctx context.Context) error {
 		ctx, span := telemetry.Tracer().Start(ctx, "POST callback")
@@ -738,7 +742,7 @@ func TestInterruptedWorkIsNoError(t *testing.T) {
 // reason is logged nowhere, or a hundred of them write a hundred lines.
 func TestBulkActionNamesUnexpectedFailures(t *testing.T) {
 	traced := newTracedWorkers(t)
-	automation := createScheduledAutomationFor(t, traced.anchor, tracedOwner)
+	automation := createScheduledAutomationFor(t, traced.anchor)
 	ids := append([]string{"not an id\n"}, slices.Repeat([]string{automation.ID}, 14)...)
 	_ = traced.database.Close()
 

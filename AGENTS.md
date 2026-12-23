@@ -138,6 +138,12 @@ One process plays three roles: identity (`internal/identity`, a future auth serv
 7. Add Swag annotations and focused tests.
 8. Add a migration if persistent storage changes.
 
+## Recording What Happened
+
+- A choice that is not an error and changes what is sent, when, or what a caller is told is a decision with a registered reason (`internal/vocabulary`), notable or routine. The rules are in `docs/operations.md`, "Decisions".
+- A name that is recorded (span, attribute, outcome, log line, decision reason, problem code, metric, wait reason) goes in the tables of `docs/guides/investigating.md` in the same change; `go test ./internal/guidetest` compares them.
+- No title, message, rule name, timezone, receipt id or Pushover text in a decision, a line or a span.
+
 ## Commands
 
 - `make run` starts the API server.
@@ -152,7 +158,9 @@ Use targeted Make targets for fast iteration when useful, but before every commi
 | Routes | `internal/routes/routes.go` |
 | Dependency wiring | `internal/app/app.go` |
 | Config | `internal/config/config.go`, `.env.example` |
-| Logging, tracing, metrics | `docs/operations.md` (rules, trace names, attributes, lines), `internal/logger/`, `internal/telemetry/`, `internal/middleware/{logging,trace}.go`, `internal/service/{worker,delivery}_telemetry.go` |
+| **Finding out what happened** in a running deployment: a late, missing or repeated notification, a refused or slow request, a loop that stopped | [`docs/guides/investigating.md`](docs/guides/investigating.md); start there, not in the code |
+| Decisions (why something happened), and the tests that hold the guide to the code | `internal/vocabulary/`, `internal/decision/`, `internal/guidetest/`, `docs/operations.md` ("Decisions") |
+| Logging, tracing, metrics | `docs/operations.md` (the rules), `docs/guides/investigating.md` (every name), `internal/metrics/`, `internal/logger/`, `internal/telemetry/`, `internal/middleware/{logging,trace}.go`, `internal/service/{worker,delivery}_telemetry.go` |
 | API helpers | `internal/api/` |
 | Identity (sign-in, sessions, refresh, recent auth) | `internal/identity/`, `internal/identity/store/`, `internal/authtoken/`, `internal/oidcverify/` |
 | Web session (cookies, CSRF, auth handlers) | `internal/httpcookie/`, `internal/middleware/`, `internal/handler/{auth,account,session}.go`, `internal/model/principal.go` |

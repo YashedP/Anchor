@@ -35,6 +35,10 @@ const (
 var (
 	// ErrInvalidToken reports any access token that must not authenticate a request.
 	ErrInvalidToken = errors.New("invalid access token")
+	// ErrTokenExpired and ErrUnknownKey are kinds of ErrInvalidToken, for the log
+	// alone: a caller of the API is never told which check failed.
+	ErrTokenExpired = fmt.Errorf("%w: expired", ErrInvalidToken)
+	ErrUnknownKey   = fmt.Errorf("%w: signed with an unknown key", ErrInvalidToken)
 	// ErrSessionEnded reports that the session expires before an access token
 	// issued now could live a whole second, so no token is issued.
 	ErrSessionEnded = errors.New("session ends before an access token can be issued")
@@ -207,7 +211,11 @@ func (s *Service) Verify(value string) (Claims, error) {
 	header := parsed.Headers[0]
 
 	key, ok := s.keys.lookup(header.KeyID)
-	if !ok || header.Algorithm != string(key.algorithm) {
+	if !ok {
+		return Claims{}, ErrUnknownKey
+	}
+
+	if header.Algorithm != string(key.algorithm) {
 		return Claims{}, ErrInvalidToken
 	}
 
@@ -268,14 +276,21 @@ func (s *Service) measureWorstCase() error {
 }
 
 // validateClaims accepts claims only when this service could have issued them
-// and they are inside their validity window. Every failure is the same
-// ErrInvalidToken, so a caller cannot tell which check failed.
+// and they are inside their validity window. Every failure is an
+// ErrInvalidToken. A token past its time, properly signed, is ErrTokenExpired.
 func (s *Service) validateClaims(claims wireClaims) error {
-	if !s.issuedHere(claims) || !withinLifetime(claims, s.now()) {
+	now := s.now()
+
+	switch {
+	case !s.issuedHere(claims):
+		return ErrInvalidToken
+	case withinLifetime(claims, now):
+		return nil
+	case now.After(claims.Expiry.Time().Add(Leeway)):
+		return ErrTokenExpired
+	default:
 		return ErrInvalidToken
 	}
-
-	return nil
 }
 
 // issuedHere reports whether the claims have the exact shape this service

@@ -1,0 +1,1227 @@
+---
+title: "Investigating"
+description: "Find out what happened and why from recorded telemetry"
+order: 36
+---
+
+# Investigating
+
+Read this to answer what Anchor did and why, without reading the code: why a
+notification was late, why it never came, why a phone rang twice. It says where
+each fact is, gives the steps for the usual questions, and lists every name that
+is recorded. The rules for recording something are in
+[Operations](../operations.md#logs-traces-and-metrics).
+
+- **Traces say where the time went.**
+- **Logs say what was decided and why.**
+- **Metrics say how often, and what waits now.**
+- **The database says what is true now, and keeps each notification's history.**
+
+## Where Everything Is
+
+| Store | Holds | Kept for | Ask in |
+| --- | --- | --- | --- |
+| Loki | Every line the server printed | 30 days | LogQL |
+| Tempo | One trace for each request, and for each piece of background work that did something | 14 days | TraceQL |
+| Prometheus | Counters, durations, and how much waits | 90 days | PromQL |
+| The app's database | Notifications with their events, deliveries and attempts; rules; settings | Until deleted | SQL |
+
+One process, `anchor-api`, does everything: the API, and four loops that never
+stop.
+
+| Loop | Every | It |
+| --- | --- | --- |
+| Scheduler | 30 s | Turns due Automations and Reminders into notifications |
+| Sweeper | 10 s | Turns due prompts of notifications into deliveries, or decides against it |
+| Dispatcher | 1 s | Sends **one** delivery to Pushover, one at a time |
+| Reconciler | 30 s, and on each Pushover callback | Asks Pushover about Emergency receipts, and cancels those no longer wanted |
+
+The hourly `/app/dbcleanup` is a process of its own and uses the server's name
+unless its command sets `OTEL_SERVICE_NAME`.
+
+| Store | The process's name | The build |
+| --- | --- | --- |
+| Loki | the label `service_name`, and `service` in the line | `version` on `server starting` |
+| Tempo | `resource.service.name` | `resource.service.version` |
+| Prometheus | the label `service_name` | |
+
+Every time in the database, in a fact and on a span is UTC.
+
+### The Words
+
+- A **rule** is an Automation or a Reminder. A Reminder is `one_time`, `birthday` or `expiration`. Both are rows of `notification_rules` with the same `rule_id`.
+- A **notification** comes from a rule or from another service's API call (`origin` is `automation`, `reminder` or `api`).
+- A **prompt** is one time it asks for attention. A **delivery** is one prompt on its way to Pushover, numbered by `cycle`. An **attempt** is one call to Pushover for it.
+- An `emergency` rings until it is acknowledged; Pushover does that by itself for up to 30 minutes and gives a **receipt**. `important` and `routine` prompts are repeated by Anchor.
+
+### From One To Another
+
+A notification's life is **several traces**, one for each step, joined by its id.
+A search for the id finds all of them.
+
+| You have | Find | How |
+| --- | --- | --- |
+| A notification's id | Every step of it | `notification_id` on lines, `anchor.notification_id` on spans, `notifications.id` |
+| "The reminder about X, this morning" | Its id | [The first SQL below](#find-the-notification). Its title and text are only in the database |
+| A delivery's id | Its attempts | `delivery_id`, `anchor.delivery_id`, `notification_deliveries.id` |
+| A rule's id | Its runs | `rule_id`, `anchor.rule_id`, `notification_rules.id` |
+| A line | Its trace | `trace_id` on the line. `span_id` is the step it was written in |
+| A trace | Its lines | Search Loki for the trace's id. Tempo's search leaves out leading zeros; the full id has 32 digits |
+| A receipt callback | The work it caused | `anchor.request_trace_id` on `anchor.reconciler` and its receipts is the callback's trace |
+| A response a caller reports | Its line and trace | The header `X-Request-ID` is `request_id` on lines and `request.id` on the span |
+| Another service's trace | What Anchor did with its call | The same trace: Suzu, Tesla Charger and SpotiNotifs send `traceparent` |
+| A user's id | Their requests and their work | `user_id`, `user.id`, `users.id` |
+| An API key | Its requests | `api_key_id`, `api_key.id`, `api_keys.id`. The public part of the key, `ak...`, is `key_id` on lines and `api_keys.key_id` |
+
+Start most searches from these:
+
+```logql
+{service_name="anchor-api"} |= "<notification id>" | json | line_format "{{.msg}} {{.kind}} {{.reason}} {{.state}} {{.outcome}} {{.trace_id}}"
+```
+
+```traceql
+{ resource.service.name = "anchor-api" && span.anchor.notification_id = "<notification id>" } | select(span.outcome, span.anchor.reason, span.anchor.lag_seconds)
+```
+
+```logql
+{service_name="anchor-api"} | json | trace_id="<trace id>"
+```
+
+`| json` turns nested fields into names with an underscore: the group
+`decisions` with `prompt_deferred` in it becomes `decisions_prompt_deferred`.
+
+### Find The Notification
+
+```sql
+SELECT id, origin, rule_id, title, state, created_at, due_at
+FROM notifications
+WHERE user_id = '<user id>' AND created_at >= '<from time>' AND created_at < '<to time>'
+ORDER BY created_at;
+```
+
+Then read it, and everything that was sent for it. This pair of queries answers
+most of the first three questions:
+
+```sql
+SELECT id, origin, rule_id, state, state_changed_at, due_at, created_at, deadline_at, snoozed_until, next_prompt_at,
+       prompt_count, current_urgency
+FROM notifications
+WHERE id = '<notification id>';
+```
+
+```sql
+SELECT d.cycle, d.id AS delivery_id, d.state, d.created_at AS queued_at, a.attempt_number, a.started_at, a.finished_at,
+       a.outcome, a.http_status, a.safe_error_code, d.next_attempt_at, d.accepted_at, d.expires_at, d.acknowledged_at,
+       d.canceled_at, d.provider_receipt IS NOT NULL AS receipt_open
+FROM notification_deliveries d
+LEFT JOIN notification_delivery_attempts a ON a.delivery_id = d.id
+WHERE d.notification_id = '<notification id>'
+ORDER BY d.cycle, a.attempt_number;
+```
+
+```sql
+SELECT occurred_at, event_type, actor_type, details
+FROM notification_events
+WHERE notification_id = '<notification id>'
+ORDER BY occurred_at, id;
+```
+
+- `next_prompt_at` keeps its last value after a notification has ended. Read it only while `state` is `queued`, `active` or `snoozed`.
+- Deleting an Automation deletes its notifications, deliveries and events with it. Deleting a Reminder keeps them, without their `rule_id`.
+- An event never says **why**. Four rules write `missed`. The reason is a [decision](#decisions).
+
+## The Questions
+
+### 1. Why Was This Notification Late?
+
+1. Run the pair of queries above and compare the times. The largest gap is the cause's place:
+
+   | Gap | It is | Go to |
+   | --- | --- | --- |
+   | `due_at` to `created_at` | The scheduler was late, or the server was down | Step 2 |
+   | `created_at` to the first `queued_at` | Up to 10 s is the sweeper's tick. More is a prompt that was put off | Step 3 |
+   | `queued_at` to the first `started_at` | A queue: one delivery leaves each second, the most urgent first. Or the delivery was held | Step 4 |
+   | Between attempts | Retries | Step 5 |
+   | `started_at` to `finished_at` | Pushover was slow, or both of Anchor's two calls at once were busy | Step 6 |
+   | A `cycle` much later than the one before | The repeat interval, a snooze, or the completion grace | Step 3 |
+
+2. **The scheduler.** The rule's run has when it was due and how late it began:
+
+   ```traceql
+   { resource.service.name = "anchor-api" && name = "anchor.scheduler.rule" && span.anchor.notification_id = "<notification id>" } | select(span.anchor.due_at, span.anchor.lag_seconds, span.outcome)
+   ```
+
+   Under 30 s is one tick. If it is more, look for a restart, and for a rule that ended the ticks ([fault 1](#fault-1-one-bad-rule-stops-the-scheduler)):
+
+   ```logql
+   {service_name="anchor-api"} | json | msg=~"server starting|server stopped"
+   ```
+
+   ```promql
+   histogram_quantile(0.95, sum by (rule_kind, le) (increase(anchor_scheduler_lag_seconds_bucket{service_name="anchor-api"}[1d])))
+   ```
+
+3. **A prompt that was put off** has a `prompt_deferred` decision that says by what, and `until` when:
+
+   ```logql
+   {service_name="anchor-api"} |= "<notification id>" | json | msg="decision" | kind="prompt_deferred"
+   ```
+
+   | `reason` | It means |
+   | --- | --- |
+   | `quiet_hours`, `delivery_window`, `quiet_hours_and_delivery_window` | The owner's settings, or the notification's own window, allowed nothing earlier. An Emergency is never put off |
+   | `completion_grace` | It was acknowledged but has to be completed, so it comes back at `until`. It has no `decision` line: `Anchor emergency receipt acknowledged` or `Anchor notification answered` has `next_prompt_at` |
+
+   A snooze is an answer of the owner's: the event `snoozed`, and `snoozed_until`. A Reminder's calendar steps are in `notifications.schedule_state`.
+4. **The queue.** `queued_seconds` on `Anchor delivery accepted` is the time from the queue to Pushover's yes. Was the delivery held?
+
+   ```logql
+   {service_name="anchor-api"} |= "<notification id>" | json | msg=~"Anchor queued delivery.*|Anchor held delivery resumed"
+   ```
+
+   If not, others were before it. How much waited then:
+
+   ```promql
+   max by (queue) (max_over_time(anchor_backlog_items{service_name="anchor-api", queue=~"deliveries_.*"}[15m]))
+   ```
+
+5. **Retries.** Each failed attempt has one line with what set the delay:
+
+   ```logql
+   {service_name="anchor-api"} |= "<notification id>" | json | msg="Anchor delivery retry scheduled" | line_format "attempt {{.attempt}} {{.safe_error}} ({{.error_kind}}) next {{.next_attempt_at}} by {{.retry_rule}}"
+   ```
+
+   `backoff` is Anchor's own: 5 s, 30 s, 2 min, 5 min, about 15 min, about 30 min, then about hourly. `retry_after` is what Pushover asked for. `quota` is a used-up monthly quota, tried again about hourly.
+6. **Pushover.** Open the delivery's trace. `pushover.send` is the call; `wait provider_slot` before it is the wait for one of Anchor's two calls at once. Was it slow for everyone?
+
+   ```promql
+   histogram_quantile(0.95, sum by (operation, le) (increase(anchor_provider_duration_seconds_bucket{service_name="anchor-api"}[1h])))
+   ```
+
+### 2. Why Was It Never Delivered, Or Why Did It End Missed, Suppressed Or Failed?
+
+1. Is there a row? If not, go to [question 4](#4-a-service-says-it-sent-a-notification-what-did-anchor-do-with-it) (a service sent it) or [question 5](#5-why-did-this-automation-or-reminder-not-fire-or-fire-at-that-time) (a rule should have).
+2. Read `state`, and take the reason from the decision:
+
+   ```logql
+   {service_name="anchor-api"} |= "<notification id>" | json | msg="decision" | kind=~"notification_missed|notification_suppressed|gave_up|prompt_skipped|delivery_held"
+   ```
+
+   | `state` | Look for | It means |
+   | --- | --- | --- |
+   | `missed` | `notification_missed` | `deadline_passed` before it was answered; `deadline_passed_in_queue` before it was sent; `no_allowed_time` between now and the deadline; `past_catch_up_grace`: created too late, as after a stop; `superseded_by_next_run`: the Automation ran again |
+   | `suppressed` | `Anchor notification created` with `state` `suppressed` | The global pause was on. `paused_until` says until when. **The service that sent it was told 201** |
+   | `suppressed` | `notification_suppressed` with `pause_started` | It was open when the owner turned the pause on. That line names only the first notification and a `count`; match it by time: `state_changed_at` |
+   | `delivery_failed` | `Anchor delivery failed`, or `Anchor delivery recovery window exhausted` | Pushover refused the content or five times gave no receipt; or 24 hours of failures, the last one in `last_error` |
+   | `canceled` | `gave_up` near `state_changed_at` | `credentials_cleared`, `reminder_changed` or `reminder_deleted`. None of these: the owner canceled it, `Anchor notification answered` with `action` `cancel` |
+   | `queued` or `active`, nothing sent | `delivery_held` | Step 3 |
+   | `active`, and it went quiet | `Anchor automatic reminders ended`, or `gave_up` with `last_receipt_expired` | All prompts were used. It stays open until it is answered |
+   | `sent` | Nothing | An `inform` notification. It was accepted by Pushover; what happens on the phone is not known to Anchor |
+
+3. **Held** means due, not sent, and still waiting. A line says so the first time and then once an hour, with `repeats`:
+
+   ```logql
+   {service_name="anchor-api"} |= "<user id>" | json | msg=~"Anchor .*(held|deferred) because.*|Anchor delivery suspended for invalid credentials|Pushover connection test.*"
+   ```
+
+   | Line | What to do |
+   | --- | --- |
+   | `... because the Pushover connection is unhealthy` | Pushover refused the owner's credentials at `unhealthy_since`. **Every** delivery of theirs waits until a test in Settings passes, or new credentials are saved. The word that decided is `matched` on the decision `read_as_bad_credentials` |
+   | `... because its Pushover credentials cannot be read` | Anchor's own fault, often a changed `ANCHOR_DATA_ENCRYPTION_KEY` |
+   | `... because no integration is configured` | The owner has no Pushover credentials |
+
+   What the owner's connection is now:
+
+   ```sql
+   SELECT user_id, connection_health, connection_last_tested_at, disabled_at, updated_at
+   FROM delivery_integrations WHERE user_id = '<user id>' AND is_default = TRUE;
+   ```
+
+4. For how many did this happen?
+
+   ```promql
+   sum by (state, reason) (increase(anchor_notifications_ended_total{service_name="anchor-api", state=~"missed|suppressed|delivery_failed"}[1d]))
+   ```
+
+### 3. Why Did The Phone Ring Twice, Or Go On Ringing After The Answer?
+
+1. Run the pair of queries. Count the rows with `outcome` `accepted`, and the attempts that failed.
+
+   | What you see | It is |
+   | --- | --- |
+   | Several `cycle`s, each accepted | Prompts that repeat on purpose until the notification is answered |
+   | One `cycle` with more than one attempt | A send that failed and was made again. If the first ran into its time limit (`error_kind` `timeout`), Pushover may have had it already |
+   | One attempt, and the phone rang again within 30 minutes | An Emergency: Pushover repeats it every minute until it is acknowledged |
+   | A second `cycle` a grace time after an acknowledgment | `completion_grace`: it has to be completed, not only acknowledged |
+
+2. **A send that was repeated** by accident has one of these:
+
+   ```logql
+   {service_name="anchor-api"} |= "<notification id>" | json | msg=~"Anchor delivery lease recovered|Anchor delivery sent but not recorded|Anchor delivery retry scheduled"
+   ```
+
+   - `Anchor delivery lease recovered`: an earlier try was cut off, as by a restart, and may have arrived.
+   - `Anchor delivery sent but not recorded`: Pushover has it, and saving that failed. With `error_kind` `notification_conflict` it is not sent again; see step 3. Otherwise it is.
+   - `safe_error` `provider_missing_receipt`: Pushover took an Emergency and gave no receipt. The phone has it, and Anchor sends it again, five times at most.
+3. **It went on ringing after the answer.** Anchor cancels the receipt at Pushover, at once or at the reconciler's next pass (30 s). Why it did not:
+
+   ```logql
+   {service_name="anchor-api"} |= "<notification id>" | json | msg=~"Pushover receipt cancellation.*|Anchor emergency receipt.*|Anchor delivery sent but not recorded"
+   ```
+
+   | Line | It means |
+   | --- | --- |
+   | `Anchor emergency receipt canceled`, or `... cancellation accepted` | Pushover confirmed it. The time says when it stopped |
+   | `Anchor emergency receipt left for the next pass`, `step` `cancel` | Tried again every 30 s; `reason` says why it failed |
+   | `Anchor delivery sent but not recorded` with `receipt_lost` | The answer came while the message was being sent. The receipt is lost, and the phone rings until it expires, 30 minutes at most ([fault 3](#fault-3-an-answer-during-the-send-loses-the-receipt)) |
+   | `Anchor emergency receipt retained` | An `inform` Emergency: it is done for Anchor and rings until acknowledged, on purpose |
+   | None of them | The pass did not reach it: [fault 2](#fault-2-one-bad-receipt-stops-the-reconciler) |
+
+4. **An acknowledgment on the phone that Anchor did not see.** The reconciler asks every 30 s. `Anchor emergency receipt expired` with `decided_by` `anchor_clock` means that Anchor's clock closed the receipt without asking, so an acknowledgment in its last seconds is lost. The checks themselves leave no trace while nothing changes.
+
+### 4. A Service Says It Sent A Notification. What Did Anchor Do With It?
+
+1. With the service's trace id, open that trace in Tempo: Anchor's request is in it. Without it, find the requests of its key:
+
+   ```sql
+   SELECT id, key_id, name, status, expires_at, last_used_at FROM api_keys WHERE user_id = '<user id>' ORDER BY created_at;
+   ```
+
+   ```logql
+   {service_name="anchor-api"} |= "http request" | json | msg="http request" | route="/v1/notifications" | method="POST" | api_key_id="<api key id>" | line_format "{{.status}} {{.problem_code}} {{.trace_id}}"
+   ```
+
+2. Read the status:
+
+   | Status | What Anchor did |
+   | --- | --- |
+   | 201 | Created a notification. Take its id from the next query and go to step 3 |
+   | 200 | **Nothing new.** The idempotency key was seen before, and the first notification was returned: the decision `idempotency_key_seen` names it, with its `state` and `created_at` |
+   | 409 `idempotency_conflict` | Refused: the key was used for other content. `idempotency_key_reused` names the notification that has it |
+   | 409 `delivery_integration_required` | Refused: the owner has no Pushover credentials |
+   | 401 `invalid_token` | The key was not accepted, and the caller is not told why. See below |
+   | 403 | The key does not have the action `notifications:create` |
+   | 422 | The content or the policy is not valid. The answer names the field; the line does not |
+   | 429 | `limiter` names the limit |
+   | No line at all | The call did not arrive. Ask the service, or the proxy |
+
+   ```logql
+   {service_name="anchor-api"} | json | trace_id="<trace id>" | msg=~"decision|Anchor notification created|api key refused"
+   ```
+
+   A refused key has no `api_key_id`, because nobody was recognised:
+
+   ```logql
+   {service_name="anchor-api"} |= "api key refused" | json | msg="api key refused" | line_format "{{.reason}} {{.key_id}} {{.route}}"
+   ```
+
+   `invalid` covers both a key nobody has and a wrong secret, on purpose. A caller over the limit for failed tries has no such line, only `limiter` on its request line.
+3. `Anchor notification created` has the `notification_id` and `state`. `suppressed` means that nothing will be sent, although the service was told 201. For `queued`, follow the id: [question 1](#1-why-was-this-notification-late) or [2](#2-why-was-it-never-delivered-or-why-did-it-end-missed-suppressed-or-failed).
+
+What each origin made, and how much of it was suppressed at once:
+
+```promql
+sum by (origin, state) (increase(anchor_notifications_created_total{service_name="anchor-api"}[1d]))
+```
+
+### 5. Why Did This Automation Or Reminder Not Fire, Or Fire At That Time?
+
+1. What is it waiting for?
+
+   ```sql
+   SELECT r.id, r.feature_kind, r.state, r.next_due_at, r.updated_at, s.home_timezone, s.global_pause_until,
+          i.connection_health
+   FROM notification_rules r
+   LEFT JOIN anchor_settings s ON s.user_id = r.user_id
+   LEFT JOIN delivery_integrations i ON i.user_id = r.user_id AND i.is_default = TRUE AND i.disabled_at IS NULL
+   WHERE r.id = '<rule id>';
+   ```
+
+   Its name is in `automations`, `one_off_reminders`, `birthdays` or `expirations`, by `id` or `rule_id`.
+
+   | What you see | It means |
+   | --- | --- |
+   | No row | It was deleted: `gave_up` with `automation_deleted` or `reminder_deleted` |
+   | `state` `paused` | The owner paused it |
+   | `next_due_at` empty | It will not fire again: the schedule has ended (`schedule_ended`), or a one-time Reminder has fired |
+   | `next_due_at` in the future | It fired, or was passed over, and this is the next time. Go to step 2 |
+   | `next_due_at` in the past, `connection_health` empty | The owner has no Pushover credentials. The scheduler does not even see the rule, so **no line says so**: `anchor_backlog_items{queue="rules_without_integration"}` counts it |
+   | `next_due_at` in the past, for more than a minute | The scheduler cannot do it, or does not reach it: [fault 1](#fault-1-one-bad-rule-stops-the-scheduler) |
+
+2. What happened at its last times:
+
+   ```traceql
+   { resource.service.name = "anchor-api" && name = "anchor.scheduler.rule" && span.anchor.rule_id = "<rule id>" } | select(span.outcome, span.anchor.reason, span.anchor.due_at, span.anchor.lag_seconds, span.anchor.next_due_at, span.anchor.notification_id)
+   ```
+
+   The `outcome` is explained in [Outcomes](#outcomes). With an `anchor.notification_id` it did fire: go on with that id.
+3. Why it was passed over, moved or ended:
+
+   ```logql
+   {service_name="anchor-api"} |= "<rule id>" | json | msg=~"decision|Anchor worker item failed|Anchor scheduled.*" | line_format "{{.msg}} {{.kind}} {{.reason}} due {{.due_at}} next {{.next_due_at}} {{.error_kind}}"
+   ```
+
+   | `reason` | It means |
+   | --- | --- |
+   | `occurrence_cutoff_passed` | A birthday or expiration was picked up after its last useful moment, `cutoff_at`. The database has no row for it |
+   | `schedule_ended` | That was its last run |
+   | `nothing_to_send` | The rule has no text or no time, and stays due |
+   | `past_catch_up_grace` | It fired so late, `late_s`, that the notification was at once marked Missed. `grace_s` is the owner's setting |
+
+4. **It fired at another time than expected.** The times follow the owner's home timezone. A change of it moves every rule, and has a line without a rule's id. With `finished` false the rules after a broken one kept the old zone's times:
+
+   ```logql
+   {service_name="anchor-api"} |= "<user id>" | json | msg="decision" | reason=~"timezone_changed|birthday_policy_changed"
+   ```
+
+### 6. Are The Loops Running, Keeping Up, And Failing For Anyone?
+
+1. **Running.** A quiet tick leaves no trace and no line. It counts as `idle`, and that is the proof of life:
+
+   ```promql
+   sum by (job_name, outcome) (increase(job_runs_total{service_name="anchor-api", job_name=~"anchor.(scheduler|sweeper|delivery|reconciler)"}[10m]))
+   ```
+
+   In ten minutes expect about 20 runs of `anchor.scheduler`, 60 of `anchor.sweeper`, up to 600 of `anchor.delivery` (fewer while Pushover is slow), and 20 of `anchor.reconciler` and one more for each callback. None of a loop is a loop that hangs or a process that is down.
+2. **Keeping up.** What waits, and for how long the oldest has, measured once a minute ([queues](#backlog-queues)):
+
+   ```promql
+   max by (queue) (anchor_backlog_items{service_name="anchor-api"})
+   ```
+
+   ```promql
+   max by (queue) (anchor_backlog_oldest_seconds{service_name="anchor-api"})
+   ```
+
+   `rules_due` over 60 s, `prompts_due` over 30 s and `deliveries_due` over a minute mean that a loop is behind or stopped. `deliveries_held` and `rules_without_integration` wait for their owner.
+3. **Failing.** One line for each rule, notification, delivery or receipt that failed, the first time and then once an hour with `repeats`:
+
+   ```logql
+   {service_name="anchor-api"} | json | msg=~"Anchor worker (item|iteration) failed|Anchor sweeper failed for many notifications" | line_format "{{.worker}} {{.error_kind}} {{.user_id}} {{.rule_id}} {{.notification_id}} {{.error}}"
+   ```
+
+   ```promql
+   sum by (job_name) (increase(job_runs_total{service_name="anchor-api", outcome="error"}[1h]))
+   ```
+
+   The error of every run is on its trace, also of those without a line:
+
+   ```traceql
+   { resource.service.name = "anchor-api" && name =~ "anchor.*" && span.job.outcome = "error" } | select(span.error.type, span.user.id, span.anchor.rule_id, span.anchor.notification_id)
+   ```
+
+4. What was decided lately, over all owners:
+
+   ```promql
+   sum by (kind) (increase(decisions_total{service_name="anchor-api"}[1d]))
+   ```
+
+### 7. Is One Of The Six Known Faults At Work?
+
+These were found by reading the code and are **not fixed** (issue #9). Each has a
+mark in the telemetry, so its first real case can be recognised.
+
+#### Fault 1: One Bad Rule Stops The Scheduler
+
+A rule that always fails ends every tick. Rules due after it, and all Reminders
+when it is an Automation, wait.
+
+```logql
+{service_name="anchor-api"} |= "tick_ended_by_error" | json | kind="delivery_held" | line_format "{{.rule_id}} {{.error_kind}} rules left {{.rules_left}}, reminders not read: {{.reminders_not_read}}"
+```
+
+The line comes the first time and then once an hour. Every tick is counted and has
+it on its trace:
+
+```traceql
+{ resource.service.name = "anchor-api" && event:name = "decision" && event.reason = "tick_ended_by_error" }
+```
+
+`Anchor worker item failed` with the same `rule_id` has the error.
+
+#### Fault 2: One Bad Receipt Stops The Reconciler
+
+A receipt that Pushover refuses, as with a revoked token, ends the pass. Answers of
+every other owner are then not seen, and their Emergencies prompt again.
+
+```logql
+{service_name="anchor-api"} |= "pass_ended_by_error" | json | kind="followup_skipped" | line_format "{{.delivery_id}} {{.step}} {{.error_kind}} left {{.receipts_left_in_step}}, active not read: {{.active_receipts_not_read}}"
+```
+
+It is recorded only when something was behind the bad one. `anchor_backlog_items`
+for `receipts_to_cancel` that does not go back to zero is the same fault from the
+other side.
+
+#### Fault 3: An Answer During The Send Loses The Receipt
+
+```logql
+{service_name="anchor-api"} |= "Anchor delivery sent but not recorded" | json | receipt_lost="true" | line_format "{{.notification_id}} {{.error_kind}}"
+```
+
+`error_kind` `notification_conflict` is this fault: the decision beside it, on the
+trace, is `answered_during_send`. The phone rings until the receipt expires.
+
+#### Fault 4: Held Deliveries Take The Dispatcher's Turns
+
+The dispatcher takes one delivery a second, held ones included, and each comes back
+after a minute. About 60 held deliveries use every turn.
+
+```promql
+max(anchor_backlog_items{service_name="anchor-api", queue="deliveries_held"})
+```
+
+```promql
+sum(rate(decisions_total{service_name="anchor-api", kind="delivery_held"}[5m])) * 60
+```
+
+The second is turns a minute, held rules included. Near 60 there is no turn left
+for others, and `deliveries_due` grows.
+
+#### Fault 5: A Resend Every Second
+
+After 24 hours of answers that cannot be read, the next attempt is set to a time
+already past.
+
+```logql
+{service_name="anchor-api"} |= "Anchor delivery retry scheduled" | json | clipped="true" | line_format "{{.delivery_id}} attempt {{.attempt}} next {{.next_attempt_at}} {{.error_kind}}"
+```
+
+The same `delivery_id` with `clipped` again and again, and `attempt` in the
+hundreds, is this fault. `error_kind` `*json.SyntaxError` is an answer that is not
+JSON. The answers themselves:
+
+```traceql
+{ resource.service.name = "anchor-api" && event:name = "decision" && event.reason = "unreadable_answer" }
+```
+
+#### Fault 6: A Word Decides Who Is Suspended
+
+Any refusal of Pushover's whose text has "user" or "token" in it marks the owner's
+connection unhealthy, and all their deliveries wait.
+
+```logql
+{service_name="anchor-api"} |= "read_as_bad_credentials" | json | reason="read_as_bad_credentials" | line_format "{{.user_id}} {{.delivery_id}} matched {{.matched}} status {{.http_status}}"
+```
+
+If the owner's credentials then pass a test unchanged, the word was about something
+else. Pushover's text is not recorded.
+
+### 8. Why Was This Request Refused Or Failed, And For Whom?
+
+1. Find its line, by `request_id`, by user, or by route and status:
+
+   ```logql
+   {service_name="anchor-api"} |= "http request" | json | msg="http request" | status >= 400 | route="/v1/automations"
+   ```
+
+2. Read `problem_code` ([table](#problem-codes)). It names the rule. `limiter` names the rate limiter of a `429`. `user_id`, `session_id`, and `api_key_id` say who; none of them means nobody was signed in.
+3. If the code is one that is vague on purpose (`unauthorized`, `invalid_token`, `invalid_refresh_token`, `invalid_email_code`, `response_link_invalid`, `response_link_expired`, `callback_not_found`), the exact cause is a decision. It is in the `routine` group of the same line, or a `decision` line of the same trace. For a refused API key it is `reason` on the line `api key refused`:
+
+   ```logql
+   {service_name="anchor-api"} | json | trace_id="<trace id>" | msg="decision"
+   ```
+
+   Look the reason up in the [table of decisions](#decisions).
+4. For `internal_error`, the same trace has one `unhandled api error` line at `ERROR` with `error_kind` and the cleaned text. A `request panicked` line stands in for the request line when the handler panicked.
+5. `route` `unmatched` or `/{path...}` with a 404 is a path nobody serves. A 405 or 404 of that kind has no `problem_code`.
+6. No line at all: CORS refused the origin before the request line. Only the span exists:
+
+   ```traceql
+   { resource.service.name = "anchor-api" && span.problem.code = "cors_origin_not_allowed" }
+   ```
+
+How often, and where:
+
+```promql
+sum by (http_route, http_response_status_code) (increase(http_server_request_duration_seconds_count{service_name="anchor-api", http_response_status_code=~"4..|5.."}[1h]))
+```
+
+```promql
+sum by (limiter) (increase(rate_limit_refused_total{service_name="anchor-api"}[1h]))
+```
+
+If one limiter refuses many different people at once, check
+`client.address_source` on their spans. Always `peer`, with the proxy's own
+address in `remote_addr`, means that the proxy is not in the trusted list and
+all users share one limit.
+
+### 9. Why Could This Person Not Sign In, Or Why Were They Signed Out?
+
+**Could not sign in.** Their failed requests have no `user_id`. Search by what is known:
+
+- By address. The lines about codes and passwords have `email`:
+
+  ```logql
+  {service_name="anchor-api"} |= "<address>" | json | line_format "{{.msg}} {{.email_challenge_id}} {{.trace_id}}"
+  ```
+
+- By challenge. `sign-in code sent` and `password reset code sent` have `email_challenge_id`. The refused tries have the same id as `challenge_id`:
+
+  ```logql
+  {service_name="anchor-api"} |= "credential_rejected" | json | kind="credential_rejected" | challenge_id="<challenge id>"
+  ```
+
+| What you find | It means |
+| --- | --- |
+| `sign-in code sent`, no try after it | The mail was not read, or the browser never came back |
+| `email_code_wrong` | A typing error; the fifth is `email_code_last_attempt`, and later tries are `email_challenge_not_live` |
+| `routine` with `challenge_cookie_missing` on the request line | The code was entered in another browser than the one that asked |
+| `api password login failed` | Wrong password, no such account, or an account without a password. The line does not say which of the first two, on purpose |
+| `oauth authentication failed` with the error `oauth identity not linked` | The provider's address belongs to an account that never connected the provider |
+| `issuer_unreachable` | Google did not answer. It stops everyone |
+
+**Was signed out.** Find the session's end by user:
+
+```logql
+{service_name="anchor-api"} | json | user_id="<user id>" | msg=~"decision|refresh token reuse detected; session ended|session reached its refresh-token limit; session ended|password reset; sessions replaced|password changed; sessions replaced|session revoked"
+```
+
+- `session_row_gone` is where the browser learned of it, not why. The cause is earlier: one of the other lines, or none when the session was logged out from that browser or expired and was cleaned up.
+- `refresh_token_reused` with `superseded_for_s`: somebody presented an old token. It is a theft, or a browser restored from a copy.
+- `refresh_token_unknown` on a refresh: the session had ended before. The line has no user, because the token matches nobody.
+
+What is left of their sessions:
+
+```sql
+SELECT id, created_at, last_seen_at, expires_at, ip_address, user_agent
+FROM sessions WHERE user_id = '<user id>' ORDER BY last_seen_at DESC;
+```
+
+An ended session has no row. Open code challenges, with the tries so far:
+
+```sql
+SELECT id, purpose, failed_attempts, created_at, expires_at
+FROM email_auth_challenges WHERE email = '<address>' ORDER BY created_at DESC;
+```
+
+Is it one person or everyone?
+
+```promql
+sum by (method, outcome) (increase(auth_attempts_total{service_name="anchor-api"}[1h]))
+```
+
+### 10. Did This E-Mail Go Out, And If Not, Why?
+
+1. Look for the line of the send:
+
+   ```logql
+   {service_name="anchor-api"} |= "email sent" | json | msg="email sent" | to="<address>"
+   ```
+
+   It has the `type` and Resend's own `message_id`. The provider accepted it; what happened then is in Resend, under that id.
+2. No line: the request's trace says why. A failed `send email` span has `error.type`, and the call below it has the status.
+
+   ```traceql
+   { resource.service.name = "anchor-api" && name = "send email" && status = error }
+   ```
+
+3. Not sent on purpose, or given up, is a `followup_skipped` decision:
+
+   ```logql
+   {service_name="anchor-api"} | json | msg="decision" | kind="followup_skipped" | reason=~"reset_code_.*|notice_not_sent"
+   ```
+
+   `reset_code_not_needed` answers most reports of a reset mail that never came: the address has no account, or an account without a password. The app told the person nothing, and the line does not have the address. Find it by time and by `remote_addr` on the request line with the same `trace_id`.
+4. A failed notice (`notice_not_sent`) has its own warning with the error's text, and is counted on the request line as `decisions_followup_skipped`.
+
+```promql
+sum by (type, outcome) (increase(emails_sent_total{service_name="anchor-api"}[24h]))
+```
+
+### 11. Did The Last Cleanup Run, What Did It Do, And What Is Left?
+
+1. When did it last succeed? In hours:
+
+   ```promql
+   (time() - max(last_over_time(job_last_success_seconds{job_name="database cleanup"}[3d]))) / 3600
+   ```
+
+2. What did it do? A run that found nothing has no trace.
+
+   ```traceql
+   { name = "database cleanup" } | select(span.job.outcome, span.cleanup.sessions_deleted, span.cleanup.auth_grants_deleted, span.cleanup.email_auth_challenges_deleted)
+   ```
+
+   A failed run has `job.outcome` `error` and `error.type`. **Its line, with the error's text, is not in Loki** when the command runs with `docker exec`: it is in the output of whatever started it.
+3. What did it leave? `job.decisions.followup_skipped` on the root counts it. The events say what: `cleanup_limit_reached` with the `resource`. The next run goes on from there.
+
+It deletes expired sign-in data only. Notifications, deliveries, attempts and
+events are never cleaned up.
+
+### 12. Why Was This Request Slow?
+
+1. Find slow ones, and the trace of one:
+
+   ```promql
+   histogram_quantile(0.95, sum by (http_route, le) (rate(http_server_request_duration_seconds_bucket{service_name="anchor-api"}[15m])))
+   ```
+
+   ```traceql
+   { resource.service.name = "anchor-api" && kind = server && duration > 1s }
+   ```
+
+2. Read the spans below the root:
+
+| Longest part | It is |
+| --- | --- |
+| `SELECT ...`, `UPDATE ...` | A statement, or its wait for a lock on the same user |
+| `sql.conn.begin_tx` and gaps before statements | Waiting for a connection. Compare `db_sql_connection_open` with the limit of 25 |
+| `pushover.cancel` and `pushover.send` | Pushover. A change of credentials, or deleting something with open Emergencies, cancels each receipt and waits for it |
+| `reconcile receipts` | A callback waits for a pass over **every** owner's receipts. The pass has traces of its own, by `anchor.request_trace_id` |
+| `wait constant_time_answer` | Deliberate: a password-reset answer always takes about a second |
+| Nothing, just time on the root | Work without a span: password hashing (tens of milliseconds a time, more on a small machine), or the client reading slowly |
+
+`db.spans_refused` on the root means that the trace shows only the first 200
+statements.
+
+## Worked Examples
+
+Real output of this build against a local stand-in for Pushover, the same cases as
+in `internal/repository/anchor_decisions_test.go`. Fields that say nothing here are
+left out, and in the first the clock after the deferral is made up: the test did not
+wait two hours.
+
+### "My 9:58 Reminder Only Buzzed Two Hours Later"
+
+The notification is `a68c62db-4cc6-4f73-bdd7-e43ac2e8a070`. Its lines:
+
+```json
+{"time":"2026-12-23T14:58:39Z","msg":"Anchor notification created","notification_id":"a68c62db-...","origin":"api","state":"queued","urgency":"routine","due_at":"2026-12-23T14:58:39Z"}
+{"time":"2026-12-23T14:58:44Z","msg":"decision","kind":"prompt_deferred","reason":"quiet_hours","notification_id":"a68c62db-...","until":"2026-12-23T16:58:00Z","urgency":"routine"}
+{"time":"2026-12-23T16:58:04Z","msg":"Anchor delivery queued","delivery_id":"bf49b9f8-...","cycle":1}
+{"time":"2026-12-23T16:58:06Z","msg":"Anchor delivery accepted","delivery_id":"bf49b9f8-...","cycle":1,"attempt":1,"queued_seconds":2}
+```
+
+`created_at` equals `due_at`, so nothing was late in making it. Five seconds later
+the sweeper found it inside the owner's quiet hours and moved the prompt to
+16:58 UTC. It then took two seconds to be sent. **Answer: quiet hours, until 11:58
+in New York.** An Emergency would have gone out at once.
+
+### "I Tapped Acknowledge And It Kept Ringing For Half An Hour"
+
+```json
+{"time":"2026-12-23T15:02:54Z","msg":"Anchor delivery queued","notification_id":"d2204bb7-...","delivery_id":"383c55a7-...","cycle":1,"urgency":"emergency"}
+{"time":"2026-12-23T15:02:55Z","msg":"Anchor notification answered","notification_id":"d2204bb7-...","action":"acknowledge","state":"acknowledged","already_ended":false}
+{"time":"2026-12-23T15:02:58Z","level":"ERROR","msg":"Anchor delivery sent but not recorded","notification_id":"d2204bb7-...","delivery_id":"383c55a7-...","receipt_lost":true,"error_kind":"notification_conflict"}
+```
+
+The owner answered while the send was under way: three seconds pass between the
+queue and Pushover's answer. The answer canceled the delivery, so the receipt that
+came back could not be stored, and no cancel was ever sent. The delivery's trace
+has the event `decision` with `followup_skipped` and `answered_during_send`, and
+`pushover.send` shows the three seconds. The database shows only a canceled
+delivery with no open receipt. **Answer: fault 3.** Pushover repeated it until the
+receipt expired.
+
+### "My Automation Did Not Run This Morning, And Its Settings Are Fine"
+
+The rule is due, active, and has no trace. The scheduler's lines:
+
+```json
+{"time":"2026-12-23T15:03:24Z","level":"ERROR","msg":"Anchor worker item failed","worker":"scheduler","rule_id":"29963540-...","repeats":0,"error_kind":"invalid_schedule","error":"compute next scheduled instant: invalid schedule: time must be HH:MM"}
+{"time":"2026-12-23T15:03:24Z","msg":"decision","kind":"delivery_held","reason":"tick_ended_by_error","rule_id":"29963540-...","error_kind":"invalid_schedule","rules_left":1,"reminders_not_read":true}
+```
+
+Another rule, `29963540`, fails at every tick, and each tick ends there. This
+Automation is the one in `rules_left`. `anchor_backlog_oldest_seconds` for
+`rules_due` grows meanwhile. **Answer: fault 1.** Pausing or repairing `29963540`
+lets the others run; an Automation later than its grace is then marked Missed.
+
+## What Is Recorded
+
+A test compares the tables below with the places in the code that record their
+names (`internal/guidetest/investigating_test.go` and `anchor_test.go` beside it).
+An entry with `<...>` in it stands for many. Where a kind of name has two tables,
+the first has what every app of this template records, the second what Anchor adds.
+
+### Trace Roots
+
+<!-- table: trace-roots -->
+
+| Root span | One for each | No trace when |
+| --- | --- | --- |
+| `<METHOD> <route>` | Request, such as `POST /v1/notifications`. The method alone when no route matched | It is `GET /health` |
+| `anchor.scheduler` | Tick of the scheduler, 30 s | Nothing was due, or every due rule is held as before |
+| `anchor.scheduler.rule` | Due Automation or Reminder | It is held as at the last tick |
+| `anchor.sweeper` | Tick of the sweeper, 10 s | Nothing was due |
+| `anchor.sweeper.notification` | Notification whose prompt or deadline is due | It is held as at the last tick |
+| `anchor.delivery` | Delivery the dispatcher took, its claim included | No delivery was due, or it is held as a minute ago |
+| `anchor.reconciler` | Pass over the receipts: 30 s, and each callback | A timer's pass changed nothing |
+| `anchor.reconciler.receipt` | Receipt that was canceled, expired, acknowledged, or failed | Pushover said nothing new |
+| `database cleanup` | Run of `/app/dbcleanup` | Nothing had expired |
+
+- A run without a trace is **idle**: only `job_runs_total{outcome="idle"}` has it.
+- A **held** item leaves a trace the first time and then once an hour. An item that **fails** has an error trace every time.
+- Start-up, migrations and the backlog's measurement have no trace.
+
+### Spans Inside A Trace
+
+<!-- table: spans -->
+
+| Span | What |
+| --- | --- |
+| `<OPERATION> <table>` | A statement: `SELECT notifications`. The operation alone when no table can be named |
+| `sql.<method>` | `sql.conn.begin_tx`, `sql.tx.commit`, `sql.tx.rollback`, and a statement of an unknown kind |
+| `<METHOD> <host>` | An outside call but Pushover's: `POST api.resend.com`, `GET api.github.com`, `GET accounts.google.com` |
+| `prepare`, `store result` | In `anchor.delivery`: the steps before and after the send. What was decided is on the step it was decided in |
+| `pushover.send`, `pushover.receipt`, `pushover.cancel` | One call to Pushover, wherever it is made from |
+| `reconcile receipts` | In a receipt callback's request: the wait for its pass, whose work has traces of its own |
+| `send email` | One e-mail; the call to Resend is below it |
+| `wait <reason>` | A deliberate pause of 50 ms or more ([reasons](#wait-reasons)) |
+| `delete expired sign-in data` | The step of the cleanup |
+
+### Span Attributes
+
+<!-- table: span-attributes -->
+
+| Attribute | On | Value | From |
+| --- | --- | --- | --- |
+| `service.name`, `service.version`, `deployment.environment.name` | The resource | The process, its build, `production` or `development` | app |
+| `http.route` | Requests | The pattern, without the method | app |
+| `http.request.method` | Requests, outside calls | The method; an unknown one is `_OTHER` | app |
+| `http.response.status_code` | Requests, outside calls | The status | library |
+| `http.response.aborted` | Requests | The handler cut the connection on purpose | app |
+| `url.path` | Requests, outside calls | The path, under the [secret-path rule](../operations.md#secret-path-parameters) | app |
+| `url.query` | Requests | Always `REDACTED` when there was one | app |
+| `url.full` | Outside calls | The address without its query string | app |
+| `server.address` | Requests, outside calls | The host | library |
+| `client.address` | Requests | The client's checked address, as `remote_addr` on the line | library |
+| `client.address_source` | Requests | `provider_header`, `forwarded_header`, `peer` (the connection itself), or `none` | app |
+| `user_agent.original` | Requests | The browser's own words | library |
+| `network.peer.address` | Requests | The other end of the connection: the proxy, when there is one | library |
+| `http.request.body.size`, `http.response.body.size` | Requests | Bytes | library |
+| `user.id`, `session.id`, `api_key.id` | Requests | Who made it | app |
+| `request.id` | Requests | `X-Request-ID` | app |
+| `problem.code` | Requests | Why it was refused or failed | app |
+| `rate_limit.limiter` | Requests | The limiter behind a `429` | app |
+| `request.decisions.<kind>`, `request.routine.<reason>` | Requests | How many decisions. `request.decisions_dropped` counts those not written | app |
+| `job.outcome` | Jobs | `ok`, `error`, or `interrupted`. An `idle` run has no trace | app |
+| `job.interrupted` | Jobs | A shutdown cut the run off | app |
+| `job.decisions.<kind>`, `job.routine.<reason>` | Jobs | How many decisions, and `job.decisions_dropped` | app |
+| `cleanup.batch_size`, `cleanup.max_batches` | `database cleanup` | The run's limits | app |
+| `cleanup.auth_grants_deleted`, `cleanup.email_auth_challenges_deleted`, `cleanup.sessions_deleted` | `database cleanup` | Rows deleted | app |
+| `cleanup.auth_grants_limit_reached`, `cleanup.email_auth_challenges_limit_reached`, `cleanup.sessions_limit_reached` | `database cleanup` | More is left for the next run | app |
+| `db.system.name` | Statements | `sqlite` or `postgresql` | app |
+| `db.query.text` | Statements | The SQL with its placeholders, never a value | library |
+| `db.operation.name`, `db.collection.name` | Statements | `SELECT`, and the main table | library |
+| `db.spans_refused`, `client.spans_refused` | The root | Statements, or calls and waits, that ran and have no span | app |
+| `db.bookkeeping_calls` | Jobs | Statements kept out of the trace on purpose | app |
+| `email.type`, `email.message_id` | `send email` | What it is for, and Resend's id | app |
+| `client.operation` | Calls recorded by hand | The call's fixed name | app |
+| `wait.reason`, `wait.interrupted` | Waits | Why, and whether it was cut short | app |
+| `error.type` | Any failed span | The kind of error ([table](#error-kinds)) or the status | app |
+| `kind`, `reason` | The event `decision` | The [decision](#decisions). Its facts are attributes beside them | app |
+
+Anchor's own:
+
+<!-- table: span-attributes -->
+
+| Attribute | On | Value | From |
+| --- | --- | --- | --- |
+| `anchor.notification_id` | Every trace about a notification, and requests that create, replay, read or answer one | The one id to search for | app |
+| `anchor.delivery_id`, `anchor.delivery.cycle` | Deliveries, receipts, callbacks, queued prompts | Which delivery, and its number in the notification | app |
+| `anchor.rule_id`, `anchor.rule_kind` | Jobs, and requests about a notification | The Automation or Reminder; the kind is `automation`, `one_time`, `birthday` or `expiration` | app |
+| `anchor.origin`, `anchor.notification.state`, `urgency` | Wherever a notification is known | Where it came from, its state after the work, and its urgency | app |
+| `outcome`, `anchor.reason` | Jobs | What became of the item, and why ([outcomes](#outcomes)). `job.outcome` says only whether the run ended with an error | app |
+| `anchor.due_at`, `anchor.lag_seconds` | Scheduler, sweeper | When the work was due, and how late it began | app |
+| `anchor.next_due_at`, `anchor.next_prompt_at` | Rules; prompts | What comes next, or `none` | app |
+| `anchor.prompt.number`, `anchor.prompt.kind` | `anchor.sweeper.notification` | Which prompt; `escalation`, `calendar_step`, `snooze_replay` or `completion_grace_replay` | app |
+| `anchor.delivery.queued_seconds`, `anchor.delivery.attempt_lag_seconds` | `anchor.delivery` | Since the delivery was made; since this attempt was due | app |
+| `anchor.delivery.attempt` | `anchor.delivery` | Which attempt | app |
+| `anchor.delivery.claim_order` | `anchor.delivery` | `most_urgent_first`, or `oldest_first` after ten urgent ones | app |
+| `anchor.delivery.lease_recovered` | `anchor.delivery` | An earlier try was cut off, and may have arrived | app |
+| `anchor.delivery.provider` | `anchor.delivery` | `pushover` | app |
+| `anchor.delivery.next_attempt_at`, `anchor.delivery.retry_rule`, `anchor.delivery.retry_clipped` | Deliveries that will be tried again | When; by `backoff`, `retry_after` or `quota`; cut to the end of the recovery window | app |
+| `anchor.trigger`, `anchor.request_trace_id` | Reconciler | `timer` or `callback`, and the callback's own trace | app |
+| `anchor.receipt.step` | `anchor.reconciler.receipt` | `cancel`, `expire` or `check` | app |
+| `anchor.notification.replay` | Requests | The idempotency key was seen before: nothing new is sent | app |
+| `anchor.action` | Requests | `acknowledge`, `complete`, `snooze`, `skip` or `cancel` | app |
+| `api_key.refused_reason`, `api_key.key_id` | Refused requests | As `reason` and `key_id` on `api key refused` | app |
+| `anchor.response_link.refused_reason` | Refused response links | `missing`, `unknown_notification`, `unknown_token`, `link_expired`, `link_revoked`, `notification_ended`, `database_error` | app |
+| `anchor.callback.refused_reason` | Refused callbacks | `unknown`, `no_credential`, `credential_mismatch`, `database_error` | app |
+| `anchor.result_count` | `GET /v1/notifications` | How many | app |
+| `anchor.due_automations`, `anchor.due_reminders`, `anchor.due_notifications`, `anchor.oldest_batch` | Ticks | How many were due, at most 100 of each | app |
+| `anchor.failed` | `anchor.sweeper` | How many notifications failed | app |
+| `anchor.receipts_canceled`, `anchor.receipts_expired`, `anchor.receipts_active`, `anchor.receipts_recorded` | `anchor.reconciler` | How many were looked at in each step, and how many left a trace | app |
+| `anchor.steps_expired` | `anchor.sweeper.notification` | Calendar steps that passed unsent | app |
+| `pushover.accepted`, `pushover.request_id` | `pushover.send` | Pushover's yes, and its own id for support | app |
+| `pushover.acknowledged`, `pushover.expired` | `pushover.receipt` | What the receipt says | app |
+| `pushover.confirmed` | `pushover.cancel` | The cancel was confirmed | app |
+| `pushover.unreadable_answer` | `pushover.*` | The answer was not JSON | app |
+
+### Outcomes
+
+`outcome` and `anchor.reason` on the root span of an item.
+
+<!-- table: outcomes -->
+
+| Trace | `outcome` | `anchor.reason` |
+| --- | --- | --- |
+| `anchor.scheduler.rule` | `created`, `replayed` (the occurrence existed), `suppressed`, `missed_late`, `occurrence_passed`, `conflict` (another write was first), `held`, `nothing_to_send` | `global_pause`, `past_catch_up_grace`, `cutoff_passed`, `no_integration` |
+| `anchor.sweeper.notification` | `queued`, `deferred`, `missed`, `prompts_ended`, `step_expired`, `not_due`, `conflict`, `held` | "quiet_hours", "delivery_window", "quiet_hours_and_delivery_window", `deadline_passed`, `no_allowed_time`, `maximum_prompts_used`, `cutoff_passed`, `no_integration` |
+| `anchor.delivery` | `accepted`, `retry_scheduled`, `suspended`, `failed`, `not_sent` | `notification_ended`, `deadline_passed`, `recovery_window_over`, `connection_unhealthy`, `no_integration`, `credentials_unreadable`, `refused_by_pushover` |
+| `anchor.reconciler.receipt` | `canceled`, `receipt_expired`, `receipt_not_found`, `acknowledged`, `held`, `unchanged` (idle) | `provider_temporary`, `no_integration`, `credentials_unreadable` |
+
+### The Request Line
+
+One `http request` line at `INFO` for each request.
+
+<!-- table: request-line -->
+
+| Field | Value |
+| --- | --- |
+| `time`, `level`, `msg`, `service`, `env`, `trace_id`, `span_id` | On every line |
+| `request_id` | The response's `X-Request-ID` |
+| `method`, `status`, `duration_ms` | The request and its answer |
+| `route` | The pattern without its method, or `unmatched` |
+| `path_prefix` | The start of the path, only when no route of the app's own matched |
+| `remote_addr` | The client's checked address |
+| `problem_code` | Why it was refused or failed |
+| `limiter` | The rate limiter of a `429` |
+| `user_id`, `session_id`, `api_key_id` | Who made it, when known |
+| `decisions` | A group: how many notable decisions of each kind |
+| `decisions_dropped` | How many of those were not written |
+| `routine` | A group: how many routine decisions of each reason |
+
+### Anchor's Lines
+
+Beside the request line. **One failure has one line,** where its ids are known. A
+line about a notification has `notification_id`, `user_id`, `origin` and, when it
+came from a rule, `rule_id` and `automation_id`; one about a delivery also
+`delivery_id` and `cycle`.
+
+<!-- table: log-lines -->
+
+| Line | Level | Fields | Meaning |
+| --- | --- | --- | --- |
+| `Anchor notification created` | INFO | `state`, `urgency`, `due_at`; `reason`, `paused_until` | `state` "suppressed" means that nothing will be sent |
+| `Anchor notification answered` | INFO | `action`, `state`, `already_ended`, `next_prompt_at` | `already_ended`: the answer changed nothing |
+| `Anchor scheduler due-automation summary` | INFO | `due_automations`, `scheduler_lag_seconds` | Once a tick with due Automations |
+| `Anchor delivery queued` | INFO | `next_prompt_at`, `urgency`, `escalation_position` or `calendar_step`, `snooze_replay`, `completion_grace_replay` | A prompt became a delivery |
+| `Anchor delivery accepted` | INFO | `attempt`, `queued_seconds`, `next_prompt_at`, `urgency` | Pushover took it |
+| `Anchor delivery retry scheduled` | WARN | `attempt`, `next_attempt_at`, `retry_rule`, `clipped`, `safe_error`, `error_kind` | Pushover failed, and it will be tried again |
+| `Anchor delivery suspended for invalid credentials` | WARN | `attempt`, `safe_error` | Every delivery of this owner now waits |
+| `Anchor delivery failed` | ERROR | `attempt`, `safe_error` | Refused for good; the message is lost |
+| `Anchor delivery recovery window exhausted` | ERROR | `last_error`, `queued_seconds` | 24 hours of failures; the message is lost |
+| `Anchor delivery sent but not recorded` | ERROR | `receipt_lost`, `error_kind`, `error` | Pushover has the message and saving that failed |
+| `Anchor delivery lease recovered` | WARN | `previous_worker_present` | An earlier try was cut off, so the message may arrive twice |
+| `Anchor queued delivery held because the Pushover connection is unhealthy` | WARN | `reason`, `repeats`, `unhealthy_since` | Once an hour for each delivery |
+| `Anchor queued delivery held because its Pushover credentials cannot be read` | ERROR | `reason`, `repeats`, `error_kind` | Once an hour for each |
+| `Anchor queued delivery deferred because no integration is configured` | WARN | `reason`, `repeats` | Once an hour for each |
+| `Anchor notification delivery deferred because no integration is configured` | WARN | `reason`, `repeats` | A prompt; once an hour for each |
+| `Anchor scheduled delivery deferred because no integration is configured`, `Anchor scheduled Reminder deferred because no integration is configured` | WARN | `reason`, `repeats` | A rule whose owner's credentials went away in the same moment |
+| `Anchor held delivery resumed` | INFO | `held_seconds` | It is sent now |
+| `Anchor automatic reminders ended` | INFO | `escalation_position`, `urgency` | All prompts were used; it stays open |
+| `Anchor emergency receipt acknowledged` | INFO | `state`, `next_prompt_at` | Seen at Pushover |
+| `Anchor emergency receipt expired` | INFO | `decided_by` | "pushover" said so, or "anchor_clock" closed it without asking |
+| `Anchor emergency receipt no longer available` | WARN | `safe_error` | Pushover answered 404 |
+| `Anchor emergency receipt retained` | INFO | | An `inform` Emergency goes on ringing until acknowledged |
+| `Anchor emergency receipt left for the next pass` | WARN, ERROR | `step`, `reason`, `repeats`, `error_kind` | `step` "cancel": the phone may go on ringing. "check": an answer is not seen yet. Once an hour |
+| `Anchor emergency receipt canceled`, `Anchor emergency receipt cancellation accepted` | INFO | `receipt_count` on the second | Pushover confirmed the cancel: by the reconciler, or at once |
+| `Pushover receipt cancellation failed`, `Pushover receipt cancellation skipped` | WARN, ERROR | `receipt_count`, `reason`, `error_kind` | The reconciler tries again |
+| `Pushover connection test passed`, `Pushover connection test failed` | INFO, WARN | `safe_error`, `error_kind` | The test in Settings |
+| `Pushover connection health not saved` | WARN | `connection_health`, `error_kind` | The work went on |
+| `Anchor response links not revoked` | WARN | `error_kind` | They can change nothing, because the notification has ended |
+| `Anchor callback verified` | INFO | | Pushover called back |
+| `Anchor callback verification failed` | WARN | | The credential does not fit |
+| `Anchor callback not checked`, `Anchor response link not checked` | ERROR | `error_kind` | The database failed, and the caller was told that the link is invalid |
+| `api key refused` | WARN | `reason`, `key_id`, `route` | `malformed_header`, `malformed`, `invalid`, `revoked`, `expired`, `suspended`, `not_yet_valid`, `ip_not_allowed`. None when a limiter refused the request |
+| `Anchor worker item failed` | ERROR, WARN | `worker`, `repeats`, `error_kind`, `error` | One rule, notification, delivery or receipt. WARN when Pushover refused. The first time, then once an hour for each `error_kind` |
+| `Anchor worker item interrupted` | INFO | `worker`, `error_kind` | A stop cut the work off |
+| `Anchor sweeper failed for many notifications` | ERROR | `failed_count`, `unlogged_count` | More than 10 new failures in one tick |
+| `Anchor worker iteration failed` | ERROR | `worker`, `repeats`, `error_kind` | A loop could not read its work. At most once a minute |
+| `Anchor backlog not measured` | WARN | `repeats`, `error_kind` | The backlog gauges keep their last values. At most once an hour |
+| `Anchor automation bulk action completed` | INFO | `action`, `requested_count`, `succeeded_count`, `failed_count` | Counts |
+| `Anchor automation bulk action failed for one` | ERROR, WARN | `automation_id`, `action`, `error_kind` | At most 10 for each request |
+
+`worker` is "scheduler", "notification_sweeper", "dispatcher" or
+"receipt_reconciler". `safe_error` is what Pushover's answer meant:
+"invalid_credentials", "invalid_content", "provider_temporary",
+"provider_missing_receipt", "provider_rate_limited" or "provider_quota_exhausted".
+
+### Decisions
+
+A decision is a choice that is not an error and still changes the outcome. Every
+one is an event named `decision` on the span it happened in, and is counted on
+the root span, on the request line, and in the metric `decisions`. The root
+span of a job has `job.decisions.<kind>` and `job.routine.<reason>`; that of a
+request has `request.` in place of `job.`.
+
+- A **notable** one also has a `decision` line with `kind`, `reason`, and its facts. Those marked † have none, because a line of their own says it already, with more.
+- A **routine** one fires on healthy work and has no line. Search the request lines for it, or the traces for its event:
+
+  ```logql
+  {service_name="anchor-api"} |= "already_ended" | json | msg="http request" | routine_already_ended > 0
+  ```
+
+  ```traceql
+  { resource.service.name = "anchor-api" && event:name = "decision" && event.reason = "already_ended" }
+  ```
+
+<!-- table: decisions -->
+
+| Kind | Meaning | Notable reasons | Routine reasons |
+| --- | --- | --- | --- |
+| `credential_rejected` | A token, cookie, code or key was not accepted | Access token, and the request went on as anonymous: `access_token_unknown_key` (names a key the server does not have. For many people at once, a key was replaced without keeping the old one. The name is read before the signature is checked, so a forged cookie, or one from another environment, gives the same reason), `access_token_invalid` (any other check failed). API key, with the public `key_id` and the caller's `address`; the answer is "invalid_token" for all: `api_key_not_recognised` † (no such key or a wrong secret, not told apart; "invalid" on the line), `api_key_revoked` †, `api_key_expired` †, `api_key_suspended` †, `api_key_not_yet_valid` †, `api_key_address_not_allowed` † ("ip_not_allowed" on the line). E-mail code, with `challenge_id` and `purpose`; the answer is "invalid_email_code" for all: `email_code_wrong`, `email_code_last_attempt` (wrong, and it was the last try), `email_challenge_not_live` (used, expired, out of tries, or never there), `pending_email_changed` (right code, but the account waits for another address) | `access_token_expired` (every five minutes for every browser), `bearer_malformed`, `api_key_malformed` (not in the shape of a key; with `key_id` and `address` when only the end is wrong). Both have the line "api key refused" all the same. `refresh_cookie_missing`, `refresh_token_malformed`, `refresh_token_unknown` (its session has ended), `challenge_cookie_missing` (the code came from another browser), `reset_grant_missing`, `reset_grant_not_live` (used or expired), `oauth_code_missing` (the provider sent the browser back without a code; `provider_error` is "access_denied" when the person cancelled) |
+| `session_ended` | The app ended a session, or found it already ended | Ended now: `refresh_token_reused` † (an old refresh token came back after `superseded_for_s` seconds), `refresh_limit_reached` †, `password_reset` †, `password_changed` †. Found ended, behind an access token that was still valid: `session_row_gone`, `user_gone` | None |
+| `blocked` | A limit or a rule refused the work | `rate_limited` † (with `limiter` and `retry_after_s`) | `origin_not_allowed` (CORS, with the `origin_host`; there is no request line) |
+| `followup_skipped` | A follow-up was not needed, not done or put off | `reset_code_not_needed` (no account, or one without a password: not told apart), `reset_code_not_delivered` †, `notice_not_sent` † (which `notice`), `cleanup_limit_reached` † (which `resource`) | None |
+| `followup_done` | A follow-up was done, where the answer must not show whether it was | None | `reset_code_emailed` (`password reset code sent` has it with the address) |
+| `fallback_used` | The first method or value could not be used and another was | `refresh_token_recovered` † (the answer with the new token was lost on the way) | `refresh_token_in_grace` (another tab had just refreshed), `provider_email_unverified` (signed in by the provider's account alone) |
+| `request_repeated` | The same work was asked for or done again | See below | `refresh_state_changed` (another request changed the session first; which `attempt`), `address_changed_owner` (somebody signed up with the address in the same moment) |
+| `treated_as_empty` | Nothing was there, and that counted as success | None | `logout_matched_no_session`, `provider_not_connected` |
+| `record_set_aside` | Something that could not be read was left out | None | Content files, with `count` and the first `file`: `front_matter_unreadable` (shown without its title and the rest). `content metadata not read` names all files once, when the list changes |
+| `answer_reclassified` | One outcome was answered as another | `failed_after_session_ended` † (a failure answered `401` because the session is gone; the replaced `error_kind`), `issuer_unreachable` † (a failed check of an ID token counted as Google being down) | None |
+
+Anchor's own. All about a rule, a notification or a delivery have the ids of it
+beside the facts named here.
+
+<!-- table: decisions -->
+
+| Kind | Meaning | Notable reasons | Routine reasons |
+| --- | --- | --- | --- |
+| `notification_suppressed` | The global pause: nothing will be sent | `global_pause` † (created suppressed; `paused_until`), `pause_started` (turning the pause on ended `count` open ones; `first_notification_id`) | None |
+| `notification_missed` | Marked Missed | `deadline_passed` (`deadline_at`, `prompts_sent`, `state_before`), `deadline_passed_in_queue` (before it was sent; `queued_s`), `no_allowed_time` (`quiet_hours` and `delivery_window` left none before `deadline_at`), `past_catch_up_grace` (created `late_s` after its time; the owner's limit is `grace_s`), `superseded_by_next_run` (the Automation ran again; `next_notification_id`) | None |
+| `prompt_deferred` | A prompt, or a rule's next run, was moved to another time | One prompt, to `until`: `quiet_hours`, `delivery_window`, `quiet_hours_and_delivery_window`, `completion_grace` † (acknowledged, not completed). Many rules, for one user: `timezone_changed` (`count` moved: `automations`, `birthdays`, `expirations`; not `finished` when a rule that cannot be computed stopped it, with the new zone saved), `birthday_policy_changed` (`count`) | None |
+| `prompt_skipped` | A prompt, a step or a whole occurrence passed without a send | `occurrence_cutoff_passed` (a birthday or expiration picked up after `cutoff_at`; `next_due_at`), `steps_cutoff_passed` (`steps_expired`), `step_has_no_allowed_time` (one `step`; `next_prompt_at`), `later_steps_folded` (`count` steps already due went into this prompt), `notification_ended` (it had ended, in `state`, before its delivery was sent), `nothing_to_send` (a rule without text or time; once an hour), `step_not_due` (a row that does not fit its steps; once an hour) | None |
+| `delivery_held` | Something is due, is not sent, and stays waiting. Counted at every try; its line comes once an hour | `connection_unhealthy` † (`unhealthy_since`), `no_integration` †, `credentials_unreadable` †, `credentials_refused` † (Pushover refused them now), `tick_ended_by_error` (the scheduler stopped at `rule_id`; `rules_left`, `reminders_not_read`) | None |
+| `gave_up` | Anchor stopped for good, or an owner's change stopped it | `maximum_prompts_used` † (`prompts_sent`), `last_receipt_expired` (the last Emergency was not acknowledged), `recovery_window_over` † (`last_error`), `content_refused` † (`attempt`), `receipt_never_given` †, `schedule_ended` (no next run). By the owner: `credentials_cleared` (canceled `count` notifications), `credentials_changed` (`receipts_canceled`), `reminder_changed` and `reminder_deleted` (`count` open notifications), `automation_deleted` (its notifications are deleted too), `account_deleted` | None |
+| `duplicate_ignored` | A repeat or a lost race: nothing new was done | `idempotency_key_seen` (the first notification was returned, in `state`; without a line when the scheduler met its own again after a run that failed), `reminder_key_seen` (the first Reminder was returned) | `already_ended` (an answer or change came after the end, or while snoozed; `state`, `wanted`), `changed_meanwhile` (the sweeper lost to another write), `rule_claimed_elsewhere`, `claim_lost` (counted only) |
+| `request_refused` | A caller was refused: which rule, where the answer does not say it | `idempotency_key_reused` (names the notification that has the key; without a line when it is the scheduler, whose rule has its own), `bulk_item_refused` (`count` items of a bulk `action` with one `error_code`). Response links, answered 404 or 410: `link_missing`, `link_unknown_notification`, `link_unknown_token`, `link_expired`, `link_revoked`, `link_notification_ended`, `link_not_checked` †. Receipt callbacks, answered 404: `callback_unknown`, `callback_without_credential`, `callback_mismatch` †, `callback_not_checked` † | None |
+| `request_repeated` | The same message will be sent again | What set the delay: `backoff` †, `retry_after` †, `quota` † (`attempt`, `delay_s`, `clipped`, `safe_error`). It may arrive twice: `lease_recovered` †, `sent_not_recorded` † (`receipt_lost`) | None |
+| `answer_reclassified` | Pushover's answer was read as something its status does not say | `read_as_bad_credentials` (its text has the word `matched`; suspends the owner), `read_as_bad_content` † (it has neither word), `unreadable_answer` † (not JSON), `receipt_missing` † (accepted, and counted as failed), `quota_exhausted` † and `short_limit` † (both a 429), `receipt_not_found` † (404: counted as expired), `cancel_not_found` (404: counted as canceled), `refused_without_reason` † (a receipt check or cancel), `shown_as_unavailable` † (the owner's test said only "unavailable"; `safe_error`) | None |
+| `followup_skipped` | Something at Pushover was put off or dropped | Until the next pass, with `step`: `pushover_unavailable` †, `receipt_credentials_missing` †, `receipt_credentials_unreadable` †. `cancel_failed` †, `cancel_without_credentials` † (`count` receipts), `closed_by_own_clock` †, `receipt_left_active` †, `answered_during_send` † (`receipt_lost`), `pass_ended_by_error` (`receipts_left_in_step`, `active_receipts_not_read`; once an hour) | `pass_ended_after_answer` (`count` receipts wait 30 s more) |
+| `fallback_used` | The normal order of work was not enough | None | `oldest_batch_too` (more than 100 prompts were due), `oldest_delivery_claimed` (after ten urgent ones in a row) |
+
+These lines say it already, for the reasons marked †:
+
+| Reason | Line |
+| --- | --- |
+| "global_pause" | `Anchor notification created` |
+| "completion_grace" | `Anchor emergency receipt acknowledged`, or `Anchor notification answered` |
+| "connection_unhealthy", "no_integration", "credentials_unreadable" | `Anchor ... held because ...`, `Anchor ... deferred because ...` |
+| "credentials_refused" | `Anchor delivery suspended for invalid credentials` |
+| "maximum_prompts_used" | `Anchor automatic reminders ended` |
+| "recovery_window_over" | `Anchor delivery recovery window exhausted` |
+| "content_refused", "receipt_never_given" | `Anchor delivery failed` |
+| "backoff", "retry_after", "quota" | `Anchor delivery retry scheduled` |
+| "lease_recovered" | `Anchor delivery lease recovered` |
+| "sent_not_recorded", "answered_during_send" | `Anchor delivery sent but not recorded` |
+| Those of `answer_reclassified` | The failure's own line: `Anchor delivery retry scheduled`, `Anchor delivery failed`, `Pushover connection test failed`, `Anchor worker item failed`, `Anchor emergency receipt no longer available` |
+| Those with `step` | `Anchor emergency receipt left for the next pass` |
+| "cancel_failed", "cancel_without_credentials" | `Pushover receipt cancellation failed`, `... skipped` |
+| "closed_by_own_clock" | `Anchor emergency receipt expired` |
+| "receipt_left_active" | `Anchor emergency receipt retained` |
+| "link_not_checked", "callback_not_checked", "callback_mismatch" | `Anchor response link not checked`, `Anchor callback not checked`, `Anchor callback verification failed` |
+
+### Problem Codes
+
+`problem_code` on the line, `problem.code` on the span.
+
+<!-- table: problem-codes -->
+
+| Code | Status | Meaning |
+| --- | --- | --- |
+| `unauthorized` | 401 | Not signed in, or the session has ended. For the reset of a password: no live grant |
+| `invalid_credentials` | 401 | Wrong password, or no such account |
+| `invalid_email_code` | 401 | The code or its challenge was not accepted |
+| `invalid_refresh_token` | 401 | The refresh token was missing or not accepted |
+| `invalid_token` | 401 | The API key was not accepted |
+| `recent_auth_required` | 403 | The last confirmation is too old |
+| `invalid_csrf_token` | 403 | The CSRF header is missing or wrong |
+| `cors_origin_not_allowed` | 403 | The origin is not in the list. No request line |
+| `api_key_not_allowed` | 403 | An API key on a route that takes none |
+| `insufficient_scope` | 403 | The API key does not have the route's action |
+| `password_auth_unavailable` | 422 | The account has no password |
+| `oauth_identity_not_linked`, `oauth_identity_already_linked`, `oauth_provider_already_connected`, `unsupported_oauth_provider` | 422 | The provider cannot be used or connected |
+| `rate_limited` | 429 | A limiter refused it; see `limiter` |
+| `bad_request` | 400 | The body or the query cannot be read |
+| `validation_error` | 422 | A field is not valid. The answer names it; the line does not |
+| `session_not_found`, `api_key_not_found`, `docs_page_not_found`, `legal_page_not_found` | 404 | Not there, or not this user's |
+| `api_key_revoked` | 409 | A revoked key cannot be changed |
+| `client_closed_request` | 499 | The client went away |
+| `internal_error` | 500 | A fault of ours. `unhandled api error` has it |
+
+Anchor's own:
+
+<!-- table: problem-codes -->
+
+| Code | Status | Meaning |
+| --- | --- | --- |
+| `delivery_integration_required` | 409 | The owner has no Pushover credentials |
+| `active_automations_require_delivery` | 409 | Credentials cannot be cleared while a rule has a future run |
+| `anchor_settings_required` | 404 | The owner has no settings yet |
+| `idempotency_conflict` | 409 | The key was used for other content |
+| `not_found` | 404 | No such rule or notification, or not this user's |
+| `invalid_anchor_configuration` | 422 | A field of a rule, a notification or the settings is not valid, or a stored schedule is not |
+| `invalid_cursor` | 400, or 422 for Reminders | A page's cursor does not fit the list |
+| `notification_action_conflict` | 409 | The answer does not fit the notification's state or kind |
+| `invalid_snooze_time`, `snooze_after_deadline` | 422 | The snooze is in the past, or too late |
+| `automation_inactive`, `automation_ended`, `automation_not_completion_required` | 409 | The Automation is paused, has no next run, or has nothing to complete |
+| `open_notification_requires_action`, `upcoming_run_started`, `complete_next_unavailable` | 409 | The next run cannot be completed early |
+| `reminder_started`, `reminder_deleted` | 409 | The Reminder has fired, or was deleted |
+| `policy_conflict` | 409 | The birthday policy changed in the same moment |
+| `provider_cancellation_failed` | 503 | Pushover did not confirm a cancel, so nothing was deleted |
+| `pushover_invalid_credentials`, `pushover_invalid_content` | 422 | Pushover refused the connection test |
+| `pushover_unavailable` | 503 | Pushover failed, or its limit was reached. `shown_as_unavailable` says which |
+| `response_link_invalid` | 404 | The response link was not accepted |
+| `response_link_expired` | 410 | It was once good |
+| `callback_not_found` | 404 | The receipt callback was not accepted |
+
+### Wait Reasons
+
+<!-- table: wait-reasons -->
+
+| Reason | Why |
+| --- | --- |
+| `constant_time_answer` | A password-reset answer is held to 1 to 1.25 s, so its time does not tell whether the account exists |
+
+Anchor's own:
+
+<!-- table: wait-reasons -->
+
+| Reason | Why |
+| --- | --- |
+| `provider_slot` | Anchor makes at most two calls to Pushover at once; this one waited for its turn |
+
+### Metrics
+
+Prometheus also puts `service_name`, `job`, and `host` on each.
+
+<!-- table: metrics -->
+
+| Metric | In Prometheus | Labels | Values | From |
+| --- | --- | --- | --- | --- |
+| `http.server.request.duration` | `http_server_request_duration_seconds_bucket`, `_count`, `_sum` | `http.request.method`, `http.route`, `http.response.status_code`, `error.type` | A route no pattern matched is `unmatched` | library |
+| `db.client.operation.duration` | `db_client_operation_duration_seconds_bucket`, `_count`, `_sum` | `db.operation.name`, `db.system.name` | Here the operation is the database package's method, such as `sql.conn.query`, and not `SELECT` | library |
+| `db.sql.connection.*` | `db_sql_connection_open`, `db_sql_connection_wait_total`, ... | `db.system.name`, and `status` (idle, inuse) on some | The connection pool | library |
+| `decisions` | `decisions_total` | `kind` | The kinds above, routine ones included. Never a reason | app |
+| `auth.attempts` | `auth_attempts_total` | `method`, `outcome` | password, email_code, google, github, api_key, refresh; ok, refused, failed | app |
+| `emails.sent` | `emails_sent_total` | `type`, `outcome` | The `type` of `email sent`; sent, failed | app |
+| `rate_limit.refused` | `rate_limit_refused_total` | `limiter` | As `limiter` on the line | app |
+| `wait` | `wait_seconds_total` | `reason` | The reasons above | app |
+| `job.runs` | `job_runs_total` | `job.name`, `outcome` | ok, error, idle, interrupted | app |
+| `job.duration` | `job_duration_seconds_bucket`, `_count`, `_sum` | `job.name`, `outcome` | | app |
+| `job.last_success` | `job_last_success_seconds` | `job.name` | Unix time of the last run that ended well | app |
+
+Anchor's own:
+
+<!-- table: metrics -->
+
+| Metric | In Prometheus | Labels | Values | From |
+| --- | --- | --- | --- | --- |
+| `anchor.notifications.created` | `anchor_notifications_created_total` | `origin`, `state` | automation, reminder, api; queued, suppressed, completed (a run completed early) | app |
+| `anchor.notifications.ended` | `anchor_notifications_ended_total` | `state`, `reason` | sent, acknowledged, completed, skipped, canceled, missed, suppressed, delivery_failed; delivered, owner, pushover, deadline, catch_up_grace, no_allowed_time, superseded, global_pause, recovery_window, refused, credentials_cleared, reminder_changed, reminder_deleted | app |
+| `anchor.scheduler.lag` | `anchor_scheduler_lag_seconds_bucket`, `_count`, `_sum` | `rule_kind` | automation, one_time, birthday, expiration. One for each rule worked on; those held are not in it | app |
+| `anchor.backlog.items` | `anchor_backlog_items` | `queue` | The [queues](#backlog-queues), empty ones too | app |
+| `anchor.backlog.oldest` | `anchor_backlog_oldest_seconds` | `queue` | 0 when the queue is empty | app |
+| `anchor.provider.duration` | `anchor_provider_duration_seconds_bucket`, `_count`, `_sum` | `operation`, `outcome` | pushover.send, pushover.receipt, pushover.cancel; ok, refused (4xx), limited (429), failed (5xx, no answer, or not JSON). Without the wait for a slot | app |
+| `anchor.delivery.results` | `anchor_delivery_results_total` | outcome, urgency, error_type | accepted, retry_scheduled, suspended, failed, and not "not_sent"; routine, important, emergency; a `safe_error` | app |
+| `anchor.delivery.send.duration` | `anchor_delivery_send_duration_seconds_bucket`, `_count`, `_sum` | outcome | accepted, error. The wait for a slot included | app |
+| `anchor.delivery.time_to_accept` | `anchor_delivery_time_to_accept_seconds_bucket`, `_count`, `_sum` | urgency | From the delivery being queued, retries included. Not from `due_at` | app |
+
+- `auth.attempts` counts a password-reset or recent-auth check nowhere, an OAuth callback only when its state was accepted and it was a sign-in, and a refresh only when it brought a token.
+- A label's dots become underscores: `job_name`, `http_route`.
+- `increase()` does not see the first count of a series after a start, because the series begins with it. For something rare, look at the counter itself, or count lines in Loki.
+- `job_runs_total` of a command that is a new process each time starts at 1 on every run, so `increase()` shows nothing. Use `job_last_success_seconds`.
+
+### Backlog Queues
+
+Measured once a minute by a query that only reads. A gauge is what the last
+measurement found.
+
+<!-- table: backlog-queues -->
+
+| `queue` | What waits | Since |
+| --- | --- | --- |
+| `rules_due` | Automations and Reminders that are due | `next_due_at` |
+| `rules_without_integration` | The same, of owners without Pushover credentials. The scheduler does not see them | `next_due_at` |
+| `prompts_due` | Notifications whose prompt is due | `next_prompt_at`, `snoozed_until` |
+| `prompts_behind_delivery` | The same, waiting because an earlier delivery is still queued or its receipt is still active | `next_prompt_at`, `snoozed_until` |
+| `deliveries_due` | Deliveries the dispatcher could take now | The delivery's creation |
+| `deliveries_retrying` | Deliveries whose next attempt is later. Those with unreadable credentials are here | The delivery's creation |
+| `deliveries_held` | Deliveries of owners whose connection is unhealthy or gone | The delivery's creation |
+| `receipts_active` | Emergencies that ring, as far as Anchor knows | Pushover's acceptance |
+| `receipts_to_cancel` | Receipts Pushover has not confirmed canceled: phones that may ring for nothing | The cancellation |
+
+### Error Kinds
+
+`error_kind` on lines, `error.type` on spans.
+
+<!-- table: error-kinds -->
+
+| Kind | Meaning |
+| --- | --- |
+| `timeout` | No answer in time |
+| `canceled` | The caller went away, or the process stopped |
+| `dns` | The host's name could not be resolved |
+| `connection_refused`, `connection_reset`, `unexpected_eof` | The other side would not talk, or stopped |
+| `tls`, `tls_certificate` | The secure connection failed, or its certificate is not trusted |
+| `panic` | The code panicked |
+| `sqlstate_<code>` | PostgreSQL's own code: `sqlstate_23505` is a unique constraint, `sqlstate_40001` a conflict of transactions |
+| `sqlite_busy`, `sqlite_locked` | Another writer held the database |
+| `sqlite_constraint`, `sqlite_constraint_check`, `sqlite_constraint_foreign_key`, `sqlite_constraint_not_null`, `sqlite_constraint_primary_key`, `sqlite_constraint_rowid`, `sqlite_constraint_trigger`, `sqlite_constraint_unique` | A rule of the schema |
+| `sqlite_readonly`, `sqlite_full`, `sqlite_io_error`, `sqlite_cannot_open` | The file or the disk |
+| `sqlite_corrupt`, `sqlite_not_a_database` | The file is damaged |
+| `sqlite_error`, `sqlite_interrupt` | A wrong statement, or one that was stopped |
+| `<status>` | An outside call was answered with that HTTP status |
+| `<Go type>` | Any other error, by its type, such as `*errors.errorString` |
+
+Anchor's own:
+
+<!-- table: error-kinds -->
+
+| Kind | Meaning |
+| --- | --- |
+| `invalid_credentials`, `invalid_content` | Pushover refused the token or user key; or the message, a receipt check or a cancel |
+| `provider_temporary`, `provider_rate_limited`, `provider_quota_exhausted`, `provider_missing_receipt` | Pushover failed, set a limit, has no quota left, or gave no receipt. A call without an answer has the network's own word, such as `timeout` |
+| `notification_conflict` | Another write changed the row first |
+| `notification_not_found`, `automation_not_found`, `reminder_not_found`, `settings_not_found` | The row is gone |
+| `idempotency_conflict` | The key belongs to other content |
+| `no_integration`, `credential_ciphertext_invalid` | No Pushover credentials, or credentials that cannot be decrypted |
+| `automation_inactive` | It was paused in the same moment |
+| `invalid_schedule`, `invalid_automation`, `invalid_reminder`, `invalid_document` | A stored rule that cannot be worked with |
+
+## What Is Not Recorded, And The Limits
+
+Left out on purpose:
+
+- **What a notification says**, and a rule's name: they are often about a person. They are only in the database.
+- **Credentials.** No Pushover token or user key, API key, response token, code, cookie or header. An API key appears as its public id.
+- **Pushover's receipt ids and the callback's id**, because whoever has one can use it. A callback's `url.path` is its pattern.
+- **Pushover's own error text.** It can quote the message. `matched` and `http_status` say how it was read.
+- **Which timezone** an owner moved from and to: it says where a person lives. `home_timezone` is in the database.
+- **Whether an account exists**, where a caller could learn it, and whether a refused API key's id exists.
+- **Request and response bodies, headers, and query strings.** Raw paths of secret routes: see [the rule](../operations.md#secret-path-parameters).
+- **An error's text on a span.** It is on the line of the same trace.
+- **Each check of an active receipt**, and each quiet tick. They are counted.
+- **How many notifications went with a deleted Automation.** Its rows are gone, and counting them would be another query.
+- **The reasons for a plain refusal** that the problem code says already.
+
+Limits to know when reading:
+
+| Limit | What you see |
+| --- | --- |
+| A tick records at most 40 statements; an item 100, and 20 calls and waits, 5 of them kept for failed or slow ones; a request 200 and 50; the cleanup 200 | `db.spans_refused`, `client.spans_refused` on the root |
+| A request or a run writes at most 50 decisions, and the same kind and reason 3 times | `decisions_dropped`. The totals and the metric count all |
+| A routine decision has no line | The `routine` group on the request line; `job.routine.<reason>` on the root; its event, at most 3 for each reason |
+| A held item, `tick_ended_by_error`, `pass_ended_by_error` and `Anchor worker item failed` speak once an hour | `repeats` counts the tries between, where the line has it. The metric counts every one. A restart starts the hour again |
+| A decision is recorded when it is made, also when the work around it failed afterwards | A decision whose result is not in the database. The same trace has the error |
+| A run that found nothing has no trace | `job_runs_total{outcome="idle"}` |
+| A process that was killed | Its last seconds of traces and metrics are lost, an unfinished job's trace too. The line `Anchor delivery lease recovered` follows when it was sending |
+| `increase()` does not see the first count of a series after a start | For something rare, count lines in Loki, or read the counter itself |
+| `sum` over the gauges would add the values of two processes in the minutes of a deploy | Use `max by (queue)` |
+| Traces end after 14 days, lines after 30, metrics after 90 | The database alone has the older history, without the reasons |
+| A wait under 50 ms has no span | It is in `wait_seconds_total` |
+| `GET /health`, and a request CORS refused | Nothing at all; only a span |
+| Anyone can send a `traceparent` header | One trace can hold requests of strangers |
+| The collector was down | The time has lines, read later from Docker's files, and no traces or metrics |
+| The cleanup's lines | Not in Loki when it is run with `docker exec` |
+
+## Keeping This Guide
+
+This file began as the boilerplate's. A name that is recorded goes in its table in
+the same change; `go test ./internal/guidetest` fails until the tables and the code
+agree. Kinds and reasons are registered in `internal/vocabulary`. For a merge of the
+boilerplate, take its changes to the first of two tables, and leave out what Anchor
+does not have.

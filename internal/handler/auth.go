@@ -26,9 +26,11 @@ import (
 	"github.com/YashedP/Anchor/internal/clientip"
 	"github.com/YashedP/Anchor/internal/config"
 	"github.com/YashedP/Anchor/internal/ctxkeys"
+	"github.com/YashedP/Anchor/internal/decision"
 	"github.com/YashedP/Anchor/internal/httpcookie"
 	"github.com/YashedP/Anchor/internal/identity"
 	"github.com/YashedP/Anchor/internal/logger/logtext"
+	"github.com/YashedP/Anchor/internal/metrics"
 	"github.com/YashedP/Anchor/internal/model"
 	"github.com/YashedP/Anchor/internal/oidcverify"
 	"github.com/YashedP/Anchor/internal/service"
@@ -559,6 +561,7 @@ func (h *authHandler) oauthCallback(
 	token, err := h.exchangeOAuthCode(providerCtx, oauthConfig, callback.Code, envelope.PKCEVerifier)
 	if err != nil {
 		slog.WarnContext(r.Context(), "oauth token exchange failed", "error", logtext.Error(err), "provider", provider)
+		countOAuthSignIn(r.Context(), envelope, provider, metrics.AuthFailed)
 		http.Redirect(w, r, oauthCallbackErrorRedirectURL(cfg, envelope, authredirect.ErrorOAuthExchangeFailed), http.StatusSeeOther)
 
 		return
@@ -585,6 +588,13 @@ func (h *authHandler) oauthCallback(
 			"provider", provider,
 			"issuer_unreachable", issuerUnreachable,
 		)
+		countOAuthSignIn(r.Context(), envelope, provider, metrics.AuthFailed)
+
+		if issuerUnreachable {
+			decision.Record(r.Context(), decision.New(decision.AnswerReclassified, "issuer_unreachable",
+				decision.Name("provider", provider)).LoggedElsewhere())
+		}
+
 		http.Redirect(w, r, oauthCallbackErrorRedirectURL(cfg, envelope, oauthIdentityErrorCode(err)), http.StatusSeeOther)
 
 		return
@@ -654,6 +664,11 @@ func (h *authHandler) validateOAuthCallback(
 
 	if err := api.Validate(callback); err != nil {
 		slog.WarnContext(r.Context(), "oauth callback validation failed", "error", err, "provider", provider)
+
+		if callback.Code == "" {
+			decision.Record(r.Context(), decision.New(decision.CredentialRejected, "oauth_code_missing",
+				decision.Name("provider", provider), decision.Name("provider_error", knownOAuthError(r.URL.Query().Get("error")))))
+		}
 
 		return callback, oauthStateEnvelope{}, false
 	}
@@ -735,17 +750,26 @@ func (h *authHandler) completeOAuthSignIn(w http.ResponseWriter, r *http.Request
 	user, err := h.authService.AuthenticateOAuth(r.Context(), input)
 	if err != nil {
 		slog.Log(r.Context(), oauthFailureLevel(r.Context(), err), "oauth authentication failed", "error", err, "provider", input.Provider)
+
+		outcome := metrics.AuthRefused
+		if oauthErrorCode(err) == authredirect.ErrorOAuthFailed {
+			outcome = metrics.AuthFailed
+		}
+
+		metrics.AuthAttempt(r.Context(), oauthMethod(string(input.Provider)), outcome)
 		http.Redirect(w, r, authErrorRedirectURL(cfg, oauthErrorCode(err)), http.StatusSeeOther)
 
 		return
 	}
 
 	if !h.startSession(w, r, user.ID, string(input.Provider)+" oauth") {
+		metrics.AuthAttempt(r.Context(), oauthMethod(string(input.Provider)), metrics.AuthFailed)
 		http.Redirect(w, r, authErrorRedirectURL(cfg, authredirect.ErrorOAuthSessionFailed), http.StatusSeeOther)
 
 		return
 	}
 
+	metrics.AuthAttempt(r.Context(), oauthMethod(string(input.Provider)), metrics.AuthOK)
 	http.Redirect(w, r, authSuccessRedirectURL(cfg, authredirect.ResultOAuth), http.StatusSeeOther)
 }
 
@@ -861,6 +885,10 @@ func (h *authHandler) fetchGoogleIdentity(ctx context.Context, token *oauth2.Tok
 		return identity.OAuthIdentityInput{}, fmt.Errorf("%w: verify google id token: %w", ErrProviderIdentityUnavailable, err)
 	}
 
+	if !claims.EmailVerified {
+		recordEmailUnverified(ctx, model.OAuthProviderGoogle)
+	}
+
 	return oidcIdentityInput(model.OAuthProviderGoogle, claims)
 }
 
@@ -894,6 +922,8 @@ func (h *authHandler) fetchGitHubIdentity(ctx context.Context, _ *oauth2.Token, 
 	email, err := fetchGitHubPrimaryEmail(ctx, client)
 	if err != nil {
 		if errors.Is(err, ErrProviderVerifiedEmailMissing) {
+			recordEmailUnverified(ctx, model.OAuthProviderGitHub)
+
 			return identity.OAuthIdentityInput{
 				Provider:        model.OAuthProviderGitHub,
 				ProviderSubject: subject,
@@ -1058,7 +1088,7 @@ func (h *authHandler) APIConfirmRecentAuthPassword(w http.ResponseWriter, r *htt
 
 	accessToken, err := h.authService.ConfirmRecentAuthPassword(r.Context(), userID, sessionID, body.Password)
 	if err != nil {
-		return h.recentAuthError(w, err)
+		return h.recentAuthError(r.Context(), w, err)
 	}
 
 	h.authCookies.SetAccessToken(w, accessToken.Value, accessToken.ExpiresAt)
@@ -1086,7 +1116,7 @@ func (h *authHandler) APIStartRecentEmailChallenge(w http.ResponseWriter, r *htt
 
 	start, err := h.authService.StartRecentEmailAuth(r.Context(), userID, sessionID)
 	if err != nil {
-		return h.recentAuthError(w, err)
+		return h.recentAuthError(r.Context(), w, err)
 	}
 
 	h.authCookies.SetRecentEmailChallenge(w, start.BrowserSecret, start.ExpiresAt.Time)
@@ -1131,6 +1161,7 @@ func (h *authHandler) APIVerifyRecentEmailChallenge(w http.ResponseWriter, r *ht
 
 	secret, ok := h.authCookies.RecentEmailChallengeSecret(r)
 	if !ok {
+		recordChallengeCookieMissing(r.Context(), path.ID, model.EmailAuthChallengePurposeRecentAuth)
 		h.authCookies.ClearRecentEmailChallenge(w)
 
 		return invalidEmailCodeError()
@@ -1186,7 +1217,7 @@ func (h *authHandler) APIStartRecentAuthOAuth(w http.ResponseWriter, r *http.Req
 	provider := model.OAuthProvider(path.Provider)
 
 	if err := h.authService.StartRecentAuthOAuth(r.Context(), userID, provider); err != nil {
-		return h.recentAuthError(w, err)
+		return h.recentAuthError(r.Context(), w, err)
 	}
 
 	authorizationURL, err := h.startOAuth(w, r, provider, oauthModeRecentAuth, userID, sessionID)
@@ -1339,6 +1370,8 @@ func (h *authHandler) APIVerifyEmailChallenge(w http.ResponseWriter, r *http.Req
 
 	secret, ok := h.authCookies.EmailSignInChallengeSecret(r)
 	if !ok {
+		recordChallengeCookieMissing(r.Context(), path.ID, model.EmailAuthChallengePurposeSignIn)
+		metrics.AuthAttempt(r.Context(), metrics.AuthEmailCode, metrics.AuthRefused)
 		h.authCookies.ClearEmailSignInChallenge(w)
 
 		return invalidEmailCodeError()
@@ -1351,12 +1384,17 @@ func (h *authHandler) APIVerifyEmailChallenge(w http.ResponseWriter, r *http.Req
 		}
 
 		if errors.Is(err, identity.ErrEmailAuthCodeInvalid) || errors.Is(err, identity.ErrEmailAuthChallengeInvalid) {
+			metrics.AuthAttempt(r.Context(), metrics.AuthEmailCode, metrics.AuthRefused)
+
 			return invalidEmailCodeError()
 		}
+
+		metrics.AuthAttempt(r.Context(), metrics.AuthEmailCode, metrics.AuthFailed)
 
 		return fmt.Errorf("verify email challenge: %w", err)
 	}
 
+	metrics.AuthAttempt(r.Context(), metrics.AuthEmailCode, metrics.AuthOK)
 	h.authCookies.ClearEmailSignInChallenge(w)
 	h.setSessionCookies(w, completion.SessionStart)
 
@@ -1393,14 +1431,19 @@ func (h *authHandler) APIPasswordAuth(w http.ResponseWriter, r *http.Request) er
 	if err != nil {
 		answer := mapPasswordLoginError(err)
 		logRefusal(r.Context(), answer, "api password login failed", "error", err, "email", body.Email)
+		metrics.AuthAttempt(r.Context(), metrics.AuthPassword, refusedOrFailed(answer))
 
 		return answer
 	}
 
 	sessionStart, err := h.authService.CreateSession(r.Context(), user.ID, h.sessionRequestInfo(r))
 	if err != nil {
+		metrics.AuthAttempt(r.Context(), metrics.AuthPassword, metrics.AuthFailed)
+
 		return fmt.Errorf("create password login session: %w", err)
 	}
+
+	metrics.AuthAttempt(r.Context(), metrics.AuthPassword, metrics.AuthOK)
 
 	slog.InfoContext(r.Context(), "user authenticated via password", "user_id", user.ID, "session_id", sessionStart.Session.ID)
 
@@ -1485,6 +1528,10 @@ func (h *authHandler) APILogout(w http.ResponseWriter, r *http.Request) error {
 		return fmt.Errorf("logout: %w", err)
 	}
 
+	if result.RefreshTokenUnmatched {
+		decision.Record(r.Context(), decision.New(decision.TreatedAsEmpty, "logout_matched_no_session"))
+	}
+
 	h.authCookies.ClearAuthTokens(w)
 	h.authCookies.ClearOAuthState(w)
 	setNoStore(w)
@@ -1516,19 +1563,26 @@ func (h *authHandler) APIRefresh(w http.ResponseWriter, r *http.Request) error {
 
 	refreshToken, ok := h.authCookies.RefreshToken(r)
 	if !ok {
+		decision.Record(r.Context(), decision.New(decision.CredentialRejected, "refresh_cookie_missing"))
+
 		return invalidRefreshTokenError()
 	}
 
 	result, err := h.authService.Refresh(r.Context(), refreshToken)
 	if err != nil {
 		if errors.Is(err, identity.ErrRefreshTokenInvalid) {
+			metrics.AuthAttempt(r.Context(), metrics.AuthRefresh, metrics.AuthRefused)
 			h.authCookies.ClearAuthTokens(w)
 
 			return invalidRefreshTokenError()
 		}
 
+		metrics.AuthAttempt(r.Context(), metrics.AuthRefresh, metrics.AuthFailed)
+
 		return fmt.Errorf("refresh session tokens: %w", err)
 	}
+
+	metrics.AuthAttempt(r.Context(), metrics.AuthRefresh, metrics.AuthOK)
 
 	h.authCookies.SetAccessToken(w, result.AccessToken.Value, result.AccessToken.ExpiresAt)
 
@@ -1576,6 +1630,8 @@ func (h *authHandler) APIStartPasswordResetChallenge(w http.ResponseWriter, r *h
 
 	if err != nil {
 		slog.WarnContext(r.Context(), "password reset code delivery failed", "email_challenge_id", start.ChallengeID, "error", logtext.Error(err))
+		decision.Record(r.Context(), decision.New(decision.FollowupSkipped, "reset_code_not_delivered",
+			decision.ID("challenge_id", start.ChallengeID)).LoggedElsewhere())
 	}
 
 	h.authCookies.SetPasswordResetChallenge(w, start.BrowserSecret, start.ExpiresAt.Time)
@@ -1620,6 +1676,7 @@ func (h *authHandler) APIVerifyPasswordResetChallenge(w http.ResponseWriter, r *
 
 	secret, ok := h.authCookies.PasswordResetChallengeSecret(r)
 	if !ok {
+		recordChallengeCookieMissing(r.Context(), path.ID, model.EmailAuthChallengePurposePasswordReset)
 		h.authCookies.ClearPasswordResetChallenge(w)
 
 		return invalidEmailCodeError()
@@ -1694,6 +1751,8 @@ func paceForgotPasswordResponse(ctx context.Context, startedAt time.Time) {
 func (h *authHandler) APIResetPassword(w http.ResponseWriter, r *http.Request) error {
 	grantSecret, ok := h.authCookies.PasswordResetSecret(r)
 	if !ok {
+		decision.Record(r.Context(), decision.New(decision.CredentialRejected, "reset_grant_missing"))
+
 		return api.Unauthorized() //nolint:wrapcheck
 	}
 
@@ -1723,8 +1782,9 @@ func (h *authHandler) APIResetPassword(w http.ResponseWriter, r *http.Request) e
 
 // recentAuthError maps recent-auth failures. A session row that is gone
 // behind a still-valid access token is unauthenticated: clear its cookies.
-func (h *authHandler) recentAuthError(w http.ResponseWriter, err error) error {
+func (h *authHandler) recentAuthError(ctx context.Context, w http.ResponseWriter, err error) error {
 	if errors.Is(err, identity.ErrSessionNotActive) {
+		decision.Record(ctx, decision.New(decision.SessionEnded, "session_row_gone"))
 		h.authCookies.ClearAuthTokens(w)
 
 		return api.Unauthorized() //nolint:wrapcheck

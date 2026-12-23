@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -16,8 +17,8 @@ type LegalHandler struct {
 }
 
 type legalService interface {
-	LoadPages() error
-	Page(slug string) (*model.LegalPage, error)
+	LoadPages(ctx context.Context) error
+	Page(ctx context.Context, slug string) (*model.LegalPage, error)
 }
 
 var _ legalService = (*service.LegalService)(nil)
@@ -28,7 +29,7 @@ func NewLegalHandler(legalService legalService) *LegalHandler {
 	}
 
 	// Load legal pages on initialization
-	err := handler.legalService.LoadPages()
+	err := handler.legalService.LoadPages(context.Background())
 	if err != nil {
 		// Continue: pages might be added later.
 		slog.Warn("content not loaded", "content", "legal", "error", err)
@@ -57,7 +58,7 @@ func (h *LegalHandler) APIShowPage(w http.ResponseWriter, r *http.Request) error
 		return err //nolint:wrapcheck
 	}
 
-	page, err := h.legalService.Page(path.Path)
+	page, err := h.legalService.Page(r.Context(), path.Path)
 	if err != nil {
 		if errors.Is(err, service.ErrLegalPageNotFound) {
 			return api.Error(http.StatusNotFound, "legal_page_not_found", "Legal page not found", "The requested legal page was not found.") //nolint:wrapcheck

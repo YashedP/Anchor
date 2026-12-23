@@ -14,6 +14,8 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 
+	"github.com/YashedP/Anchor/internal/decision"
+	"github.com/YashedP/Anchor/internal/metrics"
 	"github.com/YashedP/Anchor/internal/telemetry"
 )
 
@@ -185,7 +187,7 @@ func (c *Client) Send(ctx context.Context, request SendRequest) (SendResult, err
 		return SendResult{}, err
 	}
 	if response.Status != 1 {
-		return SendResult{}, withHTTPStatus(classify(response.Errors), status)
+		return SendResult{}, withHTTPStatus(classify(ctx, response.Errors, status), status)
 	}
 
 	result := SendResult{
@@ -194,6 +196,8 @@ func (c *Client) Send(ctx context.Context, request SendRequest) (SendResult, err
 		HTTPStatus: status,
 	}
 	if request.Priority == 2 && result.Receipt == "" {
+		// The phone has the message, and the caller sends it again.
+		decision.Record(ctx, decision.New(decision.AnswerReclassified, "receipt_missing", decision.Int("http_status", status)).LoggedElsewhere())
 		return result, ErrMissingReceipt
 	}
 
@@ -222,7 +226,7 @@ func (c *Client) Receipt(ctx context.Context, token, receipt string) (ReceiptRes
 			return ReceiptResult{}, ErrReceiptNotFound
 		}
 
-		return ReceiptResult{}, withHTTPStatus(classify(nil), status)
+		return ReceiptResult{}, withHTTPStatus(refusedWithoutReason(ctx, status), status)
 	}
 
 	return ReceiptResult{
@@ -245,7 +249,10 @@ func (c *Client) Cancel(ctx context.Context, token, receipt string) error {
 		return err
 	}
 	if response.Status != 1 && status != http.StatusNotFound {
-		return withHTTPStatus(classify(nil), status)
+		return withHTTPStatus(refusedWithoutReason(ctx, status), status)
+	}
+	if response.Status != 1 {
+		decision.Record(ctx, decision.New(decision.AnswerReclassified, "cancel_not_found", decision.Int("http_status", status)))
 	}
 
 	return nil
@@ -280,6 +287,10 @@ func (c *Client) doJSON(ctx context.Context, operation, path string, destination
 	return c.do(request, operation, destination, facts)
 }
 
+// An answer that is read as something its status does not say is a decision. The
+// ids of what it is about are on the caller's context. One whose caller writes a
+// line about the error, spaced when it repeats, has none of its own.
+
 // do makes one call. Its span is made by hand and never sees the request: the
 // application token is in a query string or the body, and a receipt id is in two
 // of the three paths. Do not wrap httpClient's transport, which would record the
@@ -295,10 +306,12 @@ func (c *Client) do(request *http.Request, operation string, destination any, fa
 		return 0, fmt.Errorf("%w: %w", ErrTemporary, request.Context().Err())
 	}
 
-	call := telemetry.StartClientCall(request.Context(), operation, request.Method, c.host)
+	ctx, started := request.Context(), time.Now()
+	call := telemetry.StartClientCall(ctx, operation, request.Method, c.host)
 	response, err := c.httpClient.Do(request)
 	if err != nil {
 		call.End(0, err)
+		metrics.ProviderCall(ctx, operation, metrics.ProviderFailed, time.Since(started))
 		return 0, &networkError{kind: telemetry.ErrorKind(err)}
 	}
 	defer func() { _ = response.Body.Close() }()
@@ -311,23 +324,40 @@ func (c *Client) do(request *http.Request, operation string, destination any, fa
 		call.SetAttributes(facts()...)
 	}
 	call.End(response.StatusCode, decodeErr)
+	metrics.ProviderCall(ctx, operation, answerOutcome(response.StatusCode, decodeErr), time.Since(started))
 
 	switch {
 	case response.StatusCode >= 500:
 		return response.StatusCode, withHTTPStatus(ErrTemporary, response.StatusCode)
 	case response.StatusCode == http.StatusTooManyRequests:
-		return response.StatusCode, limitError(response.Header)
+		return response.StatusCode, limitError(ctx, response.Header)
 	case decodeErr != nil:
+		decision.Record(ctx, decision.New(decision.AnswerReclassified, "unreadable_answer",
+			decision.Name("operation", operation), decision.Int("http_status", response.StatusCode)).LoggedElsewhere())
 		return response.StatusCode, fmt.Errorf("decode sanitized Pushover response: %w", decodeErr)
 	}
 
 	return response.StatusCode, nil
 }
 
+// answerOutcome is the label of a call that was answered.
+func answerOutcome(status int, decodeErr error) metrics.ProviderOutcome {
+	switch {
+	case status == http.StatusTooManyRequests:
+		return metrics.ProviderLimited
+	case status >= http.StatusInternalServerError || decodeErr != nil:
+		return metrics.ProviderFailed
+	case status >= http.StatusBadRequest:
+		return metrics.ProviderRefused
+	default:
+		return metrics.ProviderOK
+	}
+}
+
 // limitError classifies a 429. Pushover documents 429 for an exhausted monthly
 // quota and reports the quota in X-Limit-App-* headers. A 429 that does not
 // report an empty quota is treated as a short-term limit.
-func limitError(header http.Header) error {
+func limitError(ctx context.Context, header http.Header) error {
 	limit := &providerError{cause: ErrRateLimited, status: http.StatusTooManyRequests}
 
 	if header.Get("X-Limit-App-Remaining") == "0" {
@@ -335,6 +365,7 @@ func limitError(header http.Header) error {
 		if reset, err := strconv.ParseInt(header.Get("X-Limit-App-Reset"), 10, 64); err == nil {
 			limit.retryAfter = max(0, time.Until(time.Unix(reset, 0)))
 		}
+		decision.Record(ctx, decision.New(decision.AnswerReclassified, "quota_exhausted", decision.Seconds("resets_in_s", limit.retryAfter)).LoggedElsewhere())
 
 		return limit
 	}
@@ -342,15 +373,33 @@ func limitError(header http.Header) error {
 	if seconds, err := strconv.Atoi(header.Get("Retry-After")); err == nil {
 		limit.retryAfter = max(0, time.Duration(seconds)*time.Second)
 	}
+	decision.Record(ctx, decision.New(decision.AnswerReclassified, "short_limit", decision.Seconds("retry_after_s", limit.retryAfter)).LoggedElsewhere())
 
 	return limit
 }
 
-func classify(messages []string) error {
+// classify reads a refusal by its text, because Pushover gives no code. Only the
+// word that decided is recorded, never the text.
+func classify(ctx context.Context, messages []string, status int) error {
 	joined := strings.ToLower(strings.Join(messages, " "))
-	if strings.Contains(joined, "user") || strings.Contains(joined, "token") {
-		return ErrInvalidCredentials
+	for _, word := range []string{"user", "token"} {
+		if strings.Contains(joined, word) {
+			decision.Record(ctx, decision.New(decision.AnswerReclassified, "read_as_bad_credentials",
+				decision.Name("matched", word), decision.Int("http_status", status)))
+
+			return ErrInvalidCredentials
+		}
 	}
+	decision.Record(ctx, decision.New(decision.AnswerReclassified, "read_as_bad_content",
+		decision.Int("http_status", status), decision.Int("messages", len(messages))).LoggedElsewhere())
+
+	return ErrInvalidContent
+}
+
+// refusedWithoutReason reads a refused receipt check or cancel, whose text is not
+// looked at.
+func refusedWithoutReason(ctx context.Context, status int) error {
+	decision.Record(ctx, decision.New(decision.AnswerReclassified, "refused_without_reason", decision.Int("http_status", status)).LoggedElsewhere())
 
 	return ErrInvalidContent
 }

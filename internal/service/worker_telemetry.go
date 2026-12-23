@@ -11,12 +11,15 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/YashedP/Anchor/internal/decision"
 	"github.com/YashedP/Anchor/internal/logger/logtext"
+	"github.com/YashedP/Anchor/internal/metrics"
 	"github.com/YashedP/Anchor/internal/model"
 	"github.com/YashedP/Anchor/internal/pushover"
 	"github.com/YashedP/Anchor/internal/repository"
 	"github.com/YashedP/Anchor/internal/telemetry"
 	"github.com/YashedP/Anchor/internal/timestamp"
+	"github.com/YashedP/Anchor/internal/vocabulary"
 )
 
 // Traces and failure lines of the four loops (docs/operations.md, "What is
@@ -45,6 +48,7 @@ const (
 	phaseReconcile     = "reconcile receipts"
 	receiptStepCancel  = "cancel"
 	receiptStepCheck   = "check"
+	receiptStepExpire  = "expire"
 	decidedByAnchor    = "anchor_clock"
 	decidedByPushover  = "pushover"
 	promptEscalation   = "escalation"
@@ -162,6 +166,7 @@ func runWork(
 	fn func(ctx context.Context) error,
 	options ...telemetry.JobOption,
 ) (bool, error) {
+	options = append(options, decision.PerJob("job"))
 	current := &work{}
 	err := telemetry.RunJob(ctx, name, func(ctx context.Context, job *telemetry.Job) error {
 		current.job, current.span = job, trace.SpanFromContext(ctx)
@@ -456,8 +461,16 @@ func (w *Workers) itemWorked(worker, id string) { w.repeats.clear(worker + ":" +
 
 // hold records that an item is due but has to wait. The first time it leaves a
 // trace and a line, then once an hour: a delivery on a broken connection is
-// taken up again every minute, for as long as it exists.
-func (w *Workers) hold(ctx context.Context, id, reason, message string, level slog.Level, fields ...any) {
+// taken up again every minute, for as long as it exists. note is counted each
+// time, and has a line only the first, when message does not already say it.
+func (w *Workers) hold(
+	ctx context.Context,
+	id, reason string,
+	note decision.Note,
+	message string,
+	level slog.Level,
+	fields ...any,
+) {
 	noteWork(ctx, reasonKey.String(reason))
 
 	if interrupted(ctx) {
@@ -466,6 +479,7 @@ func (w *Workers) hold(ctx context.Context, id, reason, message string, level sl
 
 	repeats, ok := w.repeats.allow("held:"+id+":"+reason, "", w.clock.Now(), repeatInterval)
 	if !ok {
+		decision.Record(ctx, note.LoggedElsewhere())
 		quietWork(ctx)
 
 		return
@@ -473,7 +487,11 @@ func (w *Workers) hold(ctx context.Context, id, reason, message string, level sl
 
 	if message != "" {
 		slog.Log(ctx, level, message, append(fields, "reason", reason, "repeats", repeats)...)
+
+		note = note.LoggedElsewhere()
 	}
+
+	decision.Record(ctx, note)
 }
 
 // released forgets why an item was held and returns since when it was.
@@ -553,7 +571,9 @@ func notificationAttributes(notification *model.Notification) []attribute.KeyVal
 
 // notificationCreated ties the creating request or scheduler run to the
 // notification, whose id every later trace carries, and writes its first line.
-func notificationCreated(ctx context.Context, notification *model.Notification) {
+// pausedUntil is the end of the owner's global pause, if there is one.
+func notificationCreated(ctx context.Context, notification *model.Notification, pausedUntil *timestamp.Time) {
+	metrics.NotificationCreated(ctx, string(notification.Origin), string(notification.State))
 	noteWork(ctx, notificationAttributes(notification)...)
 
 	fields := append(notificationFields(notification),
@@ -565,7 +585,11 @@ func notificationCreated(ctx context.Context, notification *model.Notification) 
 	if notification.State == model.NotificationSuppressed {
 		noteWork(ctx, reasonKey.String(reasonGlobalPause))
 
-		fields = append(fields, "reason", reasonGlobalPause)
+		fields = append(fields, "reason", reasonGlobalPause, "paused_until", atOrNone(pausedUntil))
+
+		decided(ctx, notification, decision.New(vocabulary.NotificationSuppressed, "global_pause",
+			decision.Name("paused_until", atOrNone(pausedUntil))).LoggedElsewhere())
+		notificationEnded(ctx, notification, model.NotificationSuppressed, metrics.EndedGlobalPause)
 	}
 
 	slog.InfoContext(ctx, "Anchor notification created", fields...)
@@ -574,19 +598,63 @@ func notificationCreated(ctx context.Context, notification *model.Notification) 
 // notificationReplayed marks a request whose idempotency key was seen before:
 // the old notification was returned and nothing is sent.
 func notificationReplayed(ctx context.Context, notification *model.Notification) {
+	recordReplay(ctx, notification, replayNote(notification))
+}
+
+// triggerReplayed is notificationReplayed for a trigger. The scheduler meets its own
+// notification again only after a run that failed or was cut off, and then at every
+// tick until one succeeds: the failure has its line, spaced, so this has none.
+func triggerReplayed(ctx context.Context, notification *model.Notification, scheduled bool) {
+	note := replayNote(notification)
+	if scheduled {
+		note = note.LoggedElsewhere()
+	}
+
+	recordReplay(ctx, notification, note)
+}
+
+func replayNote(notification *model.Notification) decision.Note {
+	return decision.New(vocabulary.DuplicateIgnored, "idempotency_key_seen",
+		decision.Name("state", string(notification.State)), decision.Time("created_at", notification.CreatedAt.Time))
+}
+
+func recordReplay(ctx context.Context, notification *model.Notification, note decision.Note) {
 	noteWork(ctx, notificationAttributes(notification)...)
 	noteWork(ctx, notificationReplayKey.Bool(true))
+	decided(ctx, notification, note)
+}
+
+// acknowledged records that a notification which has to be completed was only
+// acknowledged: it comes back after its completion grace, at graceEnds.
+func acknowledged(ctx context.Context, updated *model.Notification, graceEnds timestamp.Time) {
+	if updated.State != model.NotificationActive || updated.NextPromptAt == nil || !updated.NextPromptAt.Equal(graceEnds.Time) {
+		return
+	}
+
+	decided(ctx, updated, decision.New(vocabulary.PromptDeferred, "completion_grace",
+		decision.Time("until", graceEnds.Time)).LoggedElsewhere())
 }
 
 // notificationAnswered records the owner's answer, however it came in.
 func notificationAnswered(ctx context.Context, before, after *model.Notification, action string) {
 	noteWork(ctx, notificationStateKey.String(string(after.State)))
 
+	// The row keeps its last value when a notification ends.
+	next := noTimeLeft
+	if !after.Terminal() {
+		next = atOrNone(after.NextPromptAt)
+	}
+
 	slog.InfoContext(ctx, "Anchor notification answered", append(notificationFields(after),
 		"action", action,
 		"state", after.State,
 		"already_ended", before.Terminal(),
+		"next_prompt_at", next,
 	)...)
+
+	if !before.Terminal() && after.Terminal() {
+		notificationEnded(ctx, after, after.State, metrics.EndedByOwner)
+	}
 }
 
 func atOrNone(at *timestamp.Time) string {

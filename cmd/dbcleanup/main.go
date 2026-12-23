@@ -15,6 +15,7 @@ import (
 
 	"github.com/YashedP/Anchor/internal/config"
 	"github.com/YashedP/Anchor/internal/db"
+	"github.com/YashedP/Anchor/internal/decision"
 	"github.com/YashedP/Anchor/internal/identity"
 	"github.com/YashedP/Anchor/internal/identity/store"
 	"github.com/YashedP/Anchor/internal/logger"
@@ -22,6 +23,7 @@ import (
 	"github.com/YashedP/Anchor/internal/service"
 	"github.com/YashedP/Anchor/internal/telemetry"
 	"github.com/YashedP/Anchor/internal/timestamp"
+	"github.com/YashedP/Anchor/internal/vocabulary"
 )
 
 const (
@@ -61,6 +63,7 @@ func runMain() error {
 	}
 
 	logger.Init(monitoring.IsDevelopment(), monitoring.SentryDSN, monitoring.ServiceName, monitoring.AppEnv)
+	vocabulary.Configure()
 
 	if cfgErr == nil && !cfg.EnvFileLoaded {
 		slog.InfoContext(ctx, "no .env file found, using environment variables")
@@ -118,12 +121,14 @@ func runJob(ctx context.Context, batchSize, maxBatches int, open func(context.Co
 		result, err := cleanup.Run(ctx, timestamp.Now(), batchSize, maxBatches)
 
 		describeCleanup(job, result)
+		recordCleanup(ctx, result)
 		logCleanup(ctx, result, time.Since(startedAt), err)
 
 		return finish(ctx, err, closePool())
 	},
 		telemetry.WithJobSpanBudget(cleanupSpanBudget),
 		telemetry.WithJobLastSuccess(),
+		decision.PerJob("job"),
 	)
 }
 
@@ -177,6 +182,24 @@ func describeCleanup(job *telemetry.Job, result service.DatabaseCleanupResult) {
 
 	if result.AuthGrants.Deleted+result.EmailAuthChallenges.Deleted+result.Sessions.Deleted == 0 {
 		job.Idle()
+	}
+}
+
+// recordCleanup notes what the run left for the next one. The run's own line has
+// the same facts, so the notes write none.
+func recordCleanup(ctx context.Context, result service.DatabaseCleanupResult) {
+	for _, resource := range []struct {
+		name    string
+		limited bool
+	}{
+		{"auth_grants", result.AuthGrants.BatchLimitReached},
+		{"email_auth_challenges", result.EmailAuthChallenges.BatchLimitReached},
+		{"sessions", result.Sessions.BatchLimitReached},
+	} {
+		if resource.limited {
+			decision.Record(ctx, decision.New(decision.FollowupSkipped, "cleanup_limit_reached",
+				decision.Name("resource", resource.name)).LoggedElsewhere())
+		}
 	}
 }
 

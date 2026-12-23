@@ -10,8 +10,11 @@ import (
 
 	"github.com/jmoiron/sqlx"
 
+	"github.com/YashedP/Anchor/internal/decision"
+	"github.com/YashedP/Anchor/internal/metrics"
 	"github.com/YashedP/Anchor/internal/model"
 	"github.com/YashedP/Anchor/internal/timestamp"
+	"github.com/YashedP/Anchor/internal/vocabulary"
 )
 
 var (
@@ -405,6 +408,8 @@ func (r *anchorRepository) UpdateReminder(
 
 	defer func() { _ = tx.Rollback() }()
 
+	canceled := 0
+
 	nextDueAt := reminder.NextDueAt
 	if reminder.Kind == model.ReminderKindExpiration {
 		nextDueAt = reminder.ScheduleDueAt
@@ -434,7 +439,7 @@ func (r *anchorRepository) UpdateReminder(
 		}
 
 		if !reminder.DueAt.Equal(previousDue.Time) {
-			if err := cancelReminderOccurrences(ctx, tx, reminder); err != nil {
+			if canceled, err = cancelReminderOccurrences(ctx, tx, reminder); err != nil {
 				return nil, err
 			}
 		}
@@ -462,7 +467,7 @@ func (r *anchorRepository) UpdateReminder(
 			return nil, fmt.Errorf("update birthday reminder: %w", err)
 		}
 	case model.ReminderKindExpiration:
-		if err := updateExpirationReminder(ctx, tx, reminder); err != nil {
+		if canceled, err = updateExpirationReminder(ctx, tx, reminder); err != nil {
 			return nil, err
 		}
 	}
@@ -471,23 +476,33 @@ func (r *anchorRepository) UpdateReminder(
 		return nil, fmt.Errorf("commit reminder update: %w", err)
 	}
 
+	if canceled > 0 {
+		decision.Record(ctx, decision.New(vocabulary.GaveUp, "reminder_changed",
+			decision.ID("rule_id", reminder.ID), decision.Int("count", canceled)))
+		metrics.NotificationsEnded(ctx, string(model.NotificationCanceled), metrics.EndedReminderChanged, canceled)
+	}
+
 	return r.Reminder(ctx, reminder.UserID, reminder.ID)
 }
 
-func updateExpirationReminder(ctx context.Context, tx *sqlx.Tx, reminder *model.Reminder) error {
+// updateExpirationReminder returns how many open notifications it canceled.
+func updateExpirationReminder(ctx context.Context, tx *sqlx.Tx, reminder *model.Reminder) (int, error) {
+	canceled := 0
+
 	if reminder.ExpirationDate == nil || reminder.ExpirationDatePrecision == nil || reminder.ExpirationPolicy == nil {
-		return fmt.Errorf("%w: incomplete expiration update", ErrInvalidReminderRecord)
+		return 0, fmt.Errorf("%w: incomplete expiration update", ErrInvalidReminderRecord)
 	}
 
 	var currentGeneration int
 	if err := tx.GetContext(ctx, &currentGeneration, `SELECT occurrence_generation FROM expirations
 		WHERE rule_id=$1 AND user_id=$2`, reminder.ID, reminder.UserID); err != nil {
-		return fmt.Errorf("load expiration generation: %w", err)
+		return 0, fmt.Errorf("load expiration generation: %w", err)
 	}
 
 	if reminder.OccurrenceGeneration > currentGeneration {
-		if err := cancelReminderOccurrences(ctx, tx, reminder); err != nil {
-			return err
+		var err error
+		if canceled, err = cancelReminderOccurrences(ctx, tx, reminder); err != nil {
+			return 0, err
 		}
 	}
 
@@ -495,27 +510,29 @@ func updateExpirationReminder(ctx context.Context, tx *sqlx.Tx, reminder *model.
 		occurrence_generation=$4,updated_at=$5 WHERE rule_id=$6 AND user_id=$7`, reminder.Name,
 		*reminder.ExpirationDate, *reminder.ExpirationDatePrecision, reminder.OccurrenceGeneration,
 		reminder.UpdatedAt, reminder.ID, reminder.UserID); err != nil {
-		return fmt.Errorf("update expiration reminder: %w", err)
+		return 0, fmt.Errorf("update expiration reminder: %w", err)
 	}
 
 	if _, err := tx.ExecContext(ctx, `UPDATE notification_policies SET configuration=$1,
 		revision=revision+1,updated_at=$2 WHERE id=(SELECT policy_id FROM notification_rules
 		WHERE id=$3 AND user_id=$4) AND user_id=$4`, *reminder.ExpirationPolicy,
 		reminder.UpdatedAt, reminder.ID, reminder.UserID); err != nil {
-		return fmt.Errorf("update expiration policy: %w", err)
+		return 0, fmt.Errorf("update expiration policy: %w", err)
 	}
 
-	return nil
+	return canceled, nil
 }
 
-func cancelReminderOccurrences(ctx context.Context, tx *sqlx.Tx, reminder *model.Reminder) error {
+// cancelReminderOccurrences cancels the open notifications of an occurrence that
+// was replaced, and returns how many there were.
+func cancelReminderOccurrences(ctx context.Context, tx *sqlx.Tx, reminder *model.Reminder) (int, error) {
 	var notificationIDs []string
 	if err := tx.SelectContext(ctx, &notificationIDs, `UPDATE notifications SET state=$1,state_changed_at=$2,
 		next_prompt_at=NULL,snoozed_until=NULL,updated_at=$2
 		WHERE user_id=$3 AND rule_id=$4 AND state IN ($5,$6,$7) RETURNING id`,
 		model.NotificationCanceled, reminder.UpdatedAt, reminder.UserID, reminder.ID,
 		model.NotificationQueued, model.NotificationActive, model.NotificationSnoozed); err != nil {
-		return fmt.Errorf("cancel superseded reminder occurrence: %w", err)
+		return 0, fmt.Errorf("cancel superseded reminder occurrence: %w", err)
 	}
 
 	for _, notificationID := range notificationIDs {
@@ -523,22 +540,22 @@ func cancelReminderOccurrences(ctx context.Context, tx *sqlx.Tx, reminder *model
 			lease_owner=NULL,lease_expires_at=NULL,updated_at=$2 WHERE notification_id=$3 AND user_id=$4
 			AND state IN ($5,$6,$7)`, model.DeliveryCanceled, reminder.UpdatedAt,
 			notificationID, reminder.UserID, model.DeliveryQueued, model.DeliveryClaimed, model.DeliveryAccepted); err != nil {
-			return fmt.Errorf("cancel superseded reminder deliveries: %w", err)
+			return 0, fmt.Errorf("cancel superseded reminder deliveries: %w", err)
 		}
 
 		if _, err := tx.ExecContext(ctx, `UPDATE notification_response_tokens SET revoked_at=$1
 			WHERE notification_id=$2 AND user_id=$3 AND revoked_at IS NULL`,
 			reminder.UpdatedAt, notificationID, reminder.UserID); err != nil {
-			return fmt.Errorf("revoke superseded reminder responses: %w", err)
+			return 0, fmt.Errorf("revoke superseded reminder responses: %w", err)
 		}
 
 		if err := insertNotificationEvent(ctx, tx, notificationID, reminder.UserID,
 			"canceled", "system", reminder.UpdatedAt, nil); err != nil {
-			return err
+			return 0, err
 		}
 	}
 
-	return nil
+	return len(notificationIDs), nil
 }
 
 func (r *anchorRepository) DeleteReminder(ctx context.Context, userID, reminderID string, at timestamp.Time) error {
@@ -598,6 +615,10 @@ func (r *anchorRepository) DeleteReminder(ctx context.Context, userID, reminderI
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit reminder deletion: %w", err)
 	}
+
+	decision.Record(ctx, decision.New(vocabulary.GaveUp, "reminder_deleted",
+		decision.ID("rule_id", reminderID), decision.Int("count", len(notificationIDs))))
+	metrics.NotificationsEnded(ctx, string(model.NotificationCanceled), metrics.EndedReminderDeleted, len(notificationIDs))
 
 	return nil
 }

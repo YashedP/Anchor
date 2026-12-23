@@ -16,9 +16,11 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/YashedP/Anchor/internal/decision"
 	"github.com/YashedP/Anchor/internal/model"
 	"github.com/YashedP/Anchor/internal/repository"
 	"github.com/YashedP/Anchor/internal/timestamp"
+	"github.com/YashedP/Anchor/internal/vocabulary"
 )
 
 var (
@@ -105,6 +107,8 @@ func (s *AnchorService) CreateReminder(
 	if existing, replayed, lookupErr := s.repo.ReminderByIdempotency(ctx, userID, input.IdempotencyKey, hash); lookupErr != nil {
 		return nil, false, fmt.Errorf("look up reminder idempotency: %w", lookupErr)
 	} else if replayed {
+		reminderKeySeen(ctx, existing)
+
 		return existing, true, nil
 	}
 
@@ -208,6 +212,8 @@ func (s *AnchorService) CreateReminder(
 
 	if err := s.repo.CreateReminder(ctx, reminder, policyID, input.IdempotencyKey, hash); err != nil {
 		if existing, replayed, lookupErr := s.repo.ReminderByIdempotency(ctx, userID, input.IdempotencyKey, hash); lookupErr == nil && replayed {
+			reminderKeySeen(ctx, existing)
+
 			return existing, true, nil
 		}
 
@@ -570,26 +576,34 @@ func (s *AnchorService) UpdateBirthdayPolicy(
 		return nil, fmt.Errorf("update birthday policy: %w", err)
 	}
 
-	if err := s.recomputeBirthdayReminders(ctx, userID, settings.HomeTimezone, now); err != nil {
+	moved, err := s.recomputeBirthdayReminders(ctx, userID, settings.HomeTimezone, now)
+	if err != nil {
 		return nil, err
+	}
+
+	if moved > 0 {
+		decision.Record(ctx, decision.New(vocabulary.PromptDeferred, "birthday_policy_changed", decision.Int("count", moved)))
 	}
 
 	return birthdayPolicyResource(updated), nil
 }
 
+// recomputeBirthdayReminders returns how many next runs moved.
 func (s *AnchorService) recomputeBirthdayReminders(
 	ctx context.Context,
 	userID, timezone string,
 	now timestamp.Time,
-) error {
+) (int, error) {
+	moved := 0
+
 	policy, err := s.BirthdayPolicy(ctx, userID)
 	if err != nil {
-		return err
+		return moved, err
 	}
 
 	reminders, err := s.repo.BirthdayReminders(ctx, userID)
 	if err != nil {
-		return fmt.Errorf("list birthday reminders for recompute: %w", err)
+		return moved, fmt.Errorf("list birthday reminders for recompute: %w", err)
 	}
 
 	for _, reminder := range reminders {
@@ -601,24 +615,26 @@ func (s *AnchorService) recomputeBirthdayReminders(
 
 			minimumYear, boundaryErr := s.birthdayMinimumOccasionYear(ctx, reminder)
 			if boundaryErr != nil {
-				return boundaryErr
+				return moved, boundaryErr
 			}
 
 			next, nextErr := nextBirthdayDueAfterOccasionYear(
 				reminder.Birthday, policy.Steps, timezone, now.Time, minimumYear,
 			)
 			if nextErr != nil {
-				return nextErr
+				return moved, nextErr
 			}
 
 			updateErr := s.repo.UpdateReminderNextDue(ctx, userID, reminder.ID, reminder.Kind,
 				*reminder.NextDueAt, reminder.Revision, next, now)
 			if updateErr == nil {
+				moved += movedBy(reminder.NextDueAt, next)
+
 				break
 			}
 
 			if !errors.Is(updateErr, repository.ErrNotificationConflict) {
-				return fmt.Errorf("recompute birthday reminder %s: %w", reminderID, updateErr)
+				return moved, fmt.Errorf("recompute birthday reminder %s: %w", reminderID, updateErr)
 			}
 
 			reminder, err = s.repo.Reminder(ctx, userID, reminderID)
@@ -627,26 +643,29 @@ func (s *AnchorService) recomputeBirthdayReminders(
 			}
 
 			if err != nil {
-				return fmt.Errorf("reload birthday reminder %s after conflict: %w", reminderID, err)
+				return moved, fmt.Errorf("reload birthday reminder %s after conflict: %w", reminderID, err)
 			}
 
 			if attempt == maxReminderRecomputeAttempts-1 {
-				return fmt.Errorf("recompute birthday reminder %s after conflicts: %w", reminderID, repository.ErrNotificationConflict)
+				return moved, fmt.Errorf("recompute birthday reminder %s after conflicts: %w", reminderID, repository.ErrNotificationConflict)
 			}
 		}
 	}
 
-	return nil
+	return moved, nil
 }
 
+// recomputeExpirationReminders returns how many next runs moved.
 func (s *AnchorService) recomputeExpirationReminders(
 	ctx context.Context,
 	userID, timezone string,
 	now timestamp.Time,
-) error {
+) (int, error) {
+	moved := 0
+
 	reminders, err := s.repo.ExpirationReminders(ctx, userID)
 	if err != nil {
-		return fmt.Errorf("list expiration reminders for recompute: %w", err)
+		return moved, fmt.Errorf("list expiration reminders for recompute: %w", err)
 	}
 
 	for _, reminder := range reminders {
@@ -660,17 +679,19 @@ func (s *AnchorService) recomputeExpirationReminders(
 				*reminder.ExpirationDate, reminder.ExpirationPolicy.Steps, timezone, now.Time,
 			)
 			if nextErr != nil {
-				return nextErr
+				return moved, nextErr
 			}
 
 			updateErr := s.repo.UpdateReminderNextDue(ctx, userID, reminder.ID, reminder.Kind,
 				*reminder.ScheduleDueAt, reminder.Revision, next, now)
 			if updateErr == nil {
+				moved += movedBy(reminder.ScheduleDueAt, next)
+
 				break
 			}
 
 			if !errors.Is(updateErr, repository.ErrNotificationConflict) {
-				return fmt.Errorf("recompute expiration reminder %s: %w", reminderID, updateErr)
+				return moved, fmt.Errorf("recompute expiration reminder %s: %w", reminderID, updateErr)
 			}
 
 			reminder, err = s.repo.Reminder(ctx, userID, reminderID)
@@ -679,16 +700,16 @@ func (s *AnchorService) recomputeExpirationReminders(
 			}
 
 			if err != nil {
-				return fmt.Errorf("reload expiration reminder %s after conflict: %w", reminderID, err)
+				return moved, fmt.Errorf("reload expiration reminder %s after conflict: %w", reminderID, err)
 			}
 
 			if attempt == maxReminderRecomputeAttempts-1 {
-				return fmt.Errorf("recompute expiration reminder %s after conflicts: %w", reminderID, repository.ErrNotificationConflict)
+				return moved, fmt.Errorf("recompute expiration reminder %s after conflicts: %w", reminderID, repository.ErrNotificationConflict)
 			}
 		}
 	}
 
-	return nil
+	return moved, nil
 }
 
 func (s *AnchorService) birthdayMinimumOccasionYear(ctx context.Context, reminder *model.Reminder) (int, error) {

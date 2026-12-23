@@ -87,6 +87,7 @@ type jobOptions struct {
 	clientSpans, clientReserve int
 
 	lastSuccess bool
+	scopes      []UnitScope
 }
 
 // WithJobSpanBudget caps the database spans of one run, as WithSpanBudget
@@ -156,6 +157,8 @@ func RunJob(ctx context.Context, name string, fn func(ctx context.Context, job *
 		jobCtx, job.clientBudget = WithClientSpanBudget(jobCtx, chosen.clientSpans, chosen.clientReserve)
 	}
 
+	jobCtx, closeScopes := openScopes(jobCtx, span, chosen.scopes)
+
 	var (
 		err      error
 		returned bool
@@ -165,6 +168,8 @@ func RunJob(ctx context.Context, name string, fn func(ctx context.Context, job *
 	// No recover: the panic keeps its own value and stack, and a run ended by
 	// runtime.Goexit is closed as well.
 	defer func() {
+		closeScopes()
+
 		outcome := job.finish(ctx.Err(), err, returned)
 		recordJobRun(ctx, name, outcome, time.Since(started))
 

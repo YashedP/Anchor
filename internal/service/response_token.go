@@ -14,9 +14,11 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/YashedP/Anchor/internal/decision"
 	"github.com/YashedP/Anchor/internal/model"
 	"github.com/YashedP/Anchor/internal/repository"
 	"github.com/YashedP/Anchor/internal/timestamp"
+	"github.com/YashedP/Anchor/internal/vocabulary"
 )
 
 const responseCapabilityLifetime = 7 * 24 * time.Hour
@@ -97,12 +99,12 @@ func (s *ResponseTokenService) Respond(
 
 func (s *ResponseTokenService) authorize(ctx context.Context, publicID, rawToken string) (*model.Notification, error) {
 	if rawToken == "" {
-		return nil, linkRefused(ctx, "missing", ErrResponseTokenInvalid)
+		return nil, linkRefused(ctx, linkMissing, ErrResponseTokenInvalid)
 	}
 
 	notification, err := s.anchor.repo.NotificationByPublicID(ctx, publicID)
 	if errors.Is(err, repository.ErrNotificationNotFound) {
-		return nil, linkRefused(ctx, "unknown_notification", ErrResponseTokenInvalid)
+		return nil, linkRefused(ctx, linkUnknownNotification, ErrResponseTokenInvalid)
 	}
 	if err != nil {
 		if !interrupted(ctx) {
@@ -111,7 +113,7 @@ func (s *ResponseTokenService) authorize(ctx context.Context, publicID, rawToken
 			slog.ErrorContext(ctx, "Anchor response link not checked", "error_kind", workErrorKind(err))
 		}
 
-		return nil, linkRefused(ctx, "database_error", ErrResponseTokenInvalid)
+		return nil, linkRefused(ctx, linkNotChecked, ErrResponseTokenInvalid)
 	}
 	noteWork(ctx, notificationAttributes(notification)...)
 
@@ -123,7 +125,7 @@ func (s *ResponseTokenService) authorize(ctx context.Context, publicID, rawToken
 	candidate := hashResponseToken(rawToken)
 	now := s.clock.Now()
 	matchedExpired := false
-	refusal := "unknown_token"
+	refusal := linkUnknownToken
 	for _, token := range tokens {
 		if subtle.ConstantTimeCompare([]byte(candidate), []byte(token.TokenHash)) != 1 {
 			continue
@@ -134,9 +136,9 @@ func (s *ResponseTokenService) authorize(ctx context.Context, publicID, rawToken
 			case notification.Terminal():
 				refusal = reasonNotificationEnded
 			case token.RevokedAt != nil:
-				refusal = "link_revoked"
+				refusal = linkRevoked
 			default:
-				refusal = "link_expired"
+				refusal = linkExpired
 			}
 			continue
 		}
@@ -151,12 +153,45 @@ func (s *ResponseTokenService) authorize(ctx context.Context, publicID, rawToken
 	return nil, linkRefused(ctx, refusal, ErrResponseTokenInvalid)
 }
 
-// linkRefused puts why a response link was refused on the request's span. The
-// caller only learns that it is invalid or no longer available.
+// Why a response link was refused, on the request's span.
+const (
+	linkMissing             = "missing"
+	linkUnknownNotification = "unknown_notification"
+	linkUnknownToken        = "unknown_token"
+	linkExpired             = "link_expired"
+	linkRevoked             = "link_revoked"
+	linkNotChecked          = "database_error"
+)
+
+// linkRefused records why a response link was refused. The caller only learns that
+// it is invalid or no longer available. None of the notes has a fact, so that
+// recording one costs the same for every cause a caller must not tell apart; the
+// notification's id is on the span when it is known.
 func linkRefused(ctx context.Context, reason string, err error) error {
 	noteWork(ctx, linkRefusedKey.String(reason))
+	decision.Record(ctx, linkRefusal(reason))
 
 	return err
+}
+
+func linkRefusal(reason string) decision.Note {
+	switch reason {
+	case linkMissing:
+		return decision.New(vocabulary.RequestRefused, "link_missing")
+	case linkUnknownNotification:
+		return decision.New(vocabulary.RequestRefused, "link_unknown_notification")
+	case linkExpired:
+		return decision.New(vocabulary.RequestRefused, "link_expired")
+	case linkRevoked:
+		return decision.New(vocabulary.RequestRefused, "link_revoked")
+	case reasonNotificationEnded:
+		return decision.New(vocabulary.RequestRefused, "link_notification_ended")
+	case linkNotChecked:
+		// Its line says so already.
+		return decision.New(vocabulary.RequestRefused, "link_not_checked").LoggedElsewhere()
+	default:
+		return decision.New(vocabulary.RequestRefused, "link_unknown_token")
+	}
 }
 
 func hashResponseToken(token string) string {
