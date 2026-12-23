@@ -89,7 +89,10 @@ with `docker exec`, inherits that container's `OTEL_SERVICE_NAME`. Its output
 goes to whatever ran the command, not to the container's log file, so the
 collector does not read it. The cleanup command sends its own metrics, and a
 trace when it deleted something or failed, also when it failed before it could
-start; `job_last_success_seconds` says when it last succeeded. Prefix the
+start; `job_last_run_seconds` and `job_last_success_seconds` say when it last
+ran and last succeeded, also when it found nothing. Its last line has the
+`outcome`. To have its lines in Loki too, send them to the container's own log:
+`sh -c './dbcleanup > /proc/1/fd/1 2>&1'`. Prefix the
 command with its own name, such as
 `OTEL_SERVICE_NAME=<product>-cleanup`; under the container's name its metrics
 would mix with the API's.

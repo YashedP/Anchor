@@ -101,6 +101,15 @@ The guide:
 Then run `make verify`, and after the deploy ask the guide's questions once about
 real requests.
 
+### What The Blind Test Added
+
+A merge brings all of it. Check these by hand:
+
+- `middleware.CORS(app.Cfg, app.ClientIPResolver)` in the app's routes, where the merge conflicted there. Without the resolver a refused origin has no request line.
+- Searches, dashboards, and alerts that read `ip` on `csrf validation failed` or `rate limit exceeded` (now `remote_addr`), the `http_route` `unmatched` for refused requests (now their route), or `path_prefix` for a scanner's own words (no longer recorded).
+- An app whose middleware runs in another order changes the table `checks` in its guide, and the test in `internal/routes/burst_test.go`.
+- `telemetry.WithJobLastSuccess()` can stay or go; every job records it now.
+
 ### The Build Version
 
 When a merge brings in the build version (`APP_VERSION`, `internal/telemetry/version.go`), check the product's `Dockerfile` and `.dockerignore` together, also when both merged without a conflict:
