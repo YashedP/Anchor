@@ -14,6 +14,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
+	"github.com/YashedP/go-boilerplate/internal/metrics"
 	"github.com/YashedP/go-boilerplate/internal/telemetry"
 )
 
@@ -203,6 +204,8 @@ func traced(ctx context.Context, name, kind string, call func(ctx context.Contex
 		span.SetAttributes(attribute.String("email.type", kind))
 
 		id, err := call(ctx)
+		metrics.EmailSent(ctx, kind, err)
+
 		if id != "" {
 			span.SetAttributes(attribute.String("email.message_id", id))
 		}
