@@ -346,7 +346,12 @@ func (s *StripeProvider) HandleWebhook(ctx context.Context, payload []byte, head
 		},
 	)
 	if err != nil {
-		return fmt.Errorf("%w: verify stripe signature: %w", ErrInvalidWebhook, err)
+		refusal := ErrInvalidWebhook
+		if isStripeSignatureError(err) {
+			refusal = ErrWebhookSignature
+		}
+
+		return fmt.Errorf("%w: verify stripe signature: %w", refusal, err)
 	}
 
 	eventLogger := stripeWebhookLogger(event)
@@ -384,6 +389,13 @@ func (s *StripeProvider) HandleWebhook(ctx context.Context, payload []byte, head
 	}
 
 	return handleErr
+}
+
+// isStripeSignatureError tells a missing, wrong or too old signature from a
+// signed payload that is not an event.
+func isStripeSignatureError(err error) bool {
+	return errors.Is(err, webhook.ErrNotSigned) || errors.Is(err, webhook.ErrInvalidHeader) ||
+		errors.Is(err, webhook.ErrNoValidSignature) || errors.Is(err, webhook.ErrTooOld)
 }
 
 func (s *StripeProvider) handleCheckoutSessionCompleted(ctx context.Context, event stripe.Event) error {

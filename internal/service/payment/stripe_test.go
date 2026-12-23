@@ -720,13 +720,13 @@ func TestStripeCustomerPortalURL(t *testing.T) {
 func TestStripeHandleWebhookSignatureAndMalformedPayload(t *testing.T) {
 	provider := newStripeProviderForTest(newStripeSubscriptionFake())
 
-	if err := provider.HandleWebhook(context.Background(), []byte(`{"id":"evt_bad"}`), http.Header{}); !errors.Is(err, ErrInvalidWebhook) {
-		t.Fatalf("HandleWebhook() missing signature error = %v, want ErrInvalidWebhook", err)
+	if err := provider.HandleWebhook(context.Background(), []byte(`{"id":"evt_bad"}`), http.Header{}); !errors.Is(err, ErrInvalidWebhook) || !errors.Is(err, ErrWebhookSignature) {
+		t.Fatalf("HandleWebhook() missing signature error = %v, want ErrInvalidWebhook and ErrWebhookSignature", err)
 	}
 
 	payload, headers := signedStripeEvent(t, "evt_bad_object", "checkout.session.completed", "not-an-object")
-	if err := provider.HandleWebhook(context.Background(), payload, headers); !errors.Is(err, ErrInvalidWebhook) {
-		t.Fatalf("HandleWebhook() malformed object error = %v, want ErrInvalidWebhook", err)
+	if err := provider.HandleWebhook(context.Background(), payload, headers); !errors.Is(err, ErrInvalidWebhook) || errors.Is(err, ErrWebhookSignature) {
+		t.Fatalf("HandleWebhook() malformed object error = %v, want ErrInvalidWebhook alone", err)
 	}
 }
 

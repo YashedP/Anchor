@@ -12,6 +12,7 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/service/payment"
+	"github.com/YashedP/go-boilerplate/internal/telemetry"
 )
 
 const paymentWebhookBodyLimit = 1 << 20
@@ -259,7 +260,7 @@ func (h *BillingHandler) APICustomerPortal(w http.ResponseWriter, r *http.Reques
 //	@Router			/webhooks/payment/{provider} [post]
 func (h *BillingHandler) Webhook(w http.ResponseWriter, r *http.Request) {
 	if !h.billingEnabled {
-		http.Error(w, "Unknown payment provider", http.StatusNotFound)
+		refuseWebhook(w, r, "billing_unavailable", "Unknown payment provider", http.StatusNotFound)
 
 		return
 	}
@@ -275,13 +276,13 @@ func (h *BillingHandler) Webhook(w http.ResponseWriter, r *http.Request) {
 	payload, err := io.ReadAll(r.Body)
 	if err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			http.Error(w, "Webhook payload too large", http.StatusRequestEntityTooLarge)
+			refuseWebhook(w, r, "payload_too_large", "Webhook payload too large", http.StatusRequestEntityTooLarge)
 
 			return
 		}
 
 		slog.WarnContext(r.Context(), "failed to read webhook payload", "error", err)
-		http.Error(w, "Failed to read payload", http.StatusBadRequest)
+		refuseWebhook(w, r, "webhook_unreadable", "Failed to read payload", http.StatusBadRequest)
 
 		return
 	}
@@ -292,22 +293,33 @@ func (h *BillingHandler) Webhook(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch {
 		case errors.Is(err, payment.ErrProviderNotFound):
-			http.Error(w, "Unknown payment provider", http.StatusNotFound)
+			refuseWebhook(w, r, "unknown_payment_provider", "Unknown payment provider", http.StatusNotFound)
+
+			return
+		case errors.Is(err, payment.ErrWebhookSignature): // One kind of ErrInvalidWebhook.
+			refuseWebhook(w, r, "invalid_webhook_signature", "Failed to process webhook", http.StatusBadRequest)
 
 			return
 		case errors.Is(err, payment.ErrInvalidWebhook):
-			http.Error(w, "Failed to process webhook", http.StatusBadRequest)
+			refuseWebhook(w, r, "invalid_webhook", "Failed to process webhook", http.StatusBadRequest)
 
 			return
 		}
 
 		// The provider logged it, with the event it was about.
-		http.Error(w, "Failed to process webhook", http.StatusInternalServerError)
+		refuseWebhook(w, r, "webhook_failed", "Failed to process webhook", http.StatusInternalServerError)
 
 		return
 	}
 
 	api.WriteJSON(r.Context(), w, http.StatusOK, WebhookResponse{Received: true})
+}
+
+// refuseWebhook answers a provider in plain text and records why, as
+// api.WriteError does for the other routes. The code is not in the answer.
+func refuseWebhook(w http.ResponseWriter, r *http.Request, code, text string, status int) {
+	telemetry.RecordProblem(r.Context(), code)
+	http.Error(w, text, status)
 }
 
 func billingUnavailableError() error {

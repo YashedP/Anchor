@@ -26,6 +26,7 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/identity"
 	"github.com/YashedP/go-boilerplate/internal/logger/logtest"
 	"github.com/YashedP/go-boilerplate/internal/model"
+	"github.com/YashedP/go-boilerplate/internal/service/payment"
 	"github.com/YashedP/go-boilerplate/internal/storage"
 	"github.com/YashedP/go-boilerplate/internal/telemetry"
 )
@@ -116,6 +117,69 @@ func TestPasswordResetAnswerTakesTheSameTimeForEveryAccount(t *testing.T) {
 		if known := answer(t, resetStart{work: sending, err: err}); known.total != unknown.total || known.waited != unknown.waited-sending {
 			t.Errorf("existing account, %s: %+v, unknown account: %+v", name, known, unknown)
 		}
+	}
+}
+
+// refusedPayment answers every webhook with one error.
+type refusedPayment struct {
+	billingPaymentService
+
+	err error
+}
+
+func (p refusedPayment) HandleWebhook(context.Context, string, []byte, http.Header) error {
+	return p.err
+}
+
+// Hypothesis: a refused payment webhook does not say why on its request line, or
+// recording it changes the answer.
+func TestRefusedWebhookRecordsItsCode(t *testing.T) {
+	const failed = "Failed to process webhook"
+
+	for name, test := range map[string]struct {
+		disabled bool
+		err      error
+		body     io.Reader
+		status   int
+		text     string
+		code     string
+	}{
+		"billing off":      {true, nil, strings.NewReader("{}"), 404, "Unknown payment provider", "billing_unavailable"},
+		"unknown provider": {false, payment.ErrProviderNotFound, strings.NewReader("{}"), 404, "Unknown payment provider", "unknown_payment_provider"},
+		"too large":        {false, nil, strings.NewReader(strings.Repeat("a", paymentWebhookBodyLimit+1)), 413, "Webhook payload too large", "payload_too_large"},
+		"unreadable":       {false, nil, brokenReader{}, 400, "Failed to read payload", "webhook_unreadable"},
+		"bad signature":    {false, payment.ErrWebhookSignature, strings.NewReader("{}"), 400, failed, "invalid_webhook_signature"},
+		"malformed":        {false, payment.ErrInvalidWebhook, strings.NewReader("{}"), 400, failed, "invalid_webhook"},
+		"not applied":      {false, errStoreStopped, strings.NewReader("{}"), 500, failed, "webhook_failed"},
+		"applied":          {false, nil, strings.NewReader("{}"), 200, `{"received":true}`, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logtest.Capture(t)
+
+			var facts telemetry.RequestFacts
+
+			billing := NewBillingHandler(nil, nil, refusedPayment{err: test.err}, !test.disabled)
+			handler := telemetry.HTTPMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				billing.Webhook(w, r)
+
+				facts = telemetry.FactsOf(r.Context())
+			}))
+			response := httptest.NewRecorder()
+
+			handler.ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhooks/payment/stripe", test.body))
+
+			if facts.ProblemCode != test.code {
+				t.Errorf("problem code = %q, want %q", facts.ProblemCode, test.code)
+			}
+
+			if response.Code != test.status || strings.TrimSpace(response.Body.String()) != test.text {
+				t.Errorf("answered %d %q, want %d %q", response.Code, response.Body, test.status, test.text)
+			}
+
+			if kind := response.Header().Get("Content-Type"); test.status != http.StatusOK && kind != "text/plain; charset=utf-8" {
+				t.Errorf("Content-Type = %q", kind)
+			}
+		})
 	}
 }
 
