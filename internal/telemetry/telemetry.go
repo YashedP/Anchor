@@ -105,14 +105,24 @@ func newProviders(ctx context.Context, cfg Config) *providers {
 
 	// Creating an OTLP/HTTP exporter does not connect, so a Collector that is
 	// down cannot delay start-up.
-	traceExporter, err := otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(endpoint.JoinPath(tracesPath).String()))
+	traceOptions := []otlptracehttp.Option{otlptracehttp.WithEndpointURL(endpoint.JoinPath(tracesPath).String())}
+	if client := exportClient("TRACES"); client != nil {
+		traceOptions = append(traceOptions, otlptracehttp.WithHTTPClient(client))
+	}
+
+	traceExporter, err := otlptracehttp.New(ctx, traceOptions...)
 	if err != nil {
 		slog.WarnContext(ctx, "trace export disabled", "error", err.Error())
 	} else {
 		spans = traceExporter
 	}
 
-	metricExporter, err := otlpmetrichttp.New(ctx, otlpmetrichttp.WithEndpointURL(endpoint.JoinPath(metricsPath).String()))
+	metricOptions := []otlpmetrichttp.Option{otlpmetrichttp.WithEndpointURL(endpoint.JoinPath(metricsPath).String())}
+	if client := exportClient("METRICS"); client != nil {
+		metricOptions = append(metricOptions, otlpmetrichttp.WithHTTPClient(client))
+	}
+
+	metricExporter, err := otlpmetrichttp.New(ctx, metricOptions...)
 	if err != nil {
 		slog.WarnContext(ctx, "metric export disabled", "error", err.Error())
 	} else {

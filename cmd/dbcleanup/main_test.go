@@ -134,13 +134,15 @@ func TestWholeCommandIsOneJob(t *testing.T) {
 		cleaner fakeCleaner
 		line    string
 		level   string
+		outcome string
 		failed  bool
 		success bool
 	}{
-		"not started":  {errOpen, 1, fakeCleaner{}, "database cleanup did not run", "ERROR", true, false},
-		"wrong limits": {nil, 0, fakeCleaner{}, "database cleanup did not run", "ERROR", true, false},
-		"failed":       {nil, 1, fakeCleaner{busy, errStatement}, "database cleanup failed", "ERROR", true, false},
-		"worked":       {nil, 1, fakeCleaner{busy, nil}, "database cleanup run finished", "INFO", false, true},
+		"not started":  {errOpen, 1, fakeCleaner{}, "database cleanup did not run", "ERROR", "error", true, false},
+		"wrong limits": {nil, 0, fakeCleaner{}, "database cleanup did not run", "ERROR", "error", true, false},
+		"failed":       {nil, 1, fakeCleaner{busy, errStatement}, "database cleanup failed", "ERROR", "error", true, false},
+		"worked":       {nil, 1, fakeCleaner{busy, nil}, "database cleanup run finished", "INFO", "ok", false, true},
+		"idle":         {nil, 1, fakeCleaner{}, "database cleanup run finished", "INFO", "idle", false, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			spans := tracetest.NewInMemoryExporter()
@@ -167,7 +169,7 @@ func TestWholeCommandIsOneJob(t *testing.T) {
 				t.Fatalf("spans = %v", ended)
 			}
 
-			lines.Expect(test.line, map[string]any{"level": test.level, "trace_id": ended[0].SpanContext.TraceID().String()})
+			lines.Expect(test.line, map[string]any{"level": test.level, "outcome": test.outcome, "trace_id": ended[0].SpanContext.TraceID().String()})
 
 			if strings.Count(lines.String(), "\n") != 1 || strings.Contains(lines.String()+fmt.Sprint(ended[0].Attributes), "marker-value") {
 				t.Errorf("logged:\n%s", lines)
@@ -183,8 +185,16 @@ func TestWholeCommandIsOneJob(t *testing.T) {
 				t.Fatalf("Collect() error = %v", err)
 			}
 
-			if recorded := strings.Contains(fmt.Sprintf("%+v", collected), "job.last_success"); recorded != test.success {
+			text := fmt.Sprintf("%+v", collected)
+			if recorded := strings.Contains(text, "job.last_success"); recorded != test.success {
 				t.Errorf("last success recorded = %t, want %t", recorded, test.success)
+			}
+
+			// Every run says that it ran, and as what.
+			for _, want := range []string{"job.runs", "job.last_run", cleanupJobName, test.outcome} {
+				if !strings.Contains(text, want) {
+					t.Errorf("the metrics do not have %q", want)
+				}
 			}
 		})
 	}
