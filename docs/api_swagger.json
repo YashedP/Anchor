@@ -1821,7 +1821,7 @@
                 ]
             },
             "patch": {
-                "description": "Updates Anchor settings, including optional Pushover credentials. Clearing credentials requires no Active Automation with a future scheduled run. Omitted delivery defaults use backend defaults for initial settings and retain saved values afterward. API keys require the anchor:manage action.",
+                "description": "Updates Anchor settings, including optional Pushover credentials. Clearing credentials requires no Active Automation with a future scheduled run. Omitted delivery defaults use backend defaults for initial settings and retain saved values afterward. Browser sessions need recent authentication only to save or clear Pushover credentials. API keys require the anchor:manage action.",
                 "requestBody": {
                     "content": {
                         "application/json": {
@@ -1865,6 +1865,16 @@
                             }
                         },
                         "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/api.Problem"
+                                }
+                            }
+                        },
+                        "description": "recent_auth_required when a browser session changes Pushover credentials without recent authentication"
                     },
                     "409": {
                         "content": {
