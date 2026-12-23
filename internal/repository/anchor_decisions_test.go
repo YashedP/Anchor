@@ -614,7 +614,7 @@ func TestOwnersChangesSayWhatTheyTouched(t *testing.T) {
 	}, "duplicate_ignored reminder_key_seen rule_id="+reminder.ID)
 
 	traced.want(traced.settings(func(update *service.SettingsUpdate) { update.HomeTimezone = "Asia/Tokyo" }),
-		"prompt_deferred timezone_changed count=2 automations=1 birthdays=1 expirations=0")
+		"prompt_deferred timezone_changed count=2 automations=1 birthdays=1 expirations=0 finished=true")
 	if strings.Contains(traced.lines.String(), "Tokyo") {
 		t.Error("a line says where the owner lives")
 	}

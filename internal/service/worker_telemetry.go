@@ -588,7 +588,7 @@ func notificationCreated(ctx context.Context, notification *model.Notification, 
 		fields = append(fields, "reason", reasonGlobalPause, "paused_until", atOrNone(pausedUntil))
 
 		decided(ctx, notification, decision.New(vocabulary.NotificationSuppressed, "global_pause",
-			timeOrNone("paused_until", pausedUntil)).LoggedElsewhere())
+			decision.Name("paused_until", atOrNone(pausedUntil))).LoggedElsewhere())
 		notificationEnded(ctx, notification, model.NotificationSuppressed, metrics.EndedGlobalPause)
 	}
 
@@ -619,11 +619,17 @@ func acknowledged(ctx context.Context, updated *model.Notification, graceEnds ti
 func notificationAnswered(ctx context.Context, before, after *model.Notification, action string) {
 	noteWork(ctx, notificationStateKey.String(string(after.State)))
 
+	// The row keeps its last value when a notification ends.
+	next := noTimeLeft
+	if !after.Terminal() {
+		next = atOrNone(after.NextPromptAt)
+	}
+
 	slog.InfoContext(ctx, "Anchor notification answered", append(notificationFields(after),
 		"action", action,
 		"state", after.State,
 		"already_ended", before.Terminal(),
-		"next_prompt_at", atOrNone(after.NextPromptAt),
+		"next_prompt_at", next,
 	)...)
 
 	if !before.Terminal() && after.Terminal() {

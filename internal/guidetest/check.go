@@ -229,7 +229,7 @@ func scan(tb testing.TB, guide Guide) *code {
 	}
 
 	// Build tools and test helpers record nothing.
-	files := Parse(tb, guide.Root, guide.Dirs, "internal/tools", "internal/guidetest", "decisiontest", "logtest", "cmd/openapicontract", "cmd/consumeriface")
+	files := Parse(tb, guide.Root, guide.Dirs, "internal/tools", "internal/guidetest", "decisiontest", "logtest", "telemetrytest", "cmd/openapicontract", "cmd/consumeriface")
 	for _, file := range files {
 		found.calls(file, guide)
 		found.declarations(file, guide)

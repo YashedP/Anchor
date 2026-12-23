@@ -4,6 +4,8 @@ Written 2026-12-23 from `origin/main` at `89891ce4`. Line numbers are for that c
 
 This is a read of the code. No Go code changed, nothing ran against production, and Pushover was not called. Section 13 lists what was not verified.
 
+**Built.** Slices 1 to 5 came with #10, and slices 6 to 8 with the pull request after it. What is recorded now is in [Investigating](../guides/investigating.md), and this page stays as it was found. Decided differently: points 1 and 10 are the backlog gauges, because the SQL leaves those rows out and nothing in Go knows them; point 57 has no decision, because the problem code on the request line says it; points 58 and 59 use the template's kinds `credential_rejected` and `blocked`; the counter is `decisions`, the template's name. The six faults are not fixed; the guide says how to recognise each.
+
 ## The findings that matter most
 
 1. **The callback credential is in the logs.** The request line prints the raw path of `/webhooks/pushover/receipts/{delivery_public_id}` (`middleware/logging.go:71`, `:91-97`). The span hides it (`middleware/span_path.go:16`); the log does not. Confirmed with a throwaway test through the real middleware chain.

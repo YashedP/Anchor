@@ -226,7 +226,7 @@ func (w *Workers) runDueRule(
 	}, func(ctx context.Context) error {
 		fields := []any{rule.idField, rule.id, "rule_id", rule.id, "user_id", rule.userID}
 		ctx = decision.With(ctx, decision.ID("rule_id", rule.id), decision.Name("rule_kind", rule.kind),
-			decision.ID("user_id", rule.userID), timeOrNone("due_at", rule.due))
+			decision.ID("user_id", rule.userID), decision.Name("due_at", atOrNone(rule.due)))
 		err := process(ctx)
 		switch {
 		case err == nil:
@@ -333,7 +333,7 @@ func (w *Workers) processDueReminder(ctx context.Context, reminder *model.Remind
 // over whole, and no row of the database says so.
 func occurrencePassed(ctx context.Context, state *model.CalendarScheduleState, nextDue *timestamp.Time) {
 	decision.Record(ctx, decision.New(vocabulary.PromptSkipped, "occurrence_cutoff_passed",
-		decision.Time("cutoff_at", state.CutoffAt.Time), decision.Int("steps", len(state.Steps)), timeOrNone("next_due_at", nextDue)))
+		decision.Time("cutoff_at", state.CutoffAt.Time), decision.Int("steps", len(state.Steps)), decision.Name("next_due_at", atOrNone(nextDue))))
 }
 
 // noteCreated names what became of a due rule's notification.
@@ -890,7 +890,7 @@ func (w *Workers) processCalendarNotification(ctx context.Context, notification 
 			}
 			decision.Record(ctx, decision.New(vocabulary.PromptSkipped, "step_has_no_allowed_time",
 				append(allowedTimeFacts(notification, settings, &state.CutoffAt), decision.Int("step", expectedStep),
-					decision.Name("urgency", string(urgency)), timeOrNone("next_prompt_at", next))...))
+					decision.Name("urgency", string(urgency)), decision.Name("next_prompt_at", atOrNone(next)))...))
 
 			return nil
 		}
@@ -1146,7 +1146,7 @@ func (w *Workers) prepareDeliveryDispatch(
 		return nil, err
 	}
 	if settings.ConnectionHealth == model.ConnectionUnhealthy {
-		w.hold(ctx, delivery.ID, reasonUnhealthy, heldNote(reasonUnhealthy, timeOrNone("unhealthy_since", settings.ConnectionLastTestedAt)),
+		w.hold(ctx, delivery.ID, reasonUnhealthy, heldNote(reasonUnhealthy, decision.Name("unhealthy_since", atOrNone(settings.ConnectionLastTestedAt))),
 			"Anchor queued delivery held because the Pushover connection is unhealthy", slog.LevelWarn,
 			append(deliveryFields(notification, delivery), "unhealthy_since", atOrNone(settings.ConnectionLastTestedAt))...)
 		return nil, w.repo.RetryDelivery(ctx, delivery.ID, now.Add(time.Minute), now, delivery.ProviderState)
@@ -1682,7 +1682,7 @@ func (w *Workers) reconcileReceipts(ctx context.Context, origin []attribute.KeyV
 			slog.InfoContext(ctx, "Anchor emergency receipt expired",
 				append(receiptFields(delivery), "decided_by", decidedByAnchor)...)
 			decision.Record(ctx, decision.New(decision.FollowupSkipped, "closed_by_own_clock",
-				timeOrNone("expired_at", delivery.ExpiresAt)).LoggedElsewhere())
+				decision.Name("expired_at", atOrNone(delivery.ExpiresAt))).LoggedElsewhere())
 
 			return nil
 		}); err != nil {

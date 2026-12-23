@@ -41,11 +41,6 @@ func deliveryFacts(delivery *model.NotificationDelivery) []decision.Fact {
 	}
 }
 
-// timeOrNone is a moment, or "none".
-func timeOrNone(key string, at *timestamp.Time) decision.Fact {
-	return decision.Name(key, atOrNone(at))
-}
-
 // decided records a choice about a notification, with its ids.
 func decided(ctx context.Context, notification *model.Notification, note decision.Note) {
 	decision.Record(decision.With(ctx, notificationFacts(notification)...), note)
@@ -98,7 +93,7 @@ func deferPrompt(ctx context.Context, delayedBy string, until timestamp.Time, ur
 
 // allowedTimeFacts are the rules that left no time before a deadline.
 func allowedTimeFacts(notification *model.Notification, settings *model.AnchorSettings, deadline *timestamp.Time) []decision.Fact {
-	facts := []decision.Fact{timeOrNone("deadline_at", deadline), decision.Bool("quiet_enabled", settings.QuietEnabled)}
+	facts := []decision.Fact{decision.Name("deadline_at", atOrNone(deadline)), decision.Bool("quiet_enabled", settings.QuietEnabled)}
 	if settings.QuietEnabled {
 		facts = append(facts, decision.Name("quiet_hours", settings.QuietStart+"-"+settings.QuietEnd))
 	}
@@ -152,7 +147,7 @@ func (w *Workers) tickEnded(ctx context.Context, ruleID string, err error, rules
 // passEnded is tickEnded for the reconciler, which stops at a receipt that failed.
 // Until it is read, an answer on another owner's phone is not seen.
 func (w *Workers) passEnded(ctx context.Context, delivery *model.NotificationDelivery, step string, err error, receiptsLeft int) {
-	if interrupted(ctx) {
+	if interrupted(ctx) || receiptsLeft == 0 && step == receiptStepCheck {
 		return
 	}
 

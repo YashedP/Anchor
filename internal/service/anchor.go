@@ -170,22 +170,9 @@ func (s *AnchorService) UpdateSettings(ctx context.Context, userID string, input
 	}
 
 	if previousTimezone != "" && previousTimezone != updated.HomeTimezone {
-		automations, err := s.recomputeScheduledAutomations(ctx, userID, updated.HomeTimezone, now)
-		if err != nil {
+		if err := s.moveToTimezone(ctx, userID, updated.HomeTimezone, now); err != nil {
 			return nil, err
 		}
-		birthdays, err := s.recomputeBirthdayReminders(ctx, userID, updated.HomeTimezone, now)
-		if err != nil {
-			return nil, err
-		}
-		expirations, err := s.recomputeExpirationReminders(ctx, userID, updated.HomeTimezone, now)
-		if err != nil {
-			return nil, err
-		}
-		// Which zones is left out: they say where a person lives.
-		decision.Record(ctx, decision.New(vocabulary.PromptDeferred, "timezone_changed",
-			decision.Int("count", automations+birthdays+expirations), decision.Int("automations", automations),
-			decision.Int("birthdays", birthdays), decision.Int("expirations", expirations)))
 	}
 
 	if updated.GlobalPauseUntil != nil && updated.GlobalPauseUntil.After(now.Time) {
@@ -207,6 +194,27 @@ func (s *AnchorService) UpdateSettings(ctx context.Context, userID string, input
 	}
 
 	return updated, nil
+}
+
+// moveToTimezone computes every rule's next run again. The new zone is saved by
+// then, so the choice is recorded also when a rule stops it half-way. Which zones is
+// left out: they say where a person lives.
+func (s *AnchorService) moveToTimezone(ctx context.Context, userID, timezone string, now timestamp.Time) error {
+	automations, err := s.recomputeScheduledAutomations(ctx, userID, timezone, now)
+
+	birthdays, expirations := 0, 0
+	if err == nil {
+		birthdays, err = s.recomputeBirthdayReminders(ctx, userID, timezone, now)
+	}
+	if err == nil {
+		expirations, err = s.recomputeExpirationReminders(ctx, userID, timezone, now)
+	}
+
+	decision.Record(ctx, decision.New(vocabulary.PromptDeferred, "timezone_changed",
+		decision.Int("count", automations+birthdays+expirations), decision.Int("automations", automations),
+		decision.Int("birthdays", birthdays), decision.Int("expirations", expirations), decision.Bool("finished", err == nil)))
+
+	return err
 }
 
 func valueOrCurrent(value *int, current int) int {
