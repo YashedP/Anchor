@@ -94,7 +94,7 @@ func SetupRoutes(app *app.App) http.Handler {
 	router.HandleAPI("POST /v1/notification-responses/{notification_public_id}/complete", notificationResponse.APIComplete, anchorRateLimiter.LimitResponse)
 	router.HandleAPI("POST /v1/notification-responses/{notification_public_id}/snooze", notificationResponse.APISnooze, anchorRateLimiter.LimitResponse)
 	router.HandleAPI("POST /v1/notification-responses/{notification_public_id}/skip", notificationResponse.APISkip, anchorRateLimiter.LimitResponse)
-	router.HandleAPI("POST /webhooks/pushover/receipts/{delivery_public_id}", pushoverCallback.APIReceipt, anchorRateLimiter.LimitCallback, middleware.HideSpanPath)
+	router.HandleAPI("POST /webhooks/pushover/receipts/{delivery_public_id}", pushoverCallback.APIReceipt, anchorRateLimiter.LimitCallback)
 	router.HandleBearer("GET /v1/me", model.APIActionAccountRead, me.APIGet, middleware.RequireAPIAuth)
 
 	// ============================================================================
@@ -107,7 +107,12 @@ func SetupRoutes(app *app.App) http.Handler {
 	// Global middleware - executed in order (top to bottom)
 	applicationHandler := middleware.Chain(
 		telemetry.RouteMiddleware(router.Handler()), // Directly around the mux, where the matched pattern is visible.
-		telemetry.HTTPMiddleware(),                  // Outermost: the span covers every middleware and log line below.
+		// Outermost: the span covers every middleware and log line below.
+		telemetry.HTTPMiddleware(
+			telemetry.WithRoutes(router.appMux, router.Patterns()...),
+			// The last part of a receipt callback is all its caller needs to use it.
+			telemetry.WithSecretPathParameters("delivery_public_id"),
+		),
 		middleware.CORS(app.Cfg),
 		middleware.RequestContext,
 		middleware.Config(app.Cfg), // Config must precede middleware that reads app configuration.

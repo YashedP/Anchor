@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+
+	"github.com/YashedP/Anchor/internal/telemetry"
 )
 
 // GoogleIssuer is Google's OpenID Connect issuer and discovery base URL.
@@ -78,7 +80,7 @@ func New(issuer, clientID string) *Verifier {
 		clientID: clientID,
 		client: &http.Client{
 			Timeout:   DefaultTimeout,
-			Transport: statusCheckingTransport{base: http.DefaultTransport},
+			Transport: statusCheckingTransport{base: telemetry.ExternalHTTPTransport(http.DefaultTransport)},
 		},
 		timeout: DefaultTimeout,
 	}

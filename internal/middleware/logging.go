@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/YashedP/Anchor/internal/clientip"
+	"github.com/YashedP/Anchor/internal/telemetry"
 )
 
 type clientIPResolver interface {
@@ -51,11 +51,18 @@ func (rw *responseWriter) Unwrap() http.ResponseWriter {
 	return rw.ResponseWriter
 }
 
-// RequestLogging logs HTTP requests with method, path, status, and duration
+// RequestLogging writes one line for each request: what was asked for, how it was
+// answered, and what the layers below learned about it. The route is the matched
+// pattern, never the raw path, which can hold a credential
+// (telemetry.RequestRoute). It also puts the client's checked address on the
+// request's span. A request whose handler panicked has telemetry's own line
+// instead.
 func RequestLogging(resolver clientIPResolver) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
+			address := resolver.Resolve(r)
+			telemetry.RecordClientAddress(r.Context(), address)
 
 			rw := &responseWriter{
 				ResponseWriter: w,
@@ -65,42 +72,40 @@ func RequestLogging(resolver clientIPResolver) func(http.Handler) http.Handler {
 
 			next.ServeHTTP(rw, r)
 
-			duration := time.Since(start)
-			slog.InfoContext(r.Context(), "http request",
-				"method", r.Method,
-				"path", sanitizeRequestPath(r),
+			facts := telemetry.FactsOf(r.Context())
+			attributes := append([]any{"method", r.Method}, routeAttributes(r)...)
+			attributes = append(attributes,
 				"status", rw.statusCode,
-				"duration_ms", duration.Milliseconds(),
-				"remote_addr", resolver.Resolve(r),
+				"duration_ms", time.Since(start).Milliseconds(),
+				"remote_addr", address,
 			)
+
+			// This request's context is from before sign-in, so the caller is
+			// named here and not by the logger.
+			for _, field := range []struct{ key, value string }{
+				{"problem_code", facts.ProblemCode},
+				{"limiter", facts.Limiter},
+				{"user_id", facts.UserID},
+				{"session_id", facts.SessionID},
+				{"api_key_id", facts.APIKeyID},
+			} {
+				if field.value != "" {
+					attributes = append(attributes, field.key, field.value)
+				}
+			}
+
+			slog.InfoContext(r.Context(), "http request", attributes...)
 		})
 	}
 }
 
-func sanitizeLogValue(value string) string {
-	return strings.Map(func(char rune) rune {
-		switch char {
-		case '\n', '\r', '\t':
-			return -1
-		default:
-			return char
-		}
-	}, value)
-}
-
-func sanitizeRequestPath(r *http.Request) string {
-	if strings.Contains(r.Pattern, "{token}") {
-		return sanitizeLogValue(patternPath(r.Pattern))
+// routeAttributes names the request's route for a log line, with the start of
+// the path when no route of the app's own matched.
+func routeAttributes(r *http.Request) []any {
+	route, prefix := telemetry.RequestRoute(r)
+	if prefix == "" {
+		return []any{"route", route}
 	}
 
-	return sanitizeLogValue(r.URL.Path)
-}
-
-func patternPath(pattern string) string {
-	_, path, found := strings.Cut(pattern, " ")
-	if found {
-		return path
-	}
-
-	return pattern
+	return []any{"route", route, "path_prefix", prefix}
 }

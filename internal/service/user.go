@@ -6,6 +6,7 @@ import (
 	"log/slog"
 
 	"github.com/YashedP/Anchor/internal/identity"
+	"github.com/YashedP/Anchor/internal/logger/logtext"
 	"github.com/YashedP/Anchor/internal/model"
 	"github.com/YashedP/Anchor/internal/repository"
 	"github.com/YashedP/Anchor/internal/service/email"
@@ -79,9 +80,11 @@ func (s *UserService) DeleteAccount(ctx context.Context, userID string) error {
 		return err //nolint:wrapcheck // Identity wraps it as the user deletion failure.
 	}
 
+	slog.InfoContext(ctx, "account deleted", "user_id", userID)
+
 	err = s.emailService.SendAccountDeletedEmail(ctx, email, deletion.DisplayName)
 	if err != nil {
-		slog.WarnContext(ctx, "failed to send account deleted email", "user_id", userID, "email", email, "error", err)
+		slog.WarnContext(ctx, "failed to send account deleted email", "user_id", userID, "email", email, "error", logtext.Error(err))
 	}
 
 	return nil
@@ -106,7 +109,7 @@ func (s *UserService) CompleteOnboarding(ctx context.Context, userID, name strin
 
 	err = s.emailService.SendWelcomeEmail(ctx, user.Email, name)
 	if err != nil {
-		slog.WarnContext(ctx, "failed to send welcome email", "error", err, "email", user.Email)
+		slog.WarnContext(ctx, "failed to send welcome email", "error", logtext.Error(err), "email", user.Email)
 	}
 
 	return nil

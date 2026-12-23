@@ -73,7 +73,7 @@ requests and deliveries carry on.
 | Process | `service` | Runs |
 | --- | --- | --- |
 | `/app/server` | `anchor-api` | The API and, in the same process, the scheduler, dispatcher, notification sweeper and receipt reconciler |
-| `/app/dbcleanup` | The value of `OTEL_SERVICE_NAME` where it is run | The hourly authentication cleanup; logs only, no traces or metrics |
+| `/app/dbcleanup` | The value of `OTEL_SERVICE_NAME` where it is run | The hourly authentication cleanup, one trace named `database cleanup` per run that deleted something, or failed |
 
 `dbcleanup` run with `docker exec` inherits the container's `anchor-api`, and
 its output goes to whatever ran it, not to the container's log file, so the
@@ -92,12 +92,85 @@ network: the host's collector reads Docker's log files.
 | `service` | `OTEL_SERVICE_NAME`, else `APP_NAME` in lower-kebab-case | Always |
 | `env` | `APP_ENV` | Always |
 | `trace_id`, `span_id` | The span in the log call's context | Inside a request or a delivery dispatch |
-| `request_id`, `user_id`, `session_id` | Request context | When known |
+| `request_id`, `user_id`, `session_id`, `api_key_id` | Request context | When known |
 
 Keep `msg` a fixed phrase and put changing values in fields. Do not pass
 `service`, `env`, `trace_id` or `span_id` as log fields; `slog` would print the
 key twice. Only a start that fails before the logger is set up, such as a
 configuration error, prints plain text.
+
+### The Request Line
+
+Each request ends with one `http request` line at `INFO`:
+
+| Field | Value | Present |
+| --- | --- | --- |
+| `method`, `status`, `duration_ms` | The request and its answer | Always |
+| `route` | The matched pattern without its method, such as `/v1/notifications/{notification_id}` | Always; `unmatched` when there is none |
+| `path_prefix` | The start of the path | Only when no route of the app's own matched |
+| `remote_addr` | The client's address as `internal/clientip` checked it | Always |
+| `problem_code` | The `code` of the Problem the request was answered with, such as `delivery_integration_required` | Refused and failed requests |
+| `limiter` | The rate limiter that refused it, such as `password` or `api_key_per_user` | `429` answers |
+| `user_id`, `session_id`, `api_key_id` | Who made the request | When known |
+
+- **The raw path is never logged**, and neither is the query string: a path can hold a credential, such as the last part of a provider's callback. Do not log `r.URL.Path` anywhere. A line about a request names its route with `telemetry.RequestRoute(r)`, as the rate-limit and CSRF lines do.
+- A request a middleware refused before the router still names the route it was for, because `telemetry.HTTPMiddleware` is given the router and its patterns with `telemetry.WithRoutes(router.appMux, router.Patterns()...)`.
+- A path nobody serves is text its sender chose. `route` is then the catch-all's pattern, `/{path...}`, or `unmatched`, and `path_prefix` holds only the first of several segments, and only if it is at most 16 lower-case letters, digits, dots, dashes, and underscores: `/v1/`, `/wp-admin/`. That is enough to tell a frontend's mistake from a scan, and too little for most tokens. An encoded slash does not end a segment. There is no `path_prefix` when a registered route has a [secret parameter](#secret-path-parameters) in its first segment, because a short token would pass.
+- `api.WriteError` records the problem's code, once, for every refusal. Next to an answer that does not go through it, call `telemetry.RecordProblem(ctx, "code")`.
+- A request whose origin CORS refuses has a span with its `problem.code`, but no line.
+
+A handler that panics gets one `request panicked` line at `ERROR` in place of
+its request line. It has the same fields without `status`, and also
+`error_kind` `panic`, the panic's value [cleaned](#errors-in-lines), and
+`stack`: at most 20 functions with file and line, never their arguments. The
+client sees the connection cut, as `net/http` does by itself.
+
+### Levels
+
+One rule for every process:
+
+| Level | Meaning | Examples |
+| --- | --- | --- |
+| `ERROR` | The app is broken or lost work, and someone should look | A request failed for a reason the app did not expect, a job failed |
+| `WARN` | The outside world misbehaved, or work was degraded, and the app handled it | A provider refused a sign-in code, a notification e-mail was not sent, a wrong password |
+| `INFO` | A unit of work finished, or a state changed | A cleanup finished, a user signed in, the server started |
+| `DEBUG` | Detail for a person debugging; not printed in production | An answer could not be written to a closed connection |
+
+- Work a shutdown cut off is `INFO`, and so is a request its client cancelled. Work that ran into its own time limit failed.
+- One failure is one line, written by whoever knows its subject and what happens next. The layers below return the error. A handler that returns an unexpected error does not log it: `api.WriteError` does.
+- A line inside a loop is one summary with a count, or is limited in time.
+
+### Errors In Lines
+
+`internal/logger/logtext` cleans an error's text. Use it when the error came
+from an outbound call or can quote a URL, because `net/http` puts the whole URL,
+query string included, in its errors. Other errors are logged as they are.
+
+- `logtext.Error(err)` is the text, for a line below `ERROR`. `logtext.Clean(err)` is for a line at `ERROR`: it stays an error value, which Sentry needs to record an exception. `logtext.Text(text)` cleans stored text.
+- `error_kind`, where a line has it, is `telemetry.ErrorKind(err)`, the word `error.type` has on the trace. Search and group by it.
+- At most the first 16 KiB are read, and the result is one line of at most 1,000 characters. It cuts exactly this:
+  - The user info of a URL of any scheme (`postgres://user:pw@host/db` becomes `postgres://host/db`).
+  - The query string and fragment of a URL or path, and the query string of a quoted relative URL (`"callback?code=abc"`).
+  - The value after these names, in any case, written `name: value`, `name=value`, `name="value"` or as JSON, also inside a quoted string: `token`, `api_key`, `apikey`, `secret`, `password`, `passwd`, `authorization`, `cookie` and `signature`, also at the end of a longer name (`access_token`, `X-Api-Key`); and `key`, `session`, `sig` and `code` only as a whole word. The value becomes `[redacted]`. After `=`, the same goes for `auth`, `csrf` and `session_id`.
+  - Not a `code` of one to four digits or in the shape of a SQLSTATE (`code: 503`, `code=22P02`).
+  - What follows `bearer` or `basic`.
+  - E-mail addresses, percent-encoded ones included, which become `[email]`.
+
+A secret under another name, or with no name, is not recognised: do not put one
+in an error.
+
+### Other Packages' Output
+
+A library that prints by itself is given a logger, so nothing reaches the log
+as plain text:
+
+| Library | Lines |
+| --- | --- |
+| goose | One `migration run` line for each migration that ran; the version is on `migrations completed successfully` |
+| `net/http` | `http server complaint` at `WARN`, through `logger.StdLogger` |
+
+With Sentry on, its events carry `service`, `env`, and the trace's ids. Each
+binary calls `logger.Flush()` last, or the error that stopped it can be lost.
 
 ### Settings
 
@@ -163,6 +236,194 @@ error message as a label; ids belong in logs and traces.
 1. In Tempo, search `{ resource.service.name = "anchor-api" && name = "anchor.delivery" && span.outcome != "accepted" }` for failures, or add `duration > 2s` for slow ones.
 2. Open the trace: the `pushover.send` span shows the provider time and HTTP status, and the query spans show database time.
 3. Copy `anchor.notification_id` and search `{ span.anchor.notification_id = "<id>" }` for the creating request and the other attempts, or search Loki for the same id.
+
+### Secret Path Parameters
+
+When a path parameter's value is a credential, name the parameter in
+`telemetry.WithSecretPathParameters("delivery_public_id")`, an option of
+`telemetry.HTTPMiddleware`. It marks `{delivery_public_id}` in every route; `{token}` is
+always marked. The span of such a route shows the pattern as its `url.path`.
+
+**Guaranteed:** a value in the place where a registered route has a marked
+parameter is never on the request line, the panic line, or the request's span,
+its name included. This holds for every method and host, whatever other route
+or catch-all matched, with no match at all, when a middleware refused the
+request, and however the path is encoded. The place is the position after the
+same literal segments, so a path that goes on after the value is covered too.
+
+**It rests on the list of patterns.** `ServeMux` does not list its routes, so
+`telemetry.WithRoutes` takes them next to the router. `Router` in
+`internal/routes` collects them. A route registered on the mux behind its back
+is not in the list, and its secrets are not protected when another route or none
+matched. With no list at all no part of a raw path is recorded: `url.path` is the
+pattern or `REDACTED`, and there is no `path_prefix`.
+
+**Not covered:** a value sent to another place, such as after a misspelled
+literal; at most the first segment of such a path is shown, unless an ordinary
+route matches it. Nor are the app's own log lines, spans, and errors.
+
+### Tracing Your Own Work
+
+The method, for a new app or a new feature:
+
+1. **Wrap the chokepoints.** Incoming requests, the database, and outbound clients are each wrapped once, and everything behind them is covered: `telemetry.HTTPMiddleware`, `telemetry.OpenDB`, and the [two transports](#outbound-http).
+2. **Give every background job a root span** with [`telemetry.RunJob`](#background-jobs), and call `Idle()` when it found nothing to do.
+3. **Name a few real phases** inside long work with `telemetry.Tracer().Start(ctx, "fetch feeds")`, and end them. Not one span per function.
+4. **Record ids on spans and logs, never in metric labels.** A label comes from a fixed list.
+5. **Never put an error's text on a span.** It can quote a URL, a stored value or what a provider answered. Set the error status with no description and `error.type` from `telemetry.ErrorKind(err)`; the text goes, [cleaned](#errors-in-lines), on the log line with the same `trace_id`. Do not call `span.RecordError`.
+6. **Cap anything unbounded.** Work whose statement or call count has no fixed bound gets a [span budget](#span-budgets), and says on its span what was left out.
+7. **Name deliberate waits** with a [wait span](#deliberate-waits), so a pause is not taken for a slow server.
+8. **Check every outside address.** If a path or query can hold a credential or a personal identifier, record the call [by hand](#calls-with-a-secret-address).
+
+`telemetry.Phase(ctx, "fetch feeds", func(ctx context.Context) error { ... })`
+is point 3 with point 5 built in: the step's span has the kind of the error it
+returned. A panic that passes a span of `telemetry.Tracer()` marks it failed
+with `error.type` `panic`; the panic's text is not kept.
+
+### Who Made The Request
+
+The server span names the caller, so traces can be searched by user
+(`internal/middleware/trace.go`):
+
+| Attribute | Value | Present |
+| --- | --- | --- |
+| `user.id` | The user's id | A session or API key authenticated the request |
+| `session.id` | The session row's id | A session did |
+| `api_key.id` | The key's id | An API key did, rate-limited requests included |
+| `request.id` | The `X-Request-ID` of the response | Always |
+| `problem.code` | The code of the Problem it was answered with | Refused and failed requests |
+| `rate_limit.limiter` | The rate limiter that refused it | `429` answers |
+
+An e-mail address, a token or a key is never recorded. A session id ends or
+opens nothing by itself; the refresh token and its
+stored hash are other values and are not recorded.
+
+### Database Span Names
+
+A statement's span is named for its operation and main table: `SELECT jobs`,
+`INSERT deliveries`, `UPDATE boards`. The same two facts are in
+`db.operation.name` and `db.collection.name`.
+
+- The table is the target of an `INSERT`, `UPDATE`, `DELETE`, or `MERGE`, and the first table of the outermost `FROM` of a `SELECT`. Schema and quotes are left out.
+- `WITH x AS (...) UPDATE t` is named for the outer statement, `UPDATE t`.
+- With no table to name, such as `SELECT 1`, a function call, a derived table, or a `SELECT` from a `WITH` query, the name is the operation alone. A statement whose first word is not a known operation keeps the library's name, such as `sql.conn.exec`.
+- Only the first 4096 bytes are read, and only a fixed keyword or a plain identifier of at most 63 bytes can reach the name, never a value or a literal.
+- Transaction spans keep their names: `sql.conn.begin_tx`, `sql.tx.commit`, `sql.tx.rollback`.
+
+### Span Budgets
+
+One unit of work may record only so many spans; the rest of its work runs as
+usual and is counted on the root of the trace. There are two budgets, one for
+database statements and one for outside calls and waits:
+
+| Unit | Statements | Outside calls and waits | Set with |
+| --- | --- | --- | --- |
+| A request | 200 | 50, the last 10 held back | On by default; `telemetry.WithRequestSpanBudgets` on `HTTPMiddleware` |
+| A background job | No limit | No limit | `telemetry.WithJobSpanBudget(n)`, `telemetry.WithJobClientSpanBudget(n, reserve)` |
+| `cmd/dbcleanup` | 200 | No limit | As a job |
+| Any context | | | `telemetry.WithSpanBudget`, `telemetry.WithClientSpanBudget` |
+| Left out, on the root | `db.spans_refused` | `client.spans_refused` | |
+
+- An ordinary request runs fewer than twenty statements and at most a few outside calls. A timezone change, a credential change, a bulk action and an account deletion run a few statements for every rule, and can reach the budget.
+- The reserve is for calls that failed or took two seconds or more (`telemetry.SlowClientCall`). They are what a reader looks for, and in long work they come last.
+- A job started inside a request does not live on what is left of the request's budgets.
+- The two transports, `StartClientCall`, and waits ask the budget by themselves. Code that makes its own client span uses `telemetry.StartClientSpan`, or asks once with `telemetry.TakeClientSpan(ctx, notable)` when the call is over.
+
+### Deliberate Waits
+
+Wrap a pause the app takes on purpose, such as a retry's back-off:
+
+```go
+const waitRetry telemetry.WaitReason = "retry"
+
+err := telemetry.Wait(ctx, waitRetry, func(ctx context.Context) error {
+	return sleep(ctx, delay)
+})
+```
+
+`telemetry.StartWait(ctx, reason)` and `End(interrupted)` do the same around
+code that is not one function. The span is named `wait retry`. A wait under
+50 ms gets no span. Every wait adds to the metric `wait`
+(`wait_seconds_total`), labelled `reason`, so an app declares its reasons as
+constants. Do not wrap waiting for someone else, such as a lock or an answer.
+
+### Background Jobs
+
+Background work has no incoming request, so it is untraced until it runs
+through `telemetry.RunJob`. Wrap one unit of work, such as one tick or one
+item, not the loop around it:
+
+```go
+err := telemetry.RunJob(ctx, "link check", func(ctx context.Context, job *telemetry.Job) error {
+	due, err := s.repo.DueLinks(ctx)
+	if err != nil {
+		return err
+	}
+
+	if len(due) == 0 {
+		job.Idle()
+
+		return nil
+	}
+
+	job.SetAttributes(attribute.Int("links", len(due)))
+
+	return s.check(ctx, due)
+}, telemetry.WithJobSpanBudget(50))
+```
+
+- The name is a span name and a metric label: a fixed phrase, never one with an id in it. Ids go on `job.SetAttributes`.
+- Use the context the function receives. Statements, outbound calls, and log lines made with it join the job's trace.
+- `job.Idle()` says the run found nothing to do. Its whole trace is dropped, earlier database spans included, and only the metrics count it. A run that fails after `Idle` is recorded as an error.
+- An unfinished run holds at most 128 finished spans in memory. A run that passes 128 before calling `Idle` has done real work, so its trace is exported from then on and stays. A shorter run is exported when it ends, so a process that is killed mid-run loses that trace.
+- `telemetry.WithJobSpanBudget(n)` records at most `n` database spans; later statements run untraced and are counted in `db.spans_refused` on the job's span. The run reads the same count with `job.SpanBudget().Refused()`. `telemetry.WithSpanBudget` does the same for any context.
+- `telemetry.WithJobClientSpanBudget(n, reserve)` does it for outside calls and waits; see [Span budgets](#span-budgets).
+- `telemetry.WithJobLastSuccess()` adds the gauge `job.last_success`: when the run last ended `ok` or `idle`, in Unix seconds, labelled `job.name`. Use it for a command that is a new process each time. Its `job.runs` starts at 1 on every run, so `increase()` never sees one; ask instead for `time() - max(last_over_time(job_last_success_seconds{job_name="database cleanup"}[3d]))`.
+- `telemetry.WithoutStatementSpans(ctx)` keeps the app's own bookkeeping, such as a counter written after every request, out of the trace: its statements record no span and take nothing from the budget. `SpanBudget.Bookkeeping` counts them, and a job with a budget shows the count in `db.bookkeeping_calls`.
+- A failed run has the error status and `error.type`: `telemetry.ErrorKind`'s word (`timeout`, `canceled`, `dns`, `connection_refused`, `sqlstate_40001`), else the word an `ErrorType() string` method gives, else the Go type. The error's text is never on the span and `RunJob` logs nothing, so log the error inside the function, where the line gets the trace's id. A panic marks the span failed and carries on.
+- An error returned after the caller's context was cancelled, as at shutdown, is not a failure: outcome `interrupted`, `job.interrupted` on the span, no error status. An error returned after the context's deadline passed is a failure of kind `timeout`.
+- Each run counts in `job.runs` and `job.duration`, labelled `job.name` and `outcome` (`ok`, `error`, `idle`, or `interrupted`). Prometheus shows the first as `job_name`.
+- Wait for goroutines the function starts before it returns.
+
+`cmd/dbcleanup` is the working example.
+
+### Outbound HTTP
+
+Every outbound client wraps its transport in one of two functions. The question
+is who runs the server:
+
+| The server is | Use | `traceparent` sent |
+| --- | --- | --- |
+| Ours | `telemetry.HTTPTransport(base)` | Yes, so the trace continues there |
+| Anyone else's | `telemetry.ExternalHTTPTransport(base)` | No; the request is sent byte for byte as without the wrapper |
+| Anyone else's, and its address is secret or personal | A plain transport, and [`telemetry.StartClientCall`](#calls-with-a-secret-address) around the call | No |
+
+- Both record a client span named `GET host` with the method, host, path, status code, and error type. Neither records query strings, headers, cookies, bodies, or an error's text.
+- The path is recorded. Do not wrap a client whose URLs hold a credential or a personal identifier in the path, such as a chat webhook.
+- The span ends when the response body is read to its end or closed.
+- Connection reuse, timeouts, and redirects stay as the base transport and client define them. Each redirect hop has its own span.
+- Only `HTTPTransport` records the `http.client.request.duration` metric. Other parties' hosts are not a fixed list, so they must not become labels.
+- Both count against the [client-span budget](#span-budgets). Past it, `HTTPTransport` still sends `traceparent`, with the parent's id.
+- Google, GitHub and Resend calls go through `ExternalHTTPTransport`. Pushover calls never do.
+- A Resend call sits in a span named `send email` with `email.type` and `email.message_id`, Resend's own id, which the `email sent` line has as `message_id`.
+
+### Calls With A Secret Address
+
+Rule of thumb: **if the path or the query can hold a credential or a personal
+identifier, use `telemetry.StartClientCall`**, not a wrapped transport. Examples
+are a token in the query, a car's identification number, or a person's account
+id in the path.
+
+```go
+call := telemetry.StartClientCall(ctx, "pushover.receipt", http.MethodGet, "api.pushover.net")
+response, err := client.Do(request)
+call.End(telemetry.StatusCode(response), err)
+```
+
+- The span is named for the operation, a fixed name you choose, and holds the operation, method, host, status code, `error.type`, and duration. It is never given the request, so nothing of the path, query, headers, or body can reach it. A URL passed as the operation or host by mistake is recorded as `invalid`.
+- `End` keeps only an error's kind. `net/http` quotes the whole URL in its errors, and `logtext` cuts query strings but not paths. So when the path is the secret, log `error_kind` and leave the error's text out.
+- `call.SetAttributes` is for facts the app knows, such as its own ids or a count.
+- The client's transport must not be wrapped, or it records the path after all.
 
 ## Scheduled authentication cleanup
 

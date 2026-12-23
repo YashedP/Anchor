@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/YashedP/Anchor/internal/identity"
+	"github.com/YashedP/Anchor/internal/telemetry"
 	"github.com/YashedP/Anchor/internal/timestamp"
 )
 
@@ -42,7 +43,15 @@ func (s *DatabaseCleanupService) Run(
 		return result, ErrInvalidDatabaseCleanupLimit
 	}
 
-	identityResult, err := s.identityCleanup.DeleteExpired(ctx, expiredAt, batchSize, maxBatches)
+	var identityResult identity.CleanupResult
+
+	err := telemetry.Phase(ctx, "delete expired sign-in data", func(ctx context.Context) error {
+		var err error
+
+		identityResult, err = s.identityCleanup.DeleteExpired(ctx, expiredAt, batchSize, maxBatches)
+
+		return err //nolint:wrapcheck // Identity names the expired resource that failed.
+	})
 	result.AuthGrants = identityResult.AuthGrants
 	result.EmailAuthChallenges = identityResult.EmailAuthChallenges
 	result.Sessions = identityResult.Sessions

@@ -172,8 +172,6 @@ func (h *AccountHandler) APICompleteOnboarding(w http.ResponseWriter, r *http.Re
 	}
 
 	if err := h.userService.CompleteOnboarding(r.Context(), userID, body.Name); err != nil {
-		slog.WarnContext(r.Context(), "api onboarding failed", "error", err, "user_id", userID)
-
 		return fmt.Errorf("complete onboarding: %w", err)
 	}
 
@@ -299,16 +297,10 @@ func (h *AccountHandler) APIStartEmailChangeChallenge(w http.ResponseWriter, r *
 
 	start, err := h.authService.RequestEmailChange(r.Context(), userID, sessionID, userEmail.Email)
 	if err != nil {
-		slog.WarnContext(r.Context(), "api email change failed", "error", err, "user_id", userID)
+		answer := mapEmailChangeError(err)
+		logRefusal(r.Context(), answer, "api email change failed", "error", err, "user_id", userID)
 
-		switch {
-		case errors.Is(err, identity.ErrEmailAlreadyExists):
-			return api.Validation(map[string]string{"email": "email already exists"}) //nolint:wrapcheck
-		case errors.Is(err, identity.ErrEmailAlreadySet):
-			return api.Validation(map[string]string{"email": "email is already set to this value"}) //nolint:wrapcheck
-		default:
-			return fmt.Errorf("request email change: %w", err)
-		}
+		return answer
 	}
 
 	h.authCookies.SetEmailChangeChallenge(w, start.BrowserSecret, start.ExpiresAt.Time)
@@ -417,20 +409,14 @@ func (h *AccountHandler) APIChangePassword(w http.ResponseWriter, r *http.Reques
 
 	start, err := h.authService.UpdatePassword(r.Context(), userID, sessionID, body.CurrentPassword, body.NewPassword)
 	if err != nil {
-		slog.WarnContext(r.Context(), "api password change failed", "error", err, "user_id", userID)
-
-		switch {
-		case errors.Is(err, identity.ErrSessionNotActive):
+		if errors.Is(err, identity.ErrSessionNotActive) {
 			h.authCookies.ClearAuthTokens(w)
-
-			return api.Unauthorized() //nolint:wrapcheck
-		case errors.Is(err, identity.ErrInvalidCurrentPassword):
-			return api.Validation(map[string]string{"current_password": "current password is incorrect"}) //nolint:wrapcheck
-		case errors.Is(err, identity.ErrPasswordlessPasswordUpdate):
-			return api.Validation(map[string]string{"password": "passwordless account cannot update password"}) //nolint:wrapcheck
-		default:
-			return fmt.Errorf("change password: %w", err)
 		}
+
+		answer := mapPasswordChangeError(err)
+		logRefusal(r.Context(), answer, "api password change failed", "error", err, "user_id", userID)
+
+		return answer
 	}
 
 	h.authCookies.SetAccessToken(w, start.AccessToken.Value, start.AccessToken.ExpiresAt)
@@ -467,10 +453,10 @@ func (h *AccountHandler) APISetPassword(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if err := h.authService.SetPassword(r.Context(), userID, body.NewPassword); err != nil {
-		slog.WarnContext(r.Context(), "api set password failed", "error", err, "user_id", userID)
-
 		switch {
 		case errors.Is(err, identity.ErrPasswordAlreadySet):
+			slog.WarnContext(r.Context(), "api set password failed", "error", err, "user_id", userID)
+
 			return api.Validation(map[string]string{"new_password": "password already set"}) //nolint:wrapcheck
 		default:
 			return fmt.Errorf("set password: %w", err)
@@ -499,9 +485,9 @@ func (h *AccountHandler) APIRemovePassword(w http.ResponseWriter, r *http.Reques
 	userID := ctxkeys.Get(r.Context(), ctxkeys.Principal).Subject
 
 	if _, err := h.authService.RemovePassword(r.Context(), userID); err != nil {
-		slog.WarnContext(r.Context(), "api remove password failed", "error", err, "user_id", userID)
-
 		if errors.Is(err, identity.ErrAlreadyPasswordless) {
+			slog.WarnContext(r.Context(), "api remove password failed", "error", err, "user_id", userID)
+
 			return api.Validation(map[string]string{"password": "account is already passwordless"}) //nolint:wrapcheck
 		}
 
@@ -543,8 +529,6 @@ func (h *AccountHandler) APIDeleteAccount(w http.ResponseWriter, r *http.Request
 	}
 
 	if err := h.userService.DeleteAccount(r.Context(), userID); err != nil {
-		slog.ErrorContext(r.Context(), "api account delete failed", "error", err, "user_id", userID)
-
 		return fmt.Errorf("delete account: %w", err)
 	}
 
@@ -552,4 +536,28 @@ func (h *AccountHandler) APIDeleteAccount(w http.ResponseWriter, r *http.Request
 	api.WriteNoContent(w)
 
 	return nil
+}
+
+func mapEmailChangeError(err error) error {
+	switch {
+	case errors.Is(err, identity.ErrEmailAlreadyExists):
+		return api.Validation(map[string]string{"email": "email already exists"}) //nolint:wrapcheck
+	case errors.Is(err, identity.ErrEmailAlreadySet):
+		return api.Validation(map[string]string{"email": "email is already set to this value"}) //nolint:wrapcheck
+	default:
+		return fmt.Errorf("request email change: %w", err)
+	}
+}
+
+func mapPasswordChangeError(err error) error {
+	switch {
+	case errors.Is(err, identity.ErrSessionNotActive):
+		return api.Unauthorized() //nolint:wrapcheck
+	case errors.Is(err, identity.ErrInvalidCurrentPassword):
+		return api.Validation(map[string]string{"current_password": "current password is incorrect"}) //nolint:wrapcheck
+	case errors.Is(err, identity.ErrPasswordlessPasswordUpdate):
+		return api.Validation(map[string]string{"password": "passwordless account cannot update password"}) //nolint:wrapcheck
+	default:
+		return fmt.Errorf("change password: %w", err)
+	}
 }

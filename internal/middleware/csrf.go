@@ -12,6 +12,7 @@ import (
 	"github.com/YashedP/Anchor/internal/ctxkeys"
 	"github.com/YashedP/Anchor/internal/httpcookie"
 	"github.com/YashedP/Anchor/internal/model"
+	"github.com/YashedP/Anchor/internal/telemetry"
 )
 
 const (
@@ -73,10 +74,7 @@ func CSRFProtection(resolver clientIPResolver, authCookies *httpcookie.AuthCooki
 			// Validate token using constant-time comparison
 			if !validCSRFToken(token, submittedToken) {
 				slog.WarnContext(r.Context(), "csrf validation failed",
-					"path", sanitizeRequestPath(r),
-					"method", r.Method,
-					"ip", resolver.Resolve(r),
-				)
+					append(routeAttributes(r), "method", r.Method, "ip", resolver.Resolve(r))...)
 
 				if IsAPIRequest(r) {
 					api.WriteError(
@@ -91,6 +89,7 @@ func CSRFProtection(resolver clientIPResolver, authCookies *httpcookie.AuthCooki
 					return
 				}
 
+				telemetry.RecordProblem(r.Context(), "invalid_csrf_token")
 				http.Error(w, "Invalid CSRF token", http.StatusForbidden)
 
 				return

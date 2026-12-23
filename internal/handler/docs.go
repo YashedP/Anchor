@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -40,8 +41,8 @@ func NewDocsHandler(docsService docsService) *DocsHandler {
 	// Build the docs tree on initialization
 	err := handler.docsService.BuildDocsTree()
 	if err != nil {
-		// Silently continue - docs might be added later
-		_ = err
+		// Continue: docs might be added later.
+		slog.Warn("content not loaded", "content", "docs", "error", err)
 	}
 
 	return handler

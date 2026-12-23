@@ -10,6 +10,7 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"github.com/YashedP/Anchor/internal/identity/store"
+	"github.com/YashedP/Anchor/internal/logger/logtext"
 	"github.com/YashedP/Anchor/internal/model"
 	"github.com/YashedP/Anchor/internal/timestamp"
 )
@@ -73,7 +74,7 @@ func (s *Service) RequestEmailChange(ctx context.Context, userID, sessionID, new
 	err = s.emailService.SendEmailChangeNotification(ctx, oldEmail, newEmail, displayName)
 	if err != nil {
 		// Log error but don't fail the request
-		slog.WarnContext(ctx, "failed to send email change notification", "error", err, "user_id", userID)
+		slog.WarnContext(ctx, "failed to send email change notification", "error", logtext.Error(err), "user_id", userID)
 	}
 
 	return &EmailAuthChallengeStart{ChallengeID: challenge.ID, BrowserSecret: browserSecret, ExpiresAt: expiresAt}, nil
@@ -95,6 +96,8 @@ func (s *Service) CompleteEmailChange(
 	)
 	switch {
 	case err == nil:
+		slog.InfoContext(ctx, "account email changed", "user_id", userID, "email_challenge_id", challengeID)
+
 		return user, nil
 	case errors.Is(err, store.ErrEmailAuthCodeInvalid):
 		return nil, ErrEmailAuthCodeInvalid

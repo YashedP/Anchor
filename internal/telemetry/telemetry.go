@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -135,7 +136,9 @@ func buildProviders(ctx context.Context, cfg Config, spans sdktrace.SpanExporter
 	if spans != nil {
 		tracerOptions = append(tracerOptions,
 			sdktrace.WithSpanProcessor(redactingProcessor{}),
-			sdktrace.WithBatcher(spans, sdktrace.WithExportTimeout(exportTimeout)),
+			sdktrace.WithSpanProcessor(newJobSpanProcessor(
+				sdktrace.NewBatchSpanProcessor(spans, sdktrace.WithExportTimeout(exportTimeout)),
+			)),
 		)
 	}
 
@@ -160,6 +163,7 @@ func newResource(ctx context.Context, cfg Config) *resource.Resource {
 		resource.WithTelemetrySDK(),
 		resource.WithAttributes(
 			attribute.String("service.name", cfg.ServiceName),
+			attribute.String("service.version", Version()),
 			attribute.String("deployment.environment.name", cfg.Environment),
 		),
 	)
@@ -193,7 +197,18 @@ func (p *providers) shutdown(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, shutdownTimeout)
 	defer cancel()
 
-	err := errors.Join(p.tracer.Shutdown(ctx), p.meter.Shutdown(ctx))
+	// Side by side, so each signal has the whole deadline: a Collector that
+	// is slow to take the last spans cannot use up the time metrics need.
+	var (
+		tracerErr, meterErr error
+		flushes             sync.WaitGroup
+	)
+
+	flushes.Go(func() { tracerErr = p.tracer.Shutdown(ctx) })
+	flushes.Go(func() { meterErr = p.meter.Shutdown(ctx) })
+	flushes.Wait()
+
+	err := errors.Join(tracerErr, meterErr)
 	if err != nil {
 		slog.WarnContext(ctx, "telemetry shutdown incomplete", "error", err.Error())
 	}

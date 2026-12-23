@@ -62,7 +62,7 @@ func newInMemory(t *testing.T) inMemory {
 }
 
 func (m inMemory) middleware() func(http.Handler) http.Handler {
-	return newHTTPMiddleware(
+	return newHTTPMiddleware(newMiddlewareOptions(nil),
 		otelhttp.WithTracerProvider(m.tracer),
 		otelhttp.WithMeterProvider(m.meter),
 		otelhttp.WithPropagators(propagation.TraceContext{}),
@@ -389,7 +389,7 @@ func TestAppServesWhenCollectorIsUnreachable(t *testing.T) {
 		t.Fatal("export is off with an endpoint set")
 	}
 
-	handler := newHTTPMiddleware(
+	handler := newHTTPMiddleware(newMiddlewareOptions(nil),
 		otelhttp.WithTracerProvider(sdk.tracer),
 		otelhttp.WithMeterProvider(sdk.meter),
 	)(copyRequest(RouteMiddleware(testMux())))
