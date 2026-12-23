@@ -28,9 +28,10 @@ func TestAnchorsTablesMatchTheCode(t *testing.T) {
 
 	files := guidetest.Parse(t, repository, []string{"internal/service", "internal/repository", "internal/middleware"})
 	words := func(table string, columns ...int) []string {
-		var found []string
+		rows := guidetest.Tables(t, repository, []string{guidePath}, table)
+		found := make([]string, 0, len(rows))
 
-		for _, row := range guidetest.Tables(t, repository, []string{guidePath}, table) {
+		for _, row := range rows {
 			for _, column := range columns {
 				found = append(found, row.Words(column)...)
 			}
