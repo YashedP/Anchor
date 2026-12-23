@@ -36,7 +36,12 @@ When a merge brings in `internal/telemetry`:
 - A product that replaced the pool opening in `db.Init` opens it through `telemetry.OpenDB`, or `telemetry.OpenDBConnector` for a driver connector such as pgx's `stdlib.GetConnector`.
 - Remove `service`, `env`, `trace_id`, and `span_id` from the product's own log calls; they are added to every line.
 - A product-owned HTTP client that calls another of our services wraps its transport in `telemetry.HTTPTransport`.
-- Set `OTEL_SERVICE_NAME` per process and `OTEL_EXPORTER_OTLP_ENDPOINT` in the deployment, as a full OTLP/HTTP URL such as `http://otelcol-agent:4318`; without the endpoint only the log fields change.
+- `compose.yaml` now sets `OTEL_SERVICE_NAME: boilerplate-api`, the endpoint, `dokploy-network`, and a `logging` block. In the Compose file the product deploys, on every service:
+  - set `OTEL_SERVICE_NAME` to the process's own name, `<product>-api`, `<product>-worker`, and so on; never keep `boilerplate-api` and never share one name between two processes;
+  - set `OTEL_EXPORTER_OTLP_ENDPOINT: http://otelcol-agent:4318`, the full OTLP/HTTP URL; without it only the log fields change;
+  - list both `default` and the external `dokploy-network` under `networks`;
+  - add `logging` with `driver: json-file` and options `labels: "com.docker.compose.project,com.docker.compose.service"`, `max-size: "20m"`, `max-file: "3"`.
+- A product that deploys a different Compose file applies the same four settings there and resolves the `compose.yaml` conflict in favour of its own services. [Deployment](deployment.md#monitoring) explains each setting.
 
 ## Repair A Legacy Copied Repository
 

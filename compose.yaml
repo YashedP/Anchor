@@ -7,10 +7,27 @@ services:
       - .env
     environment:
       PORT: "80"
+      # Monitoring. The name is this process's own: a spin-off replaces it and
+      # gives every other long-running service a different one, such as
+      # <product>-worker. The endpoint is the host's collector, reached by
+      # name on dokploy-network.
+      OTEL_SERVICE_NAME: boilerplate-api
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otelcol-agent:4318
     expose:
       - "80"
     volumes:
       - boilerplate_production_sqlite_data:/app/data
+    networks:
+      - default
+      - dokploy-network
+    # Docker copies these labels into every log line, so the collector can name
+    # the container even for a line printed before the logger starts.
+    logging:
+      driver: json-file
+      options:
+        labels: "com.docker.compose.project,com.docker.compose.service"
+        max-size: "20m"
+        max-file: "3"
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/health"]
@@ -18,6 +35,14 @@ services:
       timeout: 3s
       retries: 5
       start_period: 10s
+
+networks:
+  # Dokploy's shared network: Traefik routes to the service over it and the
+  # collector listens on it. Naming it here keeps the service on it without
+  # relying on Dokploy to attach it. The project's own default network stays
+  # beside it, so nothing the service could reach before is lost.
+  dokploy-network:
+    external: true
 
 volumes:
   boilerplate_production_sqlite_data:

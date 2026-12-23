@@ -1,8 +1,10 @@
 package telemetry
 
 import (
+	"context"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/attribute"
@@ -13,7 +15,20 @@ const (
 	httpServerOperation = "http.server"
 	// tokenPathSegment marks route patterns whose raw path holds a credential.
 	tokenPathSegment = "{token}"
+	// unmatchedRoute is the http.route metric label of a request that no
+	// route pattern matched, most often one a middleware answered before the
+	// router. One fixed word, so dashboards never show an empty route.
+	unmatchedRoute = "unmatched"
 )
+
+// routeMatchKey carries a request's routeMatch from HTTPMiddleware to
+// RouteMiddleware through the request copies made in between.
+type routeMatchKey struct{}
+
+// routeMatch records whether the mux matched a pattern for one request.
+type routeMatch struct {
+	matched atomic.Bool
+}
 
 // HTTPMiddleware gives each request a server span and the standard
 // http.server.request.duration metric, and continues a W3C traceparent sent by
@@ -24,7 +39,35 @@ func HTTPMiddleware() func(http.Handler) http.Handler {
 }
 
 func newHTTPMiddleware(options ...otelhttp.Option) func(http.Handler) http.Handler {
-	return otelhttp.NewMiddleware(httpServerOperation, append(options, otelhttp.WithRouteTracking())...)
+	instrument := otelhttp.NewMiddleware(httpServerOperation, append(options, otelhttp.WithRouteTracking())...)
+
+	return func(next http.Handler) http.Handler {
+		return instrument(labelUnmatchedRoute(next))
+	}
+}
+
+// labelUnmatchedRoute runs inside the instrumented handler. When the request
+// ends with no matched pattern, it gives the request's metrics the fixed
+// http.route label "unmatched". The span is left without a route.
+func labelUnmatchedRoute(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		match := &routeMatch{}
+		ctx := context.WithValue(r.Context(), routeMatchKey{}, match)
+
+		// Deferred so a panicking handler is labelled the same way if an
+		// outer recovery lets the metric be recorded.
+		defer func() {
+			if match.matched.Load() {
+				return
+			}
+
+			if labeler, found := otelhttp.LabelerFromContext(ctx); found {
+				labeler.Add(attribute.String("http.route", unmatchedRoute))
+			}
+		}()
+
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
 }
 
 // RouteMiddleware records the matched route pattern, such as /v1/goals/{id},
@@ -36,9 +79,23 @@ func RouteMiddleware(mux http.Handler) http.Handler {
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer redactTokenPath(r)
+		defer markRouteMatched(r)
 
 		routed.ServeHTTP(w, r)
 	})
+}
+
+// markRouteMatched tells HTTPMiddleware that the mux matched a pattern. The
+// mux leaves the pattern empty when it answers by itself, as it does for a
+// method no pattern allows.
+func markRouteMatched(r *http.Request) {
+	if r.Pattern == "" {
+		return
+	}
+
+	if match, ok := r.Context().Value(routeMatchKey{}).(*routeMatch); ok {
+		match.matched.Store(true)
+	}
 }
 
 // redactTokenPath applies the request log's rule to the span: a path matched
