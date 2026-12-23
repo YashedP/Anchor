@@ -114,16 +114,172 @@ func TestSecretPathParameterIsNeverRecorded(t *testing.T) {
 	}
 }
 
+// Two halves of a credential as short and plain as a path prefix may be. A test
+// can put an encoded slash between them, and neither may be recorded.
+const (
+	plainMarker = markerStart + markerEnd
+	markerStart = "mk7q3x"
+	markerEnd   = "k9zt42"
+)
+
+// Hypothesis: a credential that looks like an ordinary word reaches the log or
+// the trace through a neighbour of its route: a subtree, a host's or another
+// method's pattern, a slash too many or an encoded one, or no route at all.
+func TestPlainSecretIsNeverRecorded(t *testing.T) {
+	const catchAll = "/{path...}"
+
+	for name, test := range map[string]struct {
+		patterns   []string
+		method     string
+		target     string
+		pathPrefix string
+		urlPath    string
+	}{
+		"served":                         {[]string{"GET /w/{receipt}"}, "GET", "/w/" + plainMarker, "", "/w/{receipt}"},
+		"wrong method, no catch-all":     {[]string{"GET /w/{receipt}"}, "POST", "/w/" + plainMarker, "/w/", "/w/REDACTED"},
+		"wrong method, root catch-all":   {[]string{"GET /w/{receipt}", catchAll}, "POST", "/w/" + plainMarker, "/w/", "/w/REDACTED"},
+		"wrong method, root slash":       {[]string{"GET /w/{receipt}", "/"}, "POST", "/w/" + plainMarker, "/w/", "/w/REDACTED"},
+		"wrong method, subtree":          {[]string{"GET /w/{receipt}", "/w/"}, "POST", "/w/" + plainMarker, "", "/w/REDACTED"},
+		"wrong method, named subtree":    {[]string{"GET /w/{receipt}", "/w/{path...}"}, "POST", "/w/" + plainMarker, "", "/w/REDACTED"},
+		"wrong method, subtree's method": {[]string{"GET /w/{receipt}", "POST /w/"}, "POST", "/w/" + plainMarker, "", "/w/REDACTED"},
+		"wrong method, host":             {[]string{"GET /w/{receipt}", "example.com/"}, "POST", "/w/" + plainMarker, "/w/", "/w/REDACTED"},
+		"wrong method, host subtree":     {[]string{"GET /w/{receipt}", "example.com/w/{path...}"}, "POST", "/w/" + plainMarker, "", "/w/REDACTED"},
+		"wrong host":                     {[]string{"other.example/w/{receipt}", "/w/{id}"}, "GET", "/w/" + plainMarker, "", "/w/{id}"},
+		"other method's ordinary route":  {[]string{"GET /w/{receipt}", "POST /w/{id}"}, "POST", "/w/" + plainMarker, "", "/w/{id}"},
+		"ordinary route goes on":         {[]string{"GET /w/{receipt}", "GET /w/{id}/parts/{part}"}, "GET", "/w/" + plainMarker + "/parts/1", "", "/w/{id}/parts/{part}"},
+		"parameter before the secret":    {[]string{"GET /{org}/{receipt}", "POST /{org}/{id}"}, "POST", "/acme/" + plainMarker, "", "/{org}/{id}"},
+		"goes on after the secret":       {[]string{"GET /w/{receipt}", catchAll}, "GET", "/w/" + plainMarker + "/x", "/w/", "/w/REDACTED"},
+		"first segment, served":          {[]string{"GET /{receipt}"}, "GET", "/" + plainMarker, "", "/{receipt}"},
+		"first segment, last slash":      {[]string{"GET /{receipt}"}, "GET", "/" + plainMarker + "/", "", redactedValue},
+		"first segment, catch-all":       {[]string{"GET /{receipt}", catchAll}, "GET", "/" + plainMarker + "/", "", redactedValue},
+		"first segment, goes on":         {[]string{"GET /{receipt}/confirm"}, "GET", "/" + plainMarker + "/x", "", redactedValue},
+		"first segment on a host":        {[]string{"other.example/{receipt}/"}, "GET", "/" + plainMarker + "/x", "", redactedValue},
+		"secret rest":                    {[]string{"/{receipt...}"}, "GET", "/" + plainMarker + "/x", "", "/{receipt...}"},
+		"secret rest, later part":        {[]string{"GET /w/{receipt...}", "POST /w/{a}/{b}"}, "POST", "/w/x/" + plainMarker, "", "/w/{a}/{b}"},
+		"encoded slash":                  {[]string{"GET /{receipt}"}, "GET", "/" + markerStart + "%2F" + markerEnd, "", "/{receipt}"},
+		"encoded slash, wrong method":    {[]string{"GET /{receipt}"}, "POST", "/" + markerStart + "%2F" + markerEnd, "", redactedValue},
+		"encoded slash, unmatched":       {[]string{"GET /a"}, "GET", "/" + markerStart + "%2F" + markerEnd, "", redactedValue},
+		"encoded slash, ordinary route":  {[]string{"GET /w/{receipt}", "GET /{id}"}, "GET", "/w%2F" + plainMarker, "", "/{id}"},
+		"encoded literal":                {[]string{"GET /w/{receipt}", "POST /w/{id}"}, "POST", "/%77/" + plainMarker, "", "/w/{id}"},
+		"encoded literal in the pattern": {[]string{"GET /%77/{receipt}", "POST /w/{id}"}, "POST", "/w/" + plainMarker, "", "/w/{id}"},
+		"doubled slash":                  {[]string{"GET /w/{receipt}", "GET /{a}/{b}/{c}"}, "GET", "/w//" + plainMarker, "", "/w/{receipt}"},
+		"doubled slash, wrong method":    {[]string{"GET /w/{receipt}", "/w/{id}"}, "POST", "/w//" + plainMarker, "", "/w/{id}"},
+		"dot segment":                    {[]string{"GET /w/{receipt}", "/w/{id}"}, "POST", "/x/../w/" + plainMarker, "", "/w/{id}"},
+		"CONNECT without the last slash": {[]string{"/w/{receipt}/"}, "CONNECT", "/w/" + plainMarker, "/w/", "/w/REDACTED"},
+	} {
+		mux := http.NewServeMux()
+		for _, pattern := range test.patterns {
+			mux.HandleFunc(pattern, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+		}
+
+		options := []MiddlewareOption{WithSecretPathParameters("receipt"), WithRoutes(mux, test.patterns...)}
+
+		for way, between := range map[string]func(http.Handler) http.Handler{"reached the router": passOn, "refused": refuse} {
+			t.Run(name+", "+way, func(t *testing.T) {
+				lines := captureAllLines(t)
+				sdk := newInMemory(t)
+				handler := sdk.middlewareWith(options...)(logRoute(copyRequest(between(RouteMiddleware(mux)))))
+
+				serve(handler, test.method, test.target, nil)
+
+				spans := sdk.endedSpans(t)
+				if len(spans) != 1 {
+					t.Fatalf("exported %d spans, want 1", len(spans))
+				}
+
+				if line := logLine(t, lines); line["path_prefix"] != test.pathPrefix {
+					t.Errorf("logged prefix %v, want %q", line["path_prefix"], test.pathPrefix)
+				}
+
+				if shown, _ := spanAttribute(spans[0], "url.path"); shown != test.urlPath {
+					t.Errorf("span url.path = %q, want %q", shown, test.urlPath)
+				}
+
+				checkMarkerNowhere(t, spans, lines.String())
+
+				for _, set := range sdk.requestDurationAttributes(t) {
+					if route, _ := set.Value("http.route"); strings.Contains(route.AsString(), markerStart) {
+						t.Errorf("the metric's route holds the marker: %s", route.AsString())
+					}
+				}
+			})
+		}
+	}
+}
+
+// Hypothesis: a panic's line, or a handler under a cut path, shows the segment
+// that the request's own line leaves out.
+func TestPlainSecretStaysOutOfOtherLines(t *testing.T) {
+	inner := http.NewServeMux()
+	inner.HandleFunc("/", func(_ http.ResponseWriter, r *http.Request) {
+		route, prefix := RequestRoute(r)
+		slog.InfoContext(r.Context(), "handled", "route", route, "path_prefix", prefix)
+		panic("broken")
+	})
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /w/{receipt}", http.NotFound)
+	mux.Handle("POST /w/", http.StripPrefix("/w", inner))
+
+	lines := captureAllLines(t)
+	sdk := newInMemory(t)
+	handler := sdk.middlewareWith(WithSecretPathParameters("receipt"), WithRoutes(mux, "GET /w/{receipt}", "POST /w/"))(
+		copyRequest(RouteMiddleware(mux)))
+
+	func() {
+		defer func() { _ = recover() }()
+
+		serve(handler, http.MethodPost, "/w/"+plainMarker+"/x", nil)
+	}()
+
+	if logged := lines.String(); strings.Count(logged, "\n") != 2 || !strings.Contains(logged, "request panicked") {
+		t.Errorf("logged %s", logged)
+	}
+
+	checkMarkerNowhere(t, sdk.endedSpans(t), lines.String())
+}
+
+// Hypothesis: keeping secrets out also takes away what an ordinary request shows.
+func TestOrdinaryPathIsStillRecorded(t *testing.T) {
+	patterns := []string{
+		"GET /v1/goals/{id}", "GET /v1/{token}", "GET /v1/goals/{id}/shares/{token}", "GET /docs/{path...}", "GET /", "GET /{$}",
+	}
+
+	mux := http.NewServeMux()
+	for _, pattern := range patterns {
+		mux.HandleFunc(pattern, http.NotFound)
+	}
+
+	for target, want := range map[string]string{
+		"/v1/goals/42":    "/v1/goals/42",
+		"/v1/goals/4%20":  "/v1/goals/{id}",
+		"/docs/a/b":       "/docs/REDACTED",
+		"/docs/":          "/docs/",
+		"/":               "/",
+		"/nothing":        redactedValue,
+		"/wp-admin/a%2Fb": "/wp-admin/REDACTED",
+	} {
+		sdk := newInMemory(t)
+		serve(sdk.middlewareWith(WithRoutes(mux, patterns...))(RouteMiddleware(mux)), http.MethodGet, target, nil)
+
+		if shown, _ := spanAttribute(sdk.endedSpans(t)[0], "url.path"); shown != want {
+			t.Errorf("%s: url.path = %q, want %q", target, shown, want)
+		}
+	}
+}
+
 func checkMarkerNowhere(t *testing.T, spans tracetest.SpanStubs, logged string) {
 	t.Helper()
 
-	if strings.Contains(logged, secretMarker) {
-		t.Errorf("the log holds the marker: %s", logged)
-	}
+	for _, marker := range []string{secretMarker, markerStart, markerEnd} {
+		if strings.Contains(logged, marker) {
+			t.Errorf("the log holds %s: %s", marker, logged)
+		}
 
-	for _, span := range spans {
-		if text := fmt.Sprintf("%s %v %v %v", span.Name, span.Attributes, span.Events, span.Status); strings.Contains(text, secretMarker) {
-			t.Errorf("a span holds the marker: %s", text)
+		for _, span := range spans {
+			if text := fmt.Sprintf("%s %v %v %v", span.Name, span.Attributes, span.Events, span.Status); strings.Contains(text, marker) {
+				t.Errorf("a span holds %s: %s", marker, text)
+			}
 		}
 	}
 }
@@ -138,6 +294,8 @@ func TestPathPrefixIsShortAndPlain(t *testing.T) {
 		"/":                    "",
 		"":                     "",
 		"/robots":              "",
+		"/abc123%2Fdef":        "",
+		"/abc123%2Fdef/x":      "",
 		"/eyJhbGciOi/x":        "",
 		"/0123456789abcdef0/x": "",
 		"/a\nlevel=ERROR/x":    "",
