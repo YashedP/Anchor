@@ -107,6 +107,10 @@ Both variables are optional and use OpenTelemetry's standard names; see
   other value, such as `otelcol-agent:4318` with no scheme, logs one warning at
   start-up and keeps export off.
 
+`compose.yaml` sets both variables for the boilerplate's own deployment, and a
+Compose `environment` value wins over `.env`; see
+[Deployment](guides/deployment.md#monitoring) for what a spin-off sets.
+
 `APP_ENV` is reported as `deployment.environment.name`. The exporters also
 honor the standard `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TIMEOUT`,
 `OTEL_EXPORTER_OTLP_COMPRESSION`, `OTEL_RESOURCE_ATTRIBUTES`, and

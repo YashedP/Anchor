@@ -62,13 +62,42 @@ storage operations, cleanup logs, and client IP resolution.
 
 ## Monitoring
 
-Logs need no setup: the container prints JSON lines and the host's collector
-reads Docker's log files. To send traces and metrics, set
-`OTEL_EXPORTER_OTLP_ENDPOINT` to the OTLP/HTTP address of a collector the
-container can reach, such as `http://otelcol-agent:4318` (not the gRPC port,
-4317), and `OTEL_SERVICE_NAME` to the process name; see
-[Configuration](../configuration.md#monitoring). A collector that is down never
-blocks a deploy or a request; the telemetry is dropped.
+The container prints JSON lines and the host's collector reads Docker's log
+files; traces and metrics are sent to that collector over OTLP/HTTP. A collector
+that is down never blocks a deploy or a request; the telemetry is dropped.
+
+`compose.yaml` turns monitoring on for the boilerplate's own deployment. These
+settings live in the Compose file, not in Dokploy's environment editor, and
+`environment` wins over the same name in `.env`:
+
+| Setting | Value in `compose.yaml` | Purpose |
+| --- | --- | --- |
+| `OTEL_SERVICE_NAME` | `boilerplate-api` | Names the process in the `service` log field, traces, and metrics |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://otelcol-agent:4318` | The host's collector, OTLP/HTTP (not the gRPC port, 4317) |
+| `networks` | `default` and `dokploy-network` (external) | `dokploy-network` is the network the collector and Traefik share with the app |
+| `logging` | `json-file`; `labels: "com.docker.compose.project,com.docker.compose.service"`, `max-size: "20m"`, `max-file: "3"` | Docker copies the labels into each log line and keeps at most 60 MB per container |
+
+A spin-off sets all four on every service in the Compose file Dokploy deploys:
+
+- Give each long-running process its own `OTEL_SERVICE_NAME`, as `<product>-<role>`: `<product>-api`, `<product>-worker`. Two processes must not share a name, or their logs, traces, and metrics merge.
+- Use the same endpoint on every service that runs this code.
+- Keep every such service on `dokploy-network`, the only network where the name `otelcol-agent` resolves. Name it on every service, a worker included, and do not rely on Dokploy to attach it. List `default` beside it: a service that names any network leaves the default one, and with it the private services of the same file, such as a database. Traefik must route over `dokploy-network`, through its Docker provider's `network` setting or a `traefik.docker.network` label.
+- Add the same `logging` block to every service, databases and other third-party images included. Their lines carry no `service` field, so the labels are the only way the collector can name them; the same holds for anything an app prints before its logger starts.
+
+A command run inside a running container, such as the scheduled cleanup run
+with `docker exec`, inherits that container's `OTEL_SERVICE_NAME`. Its output
+goes to whatever ran the command, not to the container's log file, so the
+collector does not read it. To tell its lines apart there, prefix the command
+with its own name, such as `OTEL_SERVICE_NAME=<product>-cleanup`. The cleanup
+command does not send traces or metrics.
+
+`compose.development.yaml` keeps local runs self-contained: it turns
+`dokploy-network` into a private network of the project and takes the endpoint
+from `.env`, so export is off unless `.env` sets it.
+
+Undo by deleting the two `OTEL_` lines from `compose.yaml` and deploying: export
+stops and only the log fields remain. See
+[Configuration](../configuration.md#monitoring) for the variables.
 
 ## Operational Expectations
 
