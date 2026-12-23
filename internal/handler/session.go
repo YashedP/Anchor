@@ -9,6 +9,7 @@ import (
 	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/config"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
+	"github.com/YashedP/go-boilerplate/internal/decision"
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
 	"github.com/YashedP/go-boilerplate/internal/identity"
 	"github.com/YashedP/go-boilerplate/internal/model"
@@ -71,6 +72,7 @@ func (h *SessionHandler) Session(w http.ResponseWriter, r *http.Request) error {
 
 	session, err := h.sessionService.CurrentSession(r.Context(), principal.Subject, principal.SessionID)
 	if errors.Is(err, identity.ErrSessionNotActive) {
+		decision.Record(r.Context(), decision.New(decision.SessionEnded, "session_row_gone"))
 		h.writeEndedSession(w, r, cfg, csrfToken)
 
 		return nil
@@ -82,6 +84,7 @@ func (h *SessionHandler) Session(w http.ResponseWriter, r *http.Request) error {
 
 	user, err := h.userService.ByID(r.Context(), principal.Subject)
 	if errors.Is(err, identity.ErrUserNotFound) {
+		decision.Record(r.Context(), decision.New(decision.SessionEnded, "user_gone"))
 		h.writeEndedSession(w, r, cfg, csrfToken)
 
 		return nil

@@ -92,6 +92,8 @@ func (s *Service) CompleteRecentEmailAuth(ctx context.Context, challengeID, brow
 		verifiedAt,
 	)
 	if err != nil {
+		recordCodeRefusal(ctx, err, challengeID, model.EmailAuthChallengePurposeRecentAuth)
+
 		switch {
 		case errors.Is(err, store.ErrEmailAuthCodeInvalid):
 			return authtoken.Token{}, ErrEmailAuthCodeInvalid

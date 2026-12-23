@@ -16,6 +16,7 @@ import (
 
 	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
+	"github.com/YashedP/go-boilerplate/internal/decision"
 	"github.com/YashedP/go-boilerplate/internal/httpcookie"
 	"github.com/YashedP/go-boilerplate/internal/identity"
 	"github.com/YashedP/go-boilerplate/internal/model"
@@ -371,6 +372,7 @@ func (h *AccountHandler) APIVerifyEmailChangeChallenge(w http.ResponseWriter, r 
 
 	secret, ok := h.authCookies.EmailChangeChallengeSecret(r)
 	if !ok {
+		recordChallengeCookieMissing(r.Context(), path.ID, model.EmailAuthChallengePurposeEmailChange)
 		h.authCookies.ClearEmailChangeChallenge(w)
 
 		return invalidEmailCodeError()
@@ -435,6 +437,7 @@ func (h *AccountHandler) APIChangePassword(w http.ResponseWriter, r *http.Reques
 	start, err := h.authService.UpdatePassword(r.Context(), userID, sessionID, body.CurrentPassword, body.NewPassword)
 	if err != nil {
 		if errors.Is(err, identity.ErrSessionNotActive) {
+			decision.Record(r.Context(), decision.New(decision.SessionEnded, "session_row_gone"))
 			h.authCookies.ClearAuthTokens(w)
 		}
 

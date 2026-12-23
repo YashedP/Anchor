@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -21,6 +22,8 @@ import (
 
 	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/ctxkeys"
+	"github.com/YashedP/go-boilerplate/internal/decision"
+	"github.com/YashedP/go-boilerplate/internal/metrics"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/telemetry"
 )
@@ -750,6 +753,8 @@ func (l *AuthRateLimiter) LimitResetPassword(next api.HandlerFunc) api.HandlerFu
 
 		grantSecret, ok := l.authCookies.PasswordResetSecret(r)
 		if !ok {
+			decision.Record(r.Context(), decision.New(decision.CredentialRejected, "reset_grant_missing"))
+
 			return api.Unauthorized()
 		}
 
@@ -1050,12 +1055,25 @@ func redirectContainsAuthError(location string) bool {
 	return values.Has("auth_error") || values.Has("recent_auth_error")
 }
 
+// recordRateLimited counts and notes a refusal. The limiter's name is on the
+// request's own line, so the note writes none.
+func recordRateLimited(ctx context.Context, limiter string, retrySeconds int) {
+	if limiter == "" {
+		limiter = "unnamed" // One made with NewRateLimiter alone.
+	}
+
+	metrics.RateLimitRefused(ctx, limiter)
+	decision.Record(ctx, decision.New(decision.Blocked, "rate_limited",
+		decision.Name("limiter", limiter), decision.Int("retry_after_s", retrySeconds)).LoggedElsewhere())
+}
+
 func writeRateLimitExceeded(w http.ResponseWriter, r *http.Request, ip string, exceeded rateLimitExceededError) {
 	retrySeconds := max(1, int(math.Ceil(exceeded.retryAfter.Seconds())))
 
 	telemetry.RecordLimiter(r.Context(), exceeded.limiter)
 	slog.WarnContext(r.Context(), "rate limit exceeded",
 		append(routeAttributes(r), "ip", ip, "limiter", exceeded.limiter, "retry_after_s", retrySeconds)...)
+	recordRateLimited(r.Context(), exceeded.limiter, retrySeconds)
 
 	w.Header().Set("Retry-After", strconv.Itoa(retrySeconds))
 

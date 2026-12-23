@@ -5,6 +5,7 @@ import (
 
 	"github.com/YashedP/go-boilerplate/internal/api"
 	"github.com/YashedP/go-boilerplate/internal/app"
+	"github.com/YashedP/go-boilerplate/internal/decision"
 	"github.com/YashedP/go-boilerplate/internal/handler"
 	"github.com/YashedP/go-boilerplate/internal/middleware"
 	"github.com/YashedP/go-boilerplate/internal/model"
@@ -104,7 +105,7 @@ func SetupRoutes(app *app.App) http.Handler {
 	applicationHandler := middleware.Chain(
 		telemetry.RouteMiddleware(router.Handler()), // Directly around the mux, where the matched pattern is visible.
 		// Outermost: the span covers every middleware and log line below.
-		telemetry.HTTPMiddleware(telemetry.WithRoutes(router.appMux, router.Patterns()...)),
+		telemetry.HTTPMiddleware(telemetry.WithRoutes(router.appMux, router.Patterns()...), decision.PerRequest("request")),
 		middleware.CORS(app.Cfg),
 		middleware.RequestContext,
 		middleware.Config(app.Cfg), // Config must precede middleware that reads app configuration.

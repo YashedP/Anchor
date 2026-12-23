@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/YashedP/go-boilerplate/internal/decision"
 	"github.com/YashedP/go-boilerplate/internal/identity/store"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
@@ -37,16 +38,20 @@ import (
 // unknown, expired, and reused tokens.
 func (s *Service) Refresh(ctx context.Context, refreshToken string) (*RefreshResult, error) {
 	if !validOpaqueToken(refreshToken) {
+		decision.Record(ctx, decision.New(decision.CredentialRejected, "refresh_token_malformed"))
+
 		return nil, ErrRefreshTokenInvalid
 	}
 
 	presentedHash := hashOpaqueToken(refreshToken)
 
-	for range refreshAttempts {
+	for attempt := range refreshAttempts {
 		result, err := s.refreshOnce(ctx, presentedHash)
 		if !errors.Is(err, errRefreshStateChanged) {
 			return result, err
 		}
+
+		decision.Record(ctx, decision.New(decision.RequestRepeated, "refresh_state_changed", decision.Int("attempt", attempt+1)))
 	}
 
 	return nil, fmt.Errorf("refresh token: %w", errRefreshStateChanged)
@@ -65,6 +70,8 @@ func (s *Service) refreshOnce(ctx context.Context, presentedHash string) (*Refre
 
 	state, err := s.sessionRepository.RefreshTokenState(ctx, presentedHash, now)
 	if errors.Is(err, store.ErrSessionNotFound) {
+		decision.Record(ctx, decision.New(decision.CredentialRejected, "refresh_token_unknown"))
+
 		return nil, ErrRefreshTokenInvalid
 	}
 
@@ -84,6 +91,8 @@ func (s *Service) refreshOnce(ctx context.Context, presentedHash string) (*Refre
 		if err != nil {
 			return nil, refreshIssueError(err)
 		}
+
+		decision.Record(ctx, decision.New(decision.FallbackUsed, "refresh_token_in_grace", sessionFacts(session)...))
 
 		return &RefreshResult{AccessToken: token, Session: session}, nil
 	case session.PreviousTokenHash != nil && *session.PreviousTokenHash == presentedHash &&
@@ -109,6 +118,7 @@ func (s *Service) rotateRefreshToken(ctx context.Context, current *model.Session
 		return nil, errRefreshStateChanged
 	case errors.Is(err, store.ErrRefreshTokenLimitReached):
 		slog.WarnContext(ctx, "session reached its refresh-token limit; session ended", "user_id", current.UserID, "session_id", current.ID)
+		decision.Record(ctx, decision.New(decision.SessionEnded, "refresh_limit_reached", sessionFacts(current)...).LoggedElsewhere())
 
 		return nil, ErrRefreshTokenInvalid
 	default:
@@ -144,12 +154,14 @@ func (s *Service) recoverRefreshToken(
 	switch {
 	case err == nil:
 		slog.InfoContext(ctx, "refresh token recovered after an undelivered rotation", "user_id", recovered.UserID, "session_id", recovered.ID)
+		decision.Record(ctx, decision.New(decision.FallbackUsed, "refresh_token_recovered", sessionFacts(recovered)...).LoggedElsewhere())
 
 		return s.rotatedRefreshResult(recovered, nextToken)
 	case errors.Is(err, store.ErrSessionNotFound):
 		return nil, errRefreshStateChanged
 	case errors.Is(err, store.ErrRefreshTokenLimitReached):
 		slog.WarnContext(ctx, "session reached its refresh-token limit; session ended", "user_id", session.UserID, "session_id", session.ID)
+		decision.Record(ctx, decision.New(decision.SessionEnded, "refresh_limit_reached", sessionFacts(session)...).LoggedElsewhere())
 
 		return nil, ErrRefreshTokenInvalid
 	default:
@@ -163,9 +175,14 @@ func (s *Service) endSessionAfterReuse(ctx context.Context, session *model.Sessi
 	switch {
 	case err == nil:
 		slog.WarnContext(ctx, "refresh token reuse detected; session ended", "user_id", session.UserID, "session_id", session.ID)
+		decision.Record(ctx, decision.New(decision.SessionEnded, "refresh_token_reused", append(sessionFacts(session),
+			decision.Seconds("superseded_for_s", time.Since(graceAt.Time)))...).LoggedElsewhere())
 
 		return ErrRefreshTokenInvalid
 	case errors.Is(err, store.ErrSessionNotFound):
+		// Another request ended the session first.
+		decision.Record(ctx, decision.New(decision.CredentialRejected, "refresh_token_unknown", sessionFacts(session)...))
+
 		return ErrRefreshTokenInvalid
 	case errors.Is(err, store.ErrRefreshTokenStateChanged):
 		return errRefreshStateChanged

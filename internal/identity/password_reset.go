@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/YashedP/go-boilerplate/internal/decision"
 	"github.com/YashedP/go-boilerplate/internal/identity/store"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
@@ -43,6 +44,11 @@ func (s *Service) StartPasswordReset(ctx context.Context, email string) (*EmailA
 
 	if err != nil {
 		if errors.Is(err, store.ErrUserNotFound) || errors.Is(err, store.ErrPasswordNotSet) {
+			// Which of the two is left out on purpose, and so is the address. The other
+			// branch writes a line as well, and the handler holds both answers to the
+			// same time.
+			decision.Record(ctx, decision.New(decision.FollowupSkipped, "reset_code_not_needed", decision.ID("challenge_id", challenge.ID)))
+
 			return start, nil
 		}
 
@@ -86,6 +92,8 @@ func (s *Service) CompletePasswordResetChallenge(
 		grant,
 		grant.CreatedAt,
 	); err != nil {
+		recordCodeRefusal(ctx, err, challengeID, model.EmailAuthChallengePurposePasswordReset)
+
 		switch {
 		case errors.Is(err, store.ErrEmailAuthCodeInvalid):
 			return nil, ErrEmailAuthCodeInvalid
@@ -123,6 +131,8 @@ func (s *Service) ResetPassword(
 	)
 	if err != nil {
 		if errors.Is(err, store.ErrAuthGrantNotFound) {
+			decision.Record(ctx, decision.New(decision.CredentialRejected, "reset_grant_not_live"))
+
 			return nil, ErrInvalidVerifyToken
 		}
 
@@ -130,6 +140,7 @@ func (s *Service) ResetPassword(
 	}
 
 	slog.InfoContext(ctx, "password reset; sessions replaced", "user_id", userID, "session_id", sessionStart.Session.ID)
+	decision.Record(ctx, decision.New(decision.SessionEnded, "password_reset", sessionFacts(sessionStart.Session)...).LoggedElsewhere())
 
 	sessionStart, err = s.withAccessToken(sessionStart)
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 
+	"github.com/YashedP/go-boilerplate/internal/decision"
 	"github.com/YashedP/go-boilerplate/internal/identity/store"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/timestamp"
@@ -109,6 +110,8 @@ func (s *Service) CompleteEmailSignIn(
 		provision,
 	)
 	if errors.Is(err, store.ErrDuplicateEmail) {
+		decision.Record(ctx, decision.New(decision.RequestRepeated, "address_changed_owner", decision.ID("challenge_id", challengeID)))
+
 		authenticated, err = s.authRepository.CompleteEmailSignIn(
 			ctx,
 			challengeID,
@@ -123,6 +126,8 @@ func (s *Service) CompleteEmailSignIn(
 	}
 
 	if err != nil {
+		recordCodeRefusal(ctx, err, challengeID, model.EmailAuthChallengePurposeSignIn)
+
 		switch {
 		case errors.Is(err, store.ErrEmailAuthCodeInvalid):
 			return nil, ErrEmailAuthCodeInvalid

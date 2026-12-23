@@ -612,3 +612,39 @@ func TestKeyLoadingRejectsUnsupportedKeys(t *testing.T) {
 		t.Fatalf("ParseAlgorithm(HS256) error = %v, want ErrUnsupportedAlgorithm", err)
 	}
 }
+
+// Hypothesis: a token that expired, or one of a replaced key, cannot be told from
+// a forged one, or a forged one passes for expired.
+func TestVerifySaysWhichKindOfRefusal(t *testing.T) {
+	t.Parallel()
+
+	service, stranger := newTestService(t, AlgorithmES256), newTestService(t, AlgorithmES256)
+
+	token, err := service.Issue(testSubject, testSessionID, time.Now(), time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatalf("Issue() error = %v", err)
+	}
+
+	_, unknown := stranger.Verify(token.Value)
+
+	service.now = func() time.Time { return time.Now().Add(24 * time.Hour) }
+	_, expired := service.Verify(token.Value)
+
+	header, payload, _ := strings.Cut(token.Value, ".")
+	payload, signature, _ := strings.Cut(payload, ".")
+	_, forged := service.Verify(header + "." + payload + "." + strings.Repeat("A", len(signature)))
+
+	service.now = func() time.Time { return time.Now().Add(-24 * time.Hour) }
+	_, early := service.Verify(token.Value)
+
+	for name, test := range map[string]struct {
+		err              error
+		expired, unknown bool
+	}{
+		"unknown key": {unknown, false, true}, "expired": {expired, true, false}, "forged": {forged, false, false}, "not yet valid": {early, false, false},
+	} {
+		if !errors.Is(test.err, ErrInvalidToken) || errors.Is(test.err, ErrTokenExpired) != test.expired || errors.Is(test.err, ErrUnknownKey) != test.unknown {
+			t.Errorf("%s: %v", name, test.err)
+		}
+	}
+}
