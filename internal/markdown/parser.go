@@ -52,27 +52,41 @@ func (p *Parser) Parse(source []byte) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// Document is a parsed file. Front matter that cannot be read leaves Meta empty
+// and says why in MetaErr; the text is still there.
+type Document struct {
+	HTML    []byte
+	Meta    map[string]any
+	MetaErr error
+}
+
 func (p *Parser) ParseWithFrontmatter(source []byte) (content []byte, meta map[string]any, err error) {
+	document, err := p.ParseDocument(source)
+
+	return document.HTML, document.Meta, err
+}
+
+// ParseDocument is ParseWithFrontmatter for a caller that reports front matter
+// it could not read.
+func (p *Parser) ParseDocument(source []byte) (Document, error) {
 	context := parser.NewContext()
 
 	var buf bytes.Buffer
 
-	err = p.md.Convert(source, &buf, parser.WithContext(context))
-	if err != nil {
-		return nil, nil, fmt.Errorf("convert markdown with frontmatter: %w", err)
+	if err := p.md.Convert(source, &buf, parser.WithContext(context)); err != nil {
+		return Document{}, fmt.Errorf("convert markdown with frontmatter: %w", err)
 	}
 
-	data := frontmatter.Get(context)
-	if data == nil {
-		meta = make(map[string]any)
-	} else {
-		err = data.Decode(&meta)
-		if err != nil {
-			meta = make(map[string]any)
+	document := Document{HTML: buf.Bytes(), Meta: map[string]any{}}
+
+	if data := frontmatter.Get(context); data != nil {
+		if err := data.Decode(&document.Meta); err != nil {
+			document.Meta = map[string]any{}
+			document.MetaErr = fmt.Errorf("decode front matter: %w", err)
 		}
 	}
 
-	return buf.Bytes(), meta, nil
+	return document, nil
 }
 
 func (p *Parser) ExtractHeadings(source []byte) []model.DocHeading {

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/YashedP/go-boilerplate/internal/api"
+	"github.com/YashedP/go-boilerplate/internal/decision"
 	"github.com/YashedP/go-boilerplate/internal/logger/logtext"
 	"github.com/YashedP/go-boilerplate/internal/service/email"
 )
@@ -56,6 +57,7 @@ func (h *newsletterHandler) APISubscribe(w http.ResponseWriter, r *http.Request)
 
 	if err := h.emailService.SubscribeNewsletter(r.Context(), body.Email); err != nil {
 		slog.WarnContext(r.Context(), "api newsletter subscription error", "error", logtext.Error(err), "email", body.Email)
+		decision.Record(r.Context(), decision.New(decision.FollowupSkipped, "newsletter_signup_failed").LoggedElsewhere())
 		writeNewsletterAccepted(r.Context(), w)
 
 		return nil

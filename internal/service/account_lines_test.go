@@ -2,6 +2,7 @@
 package service_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -69,7 +70,7 @@ func TestUnreadablePostIsReportedOnce(t *testing.T) {
 	blog := service.NewBlogService(content)
 
 	for range 3 {
-		if posts, err := blog.Posts(service.BlogSortRecent); err != nil || len(posts) != 1 {
+		if posts, err := blog.Posts(context.Background(), service.BlogSortRecent); err != nil || len(posts) != 1 {
 			t.Fatalf("Posts() = %v, %v", posts, err)
 		}
 	}

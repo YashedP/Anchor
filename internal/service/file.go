@@ -17,6 +17,7 @@ import (
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 
+	"github.com/YashedP/go-boilerplate/internal/decision"
 	"github.com/YashedP/go-boilerplate/internal/logger/logtext"
 	"github.com/YashedP/go-boilerplate/internal/model"
 	"github.com/YashedP/go-boilerplate/internal/repository"
@@ -116,6 +117,7 @@ func (s *FileService) ReplaceAvatar(
 		// Nothing tries again, here and below: the object is lost track of.
 		if deleteErr := s.storage.DeleteObject(ctx, replacement.StoragePath); deleteErr != nil {
 			slog.ErrorContext(ctx, "failed to clean up uncommitted avatar", "storage_path", replacement.StoragePath, "error", logtext.Clean(deleteErr))
+			decision.Record(ctx, decision.New(decision.FollowupSkipped, "object_left_behind").LoggedElsewhere())
 		}
 
 		return nil, fmt.Errorf("replace avatar record: %w", err)
@@ -124,6 +126,7 @@ func (s *FileService) ReplaceAvatar(
 	if previous != nil && previous.StoragePath != replacement.StoragePath {
 		if deleteErr := s.storage.DeleteObject(ctx, previous.StoragePath); deleteErr != nil {
 			slog.ErrorContext(ctx, "failed to delete replaced avatar", "storage_path", previous.StoragePath, "error", logtext.Clean(deleteErr))
+			decision.Record(ctx, decision.New(decision.FollowupSkipped, "object_left_behind").LoggedElsewhere())
 		}
 	}
 
@@ -190,6 +193,7 @@ func (s *FileService) Delete(ctx context.Context, userID, fileID string) error {
 	delErr := s.storage.DeleteObject(ctx, file.StoragePath)
 	if delErr != nil {
 		slog.ErrorContext(ctx, "failed to delete file from storage", "storage_path", file.StoragePath, "error", logtext.Clean(delErr))
+		decision.Record(ctx, decision.New(decision.FollowupSkipped, "object_left_behind").LoggedElsewhere())
 	}
 
 	// Delete from database
@@ -206,6 +210,8 @@ func (s *FileService) DeleteUserAvatar(ctx context.Context, userID string) error
 	file, err := s.Avatar(ctx, userID, "user", userID)
 	if err != nil {
 		if errors.Is(err, repository.ErrFileNotFound) {
+			decision.Record(ctx, decision.New(decision.TreatedAsEmpty, "avatar_not_there"))
+
 			return nil // No avatar to delete
 		}
 

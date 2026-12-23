@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -16,9 +17,9 @@ type BlogHandler struct {
 }
 
 type blogService interface {
-	Posts(sortBy string) ([]*model.BlogPost, error)
-	Post(slug string) (*model.BlogPost, error)
-	PostsByTag(tag, sortBy string) ([]*model.BlogPost, error)
+	Posts(ctx context.Context, sortBy string) ([]*model.BlogPost, error)
+	Post(ctx context.Context, slug string) (*model.BlogPost, error)
+	PostsByTag(ctx context.Context, tag, sortBy string) ([]*model.BlogPost, error)
 }
 
 var _ blogService = (*service.BlogService)(nil)
@@ -68,7 +69,7 @@ func (h *BlogHandler) APIListPosts(w http.ResponseWriter, r *http.Request) error
 		return err //nolint:wrapcheck
 	}
 
-	posts, err := h.blogService.Posts(request.Sort)
+	posts, err := h.blogService.Posts(r.Context(), request.Sort)
 	if err != nil {
 		return fmt.Errorf("list blog posts: %w", err)
 	}
@@ -102,7 +103,7 @@ func (h *BlogHandler) APIShowPost(w http.ResponseWriter, r *http.Request) error 
 		return err //nolint:wrapcheck
 	}
 
-	post, err := h.blogService.Post(path.Path)
+	post, err := h.blogService.Post(r.Context(), path.Path)
 	if err != nil {
 		if errors.Is(err, service.ErrBlogPostNotFound) {
 			return api.Error(http.StatusNotFound, "blog_post_not_found", "Blog post not found", "The requested blog post was not found.") //nolint:wrapcheck
@@ -151,7 +152,7 @@ func (h *BlogHandler) APIListByTag(w http.ResponseWriter, r *http.Request) error
 		return err //nolint:wrapcheck
 	}
 
-	posts, err := h.blogService.PostsByTag(path.Path, request.Sort)
+	posts, err := h.blogService.PostsByTag(r.Context(), path.Path, request.Sort)
 	if err != nil {
 		return fmt.Errorf("list blog posts by tag: %w", err)
 	}

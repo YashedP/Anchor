@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -21,6 +22,7 @@ type DocsService struct {
 	parser      *markdown.Parser
 	contentPath string
 	docsTree    *model.DocPage
+	log         contentLog
 }
 
 func NewDocsService(contentPath string) *DocsService {
@@ -42,6 +44,8 @@ func (s *DocsService) BuildDocsTree() error {
 	// Track directory metadata from _index.md files
 	dirMetadata := make(map[string]*model.DocPage)
 
+	var problems contentProblems
+
 	err := filepath.Walk(docsPath, func(path string, info os.FileInfo, err error) error {
 		if err != nil || info.IsDir() || !strings.HasSuffix(path, ".md") {
 			return err
@@ -55,7 +59,7 @@ func (s *DocsService) BuildDocsTree() error {
 		// Normalize to forward slashes for consistency
 		relPath = filepath.ToSlash(relPath)
 
-		page, err := s.loadDocPage(path, relPath)
+		page, err := s.loadDocPage(path, relPath, &problems)
 		if err != nil {
 			return err
 		}
@@ -82,6 +86,8 @@ func (s *DocsService) BuildDocsTree() error {
 	}
 
 	s.sortTree(s.docsTree)
+	// The tree is built once, at start-up, where there is no request.
+	s.log.write(context.Background(), "docs", problems)
 
 	return nil
 }
@@ -156,15 +162,21 @@ func (s *DocsService) PrevNextPages(currentPage *model.DocPage) (prev, next *mod
 	return prev, next
 }
 
-func (s *DocsService) loadDocPage(fullPath, relPath string) (*model.DocPage, error) {
+func (s *DocsService) loadDocPage(fullPath, relPath string, problems *contentProblems) (*model.DocPage, error) {
 	content, err := os.ReadFile(fullPath)
 	if err != nil {
 		return nil, fmt.Errorf("read docs page: %w", err)
 	}
 
-	htmlContent, meta, err := s.parser.ParseWithFrontmatter(content)
+	document, err := s.parser.ParseDocument(content)
 	if err != nil {
 		return nil, fmt.Errorf("parse docs page markdown: %w", err)
+	}
+
+	meta := document.Meta
+	if document.MetaErr != nil {
+		problems.frontMatter = append(problems.frontMatter, relPath)
+		problems.metaReason = document.MetaErr
 	}
 
 	// relPath already normalized to forward slashes
@@ -173,7 +185,7 @@ func (s *DocsService) loadDocPage(fullPath, relPath string) (*model.DocPage, err
 	page := &model.DocPage{
 		Slug:        slug,
 		Path:        relPath,
-		HTMLContent: string(htmlContent),
+		HTMLContent: string(document.HTML),
 		Content:     string(content),
 		Headings:    s.parser.ExtractHeadings(content),
 		Children:    []*model.DocPage{},

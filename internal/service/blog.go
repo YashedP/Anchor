@@ -1,14 +1,13 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/YashedP/go-boilerplate/internal/markdown"
@@ -21,9 +20,7 @@ type BlogService struct {
 	parser      *markdown.Parser
 	contentPath string
 
-	mu sync.Mutex
-	// leftOut is the last logged list of unreadable posts.
-	leftOut string
+	log contentLog
 }
 
 const (
@@ -38,7 +35,7 @@ func NewBlogService(contentPath string) *BlogService {
 	}
 }
 
-func (s *BlogService) Posts(sortBy string) ([]*model.BlogPost, error) {
+func (s *BlogService) Posts(ctx context.Context, sortBy string) ([]*model.BlogPost, error) {
 	pattern := filepath.Join(s.contentPath, "blog", "*.md")
 
 	files, err := filepath.Glob(pattern)
@@ -47,16 +44,15 @@ func (s *BlogService) Posts(sortBy string) ([]*model.BlogPost, error) {
 	}
 
 	var (
-		posts   []*model.BlogPost
-		leftOut []string
-		reason  error
+		posts    []*model.BlogPost
+		problems contentProblems
 	)
 
 	for _, file := range files {
-		post, err := s.Post(filepath.Base(file[:len(file)-3]))
+		post, err := s.loadPost(filepath.Base(file[:len(file)-3]), &problems)
 		if err != nil {
-			leftOut = append(leftOut, filepath.Base(file))
-			reason = err
+			problems.unreadable = append(problems.unreadable, filepath.Base(file))
+			problems.reason = err
 
 			continue
 		}
@@ -64,13 +60,31 @@ func (s *BlogService) Posts(sortBy string) ([]*model.BlogPost, error) {
 		posts = append(posts, post)
 	}
 
-	s.logLeftOut(leftOut, reason)
+	problems.record(ctx, "blog")
+	s.log.write(ctx, "blog", problems)
 	sortBlogPosts(posts, sortBy)
 
 	return posts, nil
 }
 
-func (s *BlogService) Post(slug string) (*model.BlogPost, error) {
+func (s *BlogService) Post(ctx context.Context, slug string) (*model.BlogPost, error) {
+	var problems contentProblems
+
+	post, err := s.loadPost(slug, &problems)
+	if err != nil {
+		return nil, err
+	}
+
+	// The list of all posts writes the line.
+	problems.record(ctx, "blog")
+
+	return post, nil
+}
+
+// loadPost reads one post, and adds to problems what it holds that cannot be read.
+//
+//nolint:funcorder // Beside the two methods that share it.
+func (s *BlogService) loadPost(slug string, problems *contentProblems) (*model.BlogPost, error) {
 	path := filepath.Join(s.contentPath, "blog", slug+".md")
 
 	content, err := os.ReadFile(path)
@@ -78,14 +92,20 @@ func (s *BlogService) Post(slug string) (*model.BlogPost, error) {
 		return nil, fmt.Errorf("%w: %s", ErrBlogPostNotFound, slug)
 	}
 
-	htmlContent, meta, err := s.parser.ParseWithFrontmatter(content)
+	document, err := s.parser.ParseDocument(content)
 	if err != nil {
 		return nil, fmt.Errorf("parse blog post markdown: %w", err)
 	}
 
+	meta := document.Meta
+	if document.MetaErr != nil {
+		problems.frontMatter = append(problems.frontMatter, slug+".md")
+		problems.metaReason = document.MetaErr
+	}
+
 	post := &model.BlogPost{
 		Slug:        slug,
-		HTMLContent: string(htmlContent),
+		HTMLContent: string(document.HTML),
 		Content:     string(content),
 	}
 
@@ -112,6 +132,10 @@ func (s *BlogService) Post(slug string) (*model.BlogPost, error) {
 		}
 	}
 
+	if meta["date"] != nil && post.Date.IsZero() {
+		problems.dates = append(problems.dates, slug+".md")
+	}
+
 	tags, ok := meta["tags"].([]any)
 	if ok {
 		for _, tag := range tags {
@@ -132,8 +156,8 @@ func (s *BlogService) Post(slug string) (*model.BlogPost, error) {
 	return post, nil
 }
 
-func (s *BlogService) PostsByTag(tag, sortBy string) ([]*model.BlogPost, error) {
-	allPosts, err := s.Posts(sortBy)
+func (s *BlogService) PostsByTag(ctx context.Context, tag, sortBy string) ([]*model.BlogPost, error) {
+	allPosts, err := s.Posts(ctx, sortBy)
 	if err != nil {
 		return nil, err
 	}
@@ -151,21 +175,6 @@ func (s *BlogService) PostsByTag(tag, sortBy string) ([]*model.BlogPost, error) 
 	}
 
 	return posts, nil
-}
-
-// logLeftOut names the posts that could not be read, once for as long as the
-// list stays the same: every request reads the posts again.
-func (s *BlogService) logLeftOut(files []string, reason error) {
-	list := strings.Join(files, ", ")
-
-	s.mu.Lock()
-	changed := list != s.leftOut
-	s.leftOut = list
-	s.mu.Unlock()
-
-	if changed && len(files) > 0 {
-		slog.Warn("content not loaded", "content", "blog", "count", len(files), "files", list, "error", reason)
-	}
 }
 
 func sortBlogPosts(posts []*model.BlogPost, sortBy string) {
