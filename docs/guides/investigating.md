@@ -35,8 +35,11 @@ stop.
 | Dispatcher | 1 s | Sends **one** delivery to Pushover, one at a time |
 | Reconciler | 30 s, and on each Pushover callback | Asks Pushover about Emergency receipts, and cancels those no longer wanted |
 
-The hourly `/app/dbcleanup` is a process of its own and uses the server's name
-unless its command sets `OTEL_SERVICE_NAME`.
+The cleanup, `/app/dbcleanup`, is a process of its own. It is meant to run every
+hour, and nothing in the app starts it: [question 11](#11-did-the-last-cleanup-run-what-did-it-do-and-what-is-left)
+says what is known. It uses the server's name unless its command sets
+`OTEL_SERVICE_NAME`, so select it with `service_name=~"anchor.*"`. Other apps on the
+same collector have a job of the same name.
 
 A line is in Loki within seconds, a trace within about ten. Metrics leave once a
 minute, so the last minute is not in Prometheus yet.
@@ -74,11 +77,13 @@ A search for the id finds all of them.
 | Another service's trace | What Anchor did with its call | The same trace: Suzu, Tesla Charger and SpotiNotifs send `traceparent` |
 | A user's id | Their requests and their work | `user_id`, `user.id`, `users.id` |
 | An API key | Its requests | `api_key_id`, `api_key.id`, `api_keys.id`. The public part of the key, `ak...`, is `key_id` on the line of a refused request, in a decision and in `api_keys.key_id` |
+| An API key | The service that uses it, without the database | [The query below](#from-a-key-to-its-service): the trace's root is the caller's, so the result's `rootServiceName` is its name, such as `suzu-worker`, and `rootTraceName` the job of its that sent it |
+| A tick of the scheduler, sweeper or reconciler | What it worked on | `anchor.tick_trace_id` on `anchor.scheduler.rule`, `anchor.sweeper.notification` and `anchor.reconciler.receipt` is the trace id of the tick. Each has a trace of its own |
 
 Start most searches from these:
 
 ```logql
-{service_name="anchor-api"} |= "<notification id>" | json | line_format "{{.msg}} {{.kind}} {{.reason}} {{.state}} {{.outcome}} {{.trace_id}}"
+{service_name="anchor-api"} |= "<notification id>" | json | line_format "{{.time}} {{.msg}} {{.kind}} {{.reason}} {{.state}} {{.action}}{{if .due_at}} due {{.due_at}}{{end}}{{if .until}} until {{.until}}{{end}}{{if .attempt}} attempt {{.attempt}}{{end}}{{if .queued_seconds}} queued {{.queued_seconds}}s{{end}}{{if .queued_ms}} ({{.queued_ms}}ms){{end}}{{if .next_prompt_at}} next prompt {{.next_prompt_at}}{{end}} {{.trace_id}}"
 ```
 
 ```traceql
@@ -88,6 +93,31 @@ Start most searches from these:
 ```logql
 {service_name="anchor-api"} | json | trace_id="<trace id>"
 ```
+
+#### From A Key To Its Service
+
+Read `rootServiceName` and `rootTraceName` of each result, and open one for the
+caller's own spans:
+
+```traceql
+{ resource.service.name = "anchor-api" && kind = server && span.api_key.id = "<api key id>" } | select(span.http.route, span.http.response.status_code, span.anchor.notification_id)
+```
+
+A caller that sends no `traceparent` is not in the trace, and the root is then
+`anchor-api` itself. The name the owner gave the key is only in `api_keys.name`.
+
+#### From A Tick To Its Items, And Back
+
+```traceql
+{ resource.service.name = "anchor-api" && span.anchor.tick_trace_id = "<trace id of the tick>" } | select(span.outcome, span.anchor.rule_id, span.anchor.notification_id)
+```
+
+The other way, `anchor.tick_trace_id` of the item is the tick's trace: open it. A
+delivery has none, because each run of the dispatcher takes one delivery and is one
+trace. Items of [older builds](#lines-from-older-builds) have no such attribute and
+have to be matched by time: an item begins after its tick and ends before it. Look
+for the `anchor.scheduler` trace that began at most 30 s before the item, or the
+`anchor.sweeper` one at most 10 s before.
 
 ### Searching
 
@@ -136,14 +166,57 @@ ORDER BY occurred_at, id;
 - Deleting an Automation deletes its notifications, deliveries and events with it. Deleting a Reminder keeps them, without their `rule_id`.
 - An event never says **why**. Four rules write `missed`. The reason is a [decision](#decisions).
 
+### Without The Database
+
+The lines hold most of it. For one notification, its whole life in order:
+
+```logql
+{service_name="anchor-api"} |= "<notification id>" | json | msg=~"Anchor notification .*|Anchor delivery .*|decision" | line_format "{{.time}} {{.msg}} {{.kind}} {{.reason}} {{.state}} due {{.due_at}} until {{.until}} attempt {{.attempt}} {{.queued_ms}}ms {{.trace_id}}"
+```
+
+To find the notification first, list all of a period: [question 15](#15-what-happened-in-this-period).
+
+| In the database | On a line |
+| --- | --- |
+| `due_at`, `origin`, `rule_id` | `Anchor notification created` |
+| `created_at` | The time of `Anchor notification created` |
+| `queued_at` of a `cycle` | The time of `Anchor delivery queued` with that `cycle` |
+| `started_at` of an attempt | No line. The start of the `anchor.delivery` trace |
+| `outcome`, `finished_at` of an attempt | `Anchor delivery accepted`, `Anchor delivery retry scheduled`, `Anchor delivery failed`, with `attempt` |
+| `state`, `state_changed_at` at the end | `Anchor notification ended`, with `state` and `reason`. A run that was completed early, or a notification that was created suppressed, has its `state` on `Anchor notification created` already |
+| `next_prompt_at` after a deferral | `until` on the decision `prompt_deferred` |
+| An owner's quiet hours | `quiet_hours` on the decision `prompt_deferred`, as they were then |
+| A rule's `next_due_at` | `anchor.next_due_at` on its last `anchor.scheduler.rule` trace, or `next_due_at` on `Anchor automation run completed early`, whichever is later. A change of the rule since then is not in it |
+
+Only the database has:
+
+- a notification's title and text, a rule's name, and the name of an API key;
+- each rule's schedule, whether it is paused, and its `next_due_at` now;
+- an owner's settings now, their timezone among them. Before the build that [added `quiet_hours`](#lines-from-older-builds) to the deferral, their quiet hours too;
+- the final state of a notification that ended before `Anchor notification ended` was written;
+- how many expired rows wait for the cleanup;
+- everything older than the 30 days of the lines.
+
 ### When A Metric Shows Nothing
 
-`increase()` and `rate()` need two samples. A series begins with its first count,
-so **something that happened once since the server started shows 0, or nothing**.
-For Anchor that is most refusals, and every ending that is rare. Each query below
-that this affects has the counter itself beside it: how often since the server last
-started. It goes back to 0 at every deploy. For one stretch of time, count lines in
-Loki:
+| Answer | It means |
+| --- | --- |
+| Nothing | No such series in that time: it was not counted once since the server started, or its first count is less than two samples old |
+| 0 from `increase()` | The series exists and did not grow, **or its only count was its first**: `increase()` and `rate()` compare samples, and a series begins with its first count already in it |
+| `NaN` from `histogram_quantile()` or a division | The series exists and nothing was observed in that time |
+
+So **something that happened once since the server started shows 0, or nothing**, and
+every number from `increase()` can be one too low for each new series. For Anchor
+that is most refusals, every ending that is rare, and the few automations of a day.
+Each query below that this affects has the counter itself beside it: how often since
+the server last started. It goes back to 0 at every deploy.
+
+**A percentile of a few observations misleads.** `histogram_quantile()` guesses a
+place inside a bucket: one single run that was 24 s late is shown as 29.25 s. Look
+at the histogram's `_count` first. Under about twenty, use the mean, `_sum` divided
+by `_count`, or read the exact values from the traces.
+
+For one stretch of time, count lines in Loki:
 
 ```logql
 sum by (route, status) (count_over_time({service_name="anchor-api"} |= "http request" | json | msg="http request" | status >= 400 [1h]))
@@ -154,6 +227,7 @@ sum by (route, status) (count_over_time({service_name="anchor-api"} |= "http req
 The line `server starting` has the build in `version`.
 
 - Before commit `63473b2f` of 23 December 2026 the request line had the raw `path` and no `route`, and of the four loops only the dispatcher had traces.
+- Before the build that writes `Anchor notification ended`, which came after `84a9b81a`, a delivery's trace said `active` in `anchor.notification.state` although an `inform` notification had ended as `sent`, a sweeper's said the state before its work, and the lines and traces had no `queued_ms`, `prompts_again`, `quiet_hours` on a deferral, `anchor.tick_trace_id`, or `Anchor automation run completed early`. A search for `Anchor notification ended` that finds nothing for a time with deliveries tells such a build.
 - Before `53d85161` of the same day there were no decisions, no backlog gauges, and no counters of what was created, ended, sent or refused.
 - The change after that is told by the line of a refused request: with no `credential` it is from before it. The line gained `route_match`, `credential`, `key_id` and `content_type`; the router's own 404 and 405 a `problem_code`; and a refused origin its line. Before it, `path_prefix` was the first segment of any unknown path; a request refused before the router had no `http.route` on its span and `unmatched` in the metric; and the lines `csrf validation failed` and `rate limit exceeded` called the address `ip`.
 
@@ -194,16 +268,25 @@ a decision says.
 
 ### 1. Why Was This Notification Late?
 
-1. Run the pair of queries above and compare the times. The largest gap is the cause's place:
+**What is normal.** A tick is waited for at every step, so nothing is instant:
 
-   | Gap | It is | Go to |
-   | --- | --- | --- |
-   | `due_at` to `created_at` | The scheduler was late, or the server was down | Step 2 |
-   | `created_at` to the first `queued_at` | Up to 10 s is the sweeper's tick. More is a prompt that was put off | Step 3 |
-   | `queued_at` to the first `started_at` | A queue: one delivery leaves each second, the most urgent first. Or the delivery was held | Step 4 |
-   | Between attempts | Retries | Step 5 |
-   | `started_at` to `finished_at` | Pushover was slow, or both of Anchor's two calls at once were busy | Step 6 |
-   | A `cycle` much later than the one before | The repeat interval, a snooze, or the completion grace | Step 3 |
+| Made by | From | To Pushover's yes | It waits for |
+| --- | --- | --- | --- |
+| A service's API call | Its creation | About 3 to 15 s | The sweeper's tick, up to 10 s; the dispatcher's, up to 1 s; the call itself. In a burst one more second or so for each one before it |
+| An Automation or Reminder | Its `due_at` | Up to about 45 s | The scheduler's tick, up to 30 s, and then the same |
+
+In the night to 24 December 2026 the median over 21 deliveries was 7.0 s.
+
+1. Run the pair of queries above and compare the times, or read them from the lines ([without the database](#without-the-database)). The largest gap is the cause's place:
+
+   | Gap | From the lines | It is | Go to |
+   | --- | --- | --- | --- |
+   | `due_at` to `created_at` | `due_at` on `Anchor notification created` to that line's time | The scheduler's tick, up to 30 s. More: it was late, or the server was down | Step 2 |
+   | `created_at` to the first `queued_at` | `Anchor notification created` to the first `Anchor delivery queued` | Up to 10 s is the sweeper's tick. More is a prompt that was put off | Step 3 |
+   | `queued_at` to the first `started_at` | `Anchor delivery queued` to the start of the `anchor.delivery` trace | A queue: one delivery leaves each second, [in this order](#the-order-of-the-queue). Or the delivery was held | Step 4 |
+   | Between attempts | `Anchor delivery retry scheduled` to the next line with a higher `attempt` | Retries | Step 5 |
+   | `started_at` to `finished_at` | The length of `pushover.send` and of `wait provider_slot` in the trace | Pushover was slow, or both of Anchor's two calls at once were busy | Step 6 |
+   | A `cycle` much later than the one before | `Anchor delivery queued` with a higher `cycle` | The repeat interval, a snooze, or the completion grace | Step 3 |
 
 2. **The scheduler.** The rule's run has when it was due and how late it began:
 
@@ -221,10 +304,14 @@ a decision says.
    histogram_quantile(0.95, sum by (rule_kind, le) (increase(anchor_scheduler_lag_seconds_bucket{service_name="anchor-api"}[1d])))
    ```
 
-   The first of its kind shows nothing ([why](#when-a-metric-shows-nothing)). Since the server's start:
+   `NaN` means that no rule was worked on in that time, or only the first of its kind; nothing, that none was since the server's start ([why](#when-a-metric-shows-nothing)). How many the percentile stands for, and their mean, since the start:
 
    ```promql
-   histogram_quantile(0.95, sum by (rule_kind, le) (anchor_scheduler_lag_seconds_bucket{service_name="anchor-api"}))
+   sum by (rule_kind) (anchor_scheduler_lag_seconds_count{service_name="anchor-api"})
+   ```
+
+   ```promql
+   sum by (rule_kind) (anchor_scheduler_lag_seconds_sum{service_name="anchor-api"}) / sum by (rule_kind) (anchor_scheduler_lag_seconds_count{service_name="anchor-api"})
    ```
 
 3. **A prompt that was put off** has a `prompt_deferred` decision that says by what, and `until` when:
@@ -235,21 +322,40 @@ a decision says.
 
    | `reason` | It means |
    | --- | --- |
-   | `quiet_hours`, `delivery_window`, `quiet_hours_and_delivery_window` | The owner's settings, or the notification's own window, allowed nothing earlier. An Emergency is never put off |
+   | `quiet_hours`, `delivery_window`, `quiet_hours_and_delivery_window` | The owner's settings, or the notification's own window, allowed nothing earlier. `quiet_hours`, such as `22:00-06:00`, and `delivery_window` beside it are the settings that decided, in local time. An Emergency is never put off |
    | `completion_grace` | It was acknowledged but has to be completed, so it comes back at `until`. It has no `decision` line: `Anchor emergency receipt acknowledged` or `Anchor notification answered` has `next_prompt_at` |
 
-   A snooze is an answer of the owner's: the event `snoozed`, and `snoozed_until`. A Reminder's calendar steps are in `notifications.schedule_state`.
-4. **The queue.** `queued_seconds` on `Anchor delivery accepted` is the time from the queue to Pushover's yes. Was the delivery held?
+   **Did it go out afterwards?** The same id goes on after `until`: search for it again from that time on. Expect `Anchor delivery queued` within 10 s after `until`, then `Anchor delivery accepted` with `cycle` 1. Several that were put off to the same `until` leave one after another, about a second apart:
+
+   ```text
+   03:12:41  Anchor notification created   queued
+   03:12:47  decision                      prompt_deferred quiet_hours, until 10:00:00, quiet_hours 22:00-06:00
+   10:00:06  Anchor delivery queued        cycle 1
+   10:00:08  Anchor delivery accepted      cycle 1, attempt 1
+   ```
+
+   No `queued` line after `until` means that the sweeper did not reach it, that it ended in the meantime (`Anchor notification ended`), or that it was put off again (a second `prompt_deferred`).
+
+   A snooze is an answer of the owner's: the event `snoozed`, and `snoozed_until`. On a line it is `Anchor notification answered` with `action` `snooze`. A Reminder's calendar steps are in `notifications.schedule_state`.
+4. **The queue.** `queued_ms` on `Anchor delivery accepted` is the time from the queue to Pushover's yes, and `anchor.delivery.queued_ms` on the trace is the same number. Both are missing when the delivery was queued before the server's last start, or while the server already remembered 1,000 others queued within the hour before: it remembers no more. The two older numbers come from whole seconds and can be one off: `queued_seconds` on the line is up to Pushover's yes, `anchor.delivery.queued_seconds` on the trace up to the moment the dispatcher took it. Was the delivery held?
 
    ```logql
    {service_name="anchor-api"} |= "<notification id>" | json | msg=~"Anchor queued delivery.*|Anchor held delivery resumed"
    ```
 
-   If not, others were before it. How much waited then:
+   If not, others were before it. **The gauges do not show a short queue:** they are measured once a minute, and one that fills and empties in between reads 0 all night. For a wait of seconds, look at `queued_ms` of the deliveries around it, in the order they left:
+
+   ```logql
+   {service_name="anchor-api"} |= "Anchor delivery accepted" | json | msg="Anchor delivery accepted" | line_format "{{.time}} {{.delivery_id}} {{.urgency}} waited {{.queued_ms}}ms {{.notification_id}}"
+   ```
+
+   For a wait of minutes, how much waited in the 15 minutes up to then. The number after `@` is that time in Unix seconds:
 
    ```promql
-   max by (queue) (max_over_time(anchor_backlog_items{service_name="anchor-api", queue=~"deliveries_.*"}[15m]))
+   max by (queue) (max_over_time(anchor_backlog_items{service_name="anchor-api", queue=~"deliveries_.*"}[15m] @ 1798099200))
    ```
+
+   Counted back from now, the same for 6 hours ago is `[15m] offset 6h`. Without either, the query is about the last 15 minutes.
 
 5. **Retries.** Each failed attempt has one line with what set the delay:
 
@@ -264,16 +370,53 @@ a decision says.
    histogram_quantile(0.95, sum by (operation, le) (increase(anchor_provider_duration_seconds_bucket{service_name="anchor-api"}[1h])))
    ```
 
-   The first of its kind shows nothing ([why](#when-a-metric-shows-nothing)). Since the server's start:
+   `NaN` means that there was no call in that time, and nothing that there was none since the server's start ([why](#when-a-metric-shows-nothing)). How many calls there were, and their mean, since the start:
 
    ```promql
-   histogram_quantile(0.95, sum by (operation, le) (anchor_provider_duration_seconds_bucket{service_name="anchor-api"}))
+   sum by (operation, outcome) (anchor_provider_duration_seconds_count{service_name="anchor-api"})
    ```
+
+   ```promql
+   sum by (operation) (anchor_provider_duration_seconds_sum{service_name="anchor-api"}) / sum by (operation) (anchor_provider_duration_seconds_count{service_name="anchor-api"})
+   ```
+
+#### The Order Of The Queue
+
+The dispatcher takes, among the deliveries that are due:
+
+1. the most urgent first: `emergency`, then `important`, then `routine`, by the notification's urgency now;
+2. of the same urgency, the one whose attempt was due first (`next_attempt_at`; for a first attempt, the start of the sweeper's tick that queued it);
+3. of those, the one whose notification was created first (`created_at`);
+4. of those, the one with the smallest delivery id.
+
+All these times are whole seconds. Notifications that were created in the same
+second and queued by the same tick are therefore equal up to step 4, and a delivery
+id is random: **a burst reaches the phone in a random order, not in the order it was
+sent in.** That is no sign of a fault in the caller. After ten urgent ones in a row
+the oldest delivery of any urgency has a turn (`anchor.delivery.claim_order`
+`oldest_first`): the same order without step 1.
 
 ### 2. Why Was It Never Delivered, Or Why Did It End Missed, Suppressed Or Failed?
 
-1. Is there a row? If not, go to [question 4](#4-a-service-says-it-sent-a-notification-what-did-anchor-do-with-it) (a service sent it) or [question 5](#5-why-did-this-automation-or-reminder-not-fire-or-fire-at-that-time) (a rule should have).
-2. Read `state`, and take the reason from the decision:
+Without the database, its end is on a line, and the `reason` there is the first
+part of the answer:
+
+```logql
+{service_name="anchor-api"} |= "<notification id>" | json | msg="Anchor notification ended" | line_format "{{.time}} {{.state}} {{.reason}} {{.trace_id}}"
+```
+
+Without such a line it is one of these:
+
+| It is | How to tell |
+| --- | --- |
+| Still open | None of the others. Its last line is one of a prompt, a delivery or an answer that did not end it |
+| A run that the owner completed early | `Anchor notification created` has `state` `completed`, and `Anchor automation run completed early` has the same `notification_id` |
+| Deleted with its Automation, or with the account | A later decision `gave_up` with `automation_deleted` and the `rule_id` of its `created` line, or with `account_deleted` and its `user_id`. The row is gone too |
+| One of more than 100 that a single change of the owner's ended | A later decision with a `count` over 100: `pause_started` or `credentials_cleared` for its `user_id`, `reminder_changed` or `reminder_deleted` for its `rule_id`. Only the first 100 have a line, and which those are is not said: without the database, any that was open then and has no line of its own is one of them. An Emergency is not ended by a pause |
+| From an older build | Its time is [before the line was written](#lines-from-older-builds) |
+
+1. Is there a row, or a line `Anchor notification created` with its id? If not, go to [question 4](#4-a-service-says-it-sent-a-notification-what-did-anchor-do-with-it) (a service sent it) or [question 5](#5-why-did-this-automation-or-reminder-not-fire-or-fire-at-that-time) (a rule should have).
+2. Read `state`, in the row or on `Anchor notification ended`, and take the reason from the decision:
 
    ```logql
    {service_name="anchor-api"} |= "<notification id>" | json | msg="decision" | kind=~"notification_missed|notification_suppressed|gave_up|prompt_skipped|delivery_held"
@@ -288,7 +431,8 @@ a decision says.
    | `canceled` | `gave_up` near `state_changed_at` | `credentials_cleared`, `reminder_changed` or `reminder_deleted`. None of these: the owner canceled it, `Anchor notification answered` with `action` `cancel` |
    | `queued` or `active`, nothing sent | `delivery_held` | Step 3 |
    | `active`, and it went quiet | `Anchor automatic reminders ended`, or `gave_up` with `last_receipt_expired` | All prompts were used. It stays open until it is answered |
-   | `sent` | Nothing | An `inform` notification. It was accepted by Pushover; what happens on the phone is not known to Anchor |
+   | `completed`, nothing sent | `Anchor automation run completed early` | The owner completed that run before it was due. It was never meant to be sent |
+   | `sent` | `Anchor notification ended` with `delivered` | An `inform` notification. It was accepted by Pushover; what happens on the phone is not known to Anchor |
 
 3. **Held** means due, not sent, and still waiting. A line says so the first time and then once an hour, with `repeats`:
 
@@ -302,7 +446,7 @@ a decision says.
    | `... because its Pushover credentials cannot be read` | Anchor's own fault, often a changed `ANCHOR_DATA_ENCRYPTION_KEY` |
    | `... because no integration is configured` | The owner has no Pushover credentials |
 
-   What the owner's connection is now:
+   What the owner's connection is now. Without the database, the last of the lines above says it:
 
    ```sql
    SELECT user_id, connection_health, connection_last_tested_at, disabled_at, updated_at
@@ -315,7 +459,7 @@ a decision says.
    sum by (state, reason) (increase(anchor_notifications_ended_total{service_name="anchor-api", state=~"missed|suppressed|delivery_failed"}[1d]))
    ```
 
-   The first of its kind shows nothing ([why](#when-a-metric-shows-nothing)). Since the server's start:
+   0 or nothing can still be one ([why](#when-a-metric-shows-nothing)). Since the server's start:
 
    ```promql
    sum by (state, reason) (anchor_notifications_ended_total{service_name="anchor-api", state=~"missed|suppressed|delivery_failed"})
@@ -323,7 +467,11 @@ a decision says.
 
 ### 3. Why Did The Phone Ring Twice, Or Go On Ringing After The Answer?
 
-1. Run the pair of queries. Count the rows with `outcome` `accepted`, and the attempts that failed.
+1. Run the pair of queries. Count the rows with `outcome` `accepted`, and the attempts that failed. Without the database, count these lines; each `Anchor delivery accepted` is one message that Pushover took:
+
+   ```logql
+   {service_name="anchor-api"} |= "<notification id>" | json | msg=~"Anchor delivery accepted|Anchor delivery retry scheduled|Anchor delivery lease recovered" | line_format "{{.time}} {{.msg}} cycle {{.cycle}} attempt {{.attempt}} {{.urgency}} {{.safe_error}}"
+   ```
 
    | What you see | It is |
    | --- | --- |
@@ -369,7 +517,7 @@ a decision says.
 
 ### 4. A Service Says It Sent A Notification. What Did Anchor Do With It?
 
-1. With the service's trace id, open that trace in Tempo: Anchor's request is in it. Without it, find the requests of its key:
+1. With the service's trace id, open that trace in Tempo: Anchor's request is in it. Without it, find the requests of its key. Which key is whose is in the database, or in [the callers' own traces](#from-a-key-to-its-service):
 
    ```sql
    SELECT id, key_id, name, status, expires_at, last_used_at FROM api_keys WHERE user_id = '<user id>' ORDER BY created_at;
@@ -421,7 +569,7 @@ What each origin made, and how much of it was suppressed at once:
 sum by (origin, state) (increase(anchor_notifications_created_total{service_name="anchor-api"}[1d]))
 ```
 
-The first of its kind shows nothing ([why](#when-a-metric-shows-nothing)). Since the server's start:
+0 or nothing can still be one ([why](#when-a-metric-shows-nothing)): the first automation of the day after a deploy is not in it. Since the server's start:
 
 ```promql
 sum by (origin, state) (anchor_notifications_created_total{service_name="anchor-api"})
@@ -429,7 +577,7 @@ sum by (origin, state) (anchor_notifications_created_total{service_name="anchor-
 
 ### 5. Why Did This Automation Or Reminder Not Fire, Or Fire At That Time?
 
-1. What is it waiting for?
+1. What is it waiting for? Without the database, begin with step 2: the last `anchor.next_due_at` there is what it waited for then.
 
    ```sql
    SELECT r.id, r.feature_kind, r.state, r.next_due_at, r.updated_at, s.home_timezone, s.global_pause_until,
@@ -447,7 +595,7 @@ sum by (origin, state) (anchor_notifications_created_total{service_name="anchor-
    | No row | It was deleted: `gave_up` with `automation_deleted` or `reminder_deleted` |
    | `state` `paused` | The owner paused it |
    | `next_due_at` empty | It will not fire again: the schedule has ended (`schedule_ended`), or a one-time Reminder has fired |
-   | `next_due_at` in the future | It fired, or was passed over, and this is the next time. Go to step 2 |
+   | `next_due_at` in the future | It fired, was passed over, or was completed early by its owner, and this is the next time. Go to step 2 |
    | `next_due_at` in the past, `connection_health` empty | The owner has no Pushover credentials. The scheduler does not even see the rule, so **no line says so**: `anchor_backlog_items{queue="rules_without_integration"}` counts it |
    | `next_due_at` in the past, for more than a minute | The scheduler cannot do it, or does not reach it: [fault 1](#fault-1-one-bad-rule-stops-the-scheduler) |
 
@@ -457,15 +605,16 @@ sum by (origin, state) (anchor_notifications_created_total{service_name="anchor-
    { resource.service.name = "anchor-api" && name = "anchor.scheduler.rule" && span.anchor.rule_id = "<rule id>" } | select(span.outcome, span.anchor.reason, span.anchor.due_at, span.anchor.lag_seconds, span.anchor.next_due_at, span.anchor.notification_id)
    ```
 
-   The `outcome` is explained in [Outcomes](#outcomes). With an `anchor.notification_id` it did fire: go on with that id.
-3. Why it was passed over, moved or ended:
+   The `outcome` is explained in [Outcomes](#outcomes). With an `anchor.notification_id` it did fire: go on with that id. **No trace for that time** does not mean that the scheduler missed it: a run that the owner completed early is never due, so the scheduler does not see it. Step 3 shows it.
+3. Why it was passed over, moved or ended, or who completed it:
 
    ```logql
-   {service_name="anchor-api"} |= "<rule id>" | json | msg=~"decision|Anchor worker item failed|Anchor scheduled.*" | line_format "{{.msg}} {{.kind}} {{.reason}} due {{.due_at}} next {{.next_due_at}} {{.error_kind}}"
+   {service_name="anchor-api"} |= "<rule id>" | json | msg=~"decision|Anchor worker item failed|Anchor scheduled.*|Anchor notification created|Anchor automation run completed early" | line_format "{{.time}} {{.msg}} {{.kind}} {{.reason}} {{.state}} due {{.due_at}} next {{.next_due_at}} {{.error_kind}} {{.trace_id}}"
    ```
 
-   | `reason` | It means |
+   | Line or `reason` | It means |
    | --- | --- |
+   | `Anchor automation run completed early`; before it was written, `Anchor notification created` with `state` `completed` | **The owner completed that run early**, by tapping it before it was due. Nothing is sent. `due_at` is the run, `next_due_at` the next one. Confirm it with the request of the same `trace_id`: `POST /v1/automations/{automation_id}/complete-next` with 201, by a `user_id` |
    | `occurrence_cutoff_passed` | A birthday or expiration was picked up after its last useful moment, `cutoff_at`. The database has no row for it |
    | `schedule_ended` | That was its last run |
    | `nothing_to_send` | The rule has no text or no time, and stays due |
@@ -520,7 +669,7 @@ sum by (origin, state) (anchor_notifications_created_total{service_name="anchor-
    sum by (job_name) (increase(job_runs_total{service_name="anchor-api", outcome="error"}[1h]))
    ```
 
-   The first of its kind shows nothing ([why](#when-a-metric-shows-nothing)). Since the server's start:
+   0 or nothing can still be one ([why](#when-a-metric-shows-nothing)). Since the server's start:
 
    ```promql
    sum by (job_name) (job_runs_total{service_name="anchor-api", outcome="error"})
@@ -538,7 +687,7 @@ sum by (origin, state) (anchor_notifications_created_total{service_name="anchor-
    sum by (kind) (increase(decisions_total{service_name="anchor-api"}[1d]))
    ```
 
-   The first of its kind shows nothing ([why](#when-a-metric-shows-nothing)). Since the server's start:
+   0 or nothing can still be one ([why](#when-a-metric-shows-nothing)). Since the server's start:
 
    ```promql
    sum by (kind) (decisions_total{service_name="anchor-api"})
@@ -671,7 +820,7 @@ sum by (http_route, http_response_status_code) (increase(http_server_request_dur
 sum by (limiter) (increase(rate_limit_refused_total{service_name="anchor-api"}[1h]))
 ```
 
-A first refusal shows 0 in both ([why](#when-a-metric-shows-nothing)). Since the
+0 or nothing in either can still be one ([why](#when-a-metric-shows-nothing)). Since the
 server's start:
 
 ```promql
@@ -722,6 +871,11 @@ all users share one limit.
 - `refresh_token_reused` with `superseded_for_s`: somebody presented an old token. It is a theft, or a browser restored from a copy.
 - `refresh_token_unknown` on a refresh: the session had ended before. The line has no user, because the token matches nobody.
 
+**A refresh that succeeds names nobody.** `POST /v1/auth/refresh` with 200 has no
+`user_id` and no `session_id` on its line or span. Whose it was: the next request of
+the same `remote_addr` that has a `session_id`. The event `refresh_token_in_grace` on
+its span, when there is one, has both ids.
+
 What is left of their sessions:
 
 ```sql
@@ -742,7 +896,7 @@ Is it one person or everyone?
 sum by (method, outcome) (increase(auth_attempts_total{service_name="anchor-api"}[1h]))
 ```
 
-The first of its kind shows 0 ([why](#when-a-metric-shows-nothing)). Since the
+0 or nothing can still be one ([why](#when-a-metric-shows-nothing)). Since the
 server's start:
 
 ```promql
@@ -777,7 +931,7 @@ sum by (method, outcome) (auth_attempts_total{service_name="anchor-api"})
 sum by (type, outcome) (increase(emails_sent_total{service_name="anchor-api"}[24h]))
 ```
 
-The first of its kind shows 0 ([why](#when-a-metric-shows-nothing)). Since the
+0 or nothing can still be one ([why](#when-a-metric-shows-nothing)). Since the
 server's start:
 
 ```promql
@@ -786,27 +940,41 @@ sum by (type, outcome) (emails_sent_total{service_name="anchor-api"})
 
 ### 11. Did The Last Cleanup Run, What Did It Do, And What Is Left?
 
-1. When did it last run, and last succeed? Every run reports both, also one that found nothing. In hours:
+**As of 24 December 2026 there is no sign that Anchor's cleanup runs at all.** It
+can report since the build `63473b2f` of 23 December, and since then no run did:
+no metric, no trace, no line. Before that build a run left no trace and no metric,
+and its lines were only in the log of whatever started it, so the time before says
+nothing either way. Nothing in Anchor's repository starts it: the image has the
+command and the documents ask for an hourly schedule, but the Compose file has no
+such service and the server does not run it. The schedule has to be made by hand in
+the deployment platform (Dokploy, "Schedules" of the app). Look there first; then at
+step 5, which says whether rows are being deleted. Until it runs, expired sign-in
+data stays in the tables. It opens nothing, because what has expired is refused.
+
+**Always filter by service.** Other apps on this collector have the same job, and
+without the filter their runs answer.
+
+1. When did it last run, and last succeed? Every run reports both, also one that found nothing. In hours. It is meant to run hourly, so **more than 2 is too old**: a run was missed. Nothing means that none reported in 3 days:
 
    ```promql
-   (time() - max(last_over_time(job_last_run_seconds{job_name="database cleanup"}[3d]))) / 3600
+   (time() - max(last_over_time(job_last_run_seconds{service_name=~"anchor.*", job_name="database cleanup"}[3d]))) / 3600
    ```
 
    ```promql
-   (time() - max(last_over_time(job_last_success_seconds{job_name="database cleanup"}[3d]))) / 3600
+   (time() - max(last_over_time(job_last_success_seconds{service_name=~"anchor.*", job_name="database cleanup"}[3d]))) / 3600
    ```
 
    Runs of the last days by how they ended. The counter starts at 1 in every run, so do not use `increase()` here:
 
    ```promql
-   sum by (outcome) (count_over_time(job_runs_total{job_name="database cleanup"}[3d])) > 0
+   sum by (service_name, outcome) (count_over_time(job_runs_total{service_name=~"anchor.*", job_name="database cleanup"}[3d])) > 0
    ```
 
    The number is of exports, usually one for each run. No series at all means that no run reported in that time: it did not run, or it could not reach the collector. Its own output says which (step 3), and so do rows that expired long ago (step 5).
 2. What did it do? A run that found nothing has no trace.
 
    ```traceql
-   { name = "database cleanup" } | select(span.job.outcome, span.cleanup.sessions_deleted, span.cleanup.auth_grants_deleted, span.cleanup.email_auth_challenges_deleted)
+   { resource.service.name =~ "anchor.*" && name = "database cleanup" } | select(span.job.outcome, span.cleanup.sessions_deleted, span.cleanup.auth_grants_deleted, span.cleanup.email_auth_challenges_deleted)
    ```
 
    A failed run has `job.outcome` `error` and `error.type`.
@@ -815,8 +983,14 @@ sum by (type, outcome) (emails_sent_total{service_name="anchor-api"})
    - With `docker exec`, as a schedule in Dokploy does, they go to whatever ran the command, and never to Loki. In Dokploy they are in the log of that run of the schedule.
    - In a container of its own (`docker run`, or a service that only runs the cleanup) they are that container's log, and in Loki under its `service_name`.
    - With `docker exec <container> sh -c '/app/dbcleanup > /proc/1/fd/1 2>&1'` they go to the running container's own log, and so to Loki. The exit code stays the same.
+
+   Those that reached Loki:
+
+   ```logql
+   {service_name=~"anchor.*"} |= "database cleanup" | json | line_format "{{.time}} {{.msg}} {{.outcome}} {{.error}}"
+   ```
 4. What did it leave? `job.decisions.followup_skipped` on the root counts it. The events say what: `cleanup_limit_reached` with the `resource`. The next run goes on from there.
-5. What waits now. The cleanup runs every hour, so a row that expired yesterday was in reach of many runs:
+5. What waits now. An hourly cleanup would have reached a row that expired yesterday many times, so any `expired` above 0 means that it does not run, or does not keep up, and `oldest` says since when:
 
    ```sql
    SELECT 'sessions' AS resource, count(*) AS expired, min(expires_at) AS oldest FROM sessions WHERE expires_at < '<yesterday, as 2026-12-22T00:00:00Z>'
@@ -831,10 +1005,10 @@ events are never cleaned up.
 
 ### 12. Why Was This Request Slow?
 
-1. See what slow means here. The slowest request of each route today, in milliseconds:
+1. See what slow means here. The slowest request of each route today, in milliseconds. Run it as an **instant** query ("Type: Instant" in Grafana, `/loki/api/v1/query` in the API): it is then one ranked list. As a range query it gives a series for each route with a point for every step:
 
    ```logql
-   topk(10, max_over_time({service_name="anchor-api"} |= "http request" | json | msg="http request" | unwrap duration_ms [24h]) by (route))
+   sort_desc(topk(10, max_over_time({service_name="anchor-api"} |= "http request" | json | msg="http request" | unwrap duration_ms [24h]) by (route)))
    ```
 
    Then find the traces, with a limit somewhat under what you saw. Most requests take under 50 ms, so a limit of a second finds nothing on a healthy day:
@@ -893,6 +1067,17 @@ To put together a visit, a scan, or a burst of requests:
 
 5. Check it against [the proxy's own counter](#outside-the-app), which counts what the app never saw too.
 
+**Several requests to one list at the same moment**, such as those of the website to
+`/v1/reminders`, have the same route, and their query strings are not recorded. The
+statement of each shows part of it: its text has a condition for each filter that
+was set (`kind=`, `state=`, `LOWER(name) LIKE`), a comparison with `id` when it is a
+later page of the list, and the sort. The values, such as which `kind`, are not
+in it:
+
+```traceql
+{ resource.service.name = "anchor-api" && span.http.route = "/v1/reminders" } >> { span.db.query.text =~ "(?s).*ORDER BY.*" } | select(span.db.query.text)
+```
+
 An address is not a person: many share one, and one person has several. The
 services that send notifications can share the address of their host; tell them
 apart by `api_key_id`. If the address is the proxy's, see the end of
@@ -936,6 +1121,62 @@ apart by `api_key_id`. If the address is the proxy's, see the end of
 6. Do the four loops run and keep up? They can stand still while every request is answered: see [question 6](#6-are-the-loops-running-keeping-up-and-failing-for-anyone).
 7. Did the cleanup run? See [question 11](#11-did-the-last-cleanup-run-what-did-it-do-and-what-is-left).
 
+### 15. What Happened In This Period?
+
+Set the period in the tool, and for the counts, which end with it, write its length
+in the brackets and run them as **instant** queries at its end. Loki returns at most
+some thousand lines, so begin with the counts.
+
+1. How many notifications were created, by where they came from. `state` `completed` is a run its owner completed early, and `suppressed` one the global pause held back:
+
+   ```logql
+   sum by (origin, state) (count_over_time({service_name="anchor-api"} |= "Anchor notification created" | json | msg="Anchor notification created" [16h]))
+   ```
+
+2. Every one of them:
+
+   ```logql
+   {service_name="anchor-api"} |= "Anchor notification created" | json | msg="Anchor notification created" | line_format "{{.time}} {{.notification_id}} {{.origin}} {{.state}} {{.urgency}} due {{.due_at}} rule {{.rule_id}} {{.trace_id}}"
+   ```
+
+3. Which callers sent those of `origin` `api`. 201 is a new one, 200 a repeat that made nothing. Then [from the key to its service](#from-a-key-to-its-service):
+
+   ```logql
+   sum by (api_key_id, status, problem_code) (count_over_time({service_name="anchor-api"} |= "http request" | json | msg="http request" | route="/v1/notifications" | method="POST" [16h]))
+   ```
+
+4. Which were not accepted by Pushover. No result is the good answer. One created in the last seconds of the period, or put off by quiet hours, is in it too. With more than about 500 notifications in the period Loki refuses the query, because by default it returns at most 500 series: narrow the period and ask for each part:
+
+   ```logql
+   sum by (notification_id) (count_over_time({service_name="anchor-api"} |= "Anchor notification created" | json | msg="Anchor notification created" | state="queued" [16h])) unless sum by (notification_id) (count_over_time({service_name="anchor-api"} |= "Anchor delivery accepted" | json | msg="Anchor delivery accepted" [16h]))
+   ```
+
+   For each id it returns: [question 2](#2-why-was-it-never-delivered-or-why-did-it-end-missed-suppressed-or-failed).
+5. How those that ended did:
+
+   ```logql
+   sum by (state, reason) (count_over_time({service_name="anchor-api"} |= "Anchor notification ended" | json | msg="Anchor notification ended" [16h]))
+   ```
+
+6. What was decided. Routine decisions have no line ([decisions](#decisions)):
+
+   ```logql
+   {service_name="anchor-api"} |= "decision" | json | msg="decision" | line_format "{{.time}} {{.kind}} {{.reason}} {{.notification_id}} {{.rule_id}} {{.until}} {{.trace_id}}"
+   ```
+
+7. Runs that were completed early:
+
+   ```logql
+   {service_name="anchor-api"} |= "Anchor automation run completed early" | json | line_format "{{.time}} rule {{.rule_id}} run {{.due_at}} next {{.next_due_at}} {{.notification_id}} {{.trace_id}}"
+   ```
+
+   For a time [before that line was written](#lines-from-older-builds), take those with `state` `completed` in step 2.
+8. What went wrong:
+
+   ```logql
+   {service_name="anchor-api"} | json | level=~"WARN|ERROR" | line_format "{{.time}} {{.level}} {{.msg}} {{.error_kind}} {{.notification_id}} {{.trace_id}}"
+   ```
+
 ## Worked Examples
 
 Real output against a local stand-in for Pushover. Fields that say nothing here are
@@ -955,7 +1196,8 @@ The notification is `a68c62db-4cc6-4f73-bdd7-e43ac2e8a070`. Its lines:
 
 `created_at` equals `due_at`, so nothing was late in making it. Five seconds later
 the sweeper found it inside the owner's quiet hours and moved the prompt to
-16:58 UTC. It then took two seconds to be sent. **Answer: quiet hours, until 11:58
+16:58 UTC. It then took two seconds to be sent. (Since then the decision also has the quiet
+hours' own start and end, and the accepted line `queued_ms`.) **Answer: quiet hours, until 11:58
 in New York.** An Emergency would have gone out at once.
 
 ### "I Tapped Acknowledge And It Kept Ringing For Half An Hour"
@@ -1122,12 +1364,15 @@ Anchor's own:
 | `anchor.notification_id` | Every trace about a notification, and requests that create, replay, read or answer one | The one id to search for | app |
 | `anchor.delivery_id`, `anchor.delivery.cycle` | Deliveries, receipts, callbacks, queued prompts | Which delivery, and its number in the notification | app |
 | `anchor.rule_id`, `anchor.rule_kind` | Jobs, and requests about a notification | The Automation or Reminder; the kind is `automation`, `one_time`, `birthday` or `expiration` | app |
-| `anchor.origin`, `anchor.notification.state`, `urgency` | Wherever a notification is known | Where it came from, its state after the work, and its urgency | app |
+| `anchor.origin`, `anchor.notification.state`, `urgency` | Wherever a notification is known | Where it came from, its state after the work, and its urgency. When a delivery could not be recorded, the state is the one before the send | app |
 | `outcome`, `anchor.reason` | Jobs | What became of the item, and why ([outcomes](#outcomes)). `job.outcome` says only whether the run ended with an error | app |
-| `anchor.due_at`, `anchor.lag_seconds` | Scheduler, sweeper | When the work was due, and how late it began | app |
-| `anchor.next_due_at`, `anchor.next_prompt_at` | Rules; prompts | What comes next, or `none` | app |
+| `anchor.due_at`, `anchor.lag_seconds` | Scheduler, sweeper; `anchor.due_at` also on requests to complete a run early | When the work was due, and how late it began; which run was to be completed | app |
+| `anchor.next_due_at`, `anchor.next_prompt_at` | Rules, and runs completed early; prompts | What comes next, or `none`. On a queued prompt it is the time in the row, whether or not one follows: see `anchor.prompt.again` | app |
+| `anchor.prompt.again` | `anchor.sweeper.notification` that queued a prompt | As `prompts_again` on `Anchor delivery queued` | app |
+| `anchor.tick_trace_id` | `anchor.scheduler.rule`, `anchor.sweeper.notification`, `anchor.reconciler.receipt` | The trace id of the tick or pass it was worked on in, with its leading zeros | app |
 | `anchor.prompt.number`, `anchor.prompt.kind` | `anchor.sweeper.notification` | Which prompt; `escalation`, `calendar_step`, `snooze_replay` or `completion_grace_replay` | app |
-| `anchor.delivery.queued_seconds`, `anchor.delivery.attempt_lag_seconds` | `anchor.delivery` | Since the delivery was made; since this attempt was due | app |
+| `anchor.delivery.queued_seconds`, `anchor.delivery.attempt_lag_seconds` | `anchor.delivery` | From the delivery being made, and from this attempt being due, to the dispatcher taking it. From whole seconds, so up to one off | app |
+| `anchor.delivery.queued_ms` | `anchor.delivery` with an answer of Pushover's, or none in time | From the delivery being queued to that answer, retries included. Missing when it was queued before the server's last start, or while 1,000 others less than an hour old were remembered already | app |
 | `anchor.delivery.attempt` | `anchor.delivery` | Which attempt | app |
 | `anchor.delivery.claim_order` | `anchor.delivery` | `most_urgent_first`, or `oldest_first` after ten urgent ones | app |
 | `anchor.delivery.lease_recovered` | `anchor.delivery` | An earlier try was cut off, and may have arrived | app |
@@ -1136,7 +1381,7 @@ Anchor's own:
 | `anchor.trigger`, `anchor.request_trace_id` | Reconciler | `timer` or `callback`, and the callback's own trace | app |
 | `anchor.receipt.step` | `anchor.reconciler.receipt` | `cancel`, `expire` or `check` | app |
 | `anchor.notification.replay` | Requests | The idempotency key was seen before: nothing new is sent | app |
-| `anchor.action` | Requests | `acknowledge`, `complete`, `snooze`, `skip` or `cancel` | app |
+| `anchor.action` | Requests | `acknowledge`, `complete`, `snooze`, `skip` or `cancel`; `complete_next` for a rule's next run | app |
 | `api_key.refused_reason` | Requests whose API key was refused | As `reason` on `api key refused` | app |
 | `anchor.response_link.refused_reason` | Refused response links | `missing`, `unknown_notification`, `unknown_token`, `link_expired`, `link_revoked`, `notification_ended`, `database_error` | app |
 | `anchor.callback.refused_reason` | Refused callbacks | `unknown`, `no_credential`, `credential_mismatch`, `database_error` | app |
@@ -1231,11 +1476,13 @@ came from a rule, `rule_id` and `automation_id`; one about a delivery also
 
 | Line | Level | Fields | Meaning |
 | --- | --- | --- | --- |
-| `Anchor notification created` | INFO | `state`, `urgency`, `due_at`; `reason`, `paused_until` | `state` "suppressed" means that nothing will be sent |
+| `Anchor notification created` | INFO | `state`, `urgency`, `due_at`; `reason`, `paused_until` | `state` "queued": it will be sent. "suppressed": nothing will be. "completed": the owner completed this run before it was due, so nothing will be either, and `Anchor automation run completed early` follows |
+| `Anchor notification ended` | INFO | `state`, `reason` | It is over, and nothing more is sent. The words are those of `anchor_notifications_ended_total`: "sent" with "delivered" is an `inform` notification that Pushover took. Not for a run completed early, or for those deleted with their Automation or account. One change of the owner's that ends many has a line for each of the first 100, without `origin` |
+| `Anchor automation run completed early` | INFO | `due_at`, `next_due_at` | The owner completed the run of `due_at` before it was due. The rule's next run is `next_due_at`, "none" if there is none |
 | `Anchor notification answered` | INFO | `action`, `state`, `already_ended`, `next_prompt_at` | `already_ended`: the answer changed nothing |
 | `Anchor scheduler due-automation summary` | INFO | `due_automations`, `scheduler_lag_seconds` | Once a tick with due Automations |
-| `Anchor delivery queued` | INFO | `next_prompt_at`, `urgency`, `escalation_position` or `calendar_step`, `snooze_replay`, `completion_grace_replay` | A prompt became a delivery |
-| `Anchor delivery accepted` | INFO | `attempt`, `queued_seconds`, `next_prompt_at`, `urgency` | Pushover took it |
+| `Anchor delivery queued` | INFO | `next_prompt_at`, `prompts_again`, `urgency`, `escalation_position` or `calendar_step`, `snooze_replay`, `completion_grace_replay` | A prompt became a delivery. `prompts_again` says whether Anchor will prompt once more if nobody answers. When it is false, `next_prompt_at` is only what the row says: nothing is sent then, because an `inform` notification has ended by that time, all prompts are used, or the deadline comes first |
+| `Anchor delivery accepted` | INFO | `attempt`, `queued_ms`, `queued_seconds`, `next_prompt_at`, `urgency` | Pushover took it. `queued_ms` is exact, and missing when the delivery was queued before the server's last start or while 1,000 others less than an hour old were remembered already; `queued_seconds` is from whole seconds. For a birthday or an expiration, read `next_prompt_at` from the queued line: here it is a minute later, or the end of an Emergency's receipt, and no step is due then |
 | `Anchor delivery retry scheduled` | WARN | `attempt`, `next_attempt_at`, `retry_rule`, `clipped`, `safe_error`, `error_kind` | Pushover failed, and it will be tried again |
 | `Anchor delivery suspended for invalid credentials` | WARN | `attempt`, `safe_error` | Every delivery of this owner now waits |
 | `Anchor delivery failed` | ERROR | `attempt`, `safe_error` | Refused for good; the message is lost |
@@ -1319,8 +1566,8 @@ beside the facts named here.
 | --- | --- | --- | --- |
 | `notification_suppressed` | The global pause: nothing will be sent | `global_pause` † (created suppressed; `paused_until`), `pause_started` (turning the pause on ended `count` open ones; `first_notification_id`) | None |
 | `notification_missed` | Marked Missed | `deadline_passed` (`deadline_at`, `prompts_sent`, `state_before`), `deadline_passed_in_queue` (before it was sent; `queued_s`), `no_allowed_time` (`quiet_hours` and `delivery_window` left none before `deadline_at`), `past_catch_up_grace` (created `late_s` after its time; the owner's limit is `grace_s`), `superseded_by_next_run` (the Automation ran again; `next_notification_id`) | None |
-| `prompt_deferred` | A prompt, or a rule's next run, was moved to another time | One prompt, to `until`: `quiet_hours`, `delivery_window`, `quiet_hours_and_delivery_window`, `completion_grace` † (acknowledged, not completed). Many rules, for one user: `timezone_changed` (`count` moved: `automations`, `birthdays`, `expirations`; not `finished` when a rule that cannot be computed stopped it, with the new zone saved), `birthday_policy_changed` (`count`) | None |
-| `prompt_skipped` | A prompt, a step or a whole occurrence passed without a send | `occurrence_cutoff_passed` (a birthday or expiration picked up after `cutoff_at`; `next_due_at`), `steps_cutoff_passed` (`steps_expired`), `step_has_no_allowed_time` (one `step`; `next_prompt_at`), `later_steps_folded` (`count` steps already due went into this prompt), `notification_ended` (it had ended, in `state`, before its delivery was sent), `nothing_to_send` (a rule without text or time; once an hour), `step_not_due` (a row that does not fit its steps; once an hour) | None |
+| `prompt_deferred` | A prompt, or a rule's next run, was moved to another time | One prompt, to `until`: `quiet_hours`, `delivery_window`, `quiet_hours_and_delivery_window` (with the settings that decided as `quiet_hours` and `delivery_window`, such as "22:00-06:00", in the owner's local time), `completion_grace` † (acknowledged, not completed). Many rules, for one user: `timezone_changed` (`count` moved: `automations`, `birthdays`, `expirations`; not `finished` when a rule that cannot be computed stopped it, with the new zone saved), `birthday_policy_changed` (`count`) | None |
+| `prompt_skipped` | A prompt, a step or a whole occurrence passed without a send | `occurrence_cutoff_passed` (a birthday or expiration picked up after `cutoff_at`; `next_due_at`), `steps_cutoff_passed` (`steps_expired`), `step_has_no_allowed_time` (one `step`; `next_prompt_at`), `later_steps_folded` (`count` steps already due went into this prompt), `notification_ended` (it had ended, in `state`, before its delivery was sent), `nothing_to_send` (a rule without text or time; once an hour), `step_not_due` (the sweeper looked at a birthday or an expiration while no step was due. Normal from a minute after each of its prompts until the next step or the cutoff; once an hour) | None |
 | `delivery_held` | Something is due, is not sent, and stays waiting. Counted at every try; its line comes once an hour | `connection_unhealthy` † (`unhealthy_since`), `no_integration` †, `credentials_unreadable` †, `credentials_refused` † (Pushover refused them now), `tick_ended_by_error` (the scheduler stopped at `rule_id`; `rules_left`, `reminders_not_read`) | None |
 | `gave_up` | Anchor stopped for good, or an owner's change stopped it | `maximum_prompts_used` † (`prompts_sent`), `last_receipt_expired` (the last Emergency was not acknowledged), `recovery_window_over` † (`last_error`), `content_refused` † (`attempt`), `receipt_never_given` †, `schedule_ended` (no next run). By the owner: `credentials_cleared` (canceled `count` notifications), `credentials_changed` (`receipts_canceled`), `reminder_changed` and `reminder_deleted` (`count` open notifications), `automation_deleted` (its notifications are deleted too), `account_deleted` | None |
 | `duplicate_ignored` | A repeat or a lost race: nothing new was done | `idempotency_key_seen` (the first notification was returned, in `state`; without a line when the scheduler met its own again after a run that failed), `reminder_key_seen` (the first Reminder was returned) | `already_ended` (an answer or change came after the end, or while snoozed; `state`, `wanted`), `changed_meanwhile` (the sweeper lost to another write), `rule_claimed_elsewhere`, `claim_lost` (counted only) |
@@ -1334,7 +1581,7 @@ These lines say it already, for the reasons marked †:
 
 | Reason | Line |
 | --- | --- |
-| "global_pause" | `Anchor notification created` |
+| "global_pause" | `Anchor notification created`, then `Anchor notification ended` |
 | "completion_grace" | `Anchor emergency receipt acknowledged`, or `Anchor notification answered` |
 | "connection_unhealthy", "no_integration", "credentials_unreadable" | `Anchor ... held because ...`, `Anchor ... deferred because ...` |
 | "credentials_refused" | `Anchor delivery suspended for invalid credentials` |
@@ -1462,7 +1709,7 @@ Anchor's own:
 | `anchor.provider.duration` | `anchor_provider_duration_seconds_bucket`, `_count`, `_sum` | `operation`, `outcome` | pushover.send, pushover.receipt, pushover.cancel; ok, refused (4xx), limited (429), failed (5xx, no answer, or not JSON). Without the wait for a slot | app |
 | `anchor.delivery.results` | `anchor_delivery_results_total` | outcome, urgency, error_type | accepted, retry_scheduled, suspended, failed, and not "not_sent"; routine, important, emergency; a `safe_error` | app |
 | `anchor.delivery.send.duration` | `anchor_delivery_send_duration_seconds_bucket`, `_count`, `_sum` | outcome | accepted, error. The wait for a slot included | app |
-| `anchor.delivery.time_to_accept` | `anchor_delivery_time_to_accept_seconds_bucket`, `_count`, `_sum` | urgency | From the delivery being queued, retries included. Not from `due_at` | app |
+| `anchor.delivery.time_to_accept` | `anchor_delivery_time_to_accept_seconds_bucket`, `_count`, `_sum` | urgency | From the delivery being queued, retries included. Not from `due_at`. From whole seconds, so each can be one off | app |
 
 - `auth.attempts` counts a password-reset or recent-auth check nowhere, an OAuth callback only when its state was accepted and it was a sign-in, and a refresh only when it brought a token.
 - A label's dots become underscores: `job_name`, `http_route`.
@@ -1536,7 +1783,7 @@ Left out on purpose:
 - **Pushover's own error text.** It can quote the message. `matched` and `http_status` say how it was read.
 - **Which timezone** an owner moved from and to: it says where a person lives. `home_timezone` is in the database.
 - **Whether an account exists**, where a caller could learn it, and whether a refused API key's id exists.
-- **Request and response bodies, headers, and query strings.**
+- **Request and response bodies, headers, and query strings**, the names of the parameters too. So requests to the same list cannot be told apart by their filters or page, but [partly by their statements](#13-what-did-this-one-address-do).
 - **Raw paths, where they could hold a secret**, and what a caller made up in a path nobody serves ([the rule and its limits](#what-is-shown-of-a-path)).
 - **Anything about the key behind `api_key_not_allowed`** but its shape and its public id. It is refused without being looked up.
 - **An error's text on a span.** It is on the line of the same trace.
@@ -1559,7 +1806,9 @@ Limits to know when reading:
 | `sum` over the gauges would add the values of two processes in the minutes of a deploy | Use `max by (queue)` |
 | Traces end after 14 days, lines after 30, metrics after 90 | The database alone has the older history, without the reasons |
 | A wait under 50 ms has no span | It is in `wait_seconds_total` |
-| The preflight of an allowed origin | Only the span, without `client.address` and `request.id` |
+| The preflight of an allowed origin | Only the span, with an empty `client.address` and without `request.id` |
+| A token refresh that succeeded | Neither the user nor the session ([question 9](#9-why-could-this-person-not-sign-in-or-why-were-they-signed-out)) |
+| A queue that fills and empties within a minute | Nothing in `anchor_backlog_items`. It is in `queued_ms` |
 | `GET /health` | Nothing at all |
 | Anyone can send a `traceparent` header | One trace can hold requests of strangers |
 | The collector was down | The time has lines, read later from Docker's files, and no traces or metrics |

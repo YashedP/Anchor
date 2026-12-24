@@ -338,6 +338,10 @@ type Notification struct {
 	CreatedAt                    timestamp.Time            `db:"created_at"               json:"created_at"`
 	UpdatedAt                    timestamp.Time            `db:"updated_at"               json:"updated_at"`
 	DeliveryAttempts             []DeliveryAttemptSummary  `db:"-"                      json:"delivery_attempts,omitempty"`
+
+	// Unchanged is set on what a state change returns when another write came
+	// first and this one changed nothing. It is for the record alone.
+	Unchanged bool `db:"-" json:"-"`
 }
 
 type NotificationDelivery struct {

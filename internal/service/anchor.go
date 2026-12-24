@@ -189,7 +189,7 @@ func (s *AnchorService) UpdateSettings(ctx context.Context, userID string, input
 			decision.Record(ctx, decision.New(vocabulary.NotificationSuppressed, "pause_started",
 				decision.Int("count", len(notificationIDs)), decision.Time("paused_until", updated.GlobalPauseUntil.Time),
 				decision.ID("first_notification_id", notificationIDs[0])))
-			metrics.NotificationsEnded(ctx, string(model.NotificationSuppressed), metrics.EndedGlobalPause, len(notificationIDs))
+			repository.NotificationsEnded(ctx, userID, notificationIDs, model.NotificationSuppressed, metrics.EndedGlobalPause)
 		}
 	}
 
@@ -312,7 +312,7 @@ func (s *AnchorService) prepareDeliveryIntegrationUpdate(
 		if len(canceled) > 0 {
 			decision.Record(ctx, decision.New(vocabulary.GaveUp, "credentials_cleared",
 				decision.Int("count", len(canceled)), decision.ID("first_notification_id", canceled[0])))
-			metrics.NotificationsEnded(ctx, string(model.NotificationCanceled), metrics.EndedCredentialsCleared, len(canceled))
+			repository.NotificationsEnded(ctx, userID, canceled, model.NotificationCanceled, metrics.EndedCredentialsCleared)
 		}
 		settings.ConnectionHealth = model.ConnectionUntested
 		settings.ConnectionLastTestedAt = nil
@@ -843,6 +843,7 @@ func (s *AnchorService) CompleteNextAutomation(
 	if err != nil {
 		return nil, false, fmt.Errorf("load automation for early completion: %w", err)
 	}
+	noteWork(ctx, actionKey.String(actionCompleteNext), ruleIDKey.String(automation.ID), dueAtKey.String(input.ExpectedDueAt.String()))
 
 	idempotencyKey := "schedule:" + input.ExpectedDueAt.String()
 	existing, lookupErr := s.repo.AutomationNotificationByIdempotency(ctx, userID, automationID, idempotencyKey)
@@ -935,6 +936,7 @@ func (s *AnchorService) CompleteNextAutomation(
 	}
 
 	notificationCreated(ctx, notification, settings.GlobalPauseUntil)
+	completedEarly(ctx, notification, nextDueAt)
 
 	return &model.CompleteNextAutomationResponse{
 		Notification: notification,

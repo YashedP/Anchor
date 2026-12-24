@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"slices"
 
 	"github.com/YashedP/Anchor/internal/decision"
 	"github.com/YashedP/Anchor/internal/metrics"
@@ -77,32 +79,53 @@ func receiptHeldNote(reason string, facts ...decision.Fact) decision.Note {
 	}
 }
 
-// deferPrompt records that quiet hours or a delivery window moved a prompt.
-func deferPrompt(ctx context.Context, delayedBy string, until timestamp.Time, urgency model.Urgency) {
+// deferPrompt records that quiet hours or a delivery window moved a prompt, with
+// the local clock times of the settings that did. Whose clock is not recorded.
+func deferPrompt(
+	ctx context.Context,
+	notification *model.Notification,
+	settings *model.AnchorSettings,
+	delayedBy string,
+	until timestamp.Time,
+	urgency model.Urgency,
+) {
 	facts := []decision.Fact{decision.Time("until", until.Time), decision.Name("urgency", string(urgency))}
+	quiet, window := quietHoursFacts(settings), deliveryWindowFacts(notification)
 
 	switch delayedBy {
 	case "quiet_hours_and_delivery_window":
-		decision.Record(ctx, decision.New(vocabulary.PromptDeferred, "quiet_hours_and_delivery_window", facts...))
+		decision.Record(ctx, decision.New(vocabulary.PromptDeferred, "quiet_hours_and_delivery_window", slices.Concat(facts, quiet, window)...))
 	case "delivery_window":
-		decision.Record(ctx, decision.New(vocabulary.PromptDeferred, "delivery_window", facts...))
+		decision.Record(ctx, decision.New(vocabulary.PromptDeferred, "delivery_window", append(facts, window...)...))
 	default:
-		decision.Record(ctx, decision.New(vocabulary.PromptDeferred, "quiet_hours", facts...))
+		decision.Record(ctx, decision.New(vocabulary.PromptDeferred, "quiet_hours", append(facts, quiet...)...))
 	}
 }
 
 // allowedTimeFacts are the rules that left no time before a deadline.
 func allowedTimeFacts(notification *model.Notification, settings *model.AnchorSettings, deadline *timestamp.Time) []decision.Fact {
 	facts := []decision.Fact{decision.Name("deadline_at", atOrNone(deadline)), decision.Bool("quiet_enabled", settings.QuietEnabled)}
-	if settings.QuietEnabled {
-		facts = append(facts, decision.Name("quiet_hours", settings.QuietStart+"-"+settings.QuietEnd))
+	facts = append(facts, quietHoursFacts(settings)...)
+
+	return append(facts, deliveryWindowFacts(notification)...)
+}
+
+// quietHoursFacts are the owner's quiet hours, such as "22:00-06:00", if they are on.
+func quietHoursFacts(settings *model.AnchorSettings) []decision.Fact {
+	if !settings.QuietEnabled {
+		return nil
 	}
 
-	if notification.DeliveryWindowStart != nil && notification.DeliveryWindowEnd != nil {
-		facts = append(facts, decision.Name("delivery_window", *notification.DeliveryWindowStart+"-"+*notification.DeliveryWindowEnd))
+	return []decision.Fact{decision.Name("quiet_hours", settings.QuietStart+"-"+settings.QuietEnd)}
+}
+
+// deliveryWindowFacts are the notification's own window, if it has one.
+func deliveryWindowFacts(notification *model.Notification) []decision.Fact {
+	if notification.DeliveryWindowStart == nil || notification.DeliveryWindowEnd == nil {
+		return nil
 	}
 
-	return facts
+	return []decision.Fact{decision.Name("delivery_window", *notification.DeliveryWindowStart+"-"+*notification.DeliveryWindowEnd)}
 }
 
 // retryNote says that the same message will be sent again, and what set the delay.
@@ -169,16 +192,16 @@ func (w *Workers) recordSpaced(ctx context.Context, key string, note decision.No
 	decision.Record(ctx, note)
 }
 
-// notificationEnded counts a notification that a rule of Anchor's ended. An update
-// that found it ended in another state changed nothing and is not counted. One that
-// found it in the same state looks like a change, so a caller that can meet its own
-// earlier work checks the state before.
+// notificationEnded counts a notification that a rule of Anchor's or the owner's
+// answer ended, and writes the line that says so. An update that found it ended
+// already changed nothing: whoever ended it has counted it.
 func notificationEnded(ctx context.Context, updated *model.Notification, state model.NotificationState, reason metrics.EndReason) bool {
-	if updated.State != state {
+	if updated.State != state || updated.Unchanged {
 		return false
 	}
 
 	metrics.NotificationsEnded(ctx, string(state), reason, 1)
+	slog.InfoContext(ctx, "Anchor notification ended", append(notificationFields(updated), "state", state, "reason", reason)...)
 
 	return true
 }
