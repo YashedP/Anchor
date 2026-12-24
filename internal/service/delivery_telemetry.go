@@ -30,6 +30,7 @@ const (
 	deliveryCycleKey     = attribute.Key("anchor.delivery.cycle")
 	deliveryAttemptKey   = attribute.Key("anchor.delivery.attempt")
 	deliveryQueuedForKey = attribute.Key("anchor.delivery.queued_seconds")
+	deliveryQueuedMSKey  = attribute.Key("anchor.delivery.queued_ms")
 	deliveryOutcomeKey   = attribute.Key("outcome")
 	deliveryUrgencyKey   = attribute.Key("urgency")
 	deliveryErrorTypeKey = attribute.Key("error.type")

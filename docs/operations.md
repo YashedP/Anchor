@@ -332,6 +332,8 @@ restart starts the hour again.
 - No title, message, rule name, provider credential, response link, or callback id is on a span.
 - A tick records at most 40 statements, an item 100 statements and 20 calls (5 held back for failed or slow ones).
 - The caller of a refused request is told no more than before: the reasons are on the span and in the log only.
+- An item's trace names its tick's in `anchor.tick_trace_id`. The two are separate traces, so a search for one rule or notification finds a small one.
+- A notification that ends has one line, `Anchor notification ended`, written where `anchor.notifications.ended` is counted (`notificationEnded`, `repository.NotificationsEnded`).
 - One failure has one line, written where its ids are known.
 - What waits is measured once a minute by one statement that only reads (`internal/repository/backlog.go`). If it fails, the gauges keep their last values and the loops go on.
 - A metric's label value comes from a fixed list written in the code. Never use an id, an email address, a URL or an error message as a label; ids belong in logs and traces. Never call a label `job` or `instance`: Prometheus sets both itself.
@@ -536,6 +538,18 @@ call.End(telemetry.StatusCode(response), err)
 - The client's transport must not be wrapped, or it records the path after all.
 
 ## Scheduled authentication cleanup
+
+Nothing in this repository schedules the cleanup: `compose.yaml` has no service for
+it, the server does not run it, and CI only builds it. The schedule has to be made in
+the deployment platform. In Dokploy that is a schedule of the app that runs the
+command below in the running container, with a name of its own for its metrics and
+its output sent to Loki:
+
+```bash
+sh -c 'OTEL_SERVICE_NAME=anchor-dbcleanup /app/dbcleanup -batch-size=500 -max-batches=10 > /proc/1/fd/1 2>&1'
+```
+
+Whether it runs is [question 11 of the guide](guides/investigating.md#11-did-the-last-cleanup-run-what-did-it-do-and-what-is-left).
 
 Run `/app/dbcleanup -batch-size=500 -max-batches=10` hourly using the deployment
 platform's scheduler. It removes expired authentication grants, email

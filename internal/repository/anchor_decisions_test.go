@@ -212,12 +212,12 @@ func TestThePauseSaysWhatItSuppressed(t *testing.T) {
 }
 
 // Hypothesis: the likeliest answer to "why was it late" is on no line, or does not
-// say which rule moved the prompt and until when.
+// say which rule moved the prompt, from and to which local time, and until when.
 func TestADeferredPromptSaysUntilWhen(t *testing.T) {
-	for reason, quiet := range map[string]string{
-		"quiet_hours":                     "UPDATE anchor_settings SET quiet_enabled=TRUE, quiet_start='11:00', quiet_end='15:00'",
-		"delivery_window":                 "UPDATE anchor_settings SET quiet_enabled=FALSE",
-		"quiet_hours_and_delivery_window": "UPDATE anchor_settings SET quiet_enabled=TRUE, quiet_start='11:00', quiet_end='14:00'",
+	for reason, test := range map[string]struct{ quiet, hours, window string }{
+		"quiet_hours":                     {"UPDATE anchor_settings SET quiet_enabled=TRUE, quiet_start='11:00', quiet_end='15:00'", "11:00-15:00", ""},
+		"delivery_window":                 {"UPDATE anchor_settings SET quiet_enabled=FALSE", "", "15:00-20:00"},
+		"quiet_hours_and_delivery_window": {"UPDATE anchor_settings SET quiet_enabled=TRUE, quiet_start='11:00', quiet_end='14:00'", "11:00-14:00", "15:00-20:00"},
 	} {
 		t.Run(reason, func(t *testing.T) {
 			traced := newTracedWorkers(t)
@@ -227,9 +227,10 @@ func TestADeferredPromptSaysUntilWhen(t *testing.T) {
 					input.DeliveryWindowStart, input.DeliveryWindowEnd = &start, &end
 				}
 			})
-			traced.exec(quiet)
+			traced.exec(test.quiet)
 			traced.want(traced.workers.RunSweeper,
-				"prompt_deferred "+reason+" notification_id="+notification.ID+" until=2026-07-04T15:00:00Z urgency=routine origin=api")
+				"prompt_deferred "+reason+" notification_id="+notification.ID+" until=2026-07-04T15:00:00Z urgency=routine origin=api"+
+					" quiet_hours="+test.hours+" delivery_window="+test.window)
 			traced.want(traced.workers.RunSweeper) // It is not due any more.
 
 			if traced.decisionLines(reason) != 1 {
@@ -860,6 +861,7 @@ func TestOddRowsAndLostRacesAreExplained(t *testing.T) {
 
 		return err
 	}, "gave_up reminder_changed count=1 rule_id="+reminder.ID)
+	traced.lines.Expect("Anchor notification ended", map[string]any{"state": "canceled", "reason": "reminder_changed", "rule_id": reminder.ID})
 
 	// An answer reached the row between the dispatcher's claim and its look at it.
 	ended := traced.create("ended", model.UrgencyRoutine)

@@ -30,32 +30,35 @@ import (
 
 // The names of the jobs: trace roots, and the job.name label of job.runs.
 const (
-	jobScheduler       = "anchor.scheduler"
-	jobSchedulerRule   = "anchor.scheduler.rule"
-	jobSweeper         = "anchor.sweeper"
-	jobSweeperItem     = "anchor.sweeper.notification"
-	jobDelivery        = "anchor.delivery"
-	jobReconciler      = "anchor.reconciler"
-	jobReconcilerItem  = "anchor.reconciler.receipt"
-	workerScheduler    = "scheduler"
-	workerDispatcher   = "dispatcher"
-	workerSweeper      = "notification_sweeper"
-	workerReconciler   = "receipt_reconciler"
-	triggerTimer       = "timer"
-	triggerCallback    = "callback"
-	phasePrepare       = "prepare"
-	phaseStoreResult   = "store result"
-	phaseReconcile     = "reconcile receipts"
-	receiptStepCancel  = "cancel"
-	receiptStepCheck   = "check"
-	receiptStepExpire  = "expire"
-	decidedByAnchor    = "anchor_clock"
-	decidedByPushover  = "pushover"
-	promptEscalation   = "escalation"
-	promptCalendar     = "calendar_step"
-	promptSnooze       = "snooze_replay"
-	promptGrace        = "completion_grace_replay"
-	noTimeLeft         = "none"
+	jobScheduler      = "anchor.scheduler"
+	jobSchedulerRule  = "anchor.scheduler.rule"
+	jobSweeper        = "anchor.sweeper"
+	jobSweeperItem    = "anchor.sweeper.notification"
+	jobDelivery       = "anchor.delivery"
+	jobReconciler     = "anchor.reconciler"
+	jobReconcilerItem = "anchor.reconciler.receipt"
+	workerScheduler   = "scheduler"
+	workerDispatcher  = "dispatcher"
+	workerSweeper     = "notification_sweeper"
+	workerReconciler  = "receipt_reconciler"
+	triggerTimer      = "timer"
+	triggerCallback   = "callback"
+	phasePrepare      = "prepare"
+	phaseStoreResult  = "store result"
+	phaseReconcile    = "reconcile receipts"
+	receiptStepCancel = "cancel"
+	receiptStepCheck  = "check"
+	receiptStepExpire = "expire"
+	decidedByAnchor   = "anchor_clock"
+	decidedByPushover = "pushover"
+	promptEscalation  = "escalation"
+	promptCalendar    = "calendar_step"
+	promptSnooze      = "snooze_replay"
+	promptGrace       = "completion_grace_replay"
+	noTimeLeft        = "none"
+	// actionCompleteNext is what the owner did to a rule's next run, beside the
+	// answers to a notification.
+	actionCompleteNext = "complete_next"
 	ruleKindAutomation = "automation"
 )
 
@@ -87,12 +90,14 @@ const (
 	reasonKey             = attribute.Key("anchor.reason")
 	triggerKey            = attribute.Key("anchor.trigger")
 	requestTraceIDKey     = attribute.Key("anchor.request_trace_id")
+	tickTraceIDKey        = attribute.Key("anchor.tick_trace_id")
 	dueAtKey              = attribute.Key("anchor.due_at")
 	lagSecondsKey         = attribute.Key("anchor.lag_seconds")
 	nextDueAtKey          = attribute.Key("anchor.next_due_at")
 	nextPromptAtKey       = attribute.Key("anchor.next_prompt_at")
 	promptNumberKey       = attribute.Key("anchor.prompt.number")
 	promptKindKey         = attribute.Key("anchor.prompt.kind")
+	promptsAgainKey       = attribute.Key("anchor.prompt.again")
 	notificationStateKey  = attribute.Key("anchor.notification.state")
 	notificationReplayKey = attribute.Key("anchor.notification.replay")
 	actionKey             = attribute.Key("anchor.action")
@@ -158,7 +163,8 @@ type work struct {
 
 type workKey struct{}
 
-// runWork runs one tick or item as a job and reports whether it was quiet.
+// runWork runs one tick or item as a job and reports whether it was quiet. An
+// item's trace is its own, and names the trace of the tick it ran in.
 func runWork(
 	ctx context.Context,
 	name string,
@@ -168,14 +174,26 @@ func runWork(
 ) (bool, error) {
 	options = append(options, decision.PerJob("job"))
 	current := &work{}
+	tick, _ := ctx.Value(workKey{}).(*work)
 	err := telemetry.RunJob(ctx, name, func(ctx context.Context, job *telemetry.Job) error {
 		current.job, current.span = job, trace.SpanFromContext(ctx)
 		job.SetAttributes(attributes...)
+		job.SetAttributes(tickAttributes(tick)...)
 
 		return fn(context.WithValue(ctx, workKey{}, current))
 	}, options...)
 
 	return current.quiet && err == nil, err //nolint:wrapcheck // The run's own error.
+}
+
+// tickAttributes name the trace of the tick an item was worked on in. tick is nil
+// for a job that is no item.
+func tickAttributes(tick *work) []attribute.KeyValue {
+	if tick == nil || !tick.span.SpanContext().HasTraceID() {
+		return nil
+	}
+
+	return []attribute.KeyValue{tickTraceIDKey.String(tick.span.SpanContext().TraceID().String())}
 }
 
 func itemOptions() []telemetry.JobOption {
@@ -202,6 +220,14 @@ func noteWork(ctx context.Context, attributes ...attribute.KeyValue) {
 func failWork(ctx context.Context) {
 	if current, ok := ctx.Value(workKey{}).(*work); ok {
 		current.span.SetStatus(codes.Error, "")
+	}
+}
+
+// noteState puts a notification's state on the trace again after the work changed
+// it. notificationAttributes and the delivery's preparation put the one before.
+func noteState(ctx context.Context, updated *model.Notification) {
+	if updated != nil {
+		noteWork(ctx, notificationStateKey.String(string(updated.State)))
 	}
 }
 
@@ -582,17 +608,33 @@ func notificationCreated(ctx context.Context, notification *model.Notification, 
 		"response_requirement", notification.ResponseRequirement,
 		"due_at", notification.DueAt.String(),
 	)
-	if notification.State == model.NotificationSuppressed {
+
+	suppressed := notification.State == model.NotificationSuppressed
+	if suppressed {
 		noteWork(ctx, reasonKey.String(reasonGlobalPause))
 
 		fields = append(fields, "reason", reasonGlobalPause, "paused_until", atOrNone(pausedUntil))
 
 		decided(ctx, notification, decision.New(vocabulary.NotificationSuppressed, "global_pause",
 			decision.Name("paused_until", atOrNone(pausedUntil))).LoggedElsewhere())
-		notificationEnded(ctx, notification, model.NotificationSuppressed, metrics.EndedGlobalPause)
 	}
 
 	slog.InfoContext(ctx, "Anchor notification created", fields...)
+
+	if suppressed {
+		notificationEnded(ctx, notification, model.NotificationSuppressed, metrics.EndedGlobalPause)
+	}
+}
+
+// completedEarly records that the owner completed an Automation's next run before
+// it was due. That run is a notification created as completed, which is never sent,
+// and the scheduler never sees it.
+func completedEarly(ctx context.Context, notification *model.Notification, nextDueAt *timestamp.Time) {
+	noteWork(ctx, nextDueAtKey.String(atOrNone(nextDueAt)))
+	slog.InfoContext(ctx, "Anchor automation run completed early", append(notificationFields(notification),
+		"due_at", notification.DueAt.String(),
+		"next_due_at", atOrNone(nextDueAt),
+	)...)
 }
 
 // notificationReplayed marks a request whose idempotency key was seen before:
@@ -637,7 +679,7 @@ func acknowledged(ctx context.Context, updated *model.Notification, graceEnds ti
 
 // notificationAnswered records the owner's answer, however it came in.
 func notificationAnswered(ctx context.Context, before, after *model.Notification, action string) {
-	noteWork(ctx, notificationStateKey.String(string(after.State)))
+	noteState(ctx, after)
 
 	// The row keeps its last value when a notification ends.
 	next := noTimeLeft
@@ -654,6 +696,23 @@ func notificationAnswered(ctx context.Context, before, after *model.Notification
 
 	if !before.Terminal() && after.Terminal() {
 		notificationEnded(ctx, after, after.State, metrics.EndedByOwner)
+	}
+}
+
+// promptsAgain says whether Anchor prompts once more, at next, when nobody answers
+// the prompt that was just queued. The row has a next time either way: at that
+// time an inform notification has ended, and one that used all its prompts, or
+// whose deadline has passed, is ended.
+func promptsAgain(notification *model.Notification, promptNumber int, next *timestamp.Time) bool {
+	switch {
+	case next == nil, notification.ResponseRequirement == model.ResponseInform:
+		return false
+	case notification.DeadlineAt != nil && !next.Before(notification.DeadlineAt.Time):
+		return false
+	case notification.ScheduleState.State != nil:
+		return true // next is a step of its calendar.
+	default:
+		return promptNumber < notification.MaximumPrompts
 	}
 }
 

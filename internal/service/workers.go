@@ -60,6 +60,8 @@ type Workers struct {
 	// confirmedCancels holds receipts Pushover confirmed canceled, until the
 	// reconciler clears them from their rows.
 	confirmedCancels repeatGate
+	// queued has the exact times deliveries were queued at, for the record.
+	queued queuedTimes
 }
 
 const (
@@ -664,6 +666,7 @@ func (w *Workers) sweepNotification(ctx context.Context, notification *model.Not
 		if err != nil {
 			return err
 		}
+		noteState(ctx, updated)
 		if notificationEnded(ctx, updated, model.NotificationMissed, metrics.EndedDeadline) {
 			decision.Record(ctx, decision.New(vocabulary.NotificationMissed, "deadline_passed",
 				decision.Time("deadline_at", notification.DeadlineAt.Time), decision.Int("prompts_sent", notification.PromptCount),
@@ -731,6 +734,7 @@ func (w *Workers) sweepNotification(ctx context.Context, notification *model.Not
 				return updateErr
 			}
 			noteOutcome(ctx, outcomeMissed, reasonNoAllowedTime)
+			noteState(ctx, updated)
 			if notificationEnded(ctx, updated, model.NotificationMissed, metrics.EndedNoAllowedTime) {
 				decision.Record(ctx, decision.New(vocabulary.NotificationMissed, "no_allowed_time",
 					append(allowedTimeFacts(notification, settings, notification.DeadlineAt),
@@ -745,7 +749,7 @@ func (w *Workers) sweepNotification(ctx context.Context, notification *model.Not
 			if deferErr := w.repo.DeferNotification(ctx, notification.UserID, notification.ID, timestamp.From(allowedAt), now); deferErr != nil {
 				return deferErr
 			}
-			deferPrompt(ctx, delayedBy, timestamp.From(allowedAt), urgency)
+			deferPrompt(ctx, notification, settings, delayedBy, timestamp.From(allowedAt), urgency)
 			return nil
 		}
 	}
@@ -763,9 +767,10 @@ func (w *Workers) sweepNotification(ctx context.Context, notification *model.Not
 	if urgency == model.UrgencyEmergency {
 		nextPromptAt = now.Add(30 * time.Minute)
 	}
+	var updated *model.Notification
 	var queueErr error
 	if snoozedReplay {
-		_, queueErr = w.repo.QueueSnoozedDelivery(
+		updated, queueErr = w.repo.QueueSnoozedDelivery(
 			ctx,
 			delivery,
 			notification.PromptCount,
@@ -773,7 +778,7 @@ func (w *Workers) sweepNotification(ctx context.Context, notification *model.Not
 			now,
 		)
 	} else if completionGraceReplay {
-		_, queueErr = w.repo.QueueCompletionGraceDelivery(
+		updated, queueErr = w.repo.QueueCompletionGraceDelivery(
 			ctx,
 			delivery,
 			notification.PromptCount,
@@ -781,7 +786,7 @@ func (w *Workers) sweepNotification(ctx context.Context, notification *model.Not
 			now,
 		)
 	} else {
-		_, queueErr = w.repo.QueueDeliveryAndAdvancePrompt(
+		updated, queueErr = w.repo.QueueDeliveryAndAdvancePrompt(
 			ctx,
 			delivery,
 			notification.PromptCount,
@@ -796,7 +801,8 @@ func (w *Workers) sweepNotification(ctx context.Context, notification *model.Not
 	} else if queueErr != nil {
 		return queueErr
 	}
-	w.deliveryQueued(ctx, notification, delivery, &nextPromptAt,
+	noteState(ctx, updated)
+	w.deliveryQueued(ctx, notification, delivery, nextPromptNumber, &nextPromptAt,
 		"escalation_position", nextPromptNumber,
 		"completion_grace_replay", completionGraceReplay,
 		"snooze_replay", snoozedReplay,
@@ -811,15 +817,18 @@ func (w *Workers) deliveryQueued(
 	ctx context.Context,
 	notification *model.Notification,
 	delivery *model.NotificationDelivery,
+	promptNumber int,
 	nextPromptAt *timestamp.Time,
 	fields ...any,
 ) {
+	w.queued.add(delivery.ID, w.clock.Now())
 	w.released(notification.ID)
+	again := promptsAgain(notification, promptNumber, nextPromptAt)
 	noteOutcome(ctx, outcomeQueued, "")
 	noteWork(ctx, deliveryIDKey.String(delivery.ID), deliveryCycleKey.Int(delivery.Cycle),
-		nextPromptAtKey.String(atOrNone(nextPromptAt)))
-	slog.InfoContext(ctx, "Anchor delivery queued",
-		append(append(deliveryFields(notification, delivery), "next_prompt_at", atOrNone(nextPromptAt)), fields...)...)
+		nextPromptAtKey.String(atOrNone(nextPromptAt)), promptsAgainKey.Bool(again))
+	slog.InfoContext(ctx, "Anchor delivery queued", append(append(deliveryFields(notification, delivery),
+		"next_prompt_at", atOrNone(nextPromptAt), "prompts_again", again), fields...)...)
 }
 
 // holdUndelivered records a prompt that waits because the owner has no Pushover
@@ -905,7 +914,7 @@ func (w *Workers) processCalendarNotification(ctx context.Context, notification 
 			if err := w.repo.DeferNotification(ctx, notification.UserID, notification.ID, timestamp.From(allowedAt), now); err != nil {
 				return err
 			}
-			deferPrompt(ctx, delayedBy, timestamp.From(allowedAt), urgency)
+			deferPrompt(ctx, notification, settings, delayedBy, timestamp.From(allowedAt), urgency)
 
 			return nil
 		}
@@ -932,14 +941,16 @@ func (w *Workers) processCalendarNotification(ctx context.Context, notification 
 		return err
 	}
 	delivery := newDelivery(notification, integration.ID, 0, urgency, now)
-	if _, err := w.repo.QueueCalendarDelivery(ctx, delivery, notification.PromptCount, expectedStep, urgency, state, next, now); err != nil {
+	updated, err := w.repo.QueueCalendarDelivery(ctx, delivery, notification.PromptCount, expectedStep, urgency, state, next, now)
+	if err != nil {
 		return err
 	}
 	if folded > 0 {
 		decision.Record(ctx, decision.New(vocabulary.PromptSkipped, "later_steps_folded",
 			decision.Int("count", folded), decision.Int("step", expectedStep), decision.ID("delivery_id", delivery.ID)))
 	}
-	w.deliveryQueued(ctx, notification, delivery, next,
+	noteState(ctx, updated)
+	w.deliveryQueued(ctx, notification, delivery, notification.PromptCount+1, next,
 		"calendar_step", expectedStep,
 		"completion_grace_replay", promptKind == promptGrace,
 		"snooze_replay", promptKind == promptSnooze,
@@ -1131,6 +1142,7 @@ func (w *Workers) prepareDeliveryDispatch(
 		if err != nil {
 			return nil, err
 		}
+		noteState(ctx, updated)
 		if notificationEnded(ctx, updated, model.NotificationMissed, metrics.EndedDeadline) {
 			decision.Record(ctx, decision.New(vocabulary.NotificationMissed, "deadline_passed_in_queue",
 				decision.Time("deadline_at", notification.DeadlineAt.Time),
@@ -1220,7 +1232,9 @@ func (w *Workers) storeSendResult(
 	sendErr error,
 	expire int,
 ) error {
-	finished := timestamp.From(w.clock.Now())
+	answered := w.clock.Now()
+	finished := timestamp.From(answered)
+	queuedFor := w.noteQueued(ctx, delivery, answered)
 	attemptNumber, countErr := w.repo.DeliveryAttemptCount(ctx, delivery.ID)
 	if countErr != nil {
 		if sendErr == nil {
@@ -1246,7 +1260,7 @@ func (w *Workers) storeSendResult(
 	}
 
 	if sendErr == nil {
-		return w.acceptProviderDelivery(ctx, delivery, notification, attempt, result, finished, expire)
+		return w.acceptProviderDelivery(ctx, delivery, notification, attempt, result, finished, expire, queuedFor)
 	}
 
 	return w.handleProviderDeliveryFailure(
@@ -1269,6 +1283,7 @@ func (w *Workers) acceptProviderDelivery(
 	result pushover.SendResult,
 	finished timestamp.Time,
 	expire int,
+	queuedFor []any,
 ) error {
 	// The provider has the message whatever happens to the bookkeeping below.
 	w.metrics.recordOutcome(ctx, delivery, deliveryOutcomeAccepted, "")
@@ -1311,11 +1326,12 @@ func (w *Workers) acceptProviderDelivery(
 		return w.sentButNotRecorded(ctx, delivery, notification, receipt != nil, err)
 	}
 	noteWork(ctx, nextPromptAtKey.String(atOrNone(nextPromptAt)))
-	slog.InfoContext(ctx, "Anchor delivery accepted", append(deliveryFields(notification, delivery),
+	w.queued.forget(delivery.ID)
+	slog.InfoContext(ctx, "Anchor delivery accepted", append(append(deliveryFields(notification, delivery),
 		"attempt", attempt.AttemptNumber,
 		"urgency", urgencyLabel(delivery.Priority),
 		"queued_seconds", secondsSince(finished, &delivery.CreatedAt),
-		"next_prompt_at", atOrNone(nextPromptAt))...)
+		"next_prompt_at", atOrNone(nextPromptAt)), queuedFor...)...)
 
 	if err := w.repo.MarkConnectionHealth(ctx, delivery.UserID, model.ConnectionHealthy, finished); err != nil && !interrupted(ctx) {
 		connectionHealthNotSaved(ctx, delivery.UserID, model.ConnectionHealthy, err)
@@ -1325,6 +1341,19 @@ func (w *Workers) acceptProviderDelivery(
 	}
 
 	return nil
+}
+
+// noteQueued puts on the trace how long the delivery had been queued when Pushover
+// answered, and returns the same for a line. It is empty when this process did not
+// queue the delivery.
+func (w *Workers) noteQueued(ctx context.Context, delivery *model.NotificationDelivery, answered time.Time) []any {
+	waited, known := w.queued.since(delivery.ID, answered)
+	if !known {
+		return nil
+	}
+	noteWork(ctx, deliveryQueuedMSKey.Int64(waited.Milliseconds()))
+
+	return []any{"queued_ms", waited.Milliseconds()}
 }
 
 // sentButNotRecorded writes the line of the one failure that can repeat a message
@@ -1399,7 +1428,9 @@ func (w *Workers) handleProviderDeliveryFailure(
 		updated, err := w.repo.UpdateNotificationState(ctx, notification.UserID, notification.ID,
 			[]model.NotificationState{model.NotificationActive, model.NotificationQueued},
 			model.NotificationDeliveryFailed, finished, nil, nil)
+		w.queued.forget(delivery.ID)
 		if err == nil {
+			noteState(ctx, updated)
 			notificationEnded(ctx, updated, model.NotificationDeliveryFailed, metrics.EndedRefused)
 		}
 		slog.ErrorContext(ctx, "Anchor delivery failed",
@@ -1522,7 +1553,9 @@ func (w *Workers) exhaustDeliveryRecovery(
 		nil,
 		nil,
 	)
+	w.queued.forget(delivery.ID)
 	if err == nil {
+		noteState(ctx, updated)
 		notificationEnded(ctx, updated, model.NotificationDeliveryFailed, metrics.EndedRecoveryWindow)
 	}
 	slog.ErrorContext(ctx, "Anchor delivery recovery window exhausted",
@@ -1572,6 +1605,7 @@ func (w *Workers) finishInformDelivery(
 	if err != nil {
 		return err
 	}
+	noteState(ctx, updated)
 	notificationEnded(ctx, updated, model.NotificationSent, metrics.EndedDelivered)
 	if delivery.Priority == 2 && receipt != nil {
 		if err := w.repo.RevokeResponseTokens(ctx, notification.UserID, notification.ID, finished); err != nil {
