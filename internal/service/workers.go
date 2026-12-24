@@ -1848,6 +1848,10 @@ func (w *Workers) checkActiveReceipt(ctx context.Context, delivery *model.Notifi
 		if updateErr != nil {
 			return false, updateErr
 		}
+		if terminal {
+			// At once: a pass that is cut off below finds it ended the next time.
+			notificationEnded(ctx, updated, model.NotificationAcknowledged, metrics.EndedByPushover)
+		}
 		if markErr := w.repo.MarkReceiptAcknowledged(ctx, delivery.ID, now); markErr != nil {
 			return false, markErr
 		}
@@ -1856,7 +1860,6 @@ func (w *Workers) checkActiveReceipt(ctx context.Context, delivery *model.Notifi
 			"state", updated.State, "next_prompt_at", atOrNone(updated.NextPromptAt))...)
 		acknowledged(ctx, updated, next)
 		if terminal {
-			notificationEnded(ctx, updated, model.NotificationAcknowledged, metrics.EndedByPushover)
 			return true, w.cleanupNotification(ctx, updated, now)
 		}
 		if cancelErr := w.cancelNotificationReceipts(ctx, updated, now); cancelErr != nil {

@@ -337,7 +337,7 @@ In the night to 24 December 2026 the median over 21 deliveries was 7.0 s.
    No `queued` line after `until` means that the sweeper did not reach it, that it ended in the meantime (`Anchor notification ended`), or that it was put off again (a second `prompt_deferred`).
 
    A snooze is an answer of the owner's: the event `snoozed`, and `snoozed_until`. On a line it is `Anchor notification answered` with `action` `snooze`. A Reminder's calendar steps are in `notifications.schedule_state`.
-4. **The queue.** `queued_ms` on `Anchor delivery accepted` is the time from the queue to Pushover's yes, and `anchor.delivery.queued_ms` on the trace is the same number. The two older numbers come from whole seconds and can be one off: `queued_seconds` on the line is up to Pushover's yes, `anchor.delivery.queued_seconds` on the trace up to the moment the dispatcher took it. Was the delivery held?
+4. **The queue.** `queued_ms` on `Anchor delivery accepted` is the time from the queue to Pushover's yes, and `anchor.delivery.queued_ms` on the trace is the same number. Both are missing when the delivery was queued before the server's last start, or while the server already remembered 1,000 others queued within the hour before: it remembers no more. The two older numbers come from whole seconds and can be one off: `queued_seconds` on the line is up to Pushover's yes, `anchor.delivery.queued_seconds` on the trace up to the moment the dispatcher took it. Was the delivery held?
 
    ```logql
    {service_name="anchor-api"} |= "<notification id>" | json | msg=~"Anchor queued delivery.*|Anchor held delivery resumed"
@@ -399,12 +399,21 @@ the oldest delivery of any urgency has a turn (`anchor.delivery.claim_order`
 ### 2. Why Was It Never Delivered, Or Why Did It End Missed, Suppressed Or Failed?
 
 Without the database, its end is on a line, and the `reason` there is the first
-part of the answer. No such line means that it is still open, or that it is
-[from an older build](#lines-from-older-builds):
+part of the answer:
 
 ```logql
 {service_name="anchor-api"} |= "<notification id>" | json | msg="Anchor notification ended" | line_format "{{.time}} {{.state}} {{.reason}} {{.trace_id}}"
 ```
+
+Without such a line it is one of these:
+
+| It is | How to tell |
+| --- | --- |
+| Still open | None of the others. Its last line is one of a prompt, a delivery or an answer that did not end it |
+| A run that the owner completed early | `Anchor notification created` has `state` `completed`, and `Anchor automation run completed early` has the same `notification_id` |
+| Deleted with its Automation, or with the account | A later decision `gave_up` with `automation_deleted` and the `rule_id` of its `created` line, or with `account_deleted` and its `user_id`. The row is gone too |
+| One of more than 100 that a single change of the owner's ended | A later decision with a `count` over 100: `pause_started` or `credentials_cleared` for its `user_id`, `reminder_changed` or `reminder_deleted` for its `rule_id`. Only the first 100 have a line, and which those are is not said: without the database, any that was open then and has no line of its own is one of them. An Emergency is not ended by a pause |
+| From an older build | Its time is [before the line was written](#lines-from-older-builds) |
 
 1. Is there a row, or a line `Anchor notification created` with its id? If not, go to [question 4](#4-a-service-says-it-sent-a-notification-what-did-anchor-do-with-it) (a service sent it) or [question 5](#5-why-did-this-automation-or-reminder-not-fire-or-fire-at-that-time) (a rule should have).
 2. Read `state`, in the row or on `Anchor notification ended`, and take the reason from the decision:
@@ -1136,7 +1145,7 @@ some thousand lines, so begin with the counts.
    sum by (api_key_id, status, problem_code) (count_over_time({service_name="anchor-api"} |= "http request" | json | msg="http request" | route="/v1/notifications" | method="POST" [16h]))
    ```
 
-4. Which were not accepted by Pushover. No result is the good answer. One created in the last seconds of the period, or put off by quiet hours, is in it too:
+4. Which were not accepted by Pushover. No result is the good answer. One created in the last seconds of the period, or put off by quiet hours, is in it too. With more than about 500 notifications in the period Loki refuses the query, because by default it returns at most 500 series: narrow the period and ask for each part:
 
    ```logql
    sum by (notification_id) (count_over_time({service_name="anchor-api"} |= "Anchor notification created" | json | msg="Anchor notification created" | state="queued" [16h])) unless sum by (notification_id) (count_over_time({service_name="anchor-api"} |= "Anchor delivery accepted" | json | msg="Anchor delivery accepted" [16h]))
@@ -1363,7 +1372,7 @@ Anchor's own:
 | `anchor.tick_trace_id` | `anchor.scheduler.rule`, `anchor.sweeper.notification`, `anchor.reconciler.receipt` | The trace id of the tick or pass it was worked on in, with its leading zeros | app |
 | `anchor.prompt.number`, `anchor.prompt.kind` | `anchor.sweeper.notification` | Which prompt; `escalation`, `calendar_step`, `snooze_replay` or `completion_grace_replay` | app |
 | `anchor.delivery.queued_seconds`, `anchor.delivery.attempt_lag_seconds` | `anchor.delivery` | From the delivery being made, and from this attempt being due, to the dispatcher taking it. From whole seconds, so up to one off | app |
-| `anchor.delivery.queued_ms` | `anchor.delivery` with an answer of Pushover's, or none in time | From the delivery being queued to that answer, retries included. Missing when it was queued before the server's last start | app |
+| `anchor.delivery.queued_ms` | `anchor.delivery` with an answer of Pushover's, or none in time | From the delivery being queued to that answer, retries included. Missing when it was queued before the server's last start, or while 1,000 others less than an hour old were remembered already | app |
 | `anchor.delivery.attempt` | `anchor.delivery` | Which attempt | app |
 | `anchor.delivery.claim_order` | `anchor.delivery` | `most_urgent_first`, or `oldest_first` after ten urgent ones | app |
 | `anchor.delivery.lease_recovered` | `anchor.delivery` | An earlier try was cut off, and may have arrived | app |
@@ -1473,7 +1482,7 @@ came from a rule, `rule_id` and `automation_id`; one about a delivery also
 | `Anchor notification answered` | INFO | `action`, `state`, `already_ended`, `next_prompt_at` | `already_ended`: the answer changed nothing |
 | `Anchor scheduler due-automation summary` | INFO | `due_automations`, `scheduler_lag_seconds` | Once a tick with due Automations |
 | `Anchor delivery queued` | INFO | `next_prompt_at`, `prompts_again`, `urgency`, `escalation_position` or `calendar_step`, `snooze_replay`, `completion_grace_replay` | A prompt became a delivery. `prompts_again` says whether Anchor will prompt once more if nobody answers. When it is false, `next_prompt_at` is only what the row says: nothing is sent then, because an `inform` notification has ended by that time, all prompts are used, or the deadline comes first |
-| `Anchor delivery accepted` | INFO | `attempt`, `queued_ms`, `queued_seconds`, `next_prompt_at`, `urgency` | Pushover took it. `queued_ms` is exact, and missing when the delivery was queued before the server's last start; `queued_seconds` is from whole seconds. For a birthday or an expiration, read `next_prompt_at` from the queued line: here it is a minute later, or the end of an Emergency's receipt, and no step is due then |
+| `Anchor delivery accepted` | INFO | `attempt`, `queued_ms`, `queued_seconds`, `next_prompt_at`, `urgency` | Pushover took it. `queued_ms` is exact, and missing when the delivery was queued before the server's last start or while 1,000 others less than an hour old were remembered already; `queued_seconds` is from whole seconds. For a birthday or an expiration, read `next_prompt_at` from the queued line: here it is a minute later, or the end of an Emergency's receipt, and no step is due then |
 | `Anchor delivery retry scheduled` | WARN | `attempt`, `next_attempt_at`, `retry_rule`, `clipped`, `safe_error`, `error_kind` | Pushover failed, and it will be tried again |
 | `Anchor delivery suspended for invalid credentials` | WARN | `attempt`, `safe_error` | Every delivery of this owner now waits |
 | `Anchor delivery failed` | ERROR | `attempt`, `safe_error` | Refused for good; the message is lost |

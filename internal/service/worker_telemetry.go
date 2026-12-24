@@ -690,7 +690,7 @@ func notificationAnswered(ctx context.Context, before, after *model.Notification
 	slog.InfoContext(ctx, "Anchor notification answered", append(notificationFields(after),
 		"action", action,
 		"state", after.State,
-		"already_ended", before.Terminal(),
+		"already_ended", before.Terminal() || after.Unchanged,
 		"next_prompt_at", next,
 	)...)
 

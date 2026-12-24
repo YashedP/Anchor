@@ -193,12 +193,10 @@ func (w *Workers) recordSpaced(ctx context.Context, key string, note decision.No
 }
 
 // notificationEnded counts a notification that a rule of Anchor's or the owner's
-// answer ended, and writes the line that says so. An update that found it ended in
-// another state changed nothing and is not counted. One that found it in the same
-// state looks like a change, so a caller that can meet its own earlier work checks
-// the state before.
+// answer ended, and writes the line that says so. An update that found it ended
+// already changed nothing: whoever ended it has counted it.
 func notificationEnded(ctx context.Context, updated *model.Notification, state model.NotificationState, reason metrics.EndReason) bool {
-	if updated.State != state {
+	if updated.State != state || updated.Unchanged {
 		return false
 	}
 

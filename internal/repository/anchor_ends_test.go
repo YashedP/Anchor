@@ -313,3 +313,90 @@ func TestAnItemNamesItsTick(t *testing.T) {
 	traced.pushover.receipt = pushoverAcknowledged
 	joined(traced.workers.RunReceiptReconciler, "anchor.reconciler", "anchor.reconciler.receipt")
 }
+
+// racedRepository lets another write come between the owner's read and update.
+type racedRepository struct {
+	repository.AnchorRepository
+	repository.AnchorDeliveryRepository
+
+	first func()
+}
+
+func (r *racedRepository) UpdateNotificationState(
+	ctx context.Context, userID, notificationID string, from []model.NotificationState, to model.NotificationState,
+	at timestamp.Time, snoozedUntil *timestamp.Time, note *string,
+) (*model.Notification, error) {
+	r.first()
+
+	return r.AnchorRepository.UpdateNotificationState(ctx, userID, notificationID, from, to, at, snoozedUntil, note)
+}
+
+// Hypothesis: an answer that came too late is said to have ended a notification
+// that a deadline, or the same answer from another device, had ended just before.
+func TestALateAnswerEndsNothing(t *testing.T) {
+	for name, test := range map[string]struct {
+		state, reason string
+		first         func(traced *tracedWorkers, id string) error
+	}{
+		"the deadline": {"missed", "deadline", func(traced *tracedWorkers, _ string) error {
+			return traced.workers.RunSweeper(context.Background())
+		}},
+		"the same answer": {"canceled", "owner", func(traced *tracedWorkers, id string) error {
+			_, err := traced.anchor.Respond(context.Background(), tracedOwner, id, "cancel", nil, nil)
+
+			return err
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			traced := newTracedWorkers(t)
+			notification := traced.createWith("raced", func(input *service.DirectNotificationInput) {
+				deadline := 60
+				input.DeadlineSeconds = &deadline
+			})
+			traced.wait(2 * time.Minute)
+			counts := traced.endedCounts()
+
+			repo := repository.NewAnchorRepository(traced.database)
+			raced := service.NewAnchorService(&racedRepository{AnchorRepository: repo, AnchorDeliveryRepository: repo, first: func() {
+				if err := test.first(traced, notification.ID); err != nil {
+					t.Errorf("the first write: %v", err)
+				}
+			}}, nil, traced.clock)
+
+			answered, err := raced.Respond(context.Background(), tracedOwner, notification.ID, "cancel", nil, nil)
+			if err != nil || string(answered.State) != test.state {
+				t.Fatalf("Respond() = %v, %v, want the notification as it had ended", answered, err)
+			}
+
+			ended := traced.lines.With(lineEnded)
+			if len(ended) != 1 || ended[0]["state"] != test.state || ended[0]["reason"] != test.reason {
+				t.Errorf("ended lines = %v, want the first write's alone", ended)
+			}
+			if got := counts(); len(got) != 1 || got[test.state+" "+test.reason] != 1 {
+				t.Errorf("counted %v, want one end", got)
+			}
+			lines := traced.lines.With("Anchor notification answered")
+			if len(lines) == 0 || lines[len(lines)-1]["already_ended"] != true {
+				t.Errorf("the late answer's line = %v, want already_ended", lines)
+			}
+		})
+	}
+}
+
+// Hypothesis: an acknowledgment at Pushover whose receipt could not be saved at
+// first is never said to have ended its notification, or is said twice.
+func TestAnAcknowledgmentCutOffHalfWayEndsOnce(t *testing.T) {
+	traced := newTracedWorkers(t)
+	traced.sent("half-way")
+	traced.pushover.receipt = pushoverAcknowledged
+	traced.exec(`CREATE TRIGGER cut_off BEFORE UPDATE OF acknowledged_at ON notification_deliveries BEGIN SELECT RAISE(ABORT, 'cut off'); END`)
+	if _, err := traced.run(traced.workers.RunReceiptReconciler); err == nil {
+		t.Fatal("the receipt was saved, so this proves nothing")
+	}
+	traced.exec("DROP TRIGGER cut_off")
+	traced.mustRun(traced.workers.RunReceiptReconciler)
+
+	if ended := traced.lines.With(lineEnded); len(ended) != 1 || ended[0]["reason"] != "pushover" {
+		t.Errorf("ended lines = %v, want one", ended)
+	}
+}

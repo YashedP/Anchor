@@ -1533,6 +1533,7 @@ func (r *anchorRepository) hydrateNotifications(ctx context.Context, notificatio
 // alreadyEnded records that a change came after the notification had ended, or had
 // been made before: the call succeeds and changes nothing.
 func alreadyEnded(ctx context.Context, existing *model.Notification, wanted model.NotificationState) {
+	existing.Unchanged = true
 	decision.Record(ctx, decision.New(vocabulary.DuplicateIgnored, "already_ended",
 		decision.ID("notification_id", existing.ID), decision.Name("state", string(existing.State)), decision.Name("wanted", string(wanted))))
 }
