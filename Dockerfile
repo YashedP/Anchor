@@ -3,8 +3,12 @@ FROM golang:1.27.5 AS build
 WORKDIR /app
 
 # Copy Go dependency files first so Docker can cache module downloads.
+# The two cache mounts below keep Go's module and compile caches on the build
+# host between builds, outside every image layer. A deploy then recompiles only
+# the packages that changed, also when `COPY . .` reruns because any file did.
+# Clearing Docker's build cache on the host makes the next build a full one.
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
 
 # Copy the rest of the project.
 COPY . .
@@ -20,7 +24,9 @@ ARG APP_VERSION=""
 
 # Build static application and maintenance binaries. The linker ignores a wrong
 # path without a word, so the path starts with this module's own name.
-RUN set -e; \
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    set -e; \
     version="$APP_VERSION"; \
     if [ -z "$version" ] && [ -f .git/HEAD ]; then \
         head="$(cat .git/HEAD)"; ref="${head#ref: }"; \

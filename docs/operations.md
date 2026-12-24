@@ -46,6 +46,14 @@ scale normally. A migration failure prevents that instance from serving
 traffic. `/health` does not call Pushover; delivery health is shown separately
 in Anchor settings.
 
+Every deploy is a brief outage: Compose stops the one container before it starts
+the new one, and Traefik routes to it only once its health check has passed.
+`start_interval: 1s` in `compose.yaml` makes Docker run that first check about one
+second after the start instead of five, which keeps the outage to a few seconds.
+The image is built on the deployment host before anything is stopped; the
+`Dockerfile` keeps Go's module and compile caches there between builds, so only
+changed packages are compiled.
+
 Migration `006` moves Automation runtime state and policy into shared `notification_rules` and `notification_policies` records and adds Reminder storage.
 Stop all old scheduler instances before starting the first binary that applies this migration.
 Do not run old and new scheduler binaries concurrently.

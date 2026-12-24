@@ -38,6 +38,10 @@ services:
       timeout: 3s
       retries: 5
       start_period: 10s
+      # Traefik routes only to a healthy container. Docker's first checks
+      # after a start are 5 seconds apart unless this says otherwise, so each
+      # deploy kept the service unreachable about 4 seconds longer than needed.
+      start_interval: 1s
 
 networks:
   # Dokploy's shared network: Traefik routes to the service over it and the
