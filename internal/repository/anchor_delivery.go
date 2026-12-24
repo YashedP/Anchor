@@ -95,6 +95,15 @@ type AnchorDeliveryRepository interface {
 		acceptedAt timestamp.Time,
 		expiresAt, nextPromptAt *timestamp.Time,
 	) error
+	AcceptInformDelivery(
+		ctx context.Context,
+		deliveryID, userID, notificationID string,
+		requestID, receipt *string,
+		acceptedAt timestamp.Time,
+		expiresAt *timestamp.Time,
+	) (*model.Notification, error)
+	AcceptedDelivery(ctx context.Context, userID, notificationID string) (*model.NotificationDelivery, error)
+	SettleAcceptedInform(ctx context.Context, accepted *model.NotificationDelivery, at timestamp.Time) (*model.Notification, error)
 	RetryDelivery(
 		ctx context.Context,
 		deliveryID string,
@@ -480,7 +489,7 @@ func (r *anchorRepository) ClaimDelivery(ctx context.Context, workerID string, o
 		INNER JOIN notifications n ON n.id=d.notification_id
 		WHERE d.state IN ($1,$2) AND d.next_attempt_at <= $3
 		  AND (d.lease_expires_at IS NULL OR d.lease_expires_at <= $3)
-		ORDER BY `+order.sqlPrefix("n.current_urgency")+`d.next_attempt_at,n.created_at,d.id LIMIT 1`,
+		ORDER BY `+order.sqlPrefix("n.current_urgency")+`d.next_attempt_at,n.created_at,n.id,d.id LIMIT 1`,
 		model.DeliveryQueued, model.DeliveryClaimed, now)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotificationNotFound
@@ -545,18 +554,11 @@ func (r *anchorRepository) AcceptDelivery(
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	result, err := tx.ExecContext(ctx, `UPDATE notification_deliveries SET state=$1,
-		provider_request_id=$2,provider_receipt=$3,accepted_at=$4,expires_at=$5,
-		lease_owner=NULL,lease_expires_at=NULL,updated_at=$4 WHERE id=$6 AND state=$7`,
-		model.DeliveryAccepted, requestID, receipt, acceptedAt, expiresAt, deliveryID, model.DeliveryClaimed)
-	if err != nil {
-		return fmt.Errorf("accept notification delivery: %w", err)
-	}
-	if err := requireAffectedRows(result, ErrNotificationConflict); err != nil {
+	if err := acceptClaimedDelivery(ctx, tx, deliveryID, requestID, receipt, acceptedAt, expiresAt); err != nil {
 		return err
 	}
 	if nextPromptAt != nil {
-		result, err = tx.ExecContext(ctx, `UPDATE notifications SET next_prompt_at=$1,updated_at=$2
+		result, err := tx.ExecContext(ctx, `UPDATE notifications SET next_prompt_at=$1,updated_at=$2
 			WHERE id=$3 AND user_id=$4 AND state=$5`,
 			nextPromptAt, acceptedAt, notificationID, userID, model.NotificationActive)
 		if err != nil {
@@ -571,6 +573,146 @@ func (r *anchorRepository) AcceptDelivery(
 	}
 
 	return nil
+}
+
+// AcceptInformDelivery saves that Pushover took an inform notification and ends the
+// notification as sent, in one transaction: an accepted one is never left open. A
+// notification that something else ended first is returned as it is, Unchanged.
+func (r *anchorRepository) AcceptInformDelivery(
+	ctx context.Context,
+	deliveryID, userID, notificationID string,
+	requestID, receipt *string,
+	acceptedAt timestamp.Time,
+	expiresAt *timestamp.Time,
+) (*model.Notification, error) {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin inform delivery acceptance: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := acceptClaimedDelivery(ctx, tx, deliveryID, requestID, receipt, acceptedAt, expiresAt); err != nil {
+		return nil, err
+	}
+	notification, err := markInformSent(ctx, tx, userID, notificationID, acceptedAt)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit inform delivery acceptance: %w", err)
+	}
+
+	return notification, nil
+}
+
+// AcceptedDelivery returns the notification's latest delivery that Pushover took. A
+// saved attempt says so too: it is written before the delivery's own row is.
+func (r *anchorRepository) AcceptedDelivery(ctx context.Context, userID, notificationID string) (*model.NotificationDelivery, error) {
+	delivery := &model.NotificationDelivery{}
+	err := r.db.GetContext(ctx, delivery, `SELECT `+joinedDeliveryColumns+` FROM notification_deliveries d
+		WHERE d.user_id=$1 AND d.notification_id=$2 AND (d.accepted_at IS NOT NULL OR EXISTS (
+			SELECT 1 FROM notification_delivery_attempts a WHERE a.delivery_id=d.id AND a.outcome=$3))
+		ORDER BY d.cycle DESC LIMIT 1`, userID, notificationID, model.DeliveryAttemptAccepted)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, ErrNotificationNotFound
+	case err != nil:
+		return nil, fmt.Errorf("get accepted notification delivery: %w", err)
+	}
+	delivery.HydrateDocuments()
+
+	return delivery, nil
+}
+
+// SettleAcceptedInform finishes what was cut off after Pushover took an inform
+// notification: the delivery is accepted, any other that waits is canceled, and the
+// notification ends as sent, in one transaction. Nothing is sent.
+func (r *anchorRepository) SettleAcceptedInform(
+	ctx context.Context,
+	accepted *model.NotificationDelivery,
+	at timestamp.Time,
+) (*model.Notification, error) {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin accepted inform settlement: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `UPDATE notification_deliveries SET state=$1,
+		accepted_at=COALESCE(accepted_at,(SELECT finished_at FROM notification_delivery_attempts
+			WHERE delivery_id=$2 AND outcome=$3 ORDER BY attempt_number LIMIT 1),$4),
+		provider_request_id=COALESCE(provider_request_id,(SELECT provider_request_id FROM notification_delivery_attempts
+			WHERE delivery_id=$2 AND outcome=$3 ORDER BY attempt_number LIMIT 1)),
+		lease_owner=NULL,lease_expires_at=NULL,updated_at=$4
+		WHERE id=$2 AND state IN ($5,$6)`,
+		model.DeliveryAccepted, accepted.ID, model.DeliveryAttemptAccepted, at, model.DeliveryQueued, model.DeliveryClaimed); err != nil {
+		return nil, fmt.Errorf("settle accepted delivery: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE notification_deliveries SET state=$1,canceled_at=$2,
+		lease_owner=NULL,lease_expires_at=NULL,updated_at=$2
+		WHERE notification_id=$3 AND id<>$4 AND state IN ($5,$6)`,
+		model.DeliveryCanceled, at, accepted.NotificationID, accepted.ID, model.DeliveryQueued, model.DeliveryClaimed); err != nil {
+		return nil, fmt.Errorf("cancel repeated inform deliveries: %w", err)
+	}
+	notification, err := markInformSent(ctx, tx, accepted.UserID, accepted.NotificationID, at)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit accepted inform settlement: %w", err)
+	}
+
+	return notification, nil
+}
+
+func acceptClaimedDelivery(
+	ctx context.Context,
+	tx *sqlx.Tx,
+	deliveryID string,
+	requestID, receipt *string,
+	acceptedAt timestamp.Time,
+	expiresAt *timestamp.Time,
+) error {
+	result, err := tx.ExecContext(ctx, `UPDATE notification_deliveries SET state=$1,
+		provider_request_id=$2,provider_receipt=$3,accepted_at=$4,expires_at=$5,
+		lease_owner=NULL,lease_expires_at=NULL,updated_at=$4 WHERE id=$6 AND state=$7`,
+		model.DeliveryAccepted, requestID, receipt, acceptedAt, expiresAt, deliveryID, model.DeliveryClaimed)
+	if err != nil {
+		return fmt.Errorf("accept notification delivery: %w", err)
+	}
+
+	return requireAffectedRows(result, ErrNotificationConflict)
+}
+
+// markInformSent ends an open notification as sent. The caller's transaction
+// commits it.
+func markInformSent(ctx context.Context, tx *sqlx.Tx, userID, notificationID string, at timestamp.Time) (*model.Notification, error) {
+	notification := &model.Notification{}
+	err := tx.GetContext(ctx, notification, `UPDATE notifications
+		SET state=$1,snoozed_until=NULL,state_changed_at=$2,updated_at=$2
+		WHERE id=$3 AND user_id=$4 AND state IN ($5,$6,$7)
+		RETURNING `+notificationColumns,
+		model.NotificationSent, at, notificationID, userID,
+		model.NotificationQueued, model.NotificationActive, model.NotificationSnoozed)
+	if errors.Is(err, sql.ErrNoRows) {
+		if err := tx.GetContext(ctx, notification, `SELECT `+notificationColumns+` FROM notifications WHERE id=$1 AND user_id=$2`,
+			notificationID, userID); err != nil {
+			return nil, fmt.Errorf("get ended notification: %w", err)
+		}
+		notification.HydrateDocuments()
+		alreadyEnded(ctx, notification, model.NotificationSent)
+
+		return notification, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("mark inform notification sent: %w", err)
+	}
+	if err := insertNotificationEvent(ctx, tx, notificationID, userID, string(model.NotificationSent), "system", at, nil); err != nil {
+		return nil, err
+	}
+	notification.HydrateDocuments()
+
+	return notification, nil
 }
 
 func (r *anchorRepository) RetryDelivery(

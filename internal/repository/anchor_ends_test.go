@@ -400,3 +400,71 @@ func TestAnAcknowledgmentCutOffHalfWayEndsOnce(t *testing.T) {
 		t.Errorf("ended lines = %v, want one", ended)
 	}
 }
+
+// Hypothesis: an inform notification whose end was cut off is counted twice or not
+// at all, or nothing says why it ended without another send.
+func TestACutOffInformEndsOnceInTheRecord(t *testing.T) {
+	cutOff := `CREATE TRIGGER cut_off BEFORE UPDATE ON notification_deliveries WHEN NEW.state='accepted' BEGIN SELECT RAISE(ABORT, 'cut off'); END`
+	for name, test := range map[string]struct {
+		prepare func(traced *tracedWorkers)
+		finish  func(traced *tracedWorkers) func(context.Context) error
+		span    string
+		want    map[string]string
+	}{
+		"in one go": {func(traced *tracedWorkers) {}, func(traced *tracedWorkers) func(context.Context) error {
+			return traced.workers.RunDispatcher
+		}, "anchor.delivery", map[string]string{"outcome": "accepted"}},
+		"by the dispatcher, from the saved attempt": {func(traced *tracedWorkers) {
+			traced.exec(cutOff)
+			if _, err := traced.run(traced.workers.RunDispatcher); err == nil {
+				t.Fatal("the acceptance was saved, so this proves nothing")
+			}
+			traced.exec("DROP TRIGGER cut_off")
+			traced.wait(time.Minute)
+		}, func(traced *tracedWorkers) func(context.Context) error {
+			return traced.workers.RunDispatcher
+		}, "anchor.delivery", map[string]string{"outcome": "not_sent", "anchor.reason": "already_accepted", "anchor.delivery.lease_recovered": "true"}},
+		"by the sweeper, from an older build's row": {func(traced *tracedWorkers) {
+			// What a build that saved the two apart left behind; it wrote no end.
+			traced.exec(`UPDATE notification_deliveries SET state='accepted',accepted_at=updated_at`)
+		}, func(traced *tracedWorkers) func(context.Context) error {
+			return traced.workers.RunSweeper
+		}, "anchor.sweeper.notification", map[string]string{"outcome": "already_accepted"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			traced := newTracedWorkers(t)
+			counts := traced.endedCounts()
+			notification := traced.createWith("cut-off", inform)
+			traced.mustRun(traced.workers.RunSweeper)
+			test.prepare(traced)
+			if len(traced.lines.With(lineEnded)) != 0 {
+				t.Fatal("it is said to have ended before it did")
+			}
+
+			span := spanNamed(t, traced.mustRun(test.finish(traced)), test.span)
+			wantAttributes(t, span, test.want)
+			wantAttributes(t, span, map[string]string{"anchor.notification.state": "sent"})
+			for range 3 {
+				traced.wait(10 * time.Minute)
+				traced.mustRun(traced.workers.RunSweeper)
+				traced.mustRun(traced.workers.RunDispatcher)
+			}
+
+			if ended := traced.lines.With(lineEnded); len(ended) != 1 || ended[0]["reason"] != "delivered" || ended[0]["notification_id"] != notification.ID {
+				t.Errorf("ended lines = %v, want one", ended)
+			}
+			if got := counts(); len(got) != 1 || got["sent delivered"] != 1 {
+				t.Errorf("counted %v, want one end", got)
+			}
+			settled := 0
+			for _, line := range traced.lines.With("decision") {
+				if line["reason"] == "already_accepted" && line["notification_id"] == notification.ID {
+					settled++
+				}
+			}
+			if want := map[bool]int{true: 0, false: 1}[name == "in one go"]; settled != want {
+				t.Errorf("%d decisions say already_accepted, want %d", settled, want)
+			}
+		})
+	}
+}

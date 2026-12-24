@@ -41,6 +41,7 @@ type urgentDeliveryFixture struct {
 	anchor     *service.AnchorService
 	workers    *service.Workers
 	connection *service.PushoverConnectionService
+	client     *pushover.Client
 	clock      *mutableClock
 	// respond answers the next requests; nil accepts them.
 	respond http.HandlerFunc
@@ -73,8 +74,8 @@ func newUrgentDeliveryFixture(t *testing.T, database *sqlx.DB) *urgentDeliveryFi
 	f.anchor = service.NewAnchorService(repo, cipher, f.clock)
 	f.anchor.SetPushoverProvider(client)
 	f.connection = service.NewPushoverConnectionService(repo, f.anchor, client, f.clock)
-	f.workers = service.NewWorkers(repo, f.anchor, service.NewResponseTokenService(repo, f.anchor, f.clock),
-		client, f.clock, "https://anchor.example", "https://anchor-api.example")
+	f.client = client
+	f.workers = f.workersWith(repo, repo)
 	mustExec(t, database, `INSERT INTO users (id,email,password_hash,created_at) VALUES ($1,$2,$3,$4)`,
 		urgentOwner, "urgent@example.com", "password-hash", timestamp.From(f.clock.now))
 	configureAnchorOwner(t, f.anchor, urgentOwner)
@@ -93,6 +94,19 @@ func (f *urgentDeliveryFixture) notify(t *testing.T, title string, urgency model
 	}
 
 	return notification
+}
+
+// workersWith returns workers that reach the database through the given repositories.
+func (f *urgentDeliveryFixture) workersWith(
+	anchor repository.AnchorRepository, deliveries repository.AnchorDeliveryRepository,
+) *service.Workers {
+	repo := struct {
+		repository.AnchorRepository
+		repository.AnchorDeliveryRepository
+	}{anchor, deliveries}
+
+	return service.NewWorkers(repo, f.anchor, service.NewResponseTokenService(repo, f.anchor, f.clock),
+		f.client, f.clock, "https://anchor.example", "https://anchor-api.example")
 }
 
 func (f *urgentDeliveryFixture) sweep(t *testing.T) {

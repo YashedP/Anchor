@@ -652,6 +652,10 @@ Response-required Notifications stay Active and actionable until the owner respo
 Anchor intentionally uses at-least-once delivery, so an ambiguous provider
 timeout can produce a duplicate rather than silently losing a Notification.
 Workers take Emergency work first, then Important, then Routine, oldest first within each.
+Those created in the same second go in the order they were created, by their ids (UUIDv7).
+An Inform Notification ends as Sent in the same transaction that saves Pushover's acceptance.
+One found open with a saved acceptance or accepted attempt is ended without another send.
+A process that dies after Pushover accepted and before the attempt is saved still sends it again.
 After ten urgent deliveries in a row the oldest waiting delivery goes next, so Routine ones are delayed but not starved.
 A failed Pushover test suspends deliveries only when Pushover refuses the credentials.
 Workers treat missing credentials as an owner-specific configuration condition: they do not consume prompt counters or create deliveries, and they continue processing other owners.

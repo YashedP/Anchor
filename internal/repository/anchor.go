@@ -874,6 +874,10 @@ func (r *anchorRepository) EndAutomaticReminders(
 	return updated, nil
 }
 
+// SweepableNotifications lists what the sweeper has to act on: due prompts, passed
+// deadlines, and inform notifications that are still open although Pushover has
+// taken them, whatever their next prompt time. Work of equal standing comes in the
+// order it was created.
 func (r *anchorRepository) SweepableNotifications(ctx context.Context, now timestamp.Time, order WorkOrder, limit int) ([]*model.Notification, error) {
 	var notifications []*model.Notification
 	err := r.db.SelectContext(ctx, &notifications, `SELECT `+notificationColumns+` FROM notifications
@@ -894,9 +898,11 @@ func (r *anchorRepository) SweepableNotifications(ctx context.Context, now times
 			)
 		)
 		OR (state IN ($1,$2,$3) AND deadline_at IS NOT NULL AND deadline_at <= $4)
-		ORDER BY `+order.sqlPrefix("current_urgency")+`COALESCE(next_prompt_at,snoozed_until,deadline_at),id LIMIT $8`,
+		OR (state IN ($1,$2,$3) AND `+notificationResponseRequirementExpression(r.db.DriverName())+`=$9
+			AND EXISTS (SELECT 1 FROM notification_deliveries WHERE notification_id=notifications.id AND state=$7))
+		ORDER BY `+order.sqlPrefix("current_urgency")+`COALESCE(next_prompt_at,snoozed_until,deadline_at),created_at,id LIMIT $8`,
 		model.NotificationQueued, model.NotificationActive, model.NotificationSnoozed, now,
-		model.DeliveryQueued, model.DeliveryClaimed, model.DeliveryAccepted, limit)
+		model.DeliveryQueued, model.DeliveryClaimed, model.DeliveryAccepted, limit, model.ResponseInform)
 	if err != nil {
 		return nil, fmt.Errorf("list sweepable notifications: %w", err)
 	}
@@ -1580,6 +1586,10 @@ func timestampString(value *timestamp.Time) *string {
 	return &encoded
 }
 
+// NewNotificationID returns an id and a public id. The id is a UUIDv7: within one
+// process each is greater than the one before, also inside one millisecond, so it
+// puts notifications of the same second in the order they were created. The public
+// id is part of the response link and stays random.
 func NewNotificationID() (string, string) {
-	return uuid.NewString(), uuid.NewString()
+	return uuid.Must(uuid.NewV7()).String(), uuid.NewString()
 }
