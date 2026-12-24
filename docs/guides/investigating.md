@@ -231,6 +231,8 @@ The line `server starting` has the build in `version`.
 - Before `53d85161` of the same day there were no decisions, no backlog gauges, and no counters of what was created, ended, sent or refused.
 - The change after that is told by the line of a refused request: with no `credential` it is from before it. The line gained `route_match`, `credential`, `key_id` and `content_type`; the router's own 404 and 405 a `problem_code`; and a refused origin its line. Before it, `path_prefix` was the first segment of any unknown path; a request refused before the router had no `http.route` on its span and `unmatched` in the metric; and the lines `csrf validation failed` and `rate limit exceeded` called the address `ip`.
 
+- Builds up to `30be0d95` of 24 December 2026 sent a burst in a random order, and saved Pushover's acceptance of an `inform` notification and its end `sent` one after the other: cut off between the two, it was sent again after its repeat time, as a second `cycle`. Rows such a build left open are finished without a send by the next sweeper tick, with the decision `already_accepted`.
+
 ## The Order Of The Checks
 
 A request passes these in order, and the first that refuses it ends it. So the
@@ -387,14 +389,21 @@ The dispatcher takes, among the deliveries that are due:
 1. the most urgent first: `emergency`, then `important`, then `routine`, by the notification's urgency now;
 2. of the same urgency, the one whose attempt was due first (`next_attempt_at`; for a first attempt, the start of the sweeper's tick that queued it);
 3. of those, the one whose notification was created first (`created_at`);
-4. of those, the one with the smallest delivery id.
+4. of those, the one with the smallest notification id.
 
-All these times are whole seconds. Notifications that were created in the same
-second and queued by the same tick are therefore equal up to step 4, and a delivery
-id is random: **a burst reaches the phone in a random order, not in the order it was
-sent in.** That is no sign of a fault in the caller. After ten urgent ones in a row
-the oldest delivery of any urgency has a turn (`anchor.delivery.claim_order`
-`oldest_first`): the same order without step 1.
+All these times are whole seconds, and the notification id settles what they leave
+open: it begins with the time in milliseconds, and each one the server makes is
+greater than the one before. So **a burst of one urgency reaches the phone in the
+order Anchor created it in**, also within one second. The sweeper takes its batches
+in the same order: urgency, due time, `created_at`, id. It is not the order in these
+cases:
+
+- Requests made at the same time have no order of their own; the ids say which one Anchor took first.
+- One that failed waits for its next attempt, and the others pass it.
+- Of two that builds up to `30be0d95` created in the same second, either can be first: their ids are random.
+
+After ten urgent ones in a row the oldest delivery of any urgency has a turn
+(`anchor.delivery.claim_order` `oldest_first`): the same order without step 1.
 
 ### 2. Why Was It Never Delivered, Or Why Did It End Missed, Suppressed Or Failed?
 
@@ -486,8 +495,8 @@ Without such a line it is one of these:
    {service_name="anchor-api"} |= "<notification id>" | json | msg=~"Anchor delivery lease recovered|Anchor delivery sent but not recorded|Anchor delivery retry scheduled"
    ```
 
-   - `Anchor delivery lease recovered`: an earlier try was cut off, as by a restart, and may have arrived.
-   - `Anchor delivery sent but not recorded`: Pushover has it, and saving that failed. With `error_kind` `notification_conflict` it is not sent again; see step 3. Otherwise it is.
+   - `Anchor delivery lease recovered`: an earlier try was cut off, as by a restart, and may have arrived. With the decision `already_accepted` on the same trace it had, and it was not sent again.
+   - `Anchor delivery sent but not recorded`: Pushover has it, and saving that failed. With `error_kind` `notification_conflict` it is not sent again; see step 3. Otherwise it is, except an `inform` whose attempt was saved: the decision `already_accepted` follows in place of a send.
    - `safe_error` `provider_missing_receipt`: Pushover took an Emergency and gave no receipt. The phone has it, and Anchor sends it again, five times at most.
 3. **It went on ringing after the answer.** Anchor cancels the receipt at Pushover, at once or at the reconciler's next pass (30 s). Why it did not:
 
@@ -1404,8 +1413,8 @@ Anchor's own:
 | Trace | `outcome` | `anchor.reason` |
 | --- | --- | --- |
 | `anchor.scheduler.rule` | `created`, `replayed` (the occurrence existed), `suppressed`, `missed_late`, `occurrence_passed`, `conflict` (another write was first), `held`, `nothing_to_send` | `global_pause`, `past_catch_up_grace`, `cutoff_passed`, `no_integration` |
-| `anchor.sweeper.notification` | `queued`, `deferred`, `missed`, `prompts_ended`, `step_expired`, `not_due`, `conflict`, `held` | "quiet_hours", "delivery_window", "quiet_hours_and_delivery_window", `deadline_passed`, `no_allowed_time`, `maximum_prompts_used`, `cutoff_passed`, `no_integration` |
-| `anchor.delivery` | `accepted`, `retry_scheduled`, `suspended`, `failed`, `not_sent` | `notification_ended`, `deadline_passed`, `recovery_window_over`, `connection_unhealthy`, `no_integration`, `credentials_unreadable`, `refused_by_pushover` |
+| `anchor.sweeper.notification` | `queued`, `deferred`, `missed`, `prompts_ended`, `step_expired`, `not_due`, `already_accepted` (Pushover had taken it: ended, not sent again), `conflict`, `held` | "quiet_hours", "delivery_window", "quiet_hours_and_delivery_window", `deadline_passed`, `no_allowed_time`, `maximum_prompts_used`, `cutoff_passed`, `no_integration` |
+| `anchor.delivery` | `accepted`, `retry_scheduled`, `suspended`, `failed`, `not_sent` | `notification_ended`, `already_accepted`, `deadline_passed`, `recovery_window_over`, `connection_unhealthy`, `no_integration`, `credentials_unreadable`, `refused_by_pushover` |
 | `anchor.reconciler.receipt` | `canceled`, `receipt_expired`, `receipt_not_found`, `acknowledged`, `held`, `unchanged` (idle) | `provider_temporary`, `no_integration`, `credentials_unreadable` |
 
 ### The Request Line
@@ -1570,7 +1579,7 @@ beside the facts named here.
 | `prompt_skipped` | A prompt, a step or a whole occurrence passed without a send | `occurrence_cutoff_passed` (a birthday or expiration picked up after `cutoff_at`; `next_due_at`), `steps_cutoff_passed` (`steps_expired`), `step_has_no_allowed_time` (one `step`; `next_prompt_at`), `later_steps_folded` (`count` steps already due went into this prompt), `notification_ended` (it had ended, in `state`, before its delivery was sent), `nothing_to_send` (a rule without text or time; once an hour), `step_not_due` (the sweeper looked at a birthday or an expiration while no step was due. Normal from a minute after each of its prompts until the next step or the cutoff; once an hour) | None |
 | `delivery_held` | Something is due, is not sent, and stays waiting. Counted at every try; its line comes once an hour | `connection_unhealthy` † (`unhealthy_since`), `no_integration` †, `credentials_unreadable` †, `credentials_refused` † (Pushover refused them now), `tick_ended_by_error` (the scheduler stopped at `rule_id`; `rules_left`, `reminders_not_read`) | None |
 | `gave_up` | Anchor stopped for good, or an owner's change stopped it | `maximum_prompts_used` † (`prompts_sent`), `last_receipt_expired` (the last Emergency was not acknowledged), `recovery_window_over` † (`last_error`), `content_refused` † (`attempt`), `receipt_never_given` †, `schedule_ended` (no next run). By the owner: `credentials_cleared` (canceled `count` notifications), `credentials_changed` (`receipts_canceled`), `reminder_changed` and `reminder_deleted` (`count` open notifications), `automation_deleted` (its notifications are deleted too), `account_deleted` | None |
-| `duplicate_ignored` | A repeat or a lost race: nothing new was done | `idempotency_key_seen` (the first notification was returned, in `state`; without a line when the scheduler met its own again after a run that failed), `reminder_key_seen` (the first Reminder was returned) | `already_ended` (an answer or change came after the end, or while snoozed; `state`, `wanted`), `changed_meanwhile` (the sweeper lost to another write), `rule_claimed_elsewhere`, `claim_lost` (counted only) |
+| `duplicate_ignored` | A repeat or a lost race: nothing new was done | `already_accepted` (a notification that asks for no answer was still open although Pushover had taken it, in `accepted_delivery_id`: it is ended, and nothing is sent again; `accepted_at`, or "none" when only the attempt was saved; `state_before`), `idempotency_key_seen` (the first notification was returned, in `state`; without a line when the scheduler met its own again after a run that failed), `reminder_key_seen` (the first Reminder was returned) | `already_ended` (an answer or change came after the end, or while snoozed; `state`, `wanted`), `changed_meanwhile` (the sweeper lost to another write), `rule_claimed_elsewhere`, `claim_lost` (counted only) |
 | `request_refused` | A caller was refused: which rule, where the answer does not say it | `idempotency_key_reused` (names the notification that has the key; without a line when it is the scheduler, whose rule has its own), `bulk_item_refused` (`count` items of a bulk `action` with one `error_code`). Response links, answered 404 or 410: `link_missing`, `link_unknown_notification`, `link_unknown_token`, `link_expired`, `link_revoked`, `link_notification_ended`, `link_not_checked` †. Receipt callbacks, answered 404: `callback_unknown`, `callback_without_credential`, `callback_mismatch` †, `callback_not_checked` † | None |
 | `request_repeated` | The same message will be sent again | What set the delay: `backoff` †, `retry_after` †, `quota` † (`attempt`, `delay_s`, `clipped`, `safe_error`). It may arrive twice: `lease_recovered` †, `sent_not_recorded` † (`receipt_lost`) | None |
 | `answer_reclassified` | Pushover's answer was read as something its status does not say | `read_as_bad_credentials` (its text has the word `matched`; suspends the owner), `read_as_bad_content` † (it has neither word), `unreadable_answer` † (not JSON), `receipt_missing` † (accepted, and counted as failed), `quota_exhausted` † and `short_limit` † (both a 429), `receipt_not_found` † (404: counted as expired), `cancel_not_found` (404: counted as canceled), `refused_without_reason` † (a receipt check or cancel), `shown_as_unavailable` † (the owner's test said only "unavailable"; `safe_error`) | None |

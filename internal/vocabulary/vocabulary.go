@@ -68,7 +68,7 @@ func kinds() []decision.Definition {
 		decision.Definition{
 			Kind:    DuplicateIgnored,
 			Meaning: "A repeat or a lost race: nothing new was done.",
-			Notable: []decision.Reason{"idempotency_key_seen", "reminder_key_seen"},
+			Notable: []decision.Reason{"already_accepted", "idempotency_key_seen", "reminder_key_seen"},
 			Routine: []decision.Reason{"already_ended", "changed_meanwhile", "claim_lost", "rule_claimed_elsewhere"},
 		},
 		decision.Definition{

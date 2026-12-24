@@ -63,6 +63,9 @@ const (
 	DeliveryCanceled DeliveryState = "canceled"
 	DeliveryFailed   DeliveryState = "failed"
 
+	// DeliveryAttemptAccepted is the outcome of an attempt that Pushover took.
+	DeliveryAttemptAccepted = "accepted"
+
 	ConnectionUntested  ConnectionHealth = "untested"
 	ConnectionHealthy   ConnectionHealth = "healthy"
 	ConnectionUnhealthy ConnectionHealth = "unhealthy"

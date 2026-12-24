@@ -656,6 +656,12 @@ func (w *Workers) sweepNotification(ctx context.Context, notification *model.Not
 		}
 		return err
 	}
+	if settled, err := w.settleAcceptedInform(ctx, notification, now); settled || err != nil {
+		if settled {
+			noteOutcome(ctx, outcomeAlreadyAccepted, "")
+		}
+		return err
+	}
 	snoozedReplay := notification.State == model.NotificationSnoozed &&
 		notification.PromptCount > 0
 	if notification.DeadlineAt != nil && !notification.DeadlineAt.After(now.Time) {
@@ -1128,6 +1134,13 @@ func (w *Workers) prepareDeliveryDispatch(
 		_, err := w.repo.CancelNotificationDeliveries(ctx, notification.UserID, notification.ID, now)
 		return nil, err
 	}
+	if settled, err := w.settleAcceptedInform(ctx, notification, now); settled || err != nil {
+		if settled {
+			noteWork(ctx, reasonKey.String(reasonAlreadyAccepted))
+			w.queued.forget(delivery.ID)
+		}
+		return nil, err
+	}
 	retryExpiresAt := delivery.ProviderState.RetryExpiresAt
 	if retryExpiresAt == nil {
 		retryExpiresAt = providerRetryExpiry(notification, delivery.CreatedAt)
@@ -1289,7 +1302,7 @@ func (w *Workers) acceptProviderDelivery(
 	w.metrics.recordOutcome(ctx, delivery, deliveryOutcomeAccepted, "")
 	w.metrics.recordAccepted(ctx, delivery, finished.Time)
 
-	attempt.Outcome = "accepted"
+	attempt.Outcome = model.DeliveryAttemptAccepted
 	if err := w.repo.RecordAttempt(ctx, attempt); err != nil {
 		return w.sentButNotRecorded(ctx, delivery, notification, result.Receipt != "", err)
 	}
@@ -1312,17 +1325,20 @@ func (w *Workers) acceptProviderDelivery(
 		}
 		nextPromptAt = &next
 	}
-	if err := w.repo.AcceptDelivery(
-		ctx,
-		delivery.ID,
-		notification.UserID,
-		notification.ID,
-		requestID,
-		receipt,
-		finished,
-		expiresAt,
-		nextPromptAt,
-	); err != nil {
+	var (
+		sent *model.Notification
+		err  error
+	)
+	if notification.ResponseRequirement == model.ResponseInform {
+		sent, err = w.repo.AcceptInformDelivery(
+			ctx, delivery.ID, notification.UserID, notification.ID, requestID, receipt, finished, expiresAt,
+		)
+	} else {
+		err = w.repo.AcceptDelivery(
+			ctx, delivery.ID, notification.UserID, notification.ID, requestID, receipt, finished, expiresAt, nextPromptAt,
+		)
+	}
+	if err != nil {
 		return w.sentButNotRecorded(ctx, delivery, notification, receipt != nil, err)
 	}
 	noteWork(ctx, nextPromptAtKey.String(atOrNone(nextPromptAt)))
@@ -1332,11 +1348,15 @@ func (w *Workers) acceptProviderDelivery(
 		"urgency", urgencyLabel(delivery.Priority),
 		"queued_seconds", secondsSince(finished, &delivery.CreatedAt),
 		"next_prompt_at", atOrNone(nextPromptAt)), queuedFor...)...)
+	if sent != nil {
+		noteState(ctx, sent)
+		notificationEnded(ctx, sent, model.NotificationSent, metrics.EndedDelivered)
+	}
 
 	if err := w.repo.MarkConnectionHealth(ctx, delivery.UserID, model.ConnectionHealthy, finished); err != nil && !interrupted(ctx) {
 		connectionHealthNotSaved(ctx, delivery.UserID, model.ConnectionHealthy, err)
 	}
-	if notification.ResponseRequirement == model.ResponseInform {
+	if sent != nil {
 		return w.finishInformDelivery(ctx, notification, delivery, receipt, finished)
 	}
 
@@ -1358,8 +1378,9 @@ func (w *Workers) noteQueued(ctx context.Context, delivery *model.NotificationDe
 
 // sentButNotRecorded writes the line of the one failure that can repeat a message
 // or leave a phone ringing: Pushover has the message, and Anchor could not save
-// that. A delivery that is still claimed is sent again when its lease ends, and a
-// receipt that was not saved cannot be canceled.
+// that. A delivery that is still claimed is sent again when its lease ends, unless it
+// is an inform whose attempt was saved (settleAcceptedInform), and a receipt that was
+// not saved cannot be canceled.
 func (w *Workers) sentButNotRecorded(
 	ctx context.Context,
 	delivery *model.NotificationDelivery,
@@ -1592,6 +1613,39 @@ func buildPushoverSendRequest(
 	return request
 }
 
+// settleAcceptedInform ends an inform notification that Pushover has taken and that
+// is still open, instead of sending it again. The acceptance and the end are one
+// write, so this finds only what was cut off before that write, with the attempt
+// saved, and what builds that wrote the two apart left behind.
+func (w *Workers) settleAcceptedInform(ctx context.Context, notification *model.Notification, now timestamp.Time) (bool, error) {
+	if notification.ResponseRequirement != model.ResponseInform {
+		return false, nil
+	}
+	accepted, err := w.repo.AcceptedDelivery(ctx, notification.UserID, notification.ID)
+	if errors.Is(err, repository.ErrNotificationNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	sent, err := w.repo.SettleAcceptedInform(ctx, accepted, now)
+	if err != nil {
+		return false, err
+	}
+	w.queued.forget(accepted.ID)
+	noteState(ctx, sent)
+	if notificationEnded(ctx, sent, model.NotificationSent, metrics.EndedDelivered) {
+		// The delivery's own trace has these ids already.
+		decision.Record(ctx, decision.New(vocabulary.DuplicateIgnored, "already_accepted",
+			decision.ID("accepted_delivery_id", accepted.ID), decision.Name("accepted_at", atOrNone(accepted.AcceptedAt)),
+			decision.Name("state_before", string(notification.State))))
+	}
+
+	return true, w.finishInformDelivery(ctx, notification, accepted, accepted.ProviderReceipt, now)
+}
+
+// finishInformDelivery puts away what an inform notification that ended as sent
+// leaves behind.
 func (w *Workers) finishInformDelivery(
 	ctx context.Context,
 	notification *model.Notification,
@@ -1599,14 +1653,6 @@ func (w *Workers) finishInformDelivery(
 	receipt *string,
 	finished timestamp.Time,
 ) error {
-	updated, err := w.repo.UpdateNotificationState(ctx, notification.UserID, notification.ID,
-		[]model.NotificationState{model.NotificationActive, model.NotificationQueued},
-		model.NotificationSent, finished, nil, nil)
-	if err != nil {
-		return err
-	}
-	noteState(ctx, updated)
-	notificationEnded(ctx, updated, model.NotificationSent, metrics.EndedDelivered)
 	if delivery.Priority == 2 && receipt != nil {
 		if err := w.repo.RevokeResponseTokens(ctx, notification.UserID, notification.ID, finished); err != nil {
 			return err
